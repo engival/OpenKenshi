@@ -1053,9 +1053,9 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 				goalX += radius * std::sin(angle);
 				goalZ += radius * std::cos(angle);
 				// Stand points (k16.6.597, user 2026-11-21): the member's own spot, both footprints from every earlier member's.
-				std::tie(goalX, goalZ) = standPoint({goalX, goalZ}, arena->data().pathRadius(arena->find(id)->raceSid), stand, angle);
+				std::tie(goalX, goalZ) = standPoint({goalX, goalZ}, arena->data().pathRadius(*arena->find(id)), stand, angle);
 			}
-			stand.push_back({{goalX, goalZ}, arena->data().pathRadius(arena->find(id)->raceSid)});
+			stand.push_back({{goalX, goalZ}, arena->data().pathRadius(*arena->find(id))});
 			Route route;
 			// A goal in a zone that is not loaded is never refused here (kenshi-k16.6.481, rwh208): the walk goes by legs along the line
 			// and the roads, and the goal is routed when the walker's zone is its own (Simulation::startMoveOrder).
@@ -1070,7 +1070,7 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 				// The character's own clearance (NAVMESH_CACHE.md "Clearance"): a click through a gap narrower than
 				// its body is no_route, as the original refuses it.
 				route = nav->routeFrom({fighter.x, fighter.y, fighter.z}, goalX, goalZ,
-					yValid ? std::optional<double>(y) : std::nullopt, false, arena->data().body(fighter.raceSid), true, true);
+					yValid ? std::optional<double>(y) : std::nullopt, false, arena->data().body(fighter), true, true);
 			}
 			if (!route.found)
 			{
@@ -1081,7 +1081,7 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 					char line[480];
 					std::snprintf(line, sizeof(line), "move_no_route id=%llu seq=%u from=(%.1f %.1f %.1f) click=(%.1f %s %.1f) radius=%.1f why=%s check=\"%s\"",
 						static_cast<unsigned long long>(id), seq, fighter.x, fighter.y, fighter.z, goalX, yValid ? std::to_string(y).c_str() : "-", goalZ,
-						arena->data().pathRadius(fighter.raceSid), std::string(state::aiReasonName(route.failure)).c_str(), std::string(route.check.empty() ? std::string_view("none named") : route.check).c_str());
+						arena->data().pathRadius(fighter), std::string(state::aiReasonName(route.failure)).c_str(), std::string(route.check.empty() ? std::string_view("none named") : route.check).c_str());
 					ctx_.log(line);
 				}
 				reject = "no_route";
@@ -1393,7 +1393,7 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 			bool approach = false;
 			if (!thing.arrived(fighter))
 			{
-				const Route route = routeToInteract(*nav, fighter, thing, act, false, arena->data().body(fighter.raceSid));
+				const Route route = routeToInteract(*nav, fighter, thing, act, false, arena->data().body(fighter));
 				if (!route.found)
 				{
 					reject = "no_route";
@@ -3213,8 +3213,13 @@ std::uint32_t Session::lookVersion(const CombatArena::Member& m)
 	// The body's bulk rides in CHAR_APPEARANCE ("muscle"): whole stat levels, so one resend per level, not per XP tick.
 	signature += "!" + std::to_string(static_cast<long>(std::floor(sim_.bodyBulkStat(m.id))));
 	// "skinny" (humans only): hunger quantised to 1/20 of the key, so a drain does not resend every tick.
-	if (!m.fighter.animal)
+	if (m.fighter.animal)
+	{
+		// "age" / "scale" (rwh.248): the version bumps when the scale moves by 0.01 or the stage changes, not per growth tick.
+		signature += "^" + std::to_string(std::lround(m.fighter.bodyScale() * 100.0)) + "/" + std::to_string(CombatData::ageStage(m.fighter.age));
+	} else {
 		signature += "~" + std::to_string(std::lround(Simulation::bodySkinny(m.fighter.hunger) * 20.0));
+	}
 	if (look.version == 0 || look.signature != signature)
 	{
 		look.signature = signature;
@@ -3297,7 +3302,7 @@ void Session::writeAppearance(RecordWriter& out, std::uint64_t tick, const Comba
 	out.strid("hairColour", made.hairColour.empty() ? 0 : sid(made.hairColour));
 	out.f32("skinTone", static_cast<float>(made.skin));
 	// body: the creator's slider values by name, then "Idle stance" (1..N, the creator's stance slider; no field of its own).
-	out.list("body", (made.custom ? made.sliders.size() + 1 : 0) + 1 + (fighter.animal ? 0 : 1), 8);
+	out.list("body", (made.custom ? made.sliders.size() + 1 : 0) + 1 + (fighter.animal ? 2 : 1), 8);
 	if (made.custom)
 	{
 		for (const state::LookSlider& slider : made.sliders)
@@ -3314,8 +3319,15 @@ void Session::writeAppearance(RecordWriter& out, std::uint64_t tick, const Comba
 	out.item();
 	out.strid("key", strings_.intern(4, "muscle"));
 	out.f32("value", static_cast<float>(sim_.bodyMuscle(m.id)));
-	if (!fighter.animal) // an animal has no physique (AppearanceAnimal)
+	if (fighter.animal) // an animal has no physique (AppearanceAnimal); its size by age rides here
 	{
+		out.item();
+		out.strid("key", strings_.intern(4, "age"));
+		out.f32("value", static_cast<float>(fighter.age));
+		out.item();
+		out.strid("key", strings_.intern(4, "scale"));
+		out.f32("value", static_cast<float>(fighter.bodyScale()));
+	} else {
 		out.item();
 		out.strid("key", strings_.intern(4, "skinny"));
 		out.f32("value", static_cast<float>(Simulation::bodySkinny(fighter.hunger)));
@@ -3587,6 +3599,9 @@ void Session::writeCharStats(RecordWriter& out, std::uint64_t tick, std::uint64_
 	out.u8("engageSense", stats.engageSense);
 	out.u64("engageCause", stats.engageCause);
 	out.u64("engageTick", stats.engageTick);
+	// Row 33 (k16.17.13.25): the animal age, after row 34 on the wire. The stage is the sim's thresholds (CombatData::ageStage).
+	out.f32("age", stats.age);
+	out.u8("ageStage", stats.ageStage);
 	out.end();
 }
 

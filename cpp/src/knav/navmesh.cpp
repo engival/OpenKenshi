@@ -569,8 +569,6 @@ std::size_t NavMesh::prune(const std::vector<Point>& seeds, const Point& reach, 
 	std::unique_ptr<dtNavMeshQuery, void (*)(dtNavMeshQuery*)> query(dtAllocNavMeshQuery(), dtFreeNavMeshQuery);
 	if (dtStatusFailed(query->init(&nav, 64)))
 		throw kworld::Error("dtNavMeshQuery::init failed");
-	std::set<dtPolyRef> reached;
-	std::vector<dtPolyRef> stack;
 	std::vector<dtPolyRef> roots;
 	for (const Point& seed : seeds)
 	{
@@ -579,6 +577,28 @@ std::size_t NavMesh::prune(const std::vector<Point>& seeds, const Point& reach, 
 		if (snapToMesh(*query, seed, reach, ref, on))
 			roots.push_back(ref);
 	}
+	return cutUnreached(std::move(roots), keepWindowEdge);
+}
+
+std::size_t NavMesh::pruneFrom(const std::function<bool(int, int, int)>& root, bool keepWindowEdge)
+{
+	std::vector<dtPolyRef> roots;
+	for (const BakedTile& baked : tiles_)
+	{
+		const dtMeshTile* tile = mesh_->getTileAt(baked.x, baked.z, 0);
+		for (int p = 0; p < tile->header->polyCount; ++p)
+			if (root(baked.x, baked.z, p))
+				roots.push_back(mesh_->getPolyRefBase(tile) | static_cast<dtPolyRef>(p));
+	}
+	return cutUnreached(std::move(roots), keepWindowEdge);
+}
+
+std::size_t NavMesh::cutUnreached(std::vector<dtPolyRef> roots, bool keepWindowEdge)
+{
+	const dtNavMesh& nav = *mesh_;
+	const auto refOf = [&](const dtMeshTile* tile, int poly) { return nav.getPolyRefBase(tile) | static_cast<dtPolyRef>(poly); };
+	std::set<dtPolyRef> reached;
+	std::vector<dtPolyRef> stack;
 	if (keepWindowEdge)
 	{
 		// Detour portal sides: 0 = x+, 2 = z+, 4 = x-, 6 = z-.
@@ -803,7 +823,7 @@ constexpr float kStraightGoal = 10.0f; // the shortcut's goal tolerance: 1.0 Hav
 constexpr float kCornerPush = 5.0f;
 constexpr float kShrinkShare = 0.5f; // shrunkFunnel moves a portal end inward by at most this share of the portal's width
 constexpr float kBodyHop = 4.0f; // walkLeg's hop for a body
-constexpr float kLevelTolerance = 6.0f; // walkLeg: how far off the straight line between its ends a leg's height may drift
+constexpr float kLevelTolerance = 6.0f; // walkLeg: how far a body's leg may end off its goal's height, and a side line run off the middle line's
 constexpr float kDoorClutter = 20.0f; // route corners this near a door's middle are replaced by its run-in points
 constexpr float kDoorRunIn = 8.0f; // the run-in point each side of a door's middle
 constexpr float kDoorBesideRange = 4.5f; // a route with both ends on one side of the door's plane is through it only when an end is nearer its middle than this
@@ -1704,7 +1724,8 @@ bool NavQuery::walkLeg(const Point& from, const Point& to, float radius, const T
 		return true;
 	// A walker's step (1 u) for a point; a body's legs hop 4 u: the offset lines already hold the wall room, and the shortcut pass tries many legs.
 	const float hop = radius > 0.0f ? kBodyHop : 1.0f;
-	const auto open = [&](const Point& a, const Point& b)
+	// Walks a -> b; `level` (a body's leg) is the height the walk must keep at every hop, within kLevelTolerance; `heights` takes the walk's own.
+	const auto open = [&](const Point& a, const Point& b, const std::vector<float>* level, std::vector<float>* heights)
 	{
 		const Point extents{ 1.0f, 12.0f, 1.0f }; // the walker's own snap (walk.cpp kStand)
 		const int hops = std::max(1, static_cast<int>(std::ceil(distance(a, b) / hop)));
@@ -1716,17 +1737,23 @@ bool NavQuery::walkLeg(const Point& from, const Point& to, float radius, const T
 			Point out;
 			if (!slide(at, target, extents, out, blocked, travel) || blocked)
 				return false;
-			// A body's leg stays on its own level (the revert pass above walks as it always did): where floors stack (a stair's bend, a deck over ground) the slide may take the other one.
-			if (radius > 0.0f && std::fabs(out[1] - (a[1] + (b[1] - a[1]) * i / hops)) > kLevelTolerance)
+			if (level != nullptr && std::fabs(out[1] - (*level)[static_cast<std::size_t>(i - 1)]) > kLevelTolerance)
 				return false;
+			if (heights != nullptr)
+				heights->push_back(out[1]);
 			at = out;
 		}
 		return true;
 	};
-	if (!open(from, to))
-		return false;
 	if (radius <= 0.0f)
-		return true;
+		return open(from, to, nullptr, nullptr);
+	// A body's leg stays on its own level: where floors stack (a stair's bend, a deck over ground) a slide may take the other one. The
+	// middle line walks the surface from `from` and must arrive at `to`'s height; each side line keeps to the middle line's height hop for
+	// hop. Not the straight line between the ends' heights: open ground rises and falls under a long leg (a 640 u leg over a 15 u rise
+	// was refused as a change of floor, and the route kept Detour's corridor 4 % long: ksim_gate_heft_hole, kenshi-k16.7.306).
+	std::vector<float> middle;
+	if (!open(from, to, nullptr, &middle) || std::fabs(middle.back() - to[1]) > kLevelTolerance)
+		return false;
 	const float length = distance(from, to);
 	if (length < 1e-3f)
 		return true;
@@ -1736,7 +1763,7 @@ bool NavQuery::walkLeg(const Point& from, const Point& to, float radius, const T
 	{
 		const Point a{ from[0] + sign * sideX, from[1], from[2] + sign * sideZ };
 		const Point b{ to[0] + sign * sideX, to[1], to[2] + sign * sideZ };
-		if (!open(a, b))
+		if (!open(a, b, &middle, nullptr))
 			return false;
 	}
 	return true;

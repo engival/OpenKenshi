@@ -291,7 +291,7 @@ knav::Gait gaitOf(const CombatData& data, const Fighter& f)
 		gait.speedMaxSkill = race->speedMaxSkill;
 		gait.walkSpeed = race->walkSpeed;
 		gait.acceleration = race->pathfindAcceleration * knav::kAccelerationScale;
-		gait.footprint = race->footprintRadius;
+		gait.footprint = race->footprintRadius * f.bodyScale();
 	}
 	gait.athletics = f.skills.athletics * CombatRules::effectiveStat(f, CombatRules::kStatAthletics);
 	// The legs (task BH, kinspect `140884970`): min(left, right leg effective health / max health) clamped to 0..1, on the
@@ -695,11 +695,11 @@ struct CombatArena::Ctx
 	double footprintOf(const Fighter& f) const
 	{
 		const RaceCombat* race = data.race(f.raceSid);
-		return race != nullptr ? race->footprintRadius : kAvoidFootprint;
+		return (race != nullptr ? race->footprintRadius : kAvoidFootprint) * f.bodyScale(); // rwh.248 2.2: x the age's body scale
 	}
 
 	// The traveller of f's routes: its footprint and its race's water cost scale (PATHFINDING_STATIC.md item 4).
-	Body bodyOf(const Fighter& f) const { return data.body(f.raceSid); }
+	Body bodyOf(const Fighter& f) const { return data.body(f); }
 
 	static double centre(const Fighter& a, const Fighter& b)
 	{
@@ -1563,6 +1563,7 @@ struct CombatArena::Ctx
 			return t != nullptr && (t->fighter.dead || t->fighter.down || t->fighter.unconscious);
 		case goap::Sym::IsAggressionTowards:
 			return t != nullptr && t->fighter.target != 0; // it is fighting someone (the protected member, OURS: any target)
+		case goap::Sym::IsAggressionTowardsMe: return t != nullptr && t->fighter.target == m.id; // 32's goal: the hand (the attacker) targets me
 		case goap::Sym::IsAlliesFighting:
 			for (const Member& other : arena.members_)
 			{
@@ -1597,8 +1598,18 @@ struct CombatArena::Ctx
 		bool hand34, bool hand144, bool hand41, bool hand101, bool hand248, std::uint64_t hand288)
 	{
 		// 32 SELF_PRESERVATION is a goal like the others: the attacker is admitted (cond 39) and the goal's plan [13, 32] decides.
-		if (other.fighter.target == m.id && combatPlan(m, routines::task::SelfPreservation, other.id).found())
-			return routines::task::SelfPreservation;
+		if (other.fighter.target == m.id)
+		{
+			const goap::Plan plan = combatPlan(m, routines::task::SelfPreservation, other.id);
+			if (plan.found())
+			{
+				// 13 and 35 both provide 32's goal; the planner took 35 only when 13's chain did not plan. "Would flee" is the goal 35
+				// itself: the scan only reports it (pure); the commit path (pickTargetPlain) queues the FleeNote the Simulation runs.
+				if (std::any_of(plan.steps.begin(), plan.steps.end(), [](const goap::Step& s) { return s.task == goap::kRunAway; }))
+					return goap::kRunAway;
+				return routines::task::SelfPreservation;
+			}
+		}
 		if (!m.joinDriven)
 			return 16;
 		if (hand288 != 0 && attackerOf(hand288) == other.id && withinAllyReach(hand288, other)
@@ -1629,7 +1640,8 @@ struct CombatArena::Ctx
 
 	// The candidate scan of the goal pick (task fight-goals: pure, so the goal selector can ask it too; pickTarget commits what it
 	// returns). Every member the fighter targets, holds or admits through its package goals, scored by the picker (14059e300 stand-in).
-	Member* scanCandidates(Member& m, std::uint16_t& goal, std::vector<CombatArena::FightCandidate>* seen = nullptr)
+	Member* scanCandidates(Member& m, std::uint16_t& goal, std::vector<CombatArena::FightCandidate>* seen = nullptr,
+		std::vector<std::uint64_t>* wouldFleeFrom = nullptr)
 	{
 #if KSIM_PROFILE
 		struct ScanTimer
@@ -1741,6 +1753,13 @@ struct CombatArena::Ctx
 				const bool hand101 = squadFoe && (m.joinGoals & joins::kDefeatSquad) != 0;
 				const bool hand248 = squadFoe && (m.joinGoals & joins::kDefeatSquadChase) != 0;
 				otherGoal = joinGoal(m, other, hand143, hand15, hand16, hand21, hand34, hand144, hand41, hand101, hand248, hand288);
+			}
+			if (otherGoal == goap::kRunAway)
+			{
+				// 32 planned 35 against this attacker: no fight is offered, the caller decides whether the flee starts
+				if (wouldFleeFrom != nullptr)
+					wouldFleeFrom->push_back(other.id);
+				continue;
 			}
 			if (otherGoal == 0)
 				continue;
@@ -1877,7 +1896,7 @@ struct CombatArena::Ctx
 		}
 		// RUN_AWAY_FORCED (DIALOGUE.md 5, step 6b): a fleeing character takes no target, so its run is not dropped for a fight. UNSURE
 		// whether the original's runner fights back when attacked (kinspect 6b question).
-		if (f.fleeing || f.goal.kind == state::IndividualKind::RunAway)
+		if (f.fleeing)
 		{
 			setTarget(m, 0);
 			return nullptr;
@@ -1933,7 +1952,10 @@ struct CombatArena::Ctx
 		std::uint16_t goal = 0;
 		std::vector<CombatArena::FightCandidate> seen;
 		const bool traced = fightTraced(m);
-		Member* best = scanCandidates(m, goal, traced ? &seen : nullptr);
+		std::vector<std::uint64_t> wouldFlee;
+		Member* best = scanCandidates(m, goal, traced ? &seen : nullptr, &wouldFlee);
+		for (const std::uint64_t from : wouldFlee)
+			arena.flees_.push_back({m.id, from}); // the commit: a goal-selector query (fightGoalOf) never starts a flee
 		if (best == nullptr)
 		{
 			setTarget(m, 0);
@@ -3441,7 +3463,7 @@ struct CombatArena::Ctx
 		const double length = std::hypot(tx - x, tz - z);
 		if (n == nullptr || length < 1.0e-6)
 			return false;
-		const double radius = arena.data().pathRadius(f.raceSid);
+		const double radius = arena.data().pathRadius(f);
 		const double sx = -(tz - z) / length * radius;
 		const double sz = (tx - x) / length * radius;
 		for (const double side : { 0.0, 1.0, -1.0 })
@@ -3458,7 +3480,7 @@ struct CombatArena::Ctx
 	// A formation slot off the mesh is moved clear of the solid it is in (clearFormationSlot).
 	void clearSlot(const Fighter& f, double& ax, double& az) const
 	{
-		if (nav() != nullptr && !clearFormationSlot(nav()->walker(), f.y, arena.data().pathRadius(f.raceSid), ax, az))
+		if (nav() != nullptr && !clearFormationSlot(nav()->walker(), f.y, arena.data().pathRadius(f), ax, az))
 		{
 			double px = 0.0;
 			double pz = 0.0;
@@ -3481,7 +3503,7 @@ struct CombatArena::Ctx
 	// f stands within its body radius of a wall or prop on either side of the heading (ux, uz): a step of the radius sideways is cut short.
 	bool hugsWall(const Fighter& f, double ux, double uz) const
 	{
-		const double radius = arena.data().pathRadius(f.raceSid);
+		const double radius = arena.data().pathRadius(f);
 		for (const double side : { 1.0, -1.0 })
 		{
 			const knav::StepResult r = nav()->walker().step({f.x, f.y, f.z}, -uz * radius * side, ux * radius * side);
@@ -4727,7 +4749,10 @@ struct CombatArena::Ctx
 			died = rules.updateMedical(f, medicalOwed, hungerDue ? hungerOwed : 0.0);
 			f.medStep = arena.phaseStep_;
 			if (hungerDue)
+			{
 				f.hungerStep = arena.phaseStep_;
+				arena.data().growAnimal(f, hungerOwed); // rwh.248 3: a pup grows on the once-a-second slice, with the time since its last one
+			}
 		}
 		for (std::size_t i = 0; i < f.parts.size() && i < 32; ++i) // the Dismemberment 2 sink path of updateMedical
 		{
@@ -5534,7 +5559,7 @@ struct CombatArena::Ctx
 			bestMag = std::min(bestMag, pushCap(a));
 			const double fromX = a.x;
 			const double fromZ = a.z;
-			shift(a, bestX * bestMag, bestZ * bestMag);
+			pushShift(self, bestX * bestMag, bestZ * bestMag);
 			self.pushX = a.x - fromX;
 			self.pushZ = a.z - fromZ;
 		}
@@ -5556,6 +5581,16 @@ struct CombatArena::Ctx
 	// The stop of a player's move walk (k16.6.231, kenshi-rwh.136): the one self-depenetration the original shows, in the last still-moving frames: the
 	// controller's own rule of separate() (the one largest overlap, m = (R - d) x (0.5 + (rb - ra) / R)) run to rest, so a body whose goal lay
 	// within R of a neighbour ends R = 8 away (live 7.98-7.99) and only it moves; the neighbour stays. A walker pushes nobody and is pushed by nobody (moveWalking).
+	// A depenetration move (separate, settleSelf, spreadBodies): the shift, tallied into the member's running push total.
+	void pushShift(Member& m, double dx, double dz)
+	{
+		const double fromX = m.fighter.x;
+		const double fromZ = m.fighter.z;
+		shift(m.fighter, dx, dz);
+		m.pushTotalX += m.fighter.x - fromX;
+		m.pushTotalZ += m.fighter.z - fromZ;
+	}
+
 	void settleSelf(Member& self)
 	{
 		Fighter& a = self.fighter;
@@ -5592,7 +5627,7 @@ struct CombatArena::Ctx
 				return;
 			bestMag = std::min(bestMag, budget);
 			budget -= bestMag;
-			shift(a, bestX * bestMag, bestZ * bestMag);
+			pushShift(self, bestX * bestMag, bestZ * bestMag);
 		}
 	}
 
@@ -5673,7 +5708,7 @@ struct CombatArena::Ctx
 			}
 			if (bestMag < kBodySpreadMin)
 				continue;
-			shift(a, bestX * bestMag, bestZ * bestMag);
+			pushShift(self, bestX * bestMag, bestZ * bestMag);
 		}
 	}
 

@@ -165,6 +165,113 @@ void arrestWaits(Load how)
 	say("arrest order waiting on a standing victim", how, "lifts it once down");
 }
 
+// kenshi-k16.6.844: the arrest raise is a mark on the Routine, and the plan's lift run (snatched / started / gaveUp) is saved with it. A planned
+// 112 chain with a 213 lift is no arrest; a 213 that snatched before the save does not snatch again after it.
+void liftRunSaved(Load how)
+{
+	Rig rig({{routines::task::WorkTheSlaves}}, 0);
+	state::Routine routine;
+	routine.goal = routines::task::FindCageAndPutIn;
+	routine.chainTarget = rig.leader;
+	routine.plan = {goap::kLiftPersonSnatching, routines::task::FindCageAndPutIn};
+	routine.since = rig.sim.clockTick();
+	routine.nextScore = rig.sim.clockTick() + 100000;
+	routine.lift.active = true;
+	routine.lift.since = rig.sim.clockTick();
+	routine.lift.snatched = true;
+	routine.lift.started = true;
+	test::require(!Simulation::arrestRaised(routine), "lift run: a planned 112 chain with a 213 lift counts as an arrest");
+	rig.entityOf(rig.member).set<state::Routine>(std::move(routine));
+	saveAndLoad(rig, how);
+	const state::Routine* loaded = rig.entityOf(rig.member).get<state::Routine>();
+	test::require(loaded != nullptr && loaded->lift.active && loaded->lift.snatched && loaded->lift.started, "lift run: the run did not survive the load");
+	test::require(!Simulation::arrestRaised(*loaded), "lift run: the planned chain became an arrest across the load");
+	test::require(rig.sim.orderArrest(rig.member, rig.leader, goap::kLiftPersonSnatching), "lift run: orderArrest refused");
+	rig.tick(2);
+	saveAndLoad(rig, how);
+	test::require(rig.sim.arrestOrdered(rig.member), "lift run: the arrest mark is gone after the load");
+	say("lift run and arrest mark", how, "saved");
+}
+
+// kenshi-k16.6.845: a 213 lift that snatched the body off its carrier before the save does not snatch again after it. The guard's arrest order (DA 30)
+// takes a downed body off a bystander once; the bystander holds it again every tick (a lift that won the dropped body), as ksim_arrest_vs_capture e does.
+// The world is saved and loaded just after the snatch, and the run is compared with the same run unbroken: the same end state, no second snatch, the
+// loser's order over at once. A bare world has no cage: the run goes to the guard's carry or the order's end, not on to a put-in.
+struct SnatchRun
+{
+	bool again = false;
+	bool ended = false;
+	std::uint64_t carrying = 0;
+	std::uint64_t carriedBy = 0;
+	bool operator==(const SnatchRun& other) const { return again == other.again && ended == other.ended && carrying == other.carrying && carriedBy == other.carriedBy; }
+};
+
+SnatchRun snatchRun(Load how, bool save)
+{
+	Rig rig({{routines::task::WorkTheSlaves}}, 0);
+	const std::uint64_t carrier = rig.spawn(rig.body, kX + 3.0, kZ);
+	state::Fighter& body = rig.fighterOf(rig.leader);
+	body.unconscious = true;
+	body.koTimer = 1.0e6;
+	rig.fighterOf(carrier).carrying = rig.leader;
+	body.carriedBy = carrier;
+	state::Fighter& guard = rig.fighterOf(rig.member);
+	guard.x = kX + 1.0;
+	test::require(rig.sim.orderArrest(rig.member, rig.leader, goap::kLiftPersonSnatching), "snatch: the arrest order was refused");
+	for (int i = 0; i < 6 && rig.fighterOf(carrier).carrying == rig.leader; ++i)
+		rig.tick(1);
+	test::require(rig.fighterOf(carrier).carrying == 0, "snatch: the 213 did not take the body off the carrier");
+	if (save)
+	{
+		std::ostringstream out;
+		rig.sim.save(out);
+		const std::string bytes = out.str();
+		std::istringstream in(bytes);
+		if (how == Load::Reload)
+		{
+			rig.sim.reload(in);
+		} else {
+			Simulation fresh = Simulation::restore(World::load(KENSHI_DATA), in, {}, false, nullptr, rig.gd);
+			std::destroy_at(&rig.sim);
+			std::construct_at(&rig.sim, std::move(fresh));
+			CombatSettings settings;
+			settings.substeps = 2;
+			rig.sim.enableCombat(rig.data, settings);
+			rig.sim.setTaskLog([&rig](const std::string& line) { rig.log.push_back(line); });
+		}
+		rig.squad = rig.entityOf(rig.member).target<state::MemberOf>();
+		rig.squad.set<Detail>(Detail{DetailLevel::Full});
+		test::require(rig.sim.arrestOrdered(rig.member), "snatch: the arrest order is gone after the load");
+	}
+	SnatchRun result;
+	for (int i = 0; i < 600 && !result.ended; ++i)
+	{
+		state::Fighter& hold = rig.fighterOf(carrier);
+		if (hold.carrying != rig.leader && rig.fighterOf(rig.member).carrying != rig.leader)
+		{
+			result.again = result.again || i > 0; // taken off it after the first tick: a second snatch
+			hold.carrying = rig.leader;
+			rig.fighterOf(rig.leader).carriedBy = carrier;
+		}
+		rig.fighterOf(rig.member).carrying = 0;
+		rig.tick(1);
+		result.ended = !rig.sim.arrestOrdered(rig.member);
+	}
+	result.carrying = rig.fighterOf(rig.member).carrying;
+	result.carriedBy = rig.fighterOf(rig.leader).carriedBy;
+	return result;
+}
+
+void snatchSaved(Load how)
+{
+	const SnatchRun whole = snatchRun(how, false);
+	const SnatchRun saved = snatchRun(how, true);
+	test::require(!saved.again, "snatch: a second snatch after the load");
+	test::require(saved.ended, "snatch: the snatch loser's order did not end after the load");
+	test::require(saved == whole, "snatch: the saved run's end state differs from the unbroken run");
+	say("213 snatch then save", how, "no second snatch, same end state as the unbroken run");
+}
+
 // 213 HUNT_BOUNTIES: the goal rides the saved Routine (chainTarget = the target) and re-issues the arrest from it.
 void huntBounties(Load how)
 {
@@ -375,7 +482,9 @@ int main(int argc, char** argv)
 		{
 			if (test::wantPart(argc, argv, 1, "arrest")) arrest(how);
 			if (test::wantPart(argc, argv, 1, "arrestWaits")) arrestWaits(how);
+			if (test::wantPart(argc, argv, 1, "snatchSaved")) snatchSaved(how);
 			if (test::wantPart(argc, argv, 1, "huntBounties")) huntBounties(how);
+			if (test::wantPart(argc, argv, 1, "liftRunSaved")) liftRunSaved(how);
 			if (test::wantPart(argc, argv, 1, "smash")) smash(how);
 			if (test::wantPart(argc, argv, 1, "build")) build(how);
 			if (test::wantPart(argc, argv, 1, "lock")) lock(how);

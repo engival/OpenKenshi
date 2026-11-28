@@ -870,6 +870,7 @@ bool dumpOp(const Context& cx, const std::vector<std::string>& a)
 			if (ch.cur.flags & simlink::kMounted) { snprintf(mounted, sizeof mounted, " MOUNTED turret %llu", (unsigned long long)ch.cur.turret); }
 			strncat(mounted, machine, sizeof mounted - strlen(mounted) - 1);
 			printf("char %llu \"%s\" race %s (%s) flags 0x%x%s%s%s at %.0f %.0f %.0f building %llu floor %d yaw %.2f severed 0x%x%s\n", (unsigned long long)id, sim.decoder().str(ch.look.name).c_str(), sim.decoder().str(ch.look.race).c_str(), chars.nameOf(sim.decoder().str(ch.look.race)).c_str(), ch.cur.flags, ch.cur.flags & simlink::kHostile ? " HOSTILE" : "", ch.cur.flags & simlink::kIndoors ? " INDOORS" : "", mounted, at[0], at[1], at[2], (unsigned long long)ch.cur.building, (int)ch.cur.floor, ch.cur.yaw, med == sim.decoder().medical.end() ? 0 : med->second.severed, rest);
+			if (float bs = 0; sim.bodyScale(id, &bs)) { printf("  body scale %.3f (CHAR_APPEARANCE) hull %.2f %.2f %.2f\n", bs, hull[0], hull[1], hull[2]); }
 			const auto cs = sim.decoder().charStats.find(id);
 			if (cs != sim.decoder().charStats.end())
 			{
@@ -882,6 +883,12 @@ bool dumpOp(const Context& cx, const std::vector<std::string>& a)
 					printf("  ai goal %s/%u source %u step %s/%u %u/%u target %llu at %.1f %.1f\n", goalName ? goalName : "none", (unsigned)cs->second.goalEnum,
 						(unsigned)cs->second.source, stepName ? stepName : "none", (unsigned)cs->second.stepEnum, (unsigned)cs->second.stepIndex, (unsigned)cs->second.stepCount,
 						(unsigned long long)cs->second.targetId, cs->second.targetX, cs->second.targetZ);
+				}
+				if (cs->second.hasAge)	// the age (row 33) and, for an animal, the CHAR_APPEARANCE body scale
+				{
+					const bool animal = sim.bodyScale(id);
+					const char* w = simlink::CharStats::ageStageName(cs->second.ageStage);
+					printf("  age %.3f stage %u (%s)%s\n", cs->second.age, (unsigned)cs->second.ageStage, w ? w : "?", animal ? "" : " (no scale key: human)");
 				}
 				{	// the engage trigger (row 34): why and when the current target was picked; unknown values print as numbers, the cause as the character's name when known
 					const simlink::CharStats& e = cs->second;

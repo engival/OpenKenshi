@@ -84,6 +84,9 @@ struct Char
 	// `cage=near` (the nearest free cage within Simulation::kScenarioCageReach of x, z) or `cage=<building key>` (a free cage of that building, its
 	// placement key as SIMLINK's building ids): the character is put in it at load through Simulation::imprison (kenshi-k16.6.36). "" = not caged.
 	std::string cage;
+	// `locked=1`: the character's home building (where it stands, or its own home) has every door locked at load and its house-locked flag set
+	// (Simulation::scenarioLockHome; kenshi-k16.9.7: the owner of a locked house, so a player inside is the trespass sensor's intruder).
+	bool locked = false;
 	// `peeler=1` with `cage=`: the cage's building is marked a skin peeler (Simulation::setPeeler), a STAND-IN for the original's Peeler Machine, which no
 	// loaded zone places (kenshi-h2v.13.3): the occupant is then torn limb by limb like a real peeler's.
 	bool peeler = false;

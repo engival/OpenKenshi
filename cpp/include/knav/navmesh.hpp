@@ -265,8 +265,12 @@ public:
 	// against concurrent queries. Returns the polygons cut. `keepWindowEdge`: a set that touches the outer border of the config's
 	// window (a portal edge to a tile outside it) is kept too, as a seed: it may join a seed through a zone not in this mesh.
 	std::size_t prune(const std::vector<Point>& seeds, const Point& reach, bool keepWindowEdge = false);
+	// The same cut from the polygons `root` names (tile x, tile z, polygon index in the tile) instead of seed points: what no link joins to one of
+	// them (or, with keepWindowEdge, to the window's outer border) gets flags 0. The zone bake's last step (kenshi-k16.7.293).
+	std::size_t pruneFrom(const std::function<bool(int, int, int)>& root, bool keepWindowEdge);
 
 private:
+	std::size_t cutUnreached(std::vector<dtPolyRef> roots, bool keepWindowEdge);
 	friend class NavQuery;
 	NavMesh() = default;
 	void countPolys();

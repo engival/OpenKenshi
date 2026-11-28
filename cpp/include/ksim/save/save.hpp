@@ -114,7 +114,10 @@ namespace ksim {
 // save's player buildings are not stood on load (their placement was not saved). 
 // 135: Fighter::machineUse (task ds/k16.6.730; coded as 131, renumbered at the ksim merge): the machine (bed / cage / turret) a body is in; an older save loads in no machine.
 // 136: CrimeRecord::announced (task ds/k16.6.457): see save_version.hpp, where the number lives.
-inline constexpr std::uint32_t kSaveVersion = kCrimeAnnouncedVersion; // the newest gate: a later bump adds its own constant there and points this at it
+// 137: ArrestStates removed (task ds/k16.6.842): see save_version.hpp.
+// 138: Fighter::scaleMin / scaleMax / lifespan (task ds/k16.17.13.18, rwh.248; coded as 137, renumbered at the ksim merge): see save_version.hpp.
+// 140: RunStates::runAways (task ds/k16.6.12.15): see save_version.hpp.
+inline constexpr std::uint32_t kSaveVersion = kRunAwayVersion; // the newest gate: a later bump adds its own constant there and points this at it
 
 class SaveError : public std::runtime_error
 {

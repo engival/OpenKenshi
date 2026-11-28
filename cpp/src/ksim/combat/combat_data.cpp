@@ -2,6 +2,7 @@
 #include "ksim/combat/combat_data.hpp"
 
 #include "kdata/format.hpp"
+#include "ksim/core/clock.hpp"
 #include "ksim/core/rng.hpp"
 #include "kworld/ogreskeleton.hpp"
 
@@ -289,6 +290,9 @@ std::shared_ptr<const CombatData> CombatData::build(const kdata::GameData& gameD
 		race.hasFemale = femaleHeads != nullptr && !femaleHeads->entries.empty();
 		race.carriable = record->boolOr("carriable", true);
 		race.isRobot = record->boolOr("is robot", false);
+		race.noHats = record->boolOr("no hats", false);
+		race.noShirts = record->boolOr("no shirts", false);
+		race.noShoes = record->boolOr("no shoes", false);
 		race.vampiric = record->boolOr("vampiric", false); // RACE +0x7d (dt39 Q8): the blood-drain eater (spiders, skimmer, land bat)
 		for (const kdata::FieldInt& field : record->ints)
 		{
@@ -618,6 +622,48 @@ void CombatData::initParts(state::Fighter& fighter, const RaceCombat& race) cons
 	fighter.maxBloodRace = race.maxBlood;
 }
 
+// rwh.248 2.2 (loadCombatAnatomy 14064dd10 / getMaxBlood 1406440a0): a part's max HP is scale x its base, and the blood above the race's minimum
+// is scale x its range. `from` is the scale the parts carry now (1 for a fresh initParts); health keeps its fraction.
+void CombatData::applyBodyScale(state::Fighter& f, double from) const
+{
+	const double ratio = f.bodyScale() / std::max(from, 1.0e-6);
+	for (state::FighterPart& p : f.parts)
+	{
+		p.maxHealth *= ratio;
+		p.health *= ratio;
+	}
+	if (const RaceCombat* r = race(f.raceSid))
+		f.maxBloodRace = r->minBlood + (r->maxBlood - r->minBlood) * f.bodyScale();
+}
+
+// rwh.248 3 (CharacterAnimal vf29 1405cdf00): age += seconds / 2618.2 / lifespan (days), stopping at 1.1 (the exe adds until it passes it; ours stops on it).
+void CombatData::growAnimal(state::Fighter& f, double seconds) const
+{
+	if (f.lifespan <= 0.0 || f.age >= kMaxAge || f.dead)
+		return;
+	const double from = f.bodyScale();
+	f.age = std::min(kMaxAge, f.age + seconds / kGameDaySeconds / f.lifespan);
+	applyBodyScale(f, from);
+}
+
+const char* CombatData::ageWord(double age) noexcept
+{
+	if (age < 0.4)
+		return "Pup";
+	if (age < 0.6)
+		return "Teen";
+	return age <= kMaxAge ? "Adult" : "Elder";
+}
+
+std::uint8_t CombatData::ageStage(double age) noexcept
+{
+	if (age < 0.4)
+		return 0;
+	if (age < 0.6)
+		return 1;
+	return age <= kMaxAge ? 2 : 3;
+}
+
 namespace {
 
 // One weighted list entry: a record and its relative chance.
@@ -705,6 +751,13 @@ state::Fighter CombatData::makeFighter(const kdata::GameData& gameData,
 	// Task BQ: an animal's `attack type` (a WeaponCategory) picks its COMBAT_TECHNIQUE family; the beak's is 20 under
 	// rebirth.mod (8 in gamedata.base), matching its two `giraffe type attack` records. 0 for a human.
 	f.attackType = f.animal ? character->intOr("attack type", 0) : 0;
+	// rwh.248: an animal's size-by-age range and growth period (the data's CHARACTER keys; the defaults are the character template's).
+	if (f.animal)
+	{
+		f.scaleMin = character->floatOr("scale min", 0.3f);
+		f.scaleMax = character->floatOr("scale max", 1.0f);
+		f.lifespan = character->floatOr("lifespan", 20.0f);
+	}
 	f.npcClass = static_cast<std::uint8_t>(std::clamp(character->intOr("NPC class", 0), 0, 9));
 
 	// Race. The caller's, else: the squad template's `race override`, the character's own `race` list,
@@ -907,8 +960,9 @@ state::Fighter CombatData::makeFighter(const kdata::GameData& gameData,
 		f.weapon = buildWeapon(gameData, *carried, quality);
 	}
 
-	// Armour (Bad Teeth log): per slot one piece among the `clothing` entries with quantity (v0) >= 1,
-	// weighted by v1; a piece with part coverage has level 0.2 x (`armour grade` + 1 with probability
+	// Armour (Bad Teeth log): per slot one piece among the `clothing` entries with v0 != 0 and v1 > 0
+	// (rwh.193 s1.1, 140580390: v0 a use flag), weighted by v1; the race's no-hats / no-shirts / no-shoes gates (+0x7e/7f/80)
+	// skip slot 3 / 8 / 9; a piece with part coverage has level 0.2 x (`armour grade` + 1 with probability
 	// `armour upgrade chance` percent), one without has level 1 (every logged Paladin: grade 1 gives 0.2
 	// or 0.4; the High Paladin, grade 2, 0.4 and one 0.6). Pieces are listed by ascending slot.
 	std::map<std::int32_t, std::vector<Choice>> bySlot;
@@ -917,8 +971,13 @@ state::Fighter CombatData::makeFighter(const kdata::GameData& gameData,
 		for (const kdata::RefEntry& entry : refs->entries)
 		{
 			const kdata::Record* armour = entry.opaqueEntry ? nullptr : gameData.find(entry.targetID);
-			if (armour != nullptr && armour->type == typeIndex("ARMOUR") && entry.v0 >= 1)
-				bySlot[armour->intOr("slot", 0)].push_back({armour, static_cast<double>(entry.v1)});
+			if (armour != nullptr && armour->type == typeIndex("ARMOUR") && entry.v0 != 0 && entry.v1 > 0)
+			{
+				const std::int32_t slot = armour->intOr("slot", 0);
+				if ((slot == 3 && raceData->noHats) || (slot == 8 && raceData->noShirts) || (slot == 9 && raceData->noShoes))
+					continue;
+				bySlot[slot].push_back({armour, static_cast<double>(entry.v1)});
+			}
 		}
 	}
 	const double grade = character->intOr("armour grade", 1);
@@ -1016,6 +1075,12 @@ state::Fighter CombatData::makeFighter(const kdata::GameData& gameData,
 			f.age = std::max(0.0, rng.uniform01() * squad->floatOr("animal age random", 0.1) - 0.1 + entry->v2 * 0.01);
 			break;
 		}
+	}
+	// rwh.248 2.2: the parts and the blood were built for scale 1; an animal's carry its body scale (a human's is 1: no change).
+	if (f.bodyScale() != 1.0)
+	{
+		applyBodyScale(f, 1.0);
+		f.blood = f.minBlood + (f.maxBloodRace - f.minBlood) * s.strength * 0.01;
 	}
 	rngState = rng.state();
 	return f;

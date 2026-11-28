@@ -186,6 +186,7 @@ inline constexpr std::uint16_t StandUp = 28; // STAND_UP (Task_UnCrouch): goal i
 inline constexpr std::uint16_t GoHomeBuilding = 19; // GO_HOMEBUILDING: finder 14099f370, goal isAtLocation, effect isAtHome
 inline constexpr std::uint16_t Wanderer = 24; // WANDERER: finder 140998040, goal isAtLocation, effect atATown
 inline constexpr std::uint16_t HoldPosition = 30; // HOLD_POSITION (Task_Blank): the plan's hand is the place, goal isAtLocation
+inline constexpr std::uint16_t RunAway = 35; // RUN_AWAY (Task_Runaway): the planner's other provider of 32 (dt34); an order-named Routine like 280
 inline constexpr std::uint16_t RunAwayForced = 280; // RUN_AWAY_FORCED (Task_Runaway, DA_RUN_AWAY): an order-named Routine (individual_goals.cpp)
 inline constexpr std::uint16_t StandStill = 62; // STAND_STILL (Task_StandStill 140336ba0): the tick only stops the movement host, no finish flag
 inline constexpr std::uint16_t SeekAndTalk = 102; // SEEK_AND_TALK_AND_SEND_SIGNAL (Task_TalktoPlayer): walk to the target, then the dialogue event

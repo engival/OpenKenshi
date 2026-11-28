@@ -1787,6 +1787,11 @@ void Characters::boneSizes(Char& c, const std::unordered_map<std::string, float>
 	// positional size: height and spacing only on a female (+0x140), else 1; spacing and depth follow Spine2's z and 2 - Hs
 	const float h2 = 2 - Hs, bh = c.spec.female ? x("Breast height") : 1, bsp = c.spec.female ? x("Breast spacing") : 1;
 	for (const char* bone : { "L Boob", "R Boob" }) { set(bone, { bx * Fs, by * Hs, bs * Fs }, { bh, bsp * cz * Fs * (1 + 0.5f * (h2 - 1)), h2 * cz * Fs }); }
+	// The animal's final body size (CHAR_APPEARANCE `scale`, SIMLINK "Body keys"), uniform. A bone's derived scale is its own size, not the parent's
+	// (pose(): offset = l.pos x posSize x parent scale.y), so the factor goes on EVERY bone: each bone's offset from its parent and its skinned vertices
+	// scale once, and the root's own offset off the node by size.y (pose() / poseAt()), so the feet stay on the ground and every consumer of the model
+	// (palette, attachments, shadow, bone worlds, pick capsules, the foot solve) sees the small body. 1 for every human: nothing is touched.
+	if (c.spec.scale != 1) { for (kworld::SkelVec3& z : c.size) { z = { z.x * c.spec.scale, z.y * c.spec.scale, z.z * c.spec.scale }; } }
 }
 
 // The built body's size numbers for the dev dump (`dump body`): the stat muscle m, its factor M1 (boneSizes) and the right forearm's width scale.

@@ -888,10 +888,10 @@ void Simulation::stepCrime(std::uint64_t now)
 		}
 		if (victimClass == crime::kClassBandit)
 			continue;
-		// OURS (k16.6.85): a defender answering its attacker (32 SELF_PRESERVATION, 143 PROTECT_OWN_SQUAD, 15 PROTECT_ALLIES) commits no assault; the
-		// live original's bar crew never answered the victim squad's hits on the player (rwh.82), and the exe's own test for that is not decoded.
-		if (attacker->combatGoal == routines::task::SelfPreservation || attacker->combatGoal == routines::task::ProtectOwnSquad
-			|| attacker->combatGoal == routines::task::ProtectAllies || attacker->combatGoal == routines::task::ProtectAlliesStayInTown)
+		// The exe's tests (oracle rwh.276, findings/rwh276_witness_loot_defender_exemptions_static.md; CRIME_STATIC "Hit path"): the hit
+		// path (140665fa0 tail) charges only a law / non-law pair, so a landed hit between two non-law characters records nothing; no goal
+		// id is read. The attack-start writer 140334070 skips a victim that is already in combat (140436610, here: it has a target).
+		if (note.landed || victim->target != 0)
 			continue;
 		const state::CrimeRecord* victimRecord = fighterEntity(note.victim).get<state::CrimeRecord>();
 		if (victimRecord != nullptr && (victimRecord->crime != crime::kNone || crime::bountyOf(*victimRecord, attackerSide->factionSid) > 0))
@@ -1092,16 +1092,10 @@ void Simulation::stepCrime(std::uint64_t now)
 				continue; // a friend of the criminal, unless the victim is its own faction
 			if (!record.victimFaction.empty() && factions.relation(observerSide, record.victimFaction) <= crime::kHostileRelation)
 				continue; // ignores crimes against a faction it is hostile to
-			// MINE/UNSURE (the exe's looting exemption is not decoded; CRIME_STATIC "10 Looting"): nor against a character it is
-			// fighting, i.e. on another combat team. Hub guards that KO'd a Dust Bandit ignore the player looting him, though
-			// the two factions sit at the default -10 both ways (the guards fight bandits by team, not by relation). Looting a
-			// town citizen's body (the observer's own team) is still witnessed.
-			if (record.victimChar != 0)
-			{
-				const state::Fighter* victim = combat_->find(record.victimChar);
-				if (victim != nullptr && victim->team != observer.team)
-					continue;
-			}
+			// Case 3 (looting, 140854d10; oracle rwh.276): the witness must be friendly (>= 50) to the victim's faction. The <= -30
+			// "hostile victim faction" ignore above is the exe's looting exemption (Hub guards vs a bandit's body); no combat-team test exists.
+			if (record.crime == crime::kLooting && factions.relation(observerSide, record.victimFaction) < crime::kFriendlyRelation && !victimIsOwn)
+				continue;
 			// The case-4 block (140854d10 L348-L368, rwh138 "Betrayal case", rwh148 row 2): a witness whose faction is friendly to
 			// the victim's and that considers the criminal an ally betrays it - FactionRelations::vf4(observer, criminal, -20, 1),
 			// DAT_1416b1860 x DAT_14167c308. It also drops the ally tag 3 and sets temp-enemy 4 on the criminal; no tags are modelled.

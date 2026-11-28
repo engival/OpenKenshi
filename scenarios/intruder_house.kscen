@@ -1,0 +1,13 @@
+# intruder_house (kenshi-k16.9.7; docs/reference/PLAYTEST.md, SCENARIO_IMPORT.md `locked=`). The Wanderer stands inside the Hub's Storm House at night with the
+# house's owner, whose home doors are locked at load (`locked=1`): the owner's trespass sensor sees a locked-house intruder, so EV_INTRUDER_FOUND (17) fires
+# and its lines are the large + important bubbles (SPEECH flags 24). Knock the owner out while it speaks: SPEECH_END (event 42), the bubble closes early.
+# NOT here: the SHOO chain (EV 9) needs an UNLOCKED private house with its owner at home, which a file cannot place (residents start outdoors, the Storm
+# House is public); it stays covered by ksim_dialogue_events (decided by ksim, kenshi-k16.9.7). Only the player's characters are ever ordered.
+KSCEN 2
+scenario title=An%20intruder%20in%20a%20locked%20house setup=The%20Wanderer%20stands%20inside%20the%20Storm%20House%20at%20night%3B%20its%20owner%20has%20locked%20the%20doors. look_for=The%20owner%20and%20the%20others%20shout%20%22Intruder!%22%20in%20large%20bubbles.%20Knock%20the%20owner%20out%20while%20it%20speaks%3A%20its%20bubble%20should%20close%20at%20once. bead=kenshi-k16.9.7 metrics=bodies_down
+source save=playtest game=1.0.68 radius=0 centre=-51166.3,2581.4 leader=Wanderer
+clock day=2 hour=2 minute=0
+squad id=1 name=Wanderer faction=204-gamedata.base player=1 money=0
+char id=1 squad=1 name=Wanderer template=1533662-rebirth.mod faction=204-gamedata.base x=-51166.3 y=1580.7 z=2581.4 yaw=0 leader=1 player=1 chase=1
+squad id=2 name=Owner faction=40551-rebirth.mod player=0
+char id=2 squad=2 name=Owner template=1187-gamedata.base faction=40551-rebirth.mod x=-51160 y=1579.9 z=2600 yaw=3.14159 leader=1 locked=1

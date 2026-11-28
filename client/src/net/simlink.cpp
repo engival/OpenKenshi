@@ -282,6 +282,12 @@ bool SimLinkDecoder::frame(uint16_t type, const uint8_t* p, size_t n)
 			c.engageCause = r.u64();
 			c.engageTick = r.u64();
 		}
+		if (!r.bad && r.n - r.at >= 5)	// the age (row 33, k16.17.13.25): the 5 bytes after row 34's 18, the very end of the record
+		{
+			c.hasAge = true;
+			c.age = r.f32();
+			c.ageStage = r.u8();
+		}
 		if (!r.bad) { charStats[id] = std::move(c); }
 		break;
 	}

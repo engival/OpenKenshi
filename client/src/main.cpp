@@ -3374,6 +3374,16 @@ void start_local_server()
 		fprintf(stderr, "kclient: server %s (%s)\n", exe.c_str(), how.c_str());
 		if (!std::filesystem::exists(exe, ec)) { fprintf(stderr, "kclient: no server binary found: build target ksim_server or set session.server\n"); }
 	}
+#if defined(KCLIENT_DEV_TOOLS) && !defined(_WIN32)
+	{
+		// The server reads the shared world nav cache only through KENSHI_NAV_CACHE_SHARED (navigator.cpp): without it every zone
+		// the sim reaches is baked live (~3 s) and the sim stalls (kenshi-udal). A set value wins; the child inherits this environment.
+		const char* home = getenv("HOME");
+		const std::string dir = home ? std::string(home) + "/.cache/kenshi/navcache_shared" : std::string();
+		std::error_code ec;
+		if (!dir.empty() && std::filesystem::is_directory(dir, ec)) { setenv("KENSHI_NAV_CACHE_SHARED", dir.c_str(), 0); }
+	}
+#endif
 	// The data dir the client resolved, so the server needs no built-in path (kenshi-379.13: the release binary carries none).
 	args.push_back("--data");
 	args.push_back(app.opt.data);

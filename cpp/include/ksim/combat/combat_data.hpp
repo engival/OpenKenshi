@@ -212,6 +212,9 @@ struct RaceCombat
 	double bodyWidth = 4.0;
 	bool hasFemale = false; // RACE lists `heads female`: a female body exists (the creator's sex(true)); else a spawn stays male
 	bool isRobot = false; // RACE `is robot` = +0x7c: an inedible victim (dt39 Q8)
+	bool noHats = false; // RACE `no hats` / `no shirts` / `no shoes` = +0x7e/+0x7f/+0x80: the gear roll skips that clothing slot (rwh.193 s1.1)
+	bool noShirts = false;
+	bool noShoes = false;
 	bool vampiric = false; // RACE `vampiric` = +0x7d: the eat application drains blood instead of eating limbs
 	std::int32_t extraAttackSlots = 0;
 	// RACE `weather immunity0..N` (RaceData::load, kinspect note restaged c29899b): the field VALUE is an affect type and a 0 is
@@ -364,6 +367,14 @@ public:
 		const RaceCombat* found = race(raceSid);
 		return found != nullptr ? found->footprintRadius : RaceCombat{}.footprintRadius;
 	}
+	// A fighter's own: the race's radius x its body scale (rwh.248 2.2: the contact and path radius follow scale min + (max - min) x age; a human's is 1).
+	double pathRadius(const state::Fighter& f) const noexcept { return pathRadius(f.raceSid) * f.bodyScale(); }
+	Body body(const state::Fighter& f) const noexcept
+	{
+		Body b = body(f.raceSid);
+		b.radius *= f.bodyScale();
+		return b;
+	}
 	// The traveller of a race's routes: pathRadius and the water cost scale. A race not in the data gets no water scale (the filter's default).
 	Body body(std::string_view raceSid) const noexcept
 	{
@@ -371,6 +382,17 @@ public:
 		return found != nullptr ? Body{found->footprintRadius, static_cast<float>(found->waterCost)} : Body{pathRadius(raceSid)};
 	}
 	std::int32_t anatomyIndex(std::string_view name) const noexcept;
+
+	// rwh.248: the age stops growing here, and is the Adult / Elder boundary.
+	static constexpr double kMaxAge = 1.1;
+	// Rescales the parts' max HP and the race's blood range from body scale `from` to the fighter's current one (health keeps its fraction).
+	void applyBodyScale(state::Fighter& f, double from) const;
+	// Grows an animal by `seconds` of game time (age += seconds / 2618.2 / lifespan days, to kMaxAge) and rescales its body. A human (lifespan 0) is unchanged.
+	void growAnimal(state::Fighter& f, double seconds) const;
+	// The AGE row's word: < 0.4 Pup, < 0.6 Teen, <= 1.1 Adult, else Elder (the exe's FUN_1408882b0).
+	static const char* ageWord(double age) noexcept;
+	// The same thresholds as a number: 0 Pup, 1 Teen, 2 Adult, 3 Elder (CHAR_STATS row 33).
+	static std::uint8_t ageStage(double age) noexcept;
 
 	// Clip of the hit reaction played on a landed hit ("mid blow light"), -1 when absent.
 	std::int32_t stumbleClip = -1;

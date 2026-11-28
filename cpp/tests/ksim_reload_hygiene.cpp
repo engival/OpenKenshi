@@ -132,8 +132,10 @@ int main(int argc, char** argv)
 		// ---- SCENARIO_LOAD / NEW_WORLD: the replay is the first play is a fresh process's play ----
 		const scenario::Placed placedNow = begin(sim, rig);
 		const std::vector<std::uint64_t> firstPlay = play(sim, kRunTicks);
-		// The orders (arrest, lock) and the dialogue throttle are runtime only: one is given now, and the reload must drop it with the world.
+		// The order runs (the arrest's lift run; the arrest itself is the member's saved Routine since k16.6.842) and the dialogue throttle are runtime only: one is given now, and the reload must drop it with the world.
 		test::require(sim.orderArrest(placedNow.idOf.at(2), placedNow.idOf.at(1), 240), "an arrest order is accepted");
+		for (int tick = 0; tick < 600 && sim.worldRuntimeEntries() == 0; ++tick)
+			sim.tick(); // the raiser's Routine is saved state; its lift run (the 240 wait for a standing victim) is the derived part
 		test::require(sim.worldRuntimeEntries() > 0, "the world holds derived runtime state");
 		sim.newWorld();
 		test::require(sim.worldRuntimeEntries() == 0, "a reload leaves none of the replaced world's derived state");

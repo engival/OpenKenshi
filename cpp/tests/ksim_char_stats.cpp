@@ -95,6 +95,9 @@ struct Stats
 	std::uint8_t engageSense = 0xEE;
 	std::uint64_t engageCause = 1;
 	std::uint64_t engageTick = 1;
+	// Row 33 (k16.17.13.25).
+	float age = -1.0f;
+	std::uint8_t ageStage = 0xEE;
 	struct Bounty
 	{
 		std::uint32_t amount = 0; // row 14
@@ -214,11 +217,13 @@ struct Rig
 			bounty.claim = c.get<std::uint8_t>();
 			bounty.hoursLeft = c.get<float>();
 		}
-		test::require(c.p + 18 == c.b.size(), "row 34: 18 bytes close the frame (frame length)");
+		test::require(c.p + 18 + 5 == c.b.size(), "row 34: 18 bytes, then row 33's 5, close the frame (frame length)");
 		s.engageBasis = c.get<std::uint8_t>();
 		s.engageSense = c.get<std::uint8_t>();
 		s.engageCause = c.get<std::uint64_t>();
 		s.engageTick = c.get<std::uint64_t>();
+		s.age = c.get<float>();
+		s.ageStage = c.get<std::uint8_t>();
 		c.done("CHAR_STATS");
 		return s;
 	}
@@ -345,6 +350,7 @@ int main(int argc, char** argv)
 			test::require(s.stepEnum == 0xFFFF && s.stepIndex == 0 && s.stepCount == 0, "the idle character has no plan step");
 			test::require(s.targetId == 0 && std::isnan(s.targetX) && std::isnan(s.targetZ), "the idle character has no target point");
 			test::require(s.engageBasis == 0 && s.engageSense == 0 && s.engageCause == 0 && s.engageTick == 0, "row 34: zero when idle");
+			test::require(s.age == 1.0f && s.ageStage == 2, "row 33: a human is age 1, stage Adult");
 			test::require(s.runSpeed > 11.0f && s.koPoint < 0.0f, "a run speed above the floor, a negative KO point");
 			std::cout << "player: run " << s.runSpeed << " u/s, KO point " << s.koPoint << "\n";
 		}

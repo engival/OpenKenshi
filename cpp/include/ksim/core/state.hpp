@@ -2332,44 +2332,8 @@ struct StragglerOf
 	}
 };
 
-// The guards' arrest orders (Simulation::arrestOrders_, save v109, kenshi-k16.6.200): a singleton like BoardStates, written just before a save is
-// encoded and read back (then removed) at a load; absent with no order running. One entry per guard in Id order. `since` is a clock tick.
-struct ArrestStates
-{
-	static constexpr std::string_view kName = "ArrestStates";
-	struct Entry
-	{
-		std::uint64_t guard = 0;
-		std::uint64_t victim = 0;
-		std::uint64_t since = 0;
-		std::uint16_t lift = 240;
-		bool started = false;
-		bool snatched = false;
-		bool gaveUp = false;
-
-		template <typename Archive, typename Self>
-		static void fields(Archive& ar, Self& self)
-		{
-			ar(self.guard);
-			ar(self.victim);
-			ar(self.since);
-			ar(self.lift);
-			ar(self.started);
-			ar(self.snatched);
-			ar(self.gaveUp);
-		}
-	};
-	std::vector<Entry> entries;
-
-	template <typename Archive, typename Self>
-	static void fields(Archive& ar, Self& self)
-	{
-		ar(self.entries);
-	}
-};
-
 // The animals' and investigators' run state (Simulation::limbPlay_, alarms_, alarmDwell_, save v110, kenshi-k16.6.202): a singleton like
-// ArrestStates, written just before a save is encoded and read back (then removed) at a load; absent with all four empty. Members and buildings are
+// BoardStates, written just before a save is encoded and read back (then removed) at a load; absent with all four empty. Members and buildings are
 // Id values; `finder` is a clock tick; an alarm's `town` is the environment's town index and `life` its seconds left.
 struct RunStates
 {
@@ -2506,6 +2470,24 @@ struct RunStates
 		}
 	};
 	std::vector<FarOrder> farOrders;
+	// A 280 RUN_AWAY_FORCED run (Simulation::runAway_, save v140, kenshi-k16.6.12.15): the point it runs to and the tick its 120 s cap ends it.
+	struct RunAway
+	{
+		std::uint64_t member = 0;
+		double x = 0.0;
+		double z = 0.0;
+		std::uint64_t until = 0;
+
+		template <typename Archive, typename Self>
+		static void fields(Archive& ar, Self& self)
+		{
+			ar(self.member);
+			ar(self.x);
+			ar(self.z);
+			ar(self.until);
+		}
+	};
+	std::vector<RunAway> runAways;
 
 	// v126 (k16.6.614): the region promotion's work in flight, so a save taken mid-spread continues as the straight run: the resident squads a
 	// pass chose and has not built (squad Id, world squad or resident), the zones the streaming mesh holds and has furnished, the regions whose
@@ -2558,6 +2540,8 @@ struct RunStates
 			ar(self.headX);
 			ar(self.headZ);
 		}
+		if (ar.version >= kRunAwayVersion)
+			ar(self.runAways);
 	}
 };
 
@@ -2669,6 +2653,16 @@ struct ShoppingWant
 // v68 (T3e2): `chainTarget` is the character the member's slave chain picked (167, CAPTURE_NEW_SLAVES) and still holds until it is put
 // in a cage, 0 = none; `chainElapsed` is the "Restraining" timer in seconds, negative until the member has reached the target.
 // v79 (G4, task CB): `plan` is the member's planned task chain and `step` the step it runs now (goap.hpp; empty = none yet).
+// The run of one Task_LiftSomething variant the plan stands on (liftStep, carry.cpp). Saved with the Routine (kRoutineLiftVersion).
+struct RoutineLift
+{
+	bool active = false; // a run exists (the lift step began)
+	std::uint64_t since = 0;
+	bool started = false; // Task_Kidnapping's start (246 only) ran
+	bool snatched = false; // 213 took the body off its carrier once; after that a carried body is only waited for
+	bool gaveUp = false; // it failed (task+0x80): the next tick notices once more and ends the order
+};
+
 struct Routine
 {
 	static constexpr std::string_view kName = "Routine";
@@ -2685,6 +2679,8 @@ struct Routine
 	// plan (the executor plans once; a goal without a plan scores 0).
 	std::vector<std::uint16_t> plan;
 	std::uint16_t step = 0;
+	bool arrest = false; // set by Simulation::orderArrest: this 112 is an arrest raise (not a planned chain), whatever its lift
+	RoutineLift lift; // the run of the plan's current lift step
 	// v83 (task patrol): the 216 town search. `searchBuilding` is the building the member searches (0 = none picked yet),
 	// `searchPoint` the index of its current search point, `searchLookUntil` the tick its look-around there ends (0 = walking to
 	// the point), `searched` the buildings it has searched recently (oldest first; the resolver reads the squad's union).
@@ -2746,6 +2742,15 @@ struct Routine
 			ar(self.shoppingShop);
 			ar(self.shoppingX);
 			ar(self.shoppingZ);
+		}
+		if (ar.version >= kRoutineLiftVersion)
+		{
+			ar(self.arrest);
+			ar(self.lift.active);
+			ar(self.lift.since);
+			ar(self.lift.started);
+			ar(self.lift.snatched);
+			ar(self.lift.gaveUp);
 		}
 	}
 };
@@ -3377,7 +3382,7 @@ using SavedComponents = TypeList<FactionState, TownState, SquadInstance,
 using SavedRelations = TypeList<MemberOf, Relation>;
 using SavedSingletons = TypeList<Scheduler, StandInGroups, PlayerAreas, WildernessState,
 	FactionEvents, DoorOverrides, ViewFocus, WeatherRegions, GatesGone, DialogueShown, BuildingLooks, EconomySettings,
-	WorldEventState, WorldOptions, LockStates, BoardStates, ArrestStates, RunStates>;
+	WorldEventState, WorldOptions, LockStates, BoardStates, RunStates>;
 
 // Registers the state components and relationship traits. Idempotent.
 void registerComponents(flecs::world& ecs);

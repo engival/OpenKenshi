@@ -286,7 +286,7 @@ bool Simulation::stepArrest204(std::uint64_t id, const state::Fighter&, state::R
 	const state::Fighter* victim = combat_->find(r.chainTarget);
 	if (victim == nullptr || victim->dead || victim->cageBuilding != 0)
 		return true;
-	return arrestOrders_.count(id) == 0 && !orderArrest(id, r.chainTarget, goap::kLiftPersonSnatchingInTown);
+	return !orderArrest(id, r.chainTarget, goap::kLiftPersonSnatchingInTown); // the Routine is now the arrest goal (112); a refusal ends 204
 }
 
 const Simulation::CrimeTask* Simulation::crimeTask(std::uint16_t task)

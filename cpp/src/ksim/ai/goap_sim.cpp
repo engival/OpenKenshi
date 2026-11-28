@@ -135,6 +135,7 @@ goap::Plan Simulation::planSlaveChain(std::uint64_t actor, std::uint16_t goal, s
 		// the melee-joining symbols - combat.cpp combatHolds answers them. A chain whose target is not down yet has no provider for
 		// isTargetDown (4 needs ReadyForAction / HasWeaponEquipped / isWithin50Meters, all false), so it gets no plan and the goal scores 0.
 		case goap::Sym::IsAggressionTowards:
+		case goap::Sym::IsAggressionTowardsMe:
 		case goap::Sym::IsAlliesFighting:
 		case goap::Sym::IsEnemy:
 		case goap::Sym::ReadyForAction:
@@ -641,7 +642,8 @@ goap::Plan Simulation::planMedicChain(std::uint64_t actor, std::uint64_t patient
 		[this](std::uint64_t id, std::int32_t function) { return carriesKit(id, function); });
 	// Only the categories the carried kits reach: counting both would own an aid the interact cannot give (a flesh kit, a robotic limb), and
 	// it would end at once and be started again every pass (kenshi-k16.6.373).
-	const bool needsAid = worldres::needsAid(*body, kits, false);
+	// The kit-less path (rwh.223 section 1: an NPC medic, its own faction's charge) reaches every category with no kit.
+	const bool needsAid = worldres::needsAid(*body, kits, patient != actor && combat_->kitlessAid(*self, *body));
 	const bool weapon = weaponInHands(actor);
 	FnWorld world;
 	world.eval = [&](goap::Sym sym, std::uint64_t, double, double) -> bool

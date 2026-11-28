@@ -12,6 +12,9 @@ Claim tags: `[src, conf]` with conf = high / med / low. `exe` = kinspect `findin
 `navinterior_cut.md`, `havok` = `docs/reference/HAVOK_NAV.md`, `rev` = the k16.7.124 REPORT, `cache` = NAVMESH_CACHE.md.
 **UNSURE** items carry the oracle question (UQ#, collected in the last section) that settles them, and the default taken.
 
+Walkable comes from collision shapes only, never render meshes: cases that look wrong but match the original are listed in
+`docs/reference/NAVGEN_WONTFIX.md` (WONTFIX; no code to catch or fix them).
+
 ## 0. Decisions after the review (kenshi-k16.7.137; they override the sections below where they differ)
 
 Review kenshi-k16.7.136: kenshi-ksim `docs/reviews/2026-11-22-navgen/REPORT.md` (F#). Oracle answers: kinspect `findings/rwh2NN_*.md`.
@@ -116,7 +119,7 @@ Code: `knav/surfgen.hpp` / `src/knav/surfgen.cpp` (`knav::surfgen::generate`: sh
 (Hub bar, Longhouse from the game data), dev tool `ksim_surfgen_grade hubbar|longhouse [--capture DIR --instance N] [--out DIR]` (compares with the original's
 live capture where it is at hand). Pipeline: walkable up-facing triangles (60 deg; a convex solid gives one polygon per coplanar group) -> exact cut by every solid
 above the face in (0.1, 18] u (convex solids: the xz hull of the solid sheared into the face's plane and clipped to the slab; open meshes per triangle; sheets widened
-to 0.1 u; PROJECTED at all heights) -> lower-shape-index ownership of coplanar overlap -> mask hull clip (`kworld::interiorMaskHull`) -> 1/256 u lattice, T-junction
+to 0.1 u; PROJECTED at all heights) -> merge of what still overlaps in plan within 1 u in height (`mergeHeight`): per connected piece of that overlap the higher surface (mean height; within 0.02 u, `weld`: the lower shape index) keeps all of it, the other loses it, one shared edge (kenshi-k16.7.282; was lower-shape-index ownership of a ±0.1 u band, which left a slit and a sliver at the Rebirth watchtower's landing, kenshi-ffmi.27) -> mask hull clip (`kworld::interiorMaskHull`) -> 1/256 u lattice, T-junction
 repair -> **Delaunay retriangulation of each coplanar group and Hertel-Mehlhorn convex merge** (the peeled strips of the cut are an arbitrary partition; the merge of
 those alone gave 205 faces, the retriangulation 122, a 0.05 u collinear tolerance 120) -> edge matching (antiparallel, gap <= 2 u, step <= 10 u, overlap > 0.2 u,
 nothing solid between; both edges split at the overlap ends; nearest first, two passes) -> components, prune to the largest.
@@ -141,7 +144,7 @@ Deviations: D1 seed = largest component (no seed child `+0xf0` / ray: UNSURE UQ9
 Longhouse's second component (roof walkway, y 1093-1113, 11,490 u2) that the capture lacks, while the main component still holds 3-4k u2 of roof the capture does
 not (oracle question: which roof shapes are walkable in the interior job: group 10 `Exterior_ROOF` boxes are walkable here); D3 the exe weld (2.24 u) is not
 copied (F7); D4 the stair-top / deck edge match tolerance (10 u step) is the section 0 value, not the 5 u of section 6.
-Questions: TQ1 is the roof walkable in the interior mesh (above); TQ2 `ownerTolerance` 0.1 u: the original's tie-break between coplanar shapes is unknown.
+Questions: TQ1 is the roof walkable in the interior mesh (above); TQ2 `ownerTolerance` 0.1 u (grouping) and `mergeHeight` 1 u (higher keeps the overlap): the original's tie-break between overlapping shapes is unknown.
 What terrain would need: section 7 (nothing here changes it; the generator takes triangles of any WorldShape, so the height grid can be fed as walkable
 `WorldShape`s with slope 40 once simplification exists).
 
@@ -498,8 +501,14 @@ walkable rocks and fallen trees, bridges: a hole plus their walkable tops (a wal
 class that needs one is a finding against this table, raised on kenshi-k16.7.194 before it is coded.
 
 **Walkable tops** (Walkable shapes only):
-1. Faces: section 3's walkable rule on the object's shapes (weld 0.1 u within a shape, slope <= 60 deg, UQ6), the cut rule F4 between its own
-   shapes and against other objects' solids above them, planar merge (section 5). Narrow faces stay (rwh.288).
+1. Faces, by one rule (kenshi-k16.7.290; the original: kenshi-rwh.349, every walkable triangle is cut along the shadow of every triangle within
+   one character height above it, no owner filter): section 3's walkable rule on each shape (slope <= 60 deg, UQ6; a map feature 40), then one
+   surface-generator call per **group** of walkable shapes, with every shape near a member as an obstacle, whoever owns it (the cut band
+   0.1 .. 18 u above the face, sections 3-4). A group is a building's walkable shapes plus every walkable shape (another building's, a feature's,
+   foliage) whose box meets a member's in xz and within 18 u in y, so where two owners' tops meet they are one surface, cut on one lattice, and
+   where they lie on each other (within 1 u) one of them keeps the area (the generator's merge). Narrow faces stay (rwh.288). A plank hovering under 18 u over a top cuts a hole of its footprint (rwh.349 Q4). A masked building's zone side is built by
+   its own call (sections 0-6) and joins no group: solids of other buildings cut it by the ground's span rule (kenshi-k16.7.234).
+   `docs/reference/GROUND_NAVGEN.md` "Tops by one rule" lists what this replaced.
 2. Terrain cut: each face is split where it crosses the terrain surface (`knav::ground`'s grid triangles, not the simplified mesh), and pieces
    more than 0.25 u under it are dropped: the underground tail of a ramp, a bridge's buried ends, a sunk footing (walls sit 40-80 u under ground,
    census 1). A face within 0.25 u of the terrain over its area is coplanar ground: the ground owns it, the face is dropped (no double floor).

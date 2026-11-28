@@ -163,6 +163,13 @@ try
 		const state::Fighter* f = sim.combat()->find(id);
 		test::require(f != nullptr && f->playerControlled, "every start member is a player-controlled fighter");
 		(f->animal ? animals : humans) += 1;
+		if (f->animal)
+		{
+			// k16.17.13.25: the dog is a Pup on the wire (CHAR_STATS row 33's stage 0) and its size is the scale min..max blend (CHAR_APPEARANCE "scale").
+			const Simulation::CharStats stats = sim.charStats(id);
+			test::require(stats.ageStage == 0 && stats.ageWord == "Pup" && f->bodyScale() < f->scaleMax && f->bodyScale() >= f->scaleMin,
+				"the start's dog is a Pup (stage 0) smaller than a grown one (age " + std::to_string(f->age) + ", scale " + std::to_string(f->bodyScale()) + ")");
+		}
 		Track t;
 		t.id = id;
 		t.animal = f->animal;

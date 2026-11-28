@@ -1549,7 +1549,7 @@ target_link_libraries(ksim_save_mid_order PRIVATE ksim)
 target_compile_definitions(ksim_save_mid_order PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(ksim_save_mid_order)
 # Parts (kenshi-k16.5.21): argv[1..] name the cases (each runs reloaded and fresh).
-add_test(NAME ksim_save_mid_order_a COMMAND ksim_save_mid_order arrest arrestWaits huntBounties smash)
+add_test(NAME ksim_save_mid_order_a COMMAND ksim_save_mid_order arrest arrestWaits huntBounties snatchSaved smash)
 add_test(NAME ksim_save_mid_order_b COMMAND ksim_save_mid_order build lock crops)
 add_test(NAME ksim_save_mid_order_c COMMAND ksim_save_mid_order standing limbPlay alarmWait)
 foreach(c a b c)
@@ -1893,6 +1893,13 @@ add_executable(knav_ground_vs_shipped tools/knav_ground_vs_shipped.cpp)
 target_link_libraries(knav_ground_vs_shipped PRIVATE knav)
 target_compile_definitions(knav_ground_vs_shipped PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_ground_vs_shipped)
+if(KSIM_DEV)
+	# kenshi-k16.7.293: the area table (walkable area per zone against the shipped navtiles; tools/knav_area_table.py reads its lines)
+	add_executable(knav_area_table tools/knav_area_table.cpp)
+	target_link_libraries(knav_area_table PRIVATE knav clipper2 RecastNavigation::Detour)
+	target_compile_definitions(knav_area_table PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+	kdata_warnings(knav_area_table)
+endif()
 add_executable(knav_diag_check tools/knav_diag_check.cpp)
 target_link_libraries(knav_diag_check PRIVATE knav)
 target_compile_definitions(knav_diag_check PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -2027,6 +2034,19 @@ target_link_libraries(knav_ground_buildings PRIVATE knav)
 target_compile_definitions(knav_ground_buildings PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_ground_buildings)
 add_test(NAME knav_ground_buildings COMMAND knav_ground_buildings)
+add_executable(knav_ground_tops tests/knav_ground_tops.cpp)
+target_link_libraries(knav_ground_tops PRIVATE knav)
+kdata_warnings(knav_ground_tops)
+add_test(NAME knav_ground_tops COMMAND knav_ground_tops)
+add_executable(knav_cull tests/knav_cull.cpp)
+target_link_libraries(knav_cull PRIVATE knav)
+kdata_warnings(knav_cull)
+add_test(NAME knav_cull COMMAND knav_cull)
+add_executable(knav_dropin tests/knav_dropin.cpp)
+target_link_libraries(knav_dropin PRIVATE knav)
+target_compile_definitions(knav_dropin PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_dropin)
+add_test(NAME knav_dropin COMMAND knav_dropin)
 add_executable(knav_cutover tests/knav_cutover.cpp)
 target_link_libraries(knav_cutover PRIVATE knav clipper2)
 target_compile_definitions(knav_cutover PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -2941,6 +2961,14 @@ kdata_warnings(ksim_newgame_settled)
 add_test(NAME ksim_newgame_settled COMMAND ksim_newgame_settled ${KSIM_NAVWORLD})
 set_tests_properties(ksim_newgame_settled PROPERTIES SKIP_RETURN_CODE 77)
 
+# Gear roll clothing filter (v0 != 0 && v1 > 0) and the race no-hats / no-shirts / no-shoes gates (kenshi-k16.17.13.15, rwh.193 s1.1).
+add_executable(ksim_gear_clothing_gates tests/ksim_gear_clothing_gates.cpp)
+target_link_libraries(ksim_gear_clothing_gates PRIVATE ksim)
+target_compile_definitions(ksim_gear_clothing_gates PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_gear_clothing_gates)
+add_test(NAME ksim_gear_clothing_gates COMMAND ksim_gear_clothing_gates)
+set_tests_properties(ksim_gear_clothing_gates PROPERTIES SKIP_RETURN_CODE 77)
+
 # Every NEW_GAME_STARTOFF spawns as its data says and nobody moves by itself in 3 game minutes (kenshi-k16.17.13.2).
 add_executable(ksim_newgame_starts tests/ksim_newgame_starts.cpp)
 target_include_directories(ksim_newgame_starts PRIVATE tests)
@@ -3708,6 +3736,16 @@ kdata_warnings(ksim_cage_scenario)
 add_test(NAME ksim_cage_scenario COMMAND ksim_cage_scenario ${KSIM_NAVWORLD})
 set_tests_properties(ksim_cage_scenario PROPERTIES SKIP_RETURN_CODE 77)
 
+# kenshi-k16.9.7: scenarios/intruder_house.kscen headless: the owner's speech (important bit, SPEECH_END; the shoo chain is ksim_dialogue_events').
+add_executable(ksim_intruder_scenario tests/ksim_intruder_scenario.cpp)
+target_link_libraries(ksim_intruder_scenario PRIVATE ksim)
+target_compile_definitions(ksim_intruder_scenario PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+)
+kdata_warnings(ksim_intruder_scenario)
+add_test(NAME ksim_intruder_scenario COMMAND ksim_intruder_scenario ${KSIM_NAVWORLD})
+set_tests_properties(ksim_intruder_scenario PROPERTIES SKIP_RETURN_CODE 77)
+
 # kenshi-k16.6.254: the Slaver caravan spawned inside Heft (cage_prisoner) gets the arrival stay and a real routine, not 141 at score 0.
 add_executable(ksim_caravan_idle tests/ksim_caravan_idle.cpp)
 target_link_libraries(ksim_caravan_idle PRIVATE ksim)
@@ -4074,6 +4112,9 @@ add_test(NAME ksim_stand_at_node COMMAND ksim_stand_at_node)
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
 	knav_ground_objects
+	knav_dropin
+	knav_cutover
+	ksim_board_feed
 	ksim_road_lookahead
 	ksim_road_exe_rule
 	ksim_quarry_camp
@@ -4181,6 +4222,7 @@ set(KSIM_SLOW_TESTS
 	ksim_homebase
 	ksim_indoors
 	ksim_interact
+	ksim_intruder_scenario
 	ksim_jobs
 	ksim_jobs3
 	ksim_journey
@@ -4415,7 +4457,7 @@ option(KSIM_NAV_TESTS "run the navmesh tests (off while the navmesh rework lands
 if(NOT KSIM_NAV_TESTS)
 	foreach(test IN LISTS allTests)
 		if(test MATCHES "^(knav_|ksim_nav_|ksim_native_|ksim_door_(sweep|plan)$|ksim_foyer_route$|ksim_storm_door$|ksim_route_|ksim_path_walk$|ksim_walk_kinematics$|ksim_stair_|ksim_move_(detour|no_route)$|ksim_offmesh_travel$|ksim_siv_|ksim_stand_building$)"
-			AND NOT test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|surfgen|cutover|longhouse_door|hub|native_tiles|door)$")
+			AND NOT test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|hub|native_tiles|door)$")
 			set_tests_properties(${test} PROPERTIES DISABLED TRUE)
 		endif()
 	endforeach()
@@ -4479,7 +4521,7 @@ if(NOT KSIM_NAV_TESTS)
 	foreach(test IN LISTS fenceTests)
 		get_test_property(${test} FIXTURES_REQUIRED testFixtures)
 		get_test_property(${test} DISABLED testDisabled)
-		if(testDisabled OR test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|surfgen|cutover|longhouse_door|native_tiles|door)$")
+		if(testDisabled OR test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|native_tiles|door)$")
 			continue()
 		endif()
 		if(testFixtures MATCHES "knav_" OR test MATCHES "^(knav_hub|ksim_(bw_orders|empty_machine|gate_crew|medic|self_aid|mine_node_cut|newgame_settled|reload_hygiene|road_exe_rule|road_lookahead|server_import|server_native_default|simlink|world_hub|cheat_slavers|shackle_orders))$" OR test MATCHES "(fight|combat|brawl|melee|duel|chase|aggro|attack|raid|army|squad|patrol|offscreen|off_screen|wild|hunt|caravan|travel|walk|route|move|follow|crowd|scen|town|guard|arrest|capture|slave|cage|carry|bar_|door|stair|nav|interact|path|stride|detail|token|promot|spawn|resident|home|bed|sleep)")

@@ -436,7 +436,7 @@ Simulation::LockStep Simulation::stepLockTask(std::uint64_t id, std::uint16_t ta
 double Simulation::lockReach(const state::Fighter& target, bool stopped) const
 {
 	const RaceCombat* race = combat_->data().race(target.raceSid);
-	return characterReach(race != nullptr ? race->footprintRadius : 2.6, target.dead || target.unconscious || target.carriedBy != 0, stopped);
+	return characterReach((race != nullptr ? race->footprintRadius : 2.6) * target.bodyScale(), target.dead || target.unconscious || target.carriedBy != 0, stopped);
 }
 
 Simulation::ShackleLockView Simulation::shackleLock(std::uint64_t wearer) const

@@ -1416,6 +1416,20 @@ bool Characters::actionRoot(size_t i, ActionRoot& out) const
 	return true;
 }
 
+bool Characters::actionNeedsHeld(const std::string& name) const
+{
+	const auto ai = anims_.find(folded(name));
+	return ai != anims_.end() && ai->second.handR == 1;
+}
+
+bool Characters::toolShown(size_t i, const std::string& item) const
+{
+	if (i >= chars_.size()) { return false; }
+	const Char& c = chars_[i];
+	if (item.empty()) { return c.spec.tool.empty(); }
+	return c.spec.tool == item && shownOf(c) == &c;
+}
+
 std::string Characters::animSummary(size_t i) const
 {
 	std::string out;

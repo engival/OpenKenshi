@@ -329,8 +329,18 @@ void shapePieces(const Solid& solid, std::size_t shapeIndex, const Settings& cfg
 		if (solid.convex && n[0] * (p0[0] - centre[0]) + n[1] * (p0[1] - centre[1]) + n[2] * (p0[2] - centre[2]) < 0.0)
 			for (double& c : n)
 				c = -c; // outward
-		if (n[1] < minNy || n[1] <= 0.0)
+		if (n[1] <= 0.0)
 			continue;
+		if (cfg.up[0] != 0.0 || cfg.up[2] != 0.0)
+		{
+			// sheared frame (generate): the slope against world up is the angle of the building-frame normal S^T n to `up`, whose dot with it is n[1]
+			const double sx = cfg.up[0] / cfg.up[1], sz = cfg.up[2] / cfg.up[1];
+			const P3 m = { n[0], -sx * n[0] + n[1] / cfg.up[1] - sz * n[2], n[2] };
+			if (n[1] < minNy * std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]))
+				continue;
+		} else if (n[1] < minNy) {
+			continue;
+		}
 		// degenerate: the triangle's narrowest altitude, xz
 		const P2 a{ p0[0], p0[2] }, b{ p1[0], p1[2] }, c{ p2[0], p2[2] };
 		const double twiceArea = std::fabs(cross2(a, b, c));
@@ -442,13 +452,17 @@ c2::Paths64 inflate(const c2::Paths64& p, double delta, c2::JoinType join, doubl
 	return c2::InflatePaths(p, delta, join, c2::EndType::Polygon, mitre, arc);
 }
 
-// The weld: a closing (cracks narrower than 2 w filled) then an opening (slivers narrower than 2 w removed), mitred so corners stay.
+// The weld: a closing (cracks narrower than 2 w filled) then an opening (slivers narrower than 2 w removed), mitred so corners stay. The mitre
+// limit is kWeldMitre: at Clipper2's default of 2 every corner sharper than 60 degrees came back squared off, two corners 0.01 to 0.1 u apart in
+// place of one, and each triangle of a rock has such a corner: the facets round one apex ended on 8 corners within 0.15 u (kenshi-k16.7.300).
+// At 20 a corner of 6 degrees and wider comes back whole.
+constexpr double kWeldMitre = 20.0;
 c2::Paths64 weld(const c2::Paths64& r, double w, bool close)
 {
 	if (w <= 0.0)
 		return r;
-	c2::Paths64 out = close ? inflate(inflate(r, w, c2::JoinType::Miter), -w, c2::JoinType::Miter) : r;
-	return inflate(inflate(out, -w, c2::JoinType::Miter), w, c2::JoinType::Miter);
+	c2::Paths64 out = close ? inflate(inflate(r, w, c2::JoinType::Miter, kWeldMitre), -w, c2::JoinType::Miter, kWeldMitre) : r;
+	return inflate(inflate(out, -w, c2::JoinType::Miter, kWeldMitre), w, c2::JoinType::Miter, kWeldMitre);
 }
 
 // Corners a grid step or so off the line through their neighbours go: the staircase a boolean's rounding leaves at a shallow bend (one-step
@@ -756,12 +770,316 @@ struct IFace
 	std::size_t part;
 };
 
+// One partition (kenshi-k16.7.300). Each surface's region is cut, welded and tidied on its own, so where two surfaces meet (the facets of a rock at
+// an apex, a floor and the ramp beside it) each ends on corners of its own, a lattice step or two from the other's: the short edges and needles
+// the tile converter then folded or collapsed. Here the parts are made to share them, exactly: corners of surfaces within `nearHeight` of each
+// other there that lie a lattice step apart become one (the lower key; never a chain), and a corner within kOnEdge steps of another part's edge
+// becomes a corner of that edge too (snap rounding: the edge is led through the corner). A part's paths are then cleaned (a corner twice in a
+// row, a spike) and unioned, which splits a region the pinch closed. Repeated until nothing moves. Returns the corners still not shared.
+std::size_t conformParts(std::vector<Part>& parts, const std::vector<Surface>& surfaces, const Grid& grid, double nearHeight, std::size_t& joined, std::size_t& inserted)
+{
+	constexpr std::int64_t kOnEdge4 = 9; // (2 * 1.5 steps)^2: a corner this close to an edge is on it
+	const auto nearAt = [&](std::size_t sa, std::size_t sb, const c2::Point64& p)
+	{
+		if (sa == sb)
+			return true;
+		const P2 q = grid.from(p);
+		return std::fabs(surfaces[sa].plane.at(q[0], q[1]) - surfaces[sb].plane.at(q[0], q[1])) <= nearHeight;
+	};
+	const auto nearAny = [&](std::size_t s, const std::vector<std::size_t>& list, const c2::Point64& p)
+	{
+		for (const std::size_t t : list)
+			if (nearAt(s, t, p))
+				return true;
+		return false;
+	};
+	const auto clean = [](c2::Paths64& paths)
+	{
+		c2::Paths64 out;
+		for (c2::Path64& p : paths)
+		{
+			for (bool again = true; again && p.size() >= 3;)
+			{
+				again = false;
+				for (std::size_t k = 0; k < p.size() && p.size() >= 3; ++k)
+				{
+					const std::size_t n = p.size();
+					if (p[k] == p[(k + 1) % n] || p[(k + n - 1) % n] == p[(k + 1) % n])
+					{
+						p.erase(p.begin() + static_cast<std::ptrdiff_t>(k));
+						again = true;
+						--k;
+					}
+				}
+			}
+			if (p.size() >= 3)
+				out.push_back(std::move(p));
+		}
+		paths = out.empty() ? c2::Paths64{} : c2::Union(out, c2::FillRule::NonZero);
+	};
+	using Users = std::map<Key, std::vector<std::size_t>>;
+	const auto usersOf = [&]
+	{
+		Users users;
+		for (const Part& part : parts)
+			for (const c2::Path64& path : part.paths)
+				for (const c2::Point64& v : path)
+				{
+					std::vector<std::size_t>& list = users[keyOf(v)];
+					if (std::find(list.begin(), list.end(), part.surface) == list.end())
+						list.push_back(part.surface);
+				}
+		return users;
+	};
+	// the corners of other parts (or of this one) on the open edge a -> b of a part of surface s, in order along it
+	const auto onEdge = [&](const Users& users, std::size_t s, const c2::Point64& a, const c2::Point64& b)
+	{
+		std::vector<std::pair<double, c2::Point64>> on;
+		const std::int64_t dx = b.x - a.x, dy = b.y - a.y;
+		const double len2 = static_cast<double>(dx) * static_cast<double>(dx) + static_cast<double>(dy) * static_cast<double>(dy);
+		const std::int64_t y0 = std::min(a.y, b.y) - 2, y1 = std::max(a.y, b.y) + 2;
+		for (auto it = users.lower_bound({ std::min(a.x, b.x) - 2, std::numeric_limits<std::int64_t>::min() }); it != users.end() && it->first.first <= std::max(a.x, b.x) + 2; ++it)
+		{
+			const c2::Point64 v(it->first.first, it->first.second);
+			if (v.y < y0 || v.y > y1 || v == a || v == b)
+				continue;
+			const double t = static_cast<double>(v.x - a.x) * static_cast<double>(dx) + static_cast<double>(v.y - a.y) * static_cast<double>(dy);
+			const double c = static_cast<double>(cross64(a, b, v));
+			if (t <= 0.0 || t >= len2 || 4.0 * c * c > static_cast<double>(kOnEdge4) * len2 || !nearAny(s, it->second, v))
+				continue;
+			on.push_back({ t, v });
+		}
+		std::sort(on.begin(), on.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+		return on;
+	};
+	for (int pass = 0; pass < 6; ++pass)
+	{
+		bool changed = false;
+		// corners a step apart
+		{
+			const Users users = usersOf();
+			std::map<Key, Key> to;
+			for (const auto& [key, list] : users)
+			{
+				if (to.count(key) != 0)
+					continue;
+				for (std::int64_t dx = 0; dx <= 1; ++dx)
+					for (std::int64_t dy = -1; dy <= 1; ++dy)
+					{
+						const Key other{ key.first + dx, key.second + dy };
+						const auto it = other > key ? users.find(other) : users.end();
+						if (it == users.end() || to.count(other) != 0)
+							continue;
+						bool near = false;
+						for (const std::size_t s : list)
+							near = near || nearAny(s, it->second, c2::Point64(key.first, key.second));
+						if (near)
+							to[other] = key;
+					}
+			}
+			if (!to.empty())
+			{
+				changed = true;
+				joined += to.size();
+				for (Part& part : parts)
+				{
+					bool moved = false;
+					for (c2::Path64& path : part.paths)
+						for (c2::Point64& v : path)
+							if (const auto it = to.find(keyOf(v)); it != to.end())
+							{
+								v = c2::Point64(it->second.first, it->second.second);
+								moved = true;
+							}
+					if (moved)
+						clean(part.paths);
+				}
+			}
+		}
+		// corners on an edge
+		{
+			const Users users = usersOf();
+			for (Part& part : parts)
+			{
+				bool cut = false;
+				for (c2::Path64& path : part.paths)
+				{
+					c2::Path64 ring;
+					for (std::size_t k = 0; k < path.size(); ++k)
+					{
+						ring.push_back(path[k]);
+						for (const auto& [t, v] : onEdge(users, part.surface, path[k], path[(k + 1) % path.size()]))
+						{
+							ring.push_back(v);
+							++inserted;
+							cut = true;
+						}
+					}
+					path = std::move(ring);
+				}
+				if (cut)
+				{
+					clean(part.paths);
+					changed = true;
+				}
+			}
+		}
+		if (!changed)
+			break;
+	}
+	std::size_t open = 0;
+	const Users users = usersOf();
+	for (const Part& part : parts)
+		for (const c2::Path64& path : part.paths)
+			for (std::size_t k = 0; k < path.size(); ++k)
+				open += onEdge(users, part.surface, path[k], path[(k + 1) % path.size()]).size();
+	return open;
+}
+
+// Twice the area the paths enclose (holes wind the other way and subtract), about their first corner: exact.
+std::int64_t twiceArea(const c2::Paths64& paths)
+{
+	std::int64_t sum = 0;
+	for (const c2::Path64& p : paths)
+		for (std::size_t k = 1; k + 1 < p.size(); ++k)
+			sum += cross64(p[0], p[k], p[k + 1]);
+	return sum;
+}
+
+// Exact ear clipping of a counter-clockwise path with no hole. The path may touch itself (a hole that reached the outline leaves a corner on
+// another edge, or a corner passed twice) but not cross itself: a corner inside another edge splits it first, and a corner that coincides with one
+// of an ear's blocks the ear only when one of its own edges leaves into the ear. A corner on a straight line is never an ear's tip, and a corner
+// on an ear's border blocks it, so no triangle reaches over another corner.
+bool earClip(c2::Path64 p, c2::Paths64& tris)
+{
+	for (bool again = true; again;)
+	{
+		again = false;
+		for (std::size_t i = 0; i < p.size() && !again; ++i)
+		{
+			const c2::Point64 a = p[i], b = p[(i + 1) % p.size()];
+			const std::int64_t len2 = (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y);
+			for (std::size_t k = 0; k < p.size() && !again; ++k)
+			{
+				const std::int64_t along = (p[k].x - a.x) * (b.x - a.x) + (p[k].y - a.y) * (b.y - a.y);
+				if (cross64(a, b, p[k]) != 0 || along <= 0 || along >= len2)
+					continue;
+				p.insert(p.begin() + static_cast<std::ptrdiff_t>(i) + 1, p[k]);
+				again = true;
+			}
+		}
+	}
+	while (p.size() > 3)
+	{
+		const std::size_t n = p.size();
+		std::size_t ear = n;
+		for (std::size_t i = 0; i < n && ear == n; ++i)
+		{
+			const c2::Point64 &a = p[(i + n - 1) % n], &b = p[i], &c = p[(i + 1) % n];
+			if (cross64(a, b, c) <= 0)
+				continue;
+			bool empty = true;
+			for (std::size_t k = 0; k < n && empty; ++k)
+			{
+				if (k == i || k == (i + n - 1) % n || k == (i + 1) % n)
+					continue;
+				const c2::Point64& q = p[k];
+				if (q == a || q == b || q == c)
+				{
+					// the same spot as a corner of the ear: its two edges must leave away from the ear
+					for (const c2::Point64* next : { &p[(k + n - 1) % n], &p[(k + 1) % n] })
+						empty = empty && !((q == a ? cross64(c, a, *next) > 0 && cross64(a, b, *next) > 0
+							: q == b ? cross64(a, b, *next) > 0 && cross64(b, c, *next) > 0 : cross64(b, c, *next) > 0 && cross64(c, a, *next) > 0));
+					continue;
+				}
+				empty = cross64(a, b, q) < 0 || cross64(b, c, q) < 0 || cross64(c, a, q) < 0;
+			}
+			if (empty)
+				ear = i;
+		}
+		if (ear == n)
+			return false;
+		tris.push_back({ p[(ear + n - 1) % n], p[ear], p[(ear + 1) % n] });
+		p.erase(p.begin() + static_cast<std::ptrdiff_t>(ear));
+	}
+	tris.push_back(std::move(p));
+	return true;
+}
+
+// The region's triangles on its own corners. Clipper2's triangulation, checked: it can report success with triangles that cover more than the region
+// (kenshi-k16.7.290: a simple 124-corner outline at the Hub, a wall top with teeth, came back as 3034 u2 of triangles over 2760 u2, so its faces
+// lay over each other and over the neighbouring surfaces). When the triangles' area is off the region's by more than a strip one lattice step wide
+// along its outline (a region's outline may cross itself by a step: the booleans round), a path with no hole is ear-clipped, and a region with holes
+// is split on a vertical line through its first hole and each side done on its own. That result is used when it is nearer the region's area than
+// Clipper2's, else Clipper2's stays, as it was before the check.
+bool triangles(const c2::Paths64& paths, c2::Paths64& tris, int depth = 0)
+{
+	const std::int64_t want = twiceArea(paths);
+	double outline = 0;
+	for (const c2::Path64& p : paths)
+		for (std::size_t k = 0; k < p.size(); ++k)
+			outline += std::hypot(static_cast<double>(p[(k + 1) % p.size()].x - p[k].x), static_cast<double>(p[(k + 1) % p.size()].y - p[k].y));
+	const auto off = [&](const c2::Paths64& made)
+	{
+		std::int64_t sum = 0;
+		for (const c2::Path64& t : made)
+			sum += t.size() == 3 ? std::abs(cross64(t[0], t[1], t[2])) : 0;
+		return std::abs(sum - want);
+	};
+	c2::Paths64 made;
+	const bool clipper = c2::Triangulate(paths, made, true) == c2::TriangulateResult::success;
+	if (clipper && static_cast<double>(off(made)) <= 2.0 * outline)
+	{
+		tris.insert(tris.end(), made.begin(), made.end());
+		return true;
+	}
+	c2::Paths64 own;
+	bool done = false;
+	if (paths.size() == 1)
+	{
+		done = c2::Area(paths[0]) > 0.0 && earClip(paths[0], own);
+	} else if (depth <= 24) {
+		const c2::Path64* hole = nullptr;
+		for (const c2::Path64& p : paths)
+			if (hole == nullptr && c2::Area(p) < 0.0)
+				hole = &p;
+		done = true;
+		if (hole == nullptr)
+		{
+			// several outlines, none inside another
+			for (const c2::Path64& p : paths)
+				done = done && triangles({ p }, own, depth + 1);
+		} else {
+			const c2::Rect64 all = c2::GetBounds(paths), inner = c2::GetBounds(*hole);
+			const std::int64_t x = (inner.left + inner.right) / 2;
+			for (const c2::Rect64& half : { c2::Rect64(all.left - 1, all.top - 1, x, all.bottom + 1), c2::Rect64(x, all.top - 1, all.right + 1, all.bottom + 1) })
+			{
+				const c2::Paths64 side = c2::Intersect(paths, { half.AsPath() }, c2::FillRule::NonZero);
+				done = done && (side.empty() || triangles(side, own, depth + 1));
+			}
+		}
+	}
+	if (done && (!clipper || off(own) < off(made)))
+	{
+		if (depth == 0)
+			stepTotals().retriangulated += 1;
+		tris.insert(tris.end(), own.begin(), own.end());
+		return true;
+	}
+	if (!clipper)
+		return false;
+	if (depth == 0)
+		stepTotals().miscovered += 1;
+	tris.insert(tris.end(), made.begin(), made.end());
+	return true;
+}
+
 // Convex faces of a region: constrained Delaunay triangles merged across their longest shared edges first while the union stays convex
 // (Hertel-Mehlhorn; exact integer tests).
 bool decompose(const c2::Paths64& paths, std::size_t part, std::vector<IFace>& out)
 {
 	c2::Paths64 tris;
-	if (c2::Triangulate(paths, tris, true) != c2::TriangulateResult::success)
+	if (!triangles(paths, tris))
 		return false;
 	std::vector<c2::Path64> faces;
 	for (c2::Path64& t : tris)
@@ -867,22 +1185,112 @@ P3 rotate(const std::array<double, 4>& q, const P3& v, bool conj)
 
 } // namespace
 
+StepTotals& stepTotals()
+{
+	static StepTotals totals;
+	return totals;
+}
+
+void resetStepTotals()
+{
+	StepTotals& t = stepTotals();
+	for (std::atomic<std::size_t>* c : { &t.calls, &t.pieces, &t.surfaces, &t.cutPaths, &t.cutCorners, &t.mergePaths, &t.mergeCorners, &t.narrowPaths, &t.narrowCorners, &t.parts, &t.faces7, &t.faceCorners7, &t.faces, &t.retriangulated, &t.miscovered })
+		*c = 0;
+}
+
 native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 {
 	if (input.pose)
 	{
 		// shapes in the building's frame: generate there, the mesh (and the narrow cut's triangles) out into the world; the seed comes in
 		const Input::Pose& pose = *input.pose;
-		const auto toWorld = [&](const P3& p)
+		const P3 up = rotate(pose.rotation, { 0.0, 1.0, 0.0 }, true); // world up in the building's frame
+		// A tilted placement: the cut column and the slope test are world-vertical (Havok's), the building's are not. Shear the frame along y so that
+		// `up` is the y axis (a unit step along it a unit step in y: heights stay distances along world up); the lattice axes x, z stay. Level: no-op.
+		const bool tilted = std::fabs(up[0]) > 1e-9 || std::fabs(up[2]) > 1e-9;
+		if (up[1] < 0.85)
 		{
+			// Leaning more than about 30 degrees (a ruin on its side): the shear's 1/up.y grows without bound. World axes are world up: bake the world-placed
+			// shapes there, no pose (the lattice is off the walls' axes, as for any world-frame bake).
+			Input world = input;
+			world.pose.reset();
+			std::vector<kworld::WorldShape> placed;
+			placed.reserve(input.shapes.size() + input.mask.size());
+			const auto make = [&](const kworld::WorldShape* w) -> const kworld::WorldShape*
+			{
+				if (w == nullptr)
+					return nullptr;
+				kworld::WorldShape c = *w;
+				c.min = { 1e30f, 1e30f, 1e30f };
+				c.max = { -1e30f, -1e30f, -1e30f };
+				for (std::size_t i = 0; i + 2 < c.vertices.size(); i += 3)
+				{
+					const P3 r = rotate(pose.rotation, { c.vertices[i], c.vertices[i + 1], c.vertices[i + 2] }, false);
+					for (std::size_t k = 0; k < 3; ++k)
+					{
+						c.vertices[i + k] = static_cast<float>(r[k] + pose.origin[k]);
+						c.min[k] = std::min(c.min[k], c.vertices[i + k]);
+						c.max[k] = std::max(c.max[k], c.vertices[i + k]);
+					}
+				}
+				placed.push_back(std::move(c));
+				return &placed.back();
+			};
+			for (const kworld::WorldShape*& w : world.shapes)
+				w = make(w);
+			for (const kworld::WorldShape*& w : world.mask)
+				w = make(w);
+			return generate(world, cfg, report);
+		}
+		const double sx = up[0] / up[1], sz = up[2] / up[1];
+		const auto shear = [&](const P3& p) { return P3{ p[0] - sx * p[1], p[1] / up[1], p[2] - sz * p[1] }; };
+		const auto unshear = [&](const P3& p) { return P3{ p[0] + up[0] * p[1], up[1] * p[1], p[2] + up[2] * p[1] }; };
+		const auto toWorld = [&](const P3& p0)
+		{
+			const P3 p = tilted ? unshear(p0) : p0;
 			const P3 r = rotate(pose.rotation, p, false);
 			return P3{ r[0] + pose.origin[0], r[1] + pose.origin[1], r[2] + pose.origin[2] };
 		};
 		Input in = input;
 		in.pose.reset();
+		Settings sheared = cfg;
+		std::vector<kworld::WorldShape> copies;
+		if (tilted)
+		{
+			sheared.up = up;
+			copies.reserve(input.shapes.size() + input.mask.size());
+			const auto make = [&](const kworld::WorldShape* w) -> const kworld::WorldShape*
+			{
+				if (w == nullptr)
+					return nullptr;
+				kworld::WorldShape c = *w;
+				c.min = { 1e30f, 1e30f, 1e30f };
+				c.max = { -1e30f, -1e30f, -1e30f };
+				for (std::size_t i = 0; i + 2 < c.vertices.size(); i += 3)
+				{
+					const P3 q = shear({ c.vertices[i], c.vertices[i + 1], c.vertices[i + 2] });
+					for (std::size_t k = 0; k < 3; ++k)
+					{
+						c.vertices[i + k] = static_cast<float>(q[k]);
+						c.min[k] = std::min(c.min[k], c.vertices[i + k]);
+						c.max[k] = std::max(c.max[k], c.vertices[i + k]);
+					}
+				}
+				copies.push_back(std::move(c));
+				return &copies.back();
+			};
+			for (const kworld::WorldShape*& w : in.shapes)
+				w = make(w);
+			for (const kworld::WorldShape*& w : in.mask)
+				w = make(w);
+		}
 		if (input.seed)
+		{
 			in.seed = rotate(pose.rotation, { (*input.seed)[0] - pose.origin[0], (*input.seed)[1] - pose.origin[1], (*input.seed)[2] - pose.origin[2] }, true);
-		native::Mesh mesh = generate(in, cfg, report);
+			if (tilted)
+				in.seed = shear(*in.seed);
+		}
+		native::Mesh mesh = generate(in, sheared, report);
 		for (P3& v : mesh.vertices)
 			v = toWorld(v);
 		if (report != nullptr)
@@ -980,28 +1388,103 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			cut.push_back(grid.path(c));
 		s.region = c2::Difference(c2::Union(own, c2::FillRule::NonZero), c2::Union(cut, c2::FillRule::NonZero), c2::FillRule::NonZero);
 	}
+	const auto countRegions = [&](std::atomic<std::size_t>& paths, std::atomic<std::size_t>& corners)
+	{
+		for (const Surface& s : surfaces)
+		{
+			paths += s.region.size();
+			for (const c2::Path64& path : s.region)
+				corners += path.size();
+		}
+	};
+	stepTotals().calls += 1;
+	stepTotals().pieces += pieces.size();
+	stepTotals().surfaces += surfaces.size();
+	countRegions(stepTotals().cutPaths, stepTotals().cutCorners);
 	stage("cut");
 
-	// 3. ownership where two surfaces cross (within ownerTolerance of each other): the lower index keeps the strip; then the weld
-	for (std::size_t q = 0; q < surfaces.size(); ++q)
+	// 3. merge where two surfaces still overlap in plan within mergeHeight of each other (kenshi-k16.7.282): per connected piece of that overlap,
+	// the higher surface there (its mean height over the piece; tie: the lower index) keeps all of it and the other loses all of it, so the loser's
+	// edge lies on the winner's edge with a small step. One decision per piece, never per point: "higher wins" per point splits along the planes'
+	// crossing line and leaves slivers either side (the Rebirth watchtower's stair top under its landing, kenshi-ffmi.27). Storeys stacked in the
+	// same plan further apart than mergeHeight are not an overlap. Then the weld.
+	const auto mergeOverlaps = [&]
 	{
-		for (std::size_t p = 0; p < q && !surfaces[q].region.empty(); ++p)
+		for (std::size_t q = 0; q < surfaces.size(); ++q)
 		{
-			const Surface &P = surfaces[p], &Q = surfaces[q];
-			const P2 lo{ std::max(P.bmin[0], Q.bmin[0]), std::max(P.bmin[1], Q.bmin[1]) }, hi{ std::min(P.bmax[0], Q.bmax[0]), std::min(P.bmax[1], Q.bmax[1]) };
-			if (P.region.empty() || lo[0] >= hi[0] || lo[1] >= hi[1])
-				continue;
-			const Poly band = strip(box(lo, hi), P.plane.a - Q.plane.a, P.plane.b - Q.plane.b, P.plane.c - Q.plane.c, -cfg.ownerTolerance, cfg.ownerTolerance);
-			if (band.size() < 3)
-				continue;
-			const c2::Paths64 owned = c2::Intersect(P.region, { grid.path(band) }, c2::FillRule::NonZero);
-			if (!owned.empty())
-				surfaces[q].region = c2::Difference(surfaces[q].region, owned, c2::FillRule::NonZero);
+			for (std::size_t p = 0; p < q && !surfaces[q].region.empty(); ++p)
+			{
+				Surface &P = surfaces[p], &Q = surfaces[q];
+				const P2 lo{ std::max(P.bmin[0], Q.bmin[0]), std::max(P.bmin[1], Q.bmin[1]) }, hi{ std::min(P.bmax[0], Q.bmax[0]), std::min(P.bmax[1], Q.bmax[1]) };
+				if (P.region.empty() || lo[0] >= hi[0] || lo[1] >= hi[1])
+					continue;
+				const Poly near = strip(box(lo, hi), P.plane.a - Q.plane.a, P.plane.b - Q.plane.b, P.plane.c - Q.plane.c, -cfg.mergeHeight, cfg.mergeHeight);
+				if (near.size() < 3)
+					continue;
+				const c2::Paths64 overlap = c2::Intersect(c2::Intersect(P.region, Q.region, c2::FillRule::NonZero), { grid.path(near) }, c2::FillRule::NonZero);
+				for (const c2::Path64& outer : overlap)
+				{
+					if (c2::Area(outer) <= 0.0)
+						continue; // a hole: it goes with its outer
+					const c2::Paths64 piece = c2::Intersect(overlap, { outer }, c2::FillRule::NonZero);
+					// the piece's centroid, about its first corner (holes wind the other way and subtract)
+					const P2 o = grid.from(outer[0]);
+					double a2 = 0, cx = 0, cz = 0;
+					for (const c2::Path64& path : piece)
+						for (std::size_t k = 0; k < path.size(); ++k)
+						{
+							const P2 u = grid.from(path[k]), v = grid.from(path[(k + 1) % path.size()]);
+							const double cross = (u[0] - o[0]) * (v[1] - o[1]) - (v[0] - o[0]) * (u[1] - o[1]);
+							a2 += cross;
+							cx += (u[0] + v[0] - 2.0 * o[0]) * cross;
+							cz += (u[1] + v[1] - 2.0 * o[1]) * cross;
+						}
+					if (a2 == 0.0)
+						continue;
+					cx = o[0] + cx / (3.0 * a2);
+					cz = o[1] + cz / (3.0 * a2);
+					// heights within `weld` of each other are a tie (float noise between near-coplanar floors): the lower index keeps it. A tie decided by
+					// that noise flips piece by piece and cut zone 46,16's building 357 off its entrance (kenshi-k16.7.282).
+					Surface& loser = Q.plane.at(cx, cz) > P.plane.at(cx, cz) + cfg.weld ? P : Q;
+					loser.region = c2::Difference(loser.region, piece, c2::FillRule::NonZero);
+				}
+			}
 		}
-	}
+	};
+	mergeOverlaps();
 	for (Surface& s : surfaces)
+	{
 		s.region = tidy(weld(s.region, cfg.weld * grid.s, true));
-	stage("own+weld");
+		if (input.clip)
+			s.region = c2::Intersect(s.region, { grid.path(box({ (*input.clip)[0], (*input.clip)[1] }, { (*input.clip)[2], (*input.clip)[3] })) }, c2::FillRule::NonZero);
+	}
+	// The weld works on each surface alone: its closing fills a crack between two parts of one surface although another surface lies in it, and the
+	// two then overlap by up to 2 weld along that line (Heft 139 pairs of top faces over each other, 16 u2: the thin faces the tile converter folded
+	// or collapsed, kenshi-k16.7.297). The same rule again takes the overlap from the loser, so the surfaces meet on one line.
+	{
+		std::vector<double> before;
+		for (const Surface& s : surfaces)
+			before.push_back(c2::Area(s.region));
+		mergeOverlaps();
+		// What a surface is left with where it lost: the weld's opening again, so no speck or hair stays between the two (one made a face that crossed
+		// itself at Heft). The opening rounds its corners to the lattice, a step over the winner's edge at most: the rule once more, last, so the two
+		// regions end on one line.
+		bool opened = false;
+		for (std::size_t i = 0; i < surfaces.size(); ++i)
+			if (c2::Area(surfaces[i].region) != before[i])
+			{
+				surfaces[i].region = weld(surfaces[i].region, cfg.weld * grid.s, false);
+				opened = true;
+			}
+		if (opened)
+			mergeOverlaps();
+		// The merges' Differences leave untidied paths (collinear runs, touching spikes); Clipper2's Delaunay ran away on them at zone 55,53
+		// (27 GB, kenshi-k16.7.302). Tidy as after the weld.
+		for (Surface& s : surfaces)
+			s.region = tidy(s.region);
+	}
+	countRegions(stepTotals().mergePaths, stepTotals().mergeCorners);
+	stage("merge+weld");
 
 	// 4. links between the regions (whole building, before the hull): what is not linked is a wall
 	std::vector<Seg> regionSegs;
@@ -1173,7 +1656,8 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			// the removed floor as triangles: outlines can be non-convex and hold holes, which a viewer cannot fill as drawn. Viewer output only:
 			// when the whole set fails, one polygon (with its holes) at a time; one that still fails goes out as its outline
 			c2::Paths64 tris;
-			if (!removed.empty() && c2::Triangulate(removed, tris, false) != c2::TriangulateResult::success)
+			// (no caller report, no viewer: the world bake skips it; Clipper2's triangulation ran out of memory on a tilted Squin building's 3 paths with holes)
+			if (report != nullptr && !removed.empty() && c2::Triangulate(removed, tris, false) != c2::TriangulateResult::success)
 			{
 				tris.clear();
 				c2::PolyTree64 tree;
@@ -1213,6 +1697,7 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			P.region = kept;
 		}
 	}
+	countRegions(stepTotals().narrowPaths, stepTotals().narrowCorners);
 	stage("narrow");
 
 	// 6. sides and doors: the hull's section splits each region exactly (zone = region minus interior); a door's volume paints its part
@@ -1272,6 +1757,8 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 
 	// 7. convex faces per part; straight corners no other face of the surface uses are dropped; a corner of one face lying exactly on another's
 	// edge (same surface) becomes a corner there too
+	rep.unsharedCorners = conformParts(parts, surfaces, grid, cfg.mergeHeight, rep.joinedCorners, rep.edgeCorners);
+	stage("partition");
 	std::vector<IFace> iFaces;
 	for (std::size_t p = 0; p < parts.size(); ++p)
 		if (!decompose(parts[p].paths, p, iFaces))
@@ -1297,15 +1784,16 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			walk(tree);
 		}
 	{
-		std::map<std::pair<std::size_t, Key>, std::size_t> uses;
+		// (any surface's: a corner the next surface ends on stays, the two share it)
+		std::map<Key, std::size_t> uses;
 		for (const IFace& f : iFaces)
 			for (const c2::Point64& v : f.ring)
-				++uses[{ parts[f.part].surface, keyOf(v) }];
+				++uses[keyOf(v)];
 		for (IFace& f : iFaces)
 			for (std::size_t k = 0; k < f.ring.size() && f.ring.size() > 3;)
 			{
 				const std::size_t n = f.ring.size();
-				if (cross64(f.ring[(k + n - 1) % n], f.ring[k], f.ring[(k + 1) % n]) == 0 && uses[{ parts[f.part].surface, keyOf(f.ring[k]) }] == 1)
+				if (cross64(f.ring[(k + n - 1) % n], f.ring[k], f.ring[(k + 1) % n]) == 0 && uses[keyOf(f.ring[k])] == 1)
 					f.ring.erase(f.ring.begin() + static_cast<std::ptrdiff_t>(k));
 				else
 					++k;
@@ -1347,6 +1835,10 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			f.ring = std::move(ring);
 		}
 	}
+	stepTotals().parts += parts.size();
+	stepTotals().faces7 += iFaces.size();
+	for (const IFace& f : iFaces)
+		stepTotals().faceCorners7 += f.ring.size();
 	stage("faces");
 
 	// 8. face links: within a surface the exact shared edges; across surfaces (and across a crack in one) the matcher, only on stretches the regions
@@ -1408,7 +1900,9 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 					segs.push_back({ faces[f].ring[k].a, edgeEnd(faces[f], k), &faces[f].plane, faces[f].surface });
 					segEdge.push_back({ f, k });
 				}
-		const double onLine = 2.0 / grid.s;
+		// a face edge lies on its region's edge within the lattice's rounding of its ends, which a long edge extended past them magnifies (a 29 u stair
+		// flank missed 2 steps by 0.0003 u, and the Squin tower's upper floors fell off the seed: kenshi-k16.7.299)
+		const double onLine = 4.0 / grid.s;
 		const auto allowed = [&](std::size_t i, std::size_t j)
 		{
 			Intervals out;
@@ -1745,9 +2239,17 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 	// the invariants: convex, no corner twice, no edge under a grid step; no xz overlap within characterHeight in height beyond the weld (two
 	// linked surfaces may share their boundary within a few grid steps: each region's outline was simplified on its own)
 	rep.faces = out.size();
+	stepTotals().faces += out.size();
 	std::vector<Poly> insets;
+	std::vector<std::array<double, 4>> insetBox; // x0, z0, x1, z1: a cluster of tops has thousands of faces, every pair is too many to clip
 	for (const std::size_t f : out)
+	{
 		insets.push_back(inset(faceXz(faces[f]), cfg.weld));
+		std::array<double, 4> b{ 1e300, 1e300, -1e300, -1e300 };
+		for (const P2& v : insets.back())
+			b = { std::min(b[0], v[0]), std::min(b[1], v[1]), std::max(b[2], v[0]), std::max(b[3], v[1]) };
+		insetBox.push_back(b);
+	}
 	for (std::size_t i = 0; i < out.size(); ++i)
 	{
 		const Face& F = faces[out[i]];
@@ -1772,7 +2274,7 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 		rep.invalidFaces += valid ? 0 : 1;
 		for (std::size_t j = i + 1; j < out.size(); ++j)
 		{
-			if (insets[i].size() < 3 || insets[j].size() < 3)
+			if (insets[i].size() < 3 || insets[j].size() < 3 || insetBox[i][0] > insetBox[j][2] || insetBox[j][0] > insetBox[i][2] || insetBox[i][1] > insetBox[j][3] || insetBox[j][1] > insetBox[i][3])
 				continue;
 			const Poly over = intersect(insets[i], insets[j]);
 			if (over.size() < 3)

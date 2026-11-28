@@ -604,10 +604,9 @@ void lockpick(const Data& w)
 	}
 }
 
-// Looting a body (MINE/UNSURE rule, crime.cpp witnesses): a witness ignores the theft when the body is on another combat team
-// (a character it was fighting), and still witnesses it when the body is on its own team. Body and guard share a faction, so only the
-// team decides (the faction-hostility rule plays no part). Client report 2026-11-05: Hub guards KO'd the player for looting a Dust
-// Bandit they had just beaten.
+// Looting a body (crime.cpp witnesses; oracle rwh.276, 140854d10): a witness ignores the theft when its faction's relation to the body's
+// faction is <= -30 (a hostile faction's body), and witnesses it when the body is its own faction's. No combat-team test exists in the
+// exe (the k16.6.684 re-pin of the old team rule). Client report 2026-11-05: Hub guards KO'd the player for looting a Dust Bandit.
 void lootBody(const Data& w)
 {
 	for (const bool enemyBody : { true, false })
@@ -616,13 +615,13 @@ void lootBody(const Data& w)
 		const std::uint64_t guard = rig.add(w.holy, 1, 1, 0.0, 0.0, 0.0, false);
 		const std::uint64_t thief = rig.add(w.nameless, 9, 0, 0.0, 60.0, 3.14159265, true);
 		state::Fighter down = w.data->makeFighter(*w.gd, w.servant, "", rig.rng);
-		down.team = enemyBody ? 7 : rig.f(guard).team;
+		down.team = rig.f(guard).team; // the team plays no part
 		down.x = 0.0;
 		down.z = 61.0;
 		down.npcClass = 4;
-		down.dead = true; // a KO'd fighter with no injury wakes at once; the rule reads only the team
+		down.dead = true; // a KO'd fighter with no injury wakes at once; the rule reads only the body's faction
 		flecs::entity bodyEntity = rig.sim->spawnFighter(std::move(down));
-		bodyEntity.set<state::Allegiance>(state::Allegiance{w.holy});
+		bodyEntity.set<state::Allegiance>(state::Allegiance{enemyBody ? w.cities : w.holy});
 		state::Inventory pack;
 		pack.add(w.item, 1);
 		bodyEntity.set<state::Inventory>(std::move(pack));
@@ -709,7 +708,8 @@ void lawEnforcementCarry(const Data& w)
 		const bool kidnap = lift == goap::kKidnapOrder;
 		Rig rig(w);
 		const std::uint64_t guard = rig.add(w.cities, 2, 0, 0.0, 0.0, 0.0, false);
-		const std::uint64_t thief = rig.add(w.nameless, 9, 0, 0.0, 6.0, 0.0, true);
+		// The raiser's plan walks to the body first (67), and the rig has no navigation to walk with: the thief lies within the guard's reach.
+		const std::uint64_t thief = rig.add(w.nameless, 9, 0, 0.0, 3.0, 0.0, true);
 		const std::uint64_t friendOfThief = rig.add(w.nameless, 4, 0, 0.0, 40.0, 3.14159265, false);
 		const auto knockOut = [&] { rig.f(thief).unconscious = true; rig.f(thief).koTimer = 600.0; };
 		if (!kidnap)
@@ -738,14 +738,14 @@ void lawEnforcementCarry(const Data& w)
 	}
 }
 
-// kenshi-k16.6.669: the original's rule as is. A player's plain lift (order 225, not 246; the rig has no navigation, so it goes through orderArrest) of a stranger or of a prisoner sets no captive flag and
+// kenshi-k16.6.669: the original's rule as is. A player's plain lift (order 225, not 246; the rig has no navigation, so it goes through the orderArrest raiser) of a stranger or of a prisoner sets no captive flag and
 // records no crime 15 on the carrier. (The parked fix that would flag it is kenshi-w2k.5.)
 void plainPlayerLift(const Data& w)
 {
 	for (const bool prisoner : {false, true})
 	{
 		Rig rig(w);
-		const std::uint64_t player = rig.add(w.nameless, 9, 0, 0.0, 6.0, 0.0, true);
+		const std::uint64_t player = rig.add(w.nameless, 9, 0, 0.0, 3.0, 0.0, true); // within the raiser's walk step's reach (no navigation to walk with)
 		const std::uint64_t victim = rig.add(prisoner ? w.nameless : w.cities, 4, 0, 0.0, 0.0, 0.0, false);
 		state::Fighter& body = rig.f(victim);
 		body.unconscious = true;

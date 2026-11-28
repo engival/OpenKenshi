@@ -263,6 +263,7 @@ struct DialoguePick
 		Stale, // dropped: older than kMaxAgeTicks
 		SpeakerGone, // the speaker is gone, down or a player character
 		Busy, // dropped: the speaker is in a conversation
+		Cooldown, // dropped: an I_SEE_* event inside the speaker's 1 s cooldown after a started conversation (Q3 cooldown)
 	};
 	DialogueEvent event;
 	Result result = Result::NoCandidates;
@@ -283,6 +284,11 @@ public:
 	static constexpr std::size_t kEvalsPerTick = 64; // DIALOGUE.md 2.2 (kDialogueEvalsPerTick)
 	static constexpr std::uint64_t kMaxAgeTicks = 40; // 2 s at 20 Hz: an older event is dropped
 	static constexpr std::size_t kLogCap = 4096;
+	static constexpr std::uint64_t kCooldownTicks = 20; // dlg+0xd0 = 1.0 s at 20 Hz (DIALOGUE_SELECTION_LIVE Q3 cooldown)
+
+	// The I_SEE_* events (3, 4, 0x1b, 0x42, 0x43): a started conversation for one cools its speaker for kCooldownTicks, during which these
+	// events are dropped, not queued. Other events are never cooled.
+	static bool cooled(int event) noexcept { return event == ev::ISeeNeutralSquad || event == 4 || event == ev::ISeeAnimalSquad || event == ev::ISeeEnemyPlayer || event == ev::ISeeAllyPlayer; }
 
 	DialogueSystem(std::shared_ptr<const DialogueBook> book, std::uint64_t seed);
 
@@ -337,11 +343,12 @@ public:
 	void forgetFired(std::uint64_t fireKey) { fired_.erase(fireKey); }
 	// The world it served was replaced (Simulation::reload): the queue, the re-fire stamps, the memory, the inputs and the speakers' caches
 	// belong to its ids and clock, so they go; the book, the forced line, the coverage and the log are the process's.
-	std::size_t worldEntries() const noexcept { return queue_.size() + fired_.size() + memory_.size() + inputs_.size() + speakers_.size(); }
+	std::size_t worldEntries() const noexcept { return queue_.size() + fired_.size() + cooldownUntil_.size() + memory_.size() + inputs_.size() + speakers_.size(); }
 	void resetWorld()
 	{
 		queue_.clear();
 		fired_.clear();
+		cooldownUntil_.clear();
 		memory_.clear();
 		inputs_.clear();
 		speakers_.clear();
@@ -378,6 +385,12 @@ public:
 	bool gateEvaluable(const Gate& gate) const;
 
 private:
+	// A conversation started for `event` by `speaker` at `tick` (step calls it for each Picked commit).
+	void noteStarted(std::uint64_t speaker, int event, std::uint64_t tick)
+	{
+		if (cooled(event))
+			cooldownUntil_[speaker] = tick + kCooldownTicks;
+	}
 	static std::uint64_t key(std::uint64_t a, std::uint64_t b) noexcept { return a * 0x9e3779b97f4a7c15ull ^ b; }
 
 	struct SpeakerCache
@@ -404,6 +417,7 @@ private:
 	std::uint32_t forced_ = kNoIndex;
 	std::function<void(const std::string&)> forcedLog_;
 	std::unordered_map<std::uint64_t, std::uint64_t> fired_;
+	std::unordered_map<std::uint64_t, std::uint64_t> cooldownUntil_; // speaker -> first tick an I_SEE_* event is taken again (transient, 1 s)
 	std::vector<int> lineKeys_; // memo of lineKey, INT_MIN = not computed, INT_MAX = in progress
 	DialogueCoverage coverage_;
 	std::uint64_t staleDropped_ = 0;

@@ -137,6 +137,10 @@ private:
 	std::int32_t weaponType_, armourType_, containerType_, crossbowType_, limbType_, itemType_;
 };
 
+// An animal's trade value (rwh.248 4.3, FUN_1406a9440): base x (age + 0.1), so a newborn is 10% of the base and an adult 110%. UNSURE: the
+// sim has no animal-buying row yet (the CHOOSE_ANIMALS_BUYING dialogue is not wired to a shop); this is the factor it will use.
+inline std::int32_t animalPrice(double base, double age) noexcept { return static_cast<std::int32_t>((age + 0.1) * base); }
+
 // The squad entity's character `member` belongs to, or an invalid entity.
 flecs::entity squadOf(flecs::entity member);
 

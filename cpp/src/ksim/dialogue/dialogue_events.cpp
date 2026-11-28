@@ -1058,10 +1058,21 @@ std::vector<DialoguePick> DialogueSystem::step(const DialogueWorld& world, std::
 			continue;
 		}
 		++used;
-		picks.push_back(evaluate(world, event));
+		const auto cooling = cooled(event.event) ? cooldownUntil_.find(event.speaker) : cooldownUntil_.end();
+		if (cooling != cooldownUntil_.end() && tick < cooling->second)
+		{
+			DialoguePick dropped;
+			dropped.event = event;
+			dropped.result = DialoguePick::Result::Cooldown;
+			picks.push_back(dropped);
+		} else {
+			picks.push_back(evaluate(world, event));
+		}
 		log_.push_back(picks.back());
 		if (commit)
 			commit(picks.back());
+		if (picks.back().result == DialoguePick::Result::Picked)
+			noteStarted(event.speaker, event.event, tick);
 	}
 	queue_.insert(queue_.begin(), keep.begin(), keep.end());
 	while (log_.size() > kLogCap)

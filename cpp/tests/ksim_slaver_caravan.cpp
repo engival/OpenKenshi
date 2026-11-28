@@ -315,6 +315,29 @@ void slaverCapture(const std::string& bake)
 
 	// The chain: watch every tick. The KO is held (a KO that outlasts the chain, as a fresh one does) until the lift.
 	std::uint64_t captor = 0;
+	auto medicXp = [&]()
+	{
+		double xp = 0.0;
+		for (const Person& p : caravan.members)
+		{
+			const state::Fighter* f = sim.combat()->find(p.id);
+			if (f != nullptr)
+				xp += f->skills.medic;
+		}
+		return xp;
+	};
+	const double xpBefore = medicXp();
+	bool kitOpened = false; // a squadmate's kit charge seen while the captive is being aided (rwh.223: a charge's aid is kit-less)
+	const auto scanKits = [&]()
+	{
+		if (!sim.aided(game.player))
+			return;
+		for (const Person& p : caravan.members)
+		{
+			const state::Fighter* f = sim.combat()->find(p.id);
+			kitOpened = kitOpened || (f != nullptr && f->kitCharges > 0.0);
+		}
+	};
 	double captorElapsed = -2.0;
 	std::uint64_t chainTick = 0;
 	std::uint64_t stripTick = 0;
@@ -323,7 +346,8 @@ void slaverCapture(const std::string& bake)
 	double stripElapsed = -1.0;
 	double shackleElapsed = -1.0;
 	bool stripBeforeShackle = true;
-	for (int i = 0; i < 20 * 120 && carryTick == 0; ++i)
+	// The kit-less aid (1.0 pool/s per medic) is slower than a kit, and the lift waits on it: allow 600 s.
+	for (int i = 0; i < 20 * 600 && carryTick == 0; ++i)
 	{
 		state::Fighter& me = game.me();
 		if (!me.unconscious && me.carriedBy == 0)
@@ -332,6 +356,7 @@ void slaverCapture(const std::string& bake)
 			me.koTimer = 600.0;
 		}
 		sim.run(1);
+		scanKits();
 		for (const Person& p : caravan.members)
 		{
 			flecs::entity entity = entityOf(sim, p.id);
@@ -386,7 +411,8 @@ void slaverCapture(const std::string& bake)
 	// The capture goal ends at the cuff (167's goal state, s58); the lift is the caging goal's (task CB), so any caravan member may
 	// carry the player (the pack's own 168 row picks it up).
 	const std::uint64_t carrier = me.carriedBy;
-	check(carryTick != 0 && carrier != 0 && fighterOf(sim, carrier)->carrying == game.player, "a caravan member carries the player");
+	test::require(carryTick != 0 && carrier != 0, "the captive is carried (the lift waits on the squad's aid)");
+	check(fighterOf(sim, carrier)->carrying == game.player, "a caravan member carries the player");
 	check(hasShackles(sim, game.player), "the Prisoner Shackles are worn in the boots slot");
 	bool armourSlot = false;
 	for (const state::FighterArmour& piece : me.armour)
@@ -398,28 +424,18 @@ void slaverCapture(const std::string& bake)
 	ecsOf(sim).each([&](const state::GroundItem& g) { clubOnGround = clubOnGround || (g.itemSid == club->stringID); });
 	check(clubOnGround, "the club lies on the ground");
 
-	// First aid: the squad's medic spent kit charges on the captive.
-	double kitCharges = -1.0;
-	for (const Person& p : caravan.members)
-	{
-		const state::Fighter* f = sim.combat()->find(p.id);
-		if (f != nullptr && f->kitCharges > 0.0)
-			kitCharges = std::max(kitCharges, f->kitCharges);
-	}
-	for (int i = 0; i < 20 * 10 && kitCharges < 0.0; ++i)
+	// First aid: the captive is its captors' charge, so the squad's medic treats it kit-less (rwh.223 section 1: no kit is opened, the
+	// flat 1.0/s rate); the witness is a squadmate's medic XP rising, and no kit charge being spent.
+	for (int i = 0; i < 20 * 10 && medicXp() <= xpBefore; ++i)
 	{
 		game.me().unconscious = true;
 		game.me().koTimer = 600.0;
 		sim.run(1);
-		for (const Person& p : caravan.members)
-		{
-			const state::Fighter* f = sim.combat()->find(p.id);
-			if (f != nullptr && f->kitCharges > 0.0)
-				kitCharges = std::max(kitCharges, f->kitCharges);
-		}
+		scanKits();
 	}
-	std::cout << "first aid: the medic's kit has " << kitCharges << " charges\n";
-	check(kitCharges >= 0.0, "a squadmate gave the captive first aid (a kit was opened)");
+	std::cout << "first aid: medic xp " << xpBefore << " -> " << medicXp() << ", kit opened " << kitOpened << "\n";
+	check(medicXp() > xpBefore, "a squadmate gave the captive first aid");
+	check(!kitOpened, "the captive's aid is kit-less (its captors' charge)");
 
 	// The lift finishes first (the carry's phase 0 is 2.343 s): only then can a wake put the person down.
 	for (int i = 0; i < 60; ++i)
@@ -584,7 +600,8 @@ void caravanWithAi(const std::string& bake)
 	std::cout << "ai caravan: " << caravan.members.size() << " members, staying " << trip->staying << " (player " << game.player << ")\n";
 
 	// This fixture pins the catch and the carry, not the aid: the guards' spawn kits (k16.6.287) would have the whole squad heal the slave
-	// first (58 before 168), which wakes it, and the awake captive follows instead (171). ksim_slavers_capture pins the aid.
+	// first (58 before 168), which wakes it, and the awake captive follows instead (171). ksim_slavers_capture pins the aid. A kit-less
+	// aid on the captors' charge (rwh.223 s1) needs no kit, so stripping them is not enough: the body is held uninjured too (below).
 	for (const Person& p : caravan.members)
 		std::erase_if(packOf(sim, p.id).items, [&](const state::Inventory::Entry& entry)
 		{
@@ -609,6 +626,12 @@ void caravanWithAi(const std::string& bake)
 			me.unconscious = true;
 			me.koTimer = 600.0;
 		}
+		for (state::FighterPart& part : me.parts) // nothing to aid (the KO is what is held)
+		{
+			part.health = part.maxHealth - part.wear;
+			part.pool = 0.0;
+		}
+		me.wounds.clear();
 		sim.run(1);
 		for (const Person& p : caravan.members)
 		{
@@ -635,7 +658,8 @@ void caravanWithAi(const std::string& bake)
 	check(chainTick != 0 && captor != 0, "a caravan member took CAPTURE_NEW_SLAVES 167 on the player");
 	// The lift is the caging goal's (task CB): any caravan member may carry the chained player.
 	const std::uint64_t carrier = me.carriedBy;
-	check(carryTick != 0 && carrier != 0 && fighterOf(sim, carrier)->carrying == game.player, "a caravan member carries the player");
+	test::require(carryTick != 0 && carrier != 0, "the caravan lifts the player");
+	check(fighterOf(sim, carrier)->carrying == game.player, "a caravan member carries the player");
 	check(me.slaveState == 1 && !me.captorSid.empty() && hasShackles(sim, game.player), "the player is a shackled slave of the caravan's faction");
 	check(caravan.squad.get<state::TraderTrip>() != nullptr, "the trip state stays on the squad through the build");
 

@@ -398,12 +398,12 @@ bool Simulation::shelteredAt(double x, double y, double z) const
 
 Body Simulation::body(const state::Fighter& f) const
 {
-	return combat_ != nullptr ? combat_->data().body(f.raceSid) : Body{};
+	return combat_ != nullptr ? combat_->data().body(f) : Body{};
 }
 
 double Simulation::pathRadius(const state::Fighter& f) const
 {
-	return combat_ != nullptr ? combat_->data().pathRadius(f.raceSid) : 0.0;
+	return combat_ != nullptr ? combat_->data().pathRadius(f) : 0.0;
 }
 
 void Simulation::placeInBuildings()
@@ -589,8 +589,8 @@ void Simulation::stepCarry()
 			continue;
 		}
 		// The 240 arrest lift takes any body isTargetDown (rwh.124 4.1), conscious or not, and a carried body is down whatever it does (4.1: carried).
-		const auto arrestOrder = arrestOrders_.find(id);
-		const bool arrestLift = arrestOrder != arrestOrders_.end() && arrestOrder->second.lift == goap::kLiftPersonSnatchingInTown && arrestOrder->second.victim == step.target;
+		const goap::LiftRule lift = goap::liftRule(liftTaskOf(id, step.target));
+		const bool arrestLift = lift.needsDown;
 		if (step.phase == 0)
 		{
 			// The body must still be there to be lifted.
@@ -617,7 +617,7 @@ void Simulation::stepCarry()
 				combat_->dropTarget(step.target);
 				// rwh.162: the exe writes the captive flag (CharStatus+0xe9) only in Task_Kidnapping (order 246); a plain lift, a take-out and an arrest
 				// lift set nothing (parked future fix: kenshi-w2k.5). A slave is judged by its slave state instead.
-				carried->captive = arrestOrder != arrestOrders_.end() && arrestOrder->second.lift == goap::kKidnapOrder && carried->slaveState != 1 && carried->slaveState != 2;
+				carried->captive = lift.captive && carried->slaveState != 1 && carried->slaveState != 2;
 				f.carrying = step.target;
 			}
 			if (step.elapsed >= kLiftSeconds - kStepEpsilon)
@@ -1124,6 +1124,94 @@ bool Simulation::reportEnslaving(std::uint64_t cuffer, std::uint64_t victim)
 	return reportCrime(cuffer, crime::kEnslaving, own->factionSid, victim);
 }
 
+// OURS: how long a lift other than 240 waits for its target to be liftable before it is dropped. The 240 lift has no timer
+// (kenshi-rwh.124 section 5: considerJobQueue reads no age; the order ends by its task, utility <= 0, clearOrders or the world).
+constexpr double kLiftWaitSeconds = 120.0;
+
+std::uint16_t Simulation::liftTaskOf(std::uint64_t id, std::uint64_t victimId) const
+{
+	const flecs::entity actor = fighterEntity(id);
+	const state::Routine* r = actor.is_valid() ? actor.get<state::Routine>() : nullptr;
+	if (r != nullptr && r->chainTarget == victimId && r->step < r->plan.size() && goap::isLiftTask(r->plan[r->step]))
+		return r->plan[r->step];
+	if (r != nullptr && r->chainTarget == victimId && arrestRaised(*r)) // the arrest's lift rules hold for the carry after it, to the cage
+		for (const std::uint16_t t : r->plan)
+			if (goap::isLiftTask(t))
+				return t;
+	return 0;
+}
+
+auto Simulation::liftStart(std::uint64_t id, std::uint64_t victimId, std::uint16_t task, LiftRun& run) -> LiftStatus
+{
+	state::Fighter* victim = combat_->find(victimId);
+	if (!goap::liftRule(task).startNotice || victim == nullptr)
+		return LiftStatus::Proceed;
+	// Task_Kidnapping's start (vf1 14034ffa0) fails for a target already down or dead, and the tick after a failed start (vf2 1403552d0)
+	// runs once more: both force-notice the lifter from the target (rwh.76; aware 1). OURS (UNSURE): the start roll 140885600 for a
+	// conscious target is not decoded, so a conscious target is not failed here; it waits to be downed as every lift does.
+	if (run.gaveUp)
+	{
+		perception::notice(*victim, id);
+		return LiftStatus::Ended;
+	}
+	if (!run.started)
+	{
+		run.started = true;
+		if (victim->unconscious || victim->dead)
+		{
+			perception::notice(*victim, id);
+			run.gaveUp = true;
+			return LiftStatus::Waiting;
+		}
+	}
+	return LiftStatus::Proceed;
+}
+
+auto Simulation::liftStep(std::uint64_t id, std::uint64_t victimId, std::uint16_t task, LiftRun& run) -> LiftStatus
+{
+	const goap::LiftRule rule = goap::liftRule(task);
+	state::Fighter* f = combat_->find(id);
+	state::Fighter* victim = combat_->find(victimId);
+	flecs::entity actor = fighterEntity(id);
+	if (f->carrying == victimId)
+	{
+		const state::CarryStep* step = actor.get<state::CarryStep>();
+		return step != nullptr && step->phase != 1 ? LiftStatus::Waiting : LiftStatus::Carrying; // still lifting (or putting down)
+	}
+	const double waited = static_cast<double>(ticksSince(clockTick(), run.since)) * kTickSeconds;
+	bool lifted = false; // the snatch's lift starts in the same tick, ahead of the dropped carrier's own retry
+	if (victim->carriedBy != 0 && victim->carriedBy != id)
+	{
+		if (rule.snatchOnce && !run.snatched)
+		{
+			// 213 snatches the person from whoever carries it, once: the carrier's own order lifts the dropped body again (its retry is on the
+			// squad interval) and a second snatch every time it wins the lift would trade the body for ever (kenshi-k16.6.143). The body free after the drop,
+			// the lifter's own lift starts below in this tick. The snatch loser (carried again, run.snatched) ends at once: end 2 of
+			// rwh.124 section 5 (the finder no longer resolves a carried body, utility <= 0); it used to wait kLiftWaitSeconds (k16.6.187).
+			dropCarried(victim->carriedBy);
+			run.snatched = true;
+			lifted = true;
+		} else if (rule.refusesCarried || waited > kLiftWaitSeconds) {
+			// 240 refuses a carried target (Task_LiftSomething::vf1 14034f990, rwh.104 2.4): a lift started on a body the slaver already holds
+			// ends at once (the slaver's chain goes on); only 213 takes it off the carrier. The other lifts keep the wait (OURS).
+			return LiftStatus::Ended;
+		}
+	}
+	// 240's lift needs isTargetDown (rwh.124 4.1: KO'd, dead, in a bed / cage, ragdolled or crouched), refused at assignment while the
+	// victim stands: it stays queued and is retried, no attack step (rwh.125: the guard's own package re-downs it). The other lifts keep
+	// the KO'd / dead test.
+	const bool liftable = rule.needsDown ? isTargetDown(*victim) : victim->unconscious || victim->dead;
+	if (!liftable || victim->carriedBy != 0)
+	{
+		if (!rule.needsDown && waited > kLiftWaitSeconds)
+			return LiftStatus::Ended;
+	} else if (!actor.has<state::InteractTask>() && !actor.has<state::CarryStep>() && (lifted || clockTick() % kSquadIntervalTicks == 0)) {
+		f->clearRoute();
+		beginInteract(id, victimId, static_cast<std::uint8_t>(InteractAction::Carry), 0, {}, true, rule.needsDown ? kInteractFlagArrestLift : 0);
+	}
+	return LiftStatus::Waiting;
+}
+
 void Simulation::stepSlaveTrade()
 {
 	if (combat_ == nullptr || combat_->empty())
@@ -1201,6 +1289,24 @@ void Simulation::stepSlaveTrade()
 				combat_->dropTarget(members[i].id);
 		}
 
+	// A lift run lives as long as its plan stands on the lift step, an arrest mark as long as goal 112 holds a plan: the chain ending (any way) drops them.
+	for (std::size_t i = 0; i < members.size(); ++i)
+	{
+		const flecs::entity holder = ecs.entity(combatEntities_[i]);
+		const state::Routine* plan = holder.get<state::Routine>();
+		if (plan == nullptr)
+			continue;
+		const bool liftStale = plan->lift.active && !(plan->chainTarget != 0 && plan->step < plan->plan.size() && goap::isLiftTask(plan->plan[plan->step]));
+		const bool arrestStale = plan->arrest && (plan->goal != routines::task::FindCageAndPutIn || plan->plan.empty());
+		if (!liftStale && !arrestStale)
+			continue;
+		state::Routine fixed = *plan;
+		if (liftStale)
+			fixed.lift = {};
+		if (arrestStale)
+			fixed.arrest = false;
+		holder.set<state::Routine>(std::move(fixed));
+	}
 	for (std::size_t i = 0; i < members.size(); ++i)
 	{
 		flecs::entity actor = ecs.entity(combatEntities_[i]);
@@ -1220,6 +1326,37 @@ void Simulation::stepSlaveTrade()
 
 		state::Fighter& f = *combat_->find(id);
 		const std::uint64_t bodyId = r.chainTarget;
+		// The arrest raise (orderArrest) takes its cage here, once the body is in the arms: the nearest free cage the guard's faction may use,
+		// looked for again every tick (a cage taken meanwhile is dropped). No free cage for kArrestWaitSeconds ends it, the body put down.
+		bool arrestPicked = false;
+		if (arrestRaised(r) && f.carrying == bodyId)
+		{
+			const routines::SiteEntry* pick = arrestCage(id);
+			const state::RoutineSite want = pick != nullptr
+				? state::RoutineSite{static_cast<std::uint8_t>(routines::SiteKind::Cage), pick->site.object, pick->site.slot} : state::RoutineSite{};
+			arrestPicked = !(want == r.target);
+			r.target = want;
+			if (clockTick() % 200 == 0)
+			{
+				std::ostringstream line;
+				line << "arrest member " << id << " body " << bodyId << " cage " << (pick != nullptr ? pick->site.object : 0) << " at "
+					<< (pick != nullptr ? std::hypot(f.x - pick->x, f.z - pick->z) : -1.0) << " u walking " << f.walking();
+				logTask(line.str());
+			}
+			// OURS: the wait for a free cage. The 240 lift has no timer (rwh.124 5); the cage wait was the side executor's 120 s from the order.
+			constexpr double kArrestWaitSeconds = 120.0;
+			if (pick == nullptr && static_cast<double>(ticksSince(clockTick(), r.since)) * kTickSeconds > kArrestWaitSeconds)
+			{
+				dropCarried(id);
+				r.chainTarget = 0;
+				r.chainElapsed = -1.0;
+				r.plan.clear();
+				r.step = 0;
+				actor.set<state::Routine>(std::move(r));
+				mirrorFighter(id);
+				continue;
+			}
+		}
 		const routines::Site site{static_cast<routines::SiteKind>(r.target.kind), r.target.object, r.target.slot};
 		// The put-in site: 112's cage, or 106's bed (the same chain, the bed's own function for the reach).
 		const bool bedGoal = r.goal == routines::task::FindBedAndPutIn;
@@ -1261,7 +1398,7 @@ void Simulation::stepSlaveTrade()
 		// The chain ends without a trace when the body is gone or dead, the catcher is put down, another member carries it, it wakes
 		// before the cuff, or a step takes too long. (167's end log, task BR2.)
 		const bool lifted = f.carrying == bodyId;
-		if (body != nullptr && body->dead && lifted && r.goal == routines::task::FindCageAndPutIn)
+		if (body != nullptr && body->dead && lifted && r.goal == routines::task::FindCageAndPutIn && !arrestRaised(r))
 		{
 			// The carried man died in the arms: 112's row (isCarriedDudeDead = 0) no longer plans, and the planner's other provider of
 			// the same effect, 281 FIND_CAGE_AND_PUT_DEADGUY_IN (dt26 section 0), takes the chain over at the same cage.
@@ -1285,9 +1422,12 @@ void Simulation::stepSlaveTrade()
 			ended = "the body died";
 		else if (f.dead || f.unconscious || f.down)
 			ended = "the catcher is down";
-		else if (!lifted && body->carriedBy != 0)
+		else if (!lifted && body->cageBuilding != 0 && arrestRaised(r))
+			ended = "the body is already caged";
+		else if (!lifted && body->carriedBy != 0 && !arrestRaised(r)) // the arrest lifts decide a carried body themselves (213 snatches it, 240 refuses it)
 			ended = "another member carries it";
-		else if (!lifted && body->slaveState != 1 && !(body->unconscious || body->down) && !(barRunning && r.chainElapsed >= 0.0))
+		else if (!lifted && body->slaveState != 1 && !(body->unconscious || body->down) && !(barRunning && r.chainElapsed >= 0.0) && !arrestRaised(r) // the arrest lifts wait for the body (liftStep's own timers)
+			&& std::none_of(r.plan.begin(), r.plan.end(), [](std::uint16_t t) { return !goap::liftRule(t).endsWhenWoke; }))
 			ended = "the body woke before the cuff"; // once the bar runs the captive is held: it comes round during the cuff and the cuff goes on (rwh.89 run 1)
 		else if (r.chainElapsed > kRestrainSeconds + kStepGiveUpSeconds)
 			ended = "too long";
@@ -1312,7 +1452,7 @@ void Simulation::stepSlaveTrade()
 		// Run the plan: a step that completes at once hands over to the next one in the same tick (the exe's startNextPlanStep runs
 		// from checkCurrentTask, so two instant steps take one update; ours takes the tick).
 		bool finished = false;
-		bool changed = false;
+		bool changed = arrestPicked;
 		bool noRoute = false;
 		while (!finished && r.step < r.plan.size())
 		{
@@ -1505,6 +1645,42 @@ void Simulation::stepSlaveTrade()
 				f.clearRoute();
 				beginInteract(id, bodyId, static_cast<std::uint8_t>(InteractAction::Carry), 0, {}, true);
 				changed = true;
+				break;
+			}
+			if (task == goap::kLiftPersonSnatching || task == goap::kLiftPersonPlayerOrder || task == goap::kLiftPersonSnatchingInTown
+				|| task == goap::kKidnapOrder)
+			{
+				// The lift variants named by the package data (the 240 arrest lift of the plan [240, 112], 213, 225, 246): the rules are the
+				// task id's (goap::liftRule), the run is liftStep's, shared with the arrest side executor.
+				LiftRun& run = r.lift;
+				const LiftRun before = run;
+				if (!run.active)
+				{
+					run.active = true;
+					run.since = clockTick();
+				}
+				LiftStatus status = liftStart(id, bodyId, task, run);
+				if (status == LiftStatus::Proceed)
+					status = liftStep(id, bodyId, task, run);
+				if (status == LiftStatus::Carrying)
+				{
+					run = {};
+					++r.step;
+					changed = true;
+					continue;
+				}
+				if (status == LiftStatus::Ended)
+				{
+					run = {};
+					r.chainTarget = 0;
+					r.chainElapsed = -1.0;
+					r.plan.clear();
+					r.step = 0;
+					finished = true;
+					changed = true;
+				}
+				changed = changed || run.active != before.active || run.since != before.since || run.started != before.started
+					|| run.snatched != before.snatched || run.gaveUp != before.gaveUp;
 				break;
 			}
 			if (task == goap::kPutInBed)

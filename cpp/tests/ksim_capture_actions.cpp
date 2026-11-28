@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -38,6 +39,12 @@ namespace
 
 constexpr std::int64_t kForceTicks = 400; // the forced aid's span (20 s) after the cuff
 constexpr std::int64_t kLiftBoundTicks = 1200; // the lift starts within 60 s of the aid's end (OURS)
+
+// A lift clip is on this body when the member already carries it, or stands at it (the clip runs 0.987 s before the body attaches).
+bool liftsBody(const state::Fighter& lifter, const state::Fighter& body, std::uint64_t bodyId)
+{
+	return lifter.carrying == bodyId || std::hypot(lifter.x - body.x, lifter.z - body.z) < 6.0;
+}
 
 int play(const std::uint64_t seed, const bool forceAid = false)
 {
@@ -86,10 +93,11 @@ int play(const std::uint64_t seed, const bool forceAid = false)
 	std::uint64_t medicStart = 0;
 	std::int64_t liftTicks = 0;
 	std::uint64_t liftStart = 0;
+	std::uint64_t liftBy = 0;
 	std::int64_t attachTick = -1;
 	std::int64_t aidEnd = -1; // the last tick a medic was on the body (Simulation::aided)
 	bool loopWrong = false;
-	for (int i = 0; i < 9000; ++i)
+	for (int i = 0; i < 24000; ++i)
 	{
 		sim.tick();
 		if (capturer == 0 && when("capture 181 strip member") >= 0)
@@ -117,9 +125,18 @@ int play(const std::uint64_t seed, const bool forceAid = false)
 				body->koTimer = 1.0e6;
 			}
 		}
+		// The lift is whoever carries the body: the cuffer, or (the aid being slower kit-less, rwh.223) a squadmate who reaches it first.
 		if (bodyId != 0 && sim.aided(bodyId))
 			aidEnd = static_cast<std::int64_t>(sim.clockTick());
-		if (const std::optional<Simulation::CaptureAction> action = sim.captureAction(capturer))
+		std::uint64_t lifter = capturer;
+		if (liftTicks > 0)
+			lifter = liftBy;
+		else if (!sim.captureAction(capturer))
+			for (const CombatArena::Member& m : sim.combat()->members())
+				if (const std::optional<Simulation::CaptureAction> other = sim.captureAction(m.id);
+						other && other->clip == "shoulder lift left" && liftsBody(m.fighter, *sim.combat()->find(bodyId), bodyId))
+					lifter = m.id;
+		if (const std::optional<Simulation::CaptureAction> action = sim.captureAction(lifter))
 		{
 			if (action->clip == "medic")
 			{
@@ -128,13 +145,14 @@ int play(const std::uint64_t seed, const bool forceAid = false)
 				++medicTicks;
 			} else if (action->clip == "shoulder lift left") {
 				liftStart = liftTicks == 0 ? action->start : liftStart;
+				liftBy = lifter;
 				loopWrong = loopWrong || action->loop || action->start != liftStart;
 				++liftTicks;
-				if (attachTick < 0 && sim.combat()->find(capturer)->carrying != 0)
+				if (attachTick < 0 && sim.combat()->find(liftBy)->carrying != 0)
 					attachTick = static_cast<std::int64_t>(sim.clockTick());
 			}
 		}
-		if (liftTicks > 0 && sim.combat()->find(capturer)->carrying != 0 && !sim.captureAction(capturer))
+		if (liftTicks > 0 && sim.combat()->find(liftBy)->carrying != 0 && !sim.captureAction(liftBy))
 			break; // the lift is done
 	}
 	const std::int64_t strip = when("capture 181 strip member");
@@ -187,18 +205,27 @@ int main()
 			return 77;
 		}
 		// Recipe 30's ring (k16.7.95) moved the fights: seeds 1, 2, 3, 7, 101, 706960716 and 1151889715 show no lift (the slave is up and follows after the aid);
-		// 4, 6, 100, 103 and 104 are carried (survey 2026-11-19, kenshi-k16.7.104).
+		// 4, 6, 100, 103 and 104 are carried (survey 2026-11-19, kenshi-k16.7.104). The forced aid below sweeps seeds 1-9 (any seed's squad Ids and phases):
+		// the cuffer's lift waits two squad intervals and its squad re-scores it meanwhile, so the medics take the body whatever the phase (k16.6.657: 9 of 9
+		// seeds, where the one-interval grace gave 2 of 9 and moved with every Id shift, k16.6.655).
 		int lifted = 0;
 		for (const std::uint64_t seed : {std::uint64_t{4}, std::uint64_t{6}, std::uint64_t{100}})
 			lifted += play(seed);
 		test::require(lifted >= 1, "at least one seed shows the capture's lift");
-		// The forced aid (the body held down from the cuff) needs the squad step to fall in the cuff's grace window (carry.cpp aidGrace_, one squad
-		// interval), which hangs on the squad's Id phase and so on every change to what takes Ids (k16.7.118, then k16.6.614's promotion spreading:
-		// k16.6.677, then k16.6.637's hunger and medical slices: first hit at seed 13). No one seed is stable, so the sweep stops at the first seed whose medics take the body and requires one among the first 24.
 		int aided = 0;
-		for (std::uint64_t seed = 1; seed <= 24 && aided == 0; ++seed)
-			aided += play(seed, true);
-		test::require(aided >= 1, "at least one seed in 1..24 has the squad's medics take the cuffed body on goal 58 after the cuff");
+		constexpr int kAidSeeds = 9;
+		for (std::uint64_t seed = 1; seed <= kAidSeeds; ++seed)
+		{
+			try
+			{
+				play(seed, true);
+				++aided;
+			} catch (const std::exception& e) {
+				std::cout << "forced aid seed " << seed << ": " << e.what() << "\n";
+			}
+		}
+		std::cout << "forced aid: medics took the body on " << aided << " of " << kAidSeeds << " seeds\n";
+		test::require(aided * 3 >= kAidSeeds * 2, "the medics take the cuffed body on at least 2/3 of seeds 1-9");
 		std::cout << "ksim_capture_actions ok\n";
 	} catch (const std::exception& e) {
 		std::cerr << "ksim_capture_actions: " << e.what() << "\n";

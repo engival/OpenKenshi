@@ -9,7 +9,6 @@
 #include <deque>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstdint>
 #include <functional>
@@ -27,6 +26,11 @@ namespace
 {
 
 using P3 = std::array<double, 3>;
+
+// One corner: two points of the cut this near each other in xz are the same vertex, on the ground and on the tops alike. Each side takes a corner
+// within 1e-4 u of a cut line as lying on it (splitBy), so the same crossing computed from the two sides can differ by that over the sine of the
+// lines' angle; under this they are one point by construction, never by a later move.
+constexpr double kSeamOn = 1e-3;
 
 // The signed loop area a corner removal takes away: the loop runs b -> v -> a (the boundary edge v -> a leaves v; a = the ring's first vertex)
 double loopCut(const P3& a, const P3& v, const P3& b)
@@ -116,10 +120,10 @@ double area2(const std::vector<P2>& p)
 }
 
 // Splits a convex polygon by a line. False when the line does not cross it (out untouched). The crossing point is computed from the
-// lexicographically smaller end, so both sides of a shared edge get the same bits.
-bool splitBy(const std::vector<P2>& p, const Line& L, std::vector<P2>& neg, std::vector<P2>& pos)
+// lexicographically smaller end, so both sides of a shared edge get the same bits. `eps`: a point that close to the line is on it (the vertex merge
+// tolerance; the ground's cut passes the seam tolerance for a shape whose top faces have already cut along their own lines).
+bool splitBy(const std::vector<P2>& p, const Line& L, std::vector<P2>& neg, std::vector<P2>& pos, double eps = 1e-4)
 {
-	constexpr double eps = 1e-4;	// the vertex merge tolerance: a point that close to the line is on it
 	std::vector<double> f(p.size());
 	bool below = false, above = false;
 	for (size_t i = 0; i < p.size(); ++i)
@@ -195,6 +199,7 @@ struct PreparedCutter
 	std::vector<CutTri> tris;
 	std::vector<Wall> walls;	// Projected only
 	bool band = false;	// cuts only where a surface lies in the rwh293 band (ground + cutBase .. + characterHeight): no solid inferred from hit parity or pairs
+	bool top = false;	// the kept pieces of the tops (kenshi-k16.7.291): the ground goes wherever one lies within characterHeight of it, over or under
 	// xz cells of 32 u -> triangles whose box touches the cell, built on first use (the deck test's vertical queries)
 	mutable std::unordered_map<uint64_t, std::vector<int>> cells;
 	mutable bool indexed = false;
@@ -368,7 +373,9 @@ public:
 				pcs_.back().box = Box2{};
 		}
 	}
-	void tops(const std::vector<Cutter>& cutters, const Params& prm, Stats& st);
+	void topFaces(const std::vector<Cutter>& cutters, const Params& prm, Stats& st);
+	void topPieces(const Params& prm, Stats& st);
+	void tops(const Params& prm, Stats& st);
 	bool buildingAt(const P2& q, double y) const;	// a building cutter takes the ground out at q (xz) over height y
 	native::Mesh finish(const std::vector<std::array<double, 2>>& seeds, Stats& st);
 
@@ -381,15 +388,8 @@ private:
 		double key = 0;		// the queue order: an inner vertex by its height error, a border vertex after those by its cap area (smallest first, the original's order)
 		double cut = 0;		// a border removal: the signed loop area it takes away
 		bool border = false;
-		int pa = -1, pb = -1;	// straighten: the border chord the removal makes and the original outline points it now stands for
-		std::vector<P3> owned;
 	};
-	std::unordered_map<int64_t, std::vector<int>> outline_;	// straighten: the original outline vertices by 8 u cell (pinch guard)
 	static int64_t cellKey(int cx, int cz) { return ((int64_t)cx << 32) ^ (uint32_t)cz; }
-	std::unordered_map<int, std::vector<int>> vcomp_;	// straighten: vertex -> the pieces its triangles belong to
-	std::unordered_set<int> pinchV_;	// straighten: vertices where two pieces touch (a zero-width pinch)
-	void indexOutline();
-	bool pinched(const Plan& plan, int v) const;
 	bool loopGuard(int v, int a, int b, double cut) const;
 	void indexLoops();
 	void classifyBorder(Stats& st);
@@ -401,11 +401,8 @@ private:
 	std::vector<LoopSeg> loopSegs_;	// the loops' edges, the removed ones skipped; a chord is added when a corner goes
 	std::unordered_map<int64_t, std::vector<int>> loopCells_;	// 8 u cells -> loopSegs_ indexes
 public:
-	std::size_t refusedLoop_ = 0, refusedCorridor_ = 0, refusedDepth_ = 0;	// evaluations a guard refused (a vertex is evaluated more than once)
+	std::size_t refusedLoop_ = 0, refusedCorridor_ = 0, refusedDepth_ = 0, refusedGround_ = 0;	// evaluations a guard refused (a vertex is evaluated more than once)
 private:
-	std::map<std::pair<int, int>, std::vector<P3>> dropped_;	// straighten: per border edge (smaller id first), the outline points dropped under it
-	static std::pair<int, int> edgeKey(int a, int b) { return { std::min(a, b), std::max(a, b) }; }
-
 	bool walkable(const P3& a, const P3& b, const P3& c) const
 	{
 		const P3 n = normal(a, b, c);
@@ -444,6 +441,7 @@ private:
 	std::vector<Tri> T_;
 	std::vector<std::vector<int>> vt_;	// vertex -> triangles (dead ones dropped lazily)
 	std::vector<uint8_t> fixed_, removed_, rimFree_, rim_;	// rim_: bit per window side
+	std::vector<uint8_t> seamLine_;	// fixSeams: a border vertex of the seam with no top corner on it (it goes only when it is straight on the border)
 	std::vector<uint32_t> stamp_;
 	std::vector<PreparedCutter> pcs_;
 	std::vector<std::vector<int>> topPolys_;	// the walkable tops: convex polygons over P_, counter-clockwise
@@ -452,6 +450,41 @@ private:
 	std::vector<const Cutter*> topCutter_;	// per label: the cutter it came from (its seam)
 	std::deque<Cutter> madeTops_;	// tops(): an object's walkable faces as surfgen made them (stable addresses)
 	std::unordered_map<uint64_t, std::vector<int>> topPos_;	// vertex hash for the tops (xz at 1e-3, searched 3 x 3, y within 1e-3)
+	// The insertion (kenshi-k16.7.291). The tops' faces as step 1 made them (topFaces): per source its owner (label, seam) and its up-facing
+	// triangles. topPieces cuts them against the terrain itself and what else decides a top; the pieces left are the tops, and their fans are the
+	// cutters of the ground (facePcs_, one per source), so the ground's border under a top is the top's own outline.
+	struct Source
+	{
+		const Cutter* owner;
+		const Cutter* faces;
+	};
+	std::vector<Source> sources_;
+	struct TopPiece
+	{
+		std::vector<P2> poly;	// convex, counter-clockwise
+		double A, B, C;	// its plane
+		int source;
+	};
+	std::vector<TopPiece> pieces_;
+	std::deque<Cutter> pieceCutters_;
+	std::vector<PreparedCutter> facePcs_;
+	double terrainAt(const P2& q) const;
+	std::vector<uint8_t> hasTop_;	// per pcs_: a shape of an owner with top faces (its lines give way to the faces' within seamTol)
+	std::unordered_map<uint64_t, std::vector<int>> groundPos_;	// the ground's vertices by xz (1e-3 cells), for the tops' seam vertices
+	// The simplifier runs on the joined mesh (kenshi-k16.7.297): the seam's vertices are fixed (fixSeams), so an edge with ground on one side and a top
+	// on the other is never a border it may move; a concave border vertex never goes where the ground would grow under or over a top (capOverTop).
+	std::unordered_map<uint64_t, std::vector<std::array<int, 2>>> topEdgeCells_;	// 8 u cells -> the top pieces' edges
+	std::unordered_map<uint64_t, std::vector<int>> topVertCells_;	// 8 u cells -> the top pieces' corners
+	bool capOverTop(const P3& A, const P3& V, const P3& B) const;
+	// every ground border edge, pinched loops too (kenshi-k16.7.307), in 8 u cells; a chord is added when a border corner goes, removed ones are skipped
+	std::vector<std::array<int, 2>> borderSegs_;
+	std::unordered_map<int64_t, std::vector<int>> borderCells_;
+	void addBorderSeg(int s, int e);
+	bool capOverGround(int v, const P3& A, const P3& V, const P3& B) const;
+public:
+	void fixSeams();
+private:
+	void conform(std::vector<std::vector<int>>& poly, const std::vector<uint8_t>& dead, std::unordered_map<uint64_t, int>& owner, Stats& st);
 
 	struct TerrTri
 	{
@@ -544,9 +577,27 @@ void Gen::build(Stats& st)
 
 // Whether the cutter takes the ground out at m (xz) over ground height g: the span rule of cutByCutter on the hits at m (sorted heights, a copy is
 // edited).
-bool cutterDrops(const PreparedCutter& pc, const P2& m, double g, double lo, double hi, std::vector<double>& hits)
+// `buried`: only a point with the whole band inside one span of the solid (more than `hi` of its body over the point): what the tops' shadow cut,
+// which sees the surfaces within `hi` above a face, leaves standing inside a solid.
+bool cutterDrops(const PreparedCutter& pc, const P2& m, double g, double lo, double hi, std::vector<double>& hits, bool useBand = true, bool buried = false)
 {
 	bool drop = false;
+	if (pc.top)
+	{
+		for (const double h : hits)
+			drop = drop || (h > g - hi && h < g + hi);
+		return drop;
+	}
+	if (buried)
+	{
+		if (pc.src->projected)
+			return false;
+		if (hits.size() % 2)
+			hits.insert(hits.begin(), -1e300);
+		for (size_t k = 0; k + 1 < hits.size() && !drop; k += 2)
+			drop = hits[k] <= g + lo && hits[k + 1] >= g + hi;
+		return drop;
+	}
 	if (pc.src->projected)
 	{
 		// any surface over it, or inside the walls' outline (an open shell, no caps): even-odd crossings of a ray towards +x
@@ -559,7 +610,7 @@ bool cutterDrops(const PreparedCutter& pc, const P2& m, double g, double lo, dou
 		const double y0 = g + lo, y1 = g + hi;
 		for (const double h : hits)
 			drop = drop || (h > y0 && h < y1);
-		if (pc.band)
+		if (pc.band && useBand)
 			return drop;
 		if (hits.size() % 2)
 			hits.insert(hits.begin(), -1e300);	// a shell open at the bottom (a rock sunk in the ground)
@@ -573,8 +624,9 @@ bool cutterDrops(const PreparedCutter& pc, const P2& m, double g, double lo, dou
 // its planes cross the plane + lo / + hi, each piece dropped by its centre (the span rule; `projected`: any hit). `skipSelf` >= 0: hits within it of
 // the plane do not count (a top face does not cut itself). Returns the number of pieces dropped.
 // A part of a piece that loses nothing comes back whole, not as the fragments the cut lines made of it.
+// `eps`: splitBy's tolerance. `adjust` (optional): edits the hits at a piece's centre before the rule reads them.
 std::size_t cutByCutter(const PreparedCutter& pc, std::vector<std::vector<P2>>& pieces, double gA, double gB, double gC, double lo, double hi,
-	double skipSelf)
+	double skipSelf, double eps = 1e-4, const std::function<void(const P2&, std::vector<double>&)>* adjust = nullptr)
 {
 	// One piece under the cuts: a binary tree, each split line making two children of every leaf it crosses. A node all of whose leaves stay comes
 	// out whole (kenshi-k16.7.212): the cut lines of a part that loses nothing leave no fragments (zone 52,52's tops were 4.4 M pieces, two thirds
@@ -607,7 +659,7 @@ std::size_t cutByCutter(const PreparedCutter& pc, std::vector<std::vector<P2>>& 
 			grown.clear();
 			for (const int at : leaves)
 			{
-				if (!boxOf(nodes[at].poly).overlaps(within) || !splitBy(nodes[at].poly, L, neg, pos))
+				if (!boxOf(nodes[at].poly).overlaps(within) || !splitBy(nodes[at].poly, L, neg, pos, eps))
 				{
 					grown.push_back(at);
 					continue;
@@ -644,7 +696,7 @@ std::size_t cutByCutter(const PreparedCutter& pc, std::vector<std::vector<P2>>& 
 			const double da = t.A - gA, db = t.B - gB, len = std::hypot(da, db);
 			if (len < 1e-9)
 				continue;
-			for (const double h : { lo, hi })
+			for (const double h : { pc.top ? -hi : lo, hi })
 				splitAll(Line{ da / len, db / len, (t.C - gC - h) / len }, t.box);
 		}
 		for (const int at : leaves)
@@ -660,7 +712,9 @@ std::size_t cutByCutter(const PreparedCutter& pc, std::vector<std::vector<P2>>& 
 			const double g = gA * m[0] + gB * m[1] + gC;
 			if (skipSelf >= 0)
 				hits.erase(std::remove_if(hits.begin(), hits.end(), [&](double h) { return std::fabs(h - g) <= skipSelf; }), hits.end());
-			const bool drop = cutterDrops(pc, m, g, lo, hi, hits);
+			if (adjust)
+				(*adjust)(m, hits);
+			const bool drop = cutterDrops(pc, m, g, lo, hi, hits, skipSelf < 0);	// a top (skipSelf) keeps the span rule: a top inside a rock is no walkable face
 			nodes[at].kept = !drop;
 			dropped += drop;
 		}
@@ -689,11 +743,19 @@ void Gen::cut(const std::vector<Cutter>& cutters, Stats& st)
 {
 	if (cutters.empty())
 		return;
+	hasTop_.assign(pcs_.size(), 0);
+	{
+		std::unordered_set<std::string> owners;
+		for (const Source& source : sources_)
+			owners.insert(source.owner->label);
+		for (size_t i = 0; i < pcs_.size(); ++i)
+			hasTop_[i] = owners.count(cutters[i].label) != 0;
+	}
 	const std::vector<PreparedCutter>& pcs = pcs_;
 	st.cutters = pcs.size();
 	const double lo = prm_.cutBase, hi = prm_.characterHeight;
 
-	// vertices by xz (one level): a hash of 1e-3 cells, searched 3 x 3 with a 1e-4 tolerance
+	// vertices by xz (one level): a hash of 1e-3 cells, searched 3 x 3 with the kSeamOn tolerance
 	const size_t gridCount = P_.size();
 	std::unordered_map<uint64_t, std::vector<int>> byPos;
 	const auto cellKey = [](int64_t cx, int64_t cz) { return ((uint64_t)(uint32_t)cx << 32) | (uint32_t)cz; };
@@ -707,7 +769,7 @@ void Gen::cut(const std::vector<Cutter>& cutters, Stats& st)
 				if (it == byPos.end())
 					continue;
 				for (const int v : it->second)
-					if (std::fabs(P_[v][0] - x) < 1e-4 && std::fabs(P_[v][2] - z) < 1e-4)
+					if (std::fabs(P_[v][0] - x) < kSeamOn && std::fabs(P_[v][2] - z) < kSeamOn)
 						return v;
 			}
 		return -1;
@@ -730,24 +792,47 @@ void Gen::cut(const std::vector<Cutter>& cutters, Stats& st)
 			ymin = std::min(ymin, (*p)[1]);
 			ymax = std::max(ymax, (*p)[1]);
 		}
-		std::vector<const PreparedCutter*> near;
+		std::vector<const PreparedCutter*> near, nearFaces;
 		for (const PreparedCutter& pc : pcs)
 			if (pc.box.overlaps(box) && (pc.src->projected || (pc.src->min[1] < ymax + hi && pc.src->max[1] > ymin + lo)))
 				near.push_back(&pc);
-		if (near.empty())
+		for (const PreparedCutter& pc : facePcs_)
+			if (pc.box.overlaps(box) && pc.src->min[1] < ymax + hi && pc.src->max[1] > ymin - hi)
+				nearFaces.push_back(&pc);
+		if (near.empty() && nearFaces.empty())
 			continue;
 		// the ground plane y = gA x + gB z + gC
 		const P3 n = normal(a, b, c);
 		const double gA = -n[0] / n[1], gB = -n[2] / n[1], gC = a[1] - gA * a[0] - gB * a[2];
 		std::vector<std::vector<P2>> pieces = { { { a[0], a[2] }, { b[0], b[2] }, { c[0], c[2] } } };
 		bool changed = false;
-		for (const PreparedCutter* pc : near)
+		// The tops first (kenshi-k16.7.291): the ground goes under (or over) every kept top piece within characterHeight of it, cut along the piece's own
+		// edges. The pieces were decided against the terrain itself (topPieces), so the ground's border there is the top's outline: the same xz
+		// points, the same height where the two meet and a step where the top hovers.
+		for (const PreparedCutter* pc : nearFaces)
 		{
+			if (pieces.empty())
+				break;
 			const std::size_t dropped = cutByCutter(*pc, pieces, gA, gB, gC, lo, hi, -1);
 			st.piecesDropped += dropped;
 			changed = changed || dropped > 0;
+		}
+		// Then the shapes. A shape whose owner has tops has already cut along them: its own lines within seamTol of a corner the pieces made give way to
+		// it (no sliver between a piece's edge and the shape's edge it was made from). Its surfaces at or under the terrain itself (within cutBase +
+		// seamPlane over it: where its top was the ground's and no piece stands) do not cut the ground lying under them.
+		const std::function<void(const P2&, std::vector<double>&)> adjust = [&](const P2& m, std::vector<double>& hits)
+		{
+			const double floor = terrainAt(m) + prm_.cutBase + prm_.seamPlane;
+			std::erase_if(hits, [&](double h) { return h <= floor; });
+		};
+		for (const PreparedCutter* pc : near)
+		{
 			if (pieces.empty())
 				break;
+			const bool seam = hasTop_[pc - pcs.data()];
+			const std::size_t dropped = cutByCutter(*pc, pieces, gA, gB, gC, lo, hi, -1, seam && !nearFaces.empty() ? prm_.seamTol : 1e-4, seam ? &adjust : nullptr);
+			st.piecesDropped += dropped;
+			changed = changed || dropped > 0;
 		}
 		changed = changed || pieces.size() != 1;
 		if (!changed)
@@ -811,7 +896,7 @@ void Gen::cut(const std::vector<Cutter>& cutters, Stats& st)
 						const double t = ((P_[q][0] - U[0]) * dx + (P_[q][2] - U[2]) * dz) / len2;
 						if (t <= 1e-9 || t >= 1 - 1e-9)
 							continue;
-						if (std::fabs(cross2(U, W, P_[q])) / std::sqrt(len2) < 1e-4)
+						if (std::fabs(cross2(U, W, P_[q])) / std::sqrt(len2) < kSeamOn)
 							on.push_back({ t, q });
 					}
 				}
@@ -1156,7 +1241,6 @@ bool Gen::evaluate(int v, Plan& plan)
 		return false;
 	plan.ring.clear();
 	plan.tris.clear();
-	plan.pa = plan.pb = -1;
 	const bool boundary = starts == 1;
 	int cur = boundary ? start : edges[0].first;
 	for (size_t guard = 0; guard <= edges.size() + 1; ++guard)
@@ -1176,6 +1260,8 @@ bool Gen::evaluate(int v, Plan& plan)
 	double capArea = 0;
 	plan.border = boundary;
 	plan.cut = 0;
+	if (!boundary && v < (int)seamLine_.size() && seamLine_[v])
+		return false;
 	if (boundary)
 	{
 		const int p = plan.ring.front(), n = plan.ring.back();
@@ -1193,6 +1279,12 @@ bool Gen::evaluate(int v, Plan& plan)
 		{
 			if (area > 1e-6 || chord > prm_.heightError)
 				return false;
+		} else if (v < (int)seamLine_.size() && seamLine_[v]) {
+			// on the seam, under no corner of a top: only a point that is straight on the border goes (the border is the top's own line before and
+			// after). The cut leaves chains of them, one where each line of the pieces beside it crosses the top's edge, hundredths apart at a
+			// corner where several pieces meet (kenshi-k16.7.310: five within 0.13 u at zone 18,35, a face a lattice step wide at that end)
+			if (std::fabs(turn) / std::sqrt(len2) > kSeamOn || chord > prm_.buildingTol)
+				return false;
 		} else if (prm_.materialRule && bld_[v]) {
 			// a building-owned loop: only a corner on its chord goes (the original keeps every corner of a building shape's loop)
 			if (std::sqrt(len2) < 1e-3 || std::fabs(turn) / std::sqrt(len2) > prm_.buildingTol || chord > prm_.buildingTol)
@@ -1200,32 +1292,7 @@ bool Gen::evaluate(int v, Plan& plan)
 		} else {
 			const bool nearRim = prm_.materialRule && nearRim_[v];
 			const double limArea = nearRim ? prm_.rimBorderArea : prm_.borderArea, limHeight = nearRim ? prm_.rimBorderHeight : prm_.borderHeight;
-			bool bounded = false;	// straighten: the chord stands for the outline points it drops within slopXZ / slopY, and joins no pinch
-			if (prm_.straighten)
-			{
-				plan.pa = p;
-				plan.pb = n;
-				plan.owned = { V };
-				for (const auto& key : { edgeKey(p, v), edgeKey(v, n) })
-				{
-					const auto it = dropped_.find(key);
-					if (it != dropped_.end())
-						plan.owned.insert(plan.owned.end(), it->second.begin(), it->second.end());
-				}
-				if (pinched(plan, v))
-					return false;
-				// only at a convex corner: the chord then cuts ground away. A reflex corner lays ground over the cutter the outline hugs (a thin
-				// cutter bridged whole, knav_ground zone 46.16), so it stays on the production area rule
-				bounded = turn > 0;
-				for (const P3& q : plan.owned)
-				{
-					const double u = std::clamp(((q[0] - A[0]) * dx + (q[2] - A[2]) * dz) / len2, 0.0, 1.0);
-					bounded = bounded && std::hypot(q[0] - (A[0] + u * dx), q[2] - (A[2] + u * dz)) <= prm_.slopXZ
-						&& std::fabs(q[1] - (A[1] + u * (B[1] - A[1]))) <= prm_.slopY;
-				}
-			}
-			// a removal that drifts past the straighten bound may still pass the production rule (small area, small chord)
-			if (!bounded && (area > (turn > 0 ? limArea : prm_.concaveArea) || chord > (turn > 0 ? limHeight : prm_.concaveHeight)))
+			if (area > (turn > 0 ? limArea : prm_.concaveArea) || chord > (turn > 0 ? limHeight : prm_.concaveHeight))
 				return false;
 			// a long thin cut is under the area rule yet takes a corner of a passage off (the Hub bar's stoop: two 3 u cuts left 8 u of 14)
 			if (turn > 0 && std::fabs(turn) > prm_.borderDepth * std::sqrt(len2))
@@ -1235,6 +1302,13 @@ bool Gen::evaluate(int v, Plan& plan)
 			}
 			if (turn > 0 && !loopGuard(v, p, n, loopCut(A, V, B)))
 				return false;
+			if (turn <= 0 && capOverTop(A, V, B))
+				return false;
+		}
+		if (turn <= 0 && capOverGround(v, A, V, B))
+		{
+			++refusedGround_;
+			return false;
 		}
 		// the closing edge n -> p must not cross the ring
 		for (size_t k = 1; k + 2 < plan.ring.size(); ++k)
@@ -1290,12 +1364,8 @@ void Gen::apply(int v, const Plan& plan)
 		loopArea_[loopOf_[v]] -= plan.cut;
 		addLoopSeg(plan.ring.front(), plan.ring.back(), loopOf_[v]);
 	}
-	if (plan.pa >= 0)
-	{
-		dropped_.erase(edgeKey(plan.pa, v));
-		dropped_.erase(edgeKey(v, plan.pb));
-		dropped_[edgeKey(plan.pa, plan.pb)] = plan.owned;
-	}
+	if (plan.border)
+		addBorderSeg(plan.ring.front(), plan.ring.back());
 	std::vector<int> pts = { v };
 	for (const int t : vt_[v])
 	{
@@ -1326,79 +1396,6 @@ void Gen::apply(int v, const Plan& plan)
 	removed_[v] = 1;
 }
 
-// The outline vertices as they stand before any removal, and the edge-connected piece (component) each belongs to: a hole's outline and the
-// outer outline are one piece, an island is another. A vertex where two pieces touch is a pinch vertex.
-void Gen::indexOutline()
-{
-	outline_.clear();
-	pinchV_.clear();
-	vcomp_.clear();
-	std::map<std::pair<int, int>, int> dir;	// directed edge -> triangle
-	for (int t = 0; t < (int)T_.size(); ++t)
-		if (T_[t].alive)
-			for (int k = 0; k < 3; ++k)
-				dir[{ T_[t].v[k], T_[t].v[(k + 1) % 3] }] = t;
-	std::vector<int> uf(T_.size());
-	for (int t = 0; t < (int)uf.size(); ++t)
-		uf[t] = t;
-	const std::function<int(int)> root = [&](int t) { return uf[t] == t ? t : uf[t] = root(uf[t]); };
-	for (const auto& [e, t] : dir)
-	{
-		const auto o = dir.find({ e.second, e.first });
-		if (o != dir.end())
-			uf[root(t)] = root(o->second);
-	}
-	std::unordered_map<int, int> outs;
-	for (const auto& [e, t] : dir)
-	{
-		const int c = root(t);
-		for (const int x : { e.first, e.second })
-		{
-			auto& cs = vcomp_[x];
-			if (std::find(cs.begin(), cs.end(), c) == cs.end())
-				cs.push_back(c);
-		}
-		if (!dir.count({ e.second, e.first }))
-		{
-			if (++outs[e.first] == 1)
-				outline_[cellKey((int)std::floor(P_[e.first][0] / 8), (int)std::floor(P_[e.first][2] / 8))].push_back(e.first);
-		}
-	}
-	for (const auto& [x, cs] : vcomp_)
-		if (cs.size() > 1)
-			pinchV_.insert(x);
-}
-
-// The chord A-B the removal of v makes must not join another piece of ground: no pinch vertex at its ends, no outline vertex of another piece within
-// slopXZ of it (the prune drops islands; a chord across the pinch would hand them to the rim component).
-bool Gen::pinched(const Plan& plan, int v) const
-{
-	if (pinchV_.count(plan.pa) || pinchV_.count(plan.pb))
-		return true;
-	const int mine = vcomp_.at(v).front();
-	const P3& A = P_[plan.pa], & B = P_[plan.pb];
-	const double r = prm_.slopXZ, dx = B[0] - A[0], dz = B[2] - A[2], len2 = dx * dx + dz * dz;
-	const int c0x = (int)std::floor((std::min(A[0], B[0]) - r) / 8), c1x = (int)std::floor((std::max(A[0], B[0]) + r) / 8);
-	const int c0z = (int)std::floor((std::min(A[2], B[2]) - r) / 8), c1z = (int)std::floor((std::max(A[2], B[2]) + r) / 8);
-	for (int cx = c0x; cx <= c1x; ++cx)
-		for (int cz = c0z; cz <= c1z; ++cz)
-		{
-			const auto it = outline_.find(cellKey(cx, cz));
-			if (it == outline_.end())
-				continue;
-			for (const int x : it->second)
-			{
-				if (vcomp_.at(x).front() == mine)
-					continue;
-				const P3& q = P_[x];
-				const double u = std::clamp(((q[0] - A[0]) * dx + (q[2] - A[2]) * dz) / len2, 0.0, 1.0);
-				if (std::hypot(q[0] - (A[0] + u * dx), q[2] - (A[2] + u * dz)) < r)
-					return true;
-			}
-		}
-	return false;
-}
-
 // The border loops before the pass: each loop's signed xz area and its edges in an 8 u grid (the guards below). A vertex with two outgoing
 // border edges (a pinch) puts its loop out of the guard: -1.
 void Gen::indexLoops()
@@ -1414,10 +1411,15 @@ void Gen::indexLoops()
 				dir.insert({ t.v[k], t.v[(k + 1) % 3] });
 	std::unordered_map<int, int> next;
 	std::unordered_set<int> pinch;
+	borderSegs_.clear();
+	borderCells_.clear();
 	for (const auto& [a, b] : dir)
 		if (!dir.count({ b, a }))
+		{
+			addBorderSeg(a, b);
 			if (!next.emplace(a, b).second)
 				pinch.insert(a);
+		}
 	std::unordered_set<int> seen;
 	for (const auto& [start, first] : next)
 	{
@@ -1453,6 +1455,46 @@ void Gen::indexLoops()
 		}
 		loopArea_.push_back(area * 0.5);
 	}
+}
+
+void Gen::addBorderSeg(int s, int e)
+{
+	borderSegs_.push_back({ s, e });
+	const P3& S = P_[s], & E = P_[e];
+	for (int cx = (int)std::floor(std::min(S[0], E[0]) / 8); cx <= (int)std::floor(std::max(S[0], E[0]) / 8); ++cx)
+		for (int cz = (int)std::floor(std::min(S[2], E[2]) / 8); cz <= (int)std::floor(std::max(S[2], E[2]) / 8); ++cz)
+			borderCells_[cellKey(cx, cz)].push_back((int)borderSegs_.size() - 1);
+}
+
+// Whether the cap a concave border removal adds to the ground (the triangle A, V, B) reaches other ground within characterHeight: a border
+// corner inside it, or a border edge across the new border A - B. The notch it fills is then not empty: a tongue of ground stands in it, across a
+// slit from this side (kenshi-k16.7.307: the cap lay over the tongue, 0.3 u2 of ground twice at zone 52,52).
+bool Gen::capOverGround(int v, const P3& A, const P3& V, const P3& B) const
+{
+	const double s = cross2(A, V, B) >= 0 ? 1 : -1;
+	const double y = (A[1] + V[1] + B[1]) / 3;
+	for (int cx = (int)std::floor(std::min({ A[0], V[0], B[0] }) / 8); cx <= (int)std::floor(std::max({ A[0], V[0], B[0] }) / 8); ++cx)
+		for (int cz = (int)std::floor(std::min({ A[2], V[2], B[2] }) / 8); cz <= (int)std::floor(std::max({ A[2], V[2], B[2] }) / 8); ++cz)
+		{
+			const auto it = borderCells_.find(cellKey(cx, cz));
+			if (it == borderCells_.end())
+				continue;
+			for (const int k : it->second)
+			{
+				const std::array<int, 2>& g = borderSegs_[k];
+				if (removed_[g[0]] || removed_[g[1]] || g[0] == v || g[1] == v)
+					continue;
+				const P3& S = P_[g[0]], & E = P_[g[1]];
+				if (std::fabs((S[1] + E[1]) / 2 - y) > prm_.characterHeight)
+					continue;
+				if (properCross(A, B, S, E))
+					return true;
+				for (const P3* q : { &S, &E })
+					if (s * cross2(A, V, *q) > 1e-9 && s * cross2(V, B, *q) > 1e-9 && s * cross2(B, A, *q) > 1e-9)
+						return true;
+			}
+		}
+	return false;
 }
 
 void Gen::addLoopSeg(int s, int e, int loop)
@@ -1606,8 +1648,6 @@ void Gen::classifyBorder(Stats& st)
 
 void Gen::simplify(Stats& st)
 {
-	if (prm_.straighten)
-		indexOutline();
 	indexLoops();
 	if (prm_.materialRule)
 		classifyBorder(st);
@@ -1650,6 +1690,7 @@ void Gen::simplify(Stats& st)
 	st.refusedLoop = refusedLoop_;
 	st.refusedCorridor = refusedCorridor_;
 	st.refusedDepth = refusedDepth_;
+	st.refusedGround = refusedGround_;
 }
 
 // ---- walkable tops (NAVMESH_GENERATOR.md section 12 steps 1-5) ----
@@ -1680,29 +1721,273 @@ void Gen::terrTris(int i, int j, TerrTri out[2]) const
 	}
 }
 
+// The terrain's own height at q (xz): the grid cell's triangle under it.
+double Gen::terrainAt(const P2& q) const
+{
+	const int i = std::clamp((int)std::floor((q[0] - g_.x0) / g_.step), 0, g_.nx - 2), j = std::clamp((int)std::floor((q[1] - g_.z0) / g_.step), 0, g_.nz - 2);
+	TerrTri tt[2];
+	terrTris(i, j, tt);
+	const TerrTri& t = tt[0].edge[2].at(q) >= 0 ? tt[0] : tt[1];	// the cell splits on a - d: the first triangle (a, b, d) lies left of d -> a
+	return t.A * q[0] + t.B * q[1] + t.C;
+}
+
+// A top's corner. Over a corner of the ground's (the cut made both on the same lines: equal within kSeamOn) it is the seam: within the cut's
+// threshold in height the top meets the ground there and the two share the vertex; further apart it is a step, on the ground corner's own xz.
 int Gen::topVertex(double x, double y, double z)
 {
-	const int64_t cx = (int64_t)std::floor(x * 1e3), cz = (int64_t)std::floor(z * 1e3);
+	const auto cellAt = [](double v) { return (int64_t)std::floor(v * 1e3); };
+	int ground = -1;
+	for (int64_t dx = -1; dx <= 1 && ground < 0; ++dx)
+		for (int64_t dz = -1; dz <= 1 && ground < 0; ++dz)
+		{
+			const auto gt = groundPos_.find(cellKeyOf(cellAt(x) + dx, cellAt(z) + dz));
+			if (gt != groundPos_.end())
+				for (const int v : gt->second)
+					if (std::fabs(P_[v][0] - x) < kSeamOn && std::fabs(P_[v][2] - z) < kSeamOn)
+						ground = v;
+		}
+	if (ground >= 0)
+	{
+		if (std::fabs(P_[ground][1] - y) <= prm_.cutBase + 1e-3)
+			return ground;
+		x = P_[ground][0];
+		z = P_[ground][2];
+	}
+	// the tops' own corners, looked up on the xz the corner ends with
 	for (int64_t dx = -1; dx <= 1; ++dx)
 		for (int64_t dz = -1; dz <= 1; ++dz)
 		{
-			const auto it = topPos_.find(cellKeyOf(cx + dx, cz + dz));
-			if (it == topPos_.end())
-				continue;
-			for (const int v : it->second)
-				if (std::fabs(P_[v][0] - x) < 1e-4 && std::fabs(P_[v][2] - z) < 1e-4 && std::fabs(P_[v][1] - y) < 1e-3)
-					return v;
+			const auto it = topPos_.find(cellKeyOf(cellAt(x) + dx, cellAt(z) + dz));
+			if (it != topPos_.end())
+				for (const int v : it->second)
+					if (std::fabs(P_[v][0] - x) < kSeamOn && std::fabs(P_[v][2] - z) < kSeamOn && std::fabs(P_[v][1] - y) < 1e-3)
+						return v;
 		}
 	const int v = addVertex({ x, y, z });
-	topPos_[cellKeyOf(cx, cz)].push_back(v);
+	topPos_[cellKeyOf(cellAt(x), cellAt(z))].push_back(v);
 	return v;
 }
 
-void Gen::tops(const std::vector<Cutter>& cutters, const Params& prm, Stats& st)
+void Gen::topFaces(const std::vector<Cutter>& cutters, const Params& prm, Stats& st)
 {
 	const auto t0 = std::chrono::steady_clock::now();
 	const double x1 = g_.x0 + (g_.nx - 1) * g_.step, z1 = g_.z0 + (g_.nz - 1) * g_.step;
 	const auto minNyOf = [](double deg) { return std::cos(deg * 3.14159265358979 / 180.0) - 1e-9; };
+	const double terrainMin = g_.y.empty() ? 0.0 : *std::min_element(g_.y.begin(), g_.y.end());
+	// Step 1 (kenshi-k16.7.290; the original, kenshi-rwh.349): every walkable top is cut by the shadow of every shape within characterHeight above it,
+	// whoever owns it. One surfgen call per group of walkable shapes: each member's up-facing triangles (under its own slope limit) are a walkable
+	// input, and every shape near a member, the members included, is an obstacle input. Inside a group surfgen also leaves one surface where two
+	// lie on each other (its merge). A group is a building's walkable shapes (its label); with `topClusters`, also every walkable shape whose box
+	// meets a member's in xz within characterHeight in y: buildings, features and foliage alike. No narrow cut and no pruning (the prune is step 4's).
+	// A prebuilt top (a building's zone side) is surfgen's already and joins no group.
+	const auto slopeOf = [&](const Cutter& c) { return materialOfLabel(c.label) == Material::Feature ? prm.featureSlopeDeg : prm.topSlopeDeg; };
+	std::vector<size_t> members;
+	for (size_t ci = 0; ci < cutters.size(); ++ci)
+	{
+		const Cutter& c = cutters[ci];
+		if (c.top == Cutter::Top::None || (c.max[0] < g_.x0 - 200 || c.min[0] > x1 + 200 || c.max[2] < g_.z0 - 200 || c.min[2] > z1 + 200))
+			continue;
+		if (c.max[1] + prm.cutBase < terrainMin)	// wholly under the lowest terrain of the window: keeps nothing
+		{
+			st.underTerrain.push_back(c.label);
+			continue;
+		}
+		++st.topShapes;
+		if (!c.prebuilt)
+			members.push_back(ci);
+	}
+	{
+		const auto tg = std::chrono::steady_clock::now();
+		const auto near = [&](const Cutter& a, const Cutter& b)	// b within characterHeight above or below a, their xz boxes meeting
+		{
+			return a.min[0] <= b.max[0] + 0.25 && b.min[0] <= a.max[0] + 0.25 && a.min[2] <= b.max[2] + 0.25 && b.min[2] <= a.max[2] + 0.25
+				&& a.min[1] <= b.max[1] + prm.characterHeight && b.min[1] <= a.max[1] + prm.characterHeight;
+		};
+		std::vector<size_t> group(members.size());
+		for (size_t i = 0; i < group.size(); ++i)
+			group[i] = i;
+		const std::function<size_t(size_t)> root = [&](size_t i) { return group[i] == i ? i : group[i] = root(group[i]); };
+		const auto join = [&](size_t i, size_t j)
+		{
+			const size_t a = root(i), b = root(j);
+			group[std::max(a, b)] = std::min(a, b);	// a group is named by its first member: the order of the groups does not hang on the order of the joins
+		};
+		std::unordered_map<std::string, size_t> building;
+		for (size_t i = 0; i < members.size(); ++i)
+			if (materialOfLabel(cutters[members[i]].label) == Material::Building)
+			{
+				const auto [it, fresh] = building.try_emplace(cutters[members[i]].label, i);
+				if (!fresh)
+					join(i, it->second);
+			}
+		if (prm.topClusters)
+		{
+			// x-sorted sweep over the members' boxes
+			std::vector<size_t> byX(members.size());
+			for (size_t i = 0; i < byX.size(); ++i)
+				byX[i] = i;
+			std::sort(byX.begin(), byX.end(), [&](size_t a, size_t b) { return cutters[members[a]].min[0] < cutters[members[b]].min[0]; });
+			for (size_t a = 0; a < byX.size(); ++a)
+				for (size_t b = a + 1; b < byX.size() && cutters[members[byX[b]]].min[0] <= cutters[members[byX[a]]].max[0] + 0.25; ++b)
+					if (near(cutters[members[byX[a]]], cutters[members[byX[b]]]))
+						join(byX[a], byX[b]);
+		}
+		std::map<size_t, std::vector<size_t>> groups;	// first member -> members, in the cutters' order
+		for (size_t i = 0; i < members.size(); ++i)
+			groups[root(i)].push_back(members[i]);
+		const auto put = [](kworld::WorldShape& s, const P3& a, const P3& b, const P3& d)
+		{
+			for (const P3* q : { &a, &b, &d })
+			{
+				s.indices.push_back((std::uint32_t)(s.vertices.size() / 3));
+				for (int i = 0; i < 3; ++i)
+				{
+					s.vertices.push_back((float)(*q)[i]);
+					s.min[i] = std::min(s.min[i], s.vertices.back());
+					s.max[i] = std::max(s.max[i], s.vertices.back());
+				}
+			}
+		};
+		const auto blank = [](kworld::NavUse use)
+		{
+			kworld::WorldShape s;
+			s.use = use;
+			s.min = { 1e30f, 1e30f, 1e30f };
+			s.max = { -1e30f, -1e30f, -1e30f };
+			return s;
+		};
+		for (const auto& [first, list] : groups)
+		{
+			std::deque<kworld::WorldShape> shapes;
+			std::vector<const Cutter*> walkOf;	// per walkable input shape, in the input's order
+			std::array<double, 3> lo = { 1e300, 1e300, 1e300 }, hi = { -1e300, -1e300, -1e300 };
+			for (const size_t ci : list)
+			{
+				// the up-facing faces of the shape (normal() is w x u, y > 0 for the xz-counter-clockwise order cross2 takes; a mesh's outward normal is
+				// u x w, so up-facing is cross2 < 0), 200 u round the window so a deck's far end is known. A map feature is a plain Havok input: its top
+				// is walkable below 40 deg (kenshi-rwh.338), a building's by surfgen's limit.
+				const Cutter& c = cutters[ci];
+				const double minNy = minNyOf(slopeOf(c));
+				kworld::WorldShape walk = blank(kworld::NavUse::Walkable);
+				for (size_t k = 0; k + 2 < c.tris.size(); k += 3)
+				{
+					const P3& a = c.tris[k], & b = c.tris[k + 1], & d = c.tris[k + 2];
+					const P3 un = normal(a, b, d);
+					const P3 n = { -un[0], -un[1], -un[2] };
+					const double len = length(n);
+					if (len < 1e-9 || n[1] <= 0 || n[1] / len < minNy)
+						continue;
+					const double area = -cross2(a, b, d) * 0.5, longest = std::max({ std::hypot(b[0] - a[0], b[2] - a[2]), std::hypot(d[0] - b[0], d[2] - b[2]), std::hypot(a[0] - d[0], a[2] - d[2]) });
+					if (area <= 0 || area * 2 / longest < 0.05)
+						continue;
+					if (std::max({ a[0], b[0], d[0] }) < g_.x0 - 200 || std::min({ a[0], b[0], d[0] }) > x1 + 200 || std::max({ a[2], b[2], d[2] }) < g_.z0 - 200
+						|| std::min({ a[2], b[2], d[2] }) > z1 + 200)
+						continue;
+					put(walk, a, b, d);
+				}
+				if (walk.indices.empty())
+					continue;
+				shapes.push_back(std::move(walk));
+				walkOf.push_back(&c);
+				for (int i = 0; i < 3; ++i)
+				{
+					lo[i] = std::min(lo[i], c.min[i]);
+					hi[i] = std::max(hi[i], c.max[i]);
+				}
+			}
+			if (walkOf.empty())
+				continue;
+			// the obstacles: every solid near a member, whoever owns it (a prebuilt top is no solid)
+			for (const Cutter& o : cutters)
+			{
+				if (o.prebuilt || o.max[0] < lo[0] - 0.25 || o.min[0] > hi[0] + 0.25 || o.max[2] < lo[2] - 0.25 || o.min[2] > hi[2] + 0.25
+					|| o.max[1] < lo[1] || o.min[1] > hi[1] + prm.characterHeight)
+					continue;
+				bool reaches = false;
+				for (size_t k = 0; k < walkOf.size() && !reaches; ++k)
+					reaches = near(*walkOf[k], o);
+				if (!reaches)
+					continue;
+				kworld::WorldShape whole = blank(o.projected ? kworld::NavUse::Projected : kworld::NavUse::Obstacle);
+				for (size_t k = 0; k + 2 < o.tris.size(); k += 3)
+					put(whole, o.tris[k], o.tris[k + 1], o.tris[k + 2]);
+				shapes.push_back(std::move(whole));
+			}
+			surfgen::Input in;
+			for (const kworld::WorldShape& s : shapes)
+				in.shapes.push_back(&s);
+			in.paintDoors = false;
+			in.clip = { g_.x0, g_.z0, x1, z1 };	// a top that crosses the window's rim ends on it at its own outline's points, as in the neighbour window
+			surfgen::Settings sg;
+			sg.slopeDegrees = std::max(prm.topSlopeDeg, prm.featureSlopeDeg);	// each member's own limit chose its triangles above
+			sg.characterHeight = prm.characterHeight;
+			sg.cutBase = prm.cutBase;
+			sg.keepIslands = true;
+			// no narrow cut: surfgen normalises the tops here, it does not decide what is walkable. The tops had no width rule before (a fallen
+			// tree's trunk, TreeFall01 in knav_ground_objects, is under minPassage wide and lost its top with it); one is ksim's call.
+			sg.minPassage = 0;
+			surfgen::Report made;
+			const native::Mesh mesh = surfgen::generate(in, sg, &made);
+			++st.topSurfgen;
+			st.topGroupMax = std::max(st.topGroupMax, list.size());
+			// each face goes to the member whose plane it lies on
+			std::vector<Cutter*> facesOf(walkOf.size(), nullptr);
+			for (size_t f = 0; f < mesh.faces.size(); ++f)
+			{
+				const native::Face& face = mesh.faces[f];
+				const size_t shape = made.faceShape[f];
+				if (shape >= walkOf.size())
+					continue;
+				if (facesOf[shape] == nullptr)
+				{
+					facesOf[shape] = &madeTops_.emplace_back();
+					facesOf[shape]->label = walkOf[shape]->label;
+					sources_.push_back({ walkOf[shape], facesOf[shape] });
+				}
+				for (std::uint32_t k = 1; k + 1 < face.numEdges; ++k)
+				{
+					std::array<P3, 3> t = { mesh.vertices[mesh.edges[face.startEdge].a], mesh.vertices[mesh.edges[face.startEdge + k].a], mesh.vertices[mesh.edges[face.startEdge + k + 1].a] };
+					if (cross2(t[0], t[1], t[2]) > 0)	// up-facing is cross2 < 0
+						std::swap(t[1], t[2]);
+					facesOf[shape]->tris.insert(facesOf[shape]->tris.end(), t.begin(), t.end());
+				}
+			}
+		}
+		st.msTopGroups = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tg).count();
+	}
+	// a zone side's faces as given, but the degenerate ones and those over the slope limit
+	for (const Cutter& c : cutters)
+	{
+		if (!c.prebuilt || c.top == Cutter::Top::None || c.max[0] < g_.x0 - 200 || c.min[0] > x1 + 200 || c.max[2] < g_.z0 - 200 || c.min[2] > z1 + 200
+			|| c.max[1] + prm.cutBase < terrainMin)
+			continue;
+		Cutter& faces = madeTops_.emplace_back();
+		faces.label = c.label;
+		faces.prebuilt = true;
+		for (size_t tk = 0; tk + 2 < c.tris.size(); tk += 3)
+		{
+			const P3& a = c.tris[tk], & b = c.tris[tk + 1], & d = c.tris[tk + 2];
+			const P3 un = normal(a, b, d);
+			const P3 n = { -un[0], -un[1], -un[2] };
+			const double len = length(n);
+			if (len < 1e-9 || n[1] <= 0)
+				continue;
+			const double area = -cross2(a, b, d) * 0.5, longest = std::max({ std::hypot(b[0] - a[0], b[2] - a[2]), std::hypot(d[0] - b[0], d[2] - b[2]), std::hypot(a[0] - d[0], a[2] - d[2]) });
+			if (n[1] / len < minNyOf(slopeOf(c)) || area <= 0 || area * 2 / longest < 0.05)
+				continue;
+			faces.tris.insert(faces.tris.end(), { a, b, d });
+		}
+		sources_.push_back({ &c, &faces });
+	}
+	st.msTops = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// Step 2: each top face is cut against the terrain it stands on and becomes pieces: it stays where it is more than cutBase over the terrain's
+// own triangle under it. The intersection lines are computed here, once; the ground is then cut along the pieces' own edges (cut(), facePcs_).
+void Gen::topPieces(const Params& prm, Stats& st)
+{
+	const auto t0 = std::chrono::steady_clock::now();
+	const double x1 = g_.x0 + (g_.nx - 1) * g_.step, z1 = g_.z0 + (g_.nz - 1) * g_.step;
 	const std::array<Line, 4> window = { Line{ 1, 0, -g_.x0 }, Line{ -1, 0, x1 }, Line{ 0, 1, -g_.z0 }, Line{ 0, -1, z1 } };
 	const auto clipKeep = [](std::vector<P2>& p, const Line& L)
 	{
@@ -1720,168 +2005,21 @@ void Gen::tops(const std::vector<Cutter>& cutters, const Params& prm, Stats& st)
 		}
 		return p.size() >= 3 && std::fabs(area2(p)) > 2e-3;
 	};
-	const double terrainMin = g_.y.empty() ? 0.0 : *std::min_element(g_.y.begin(), g_.y.end());
-	for (size_t ci = 0; ci < cutters.size(); ++ci)
+	std::vector<double> buriedHits;
+	std::vector<int> buriedNear;
+	for (size_t si = 0; si < sources_.size(); ++si)
 	{
-		const Cutter& c = cutters[ci];
-		if (c.top == Cutter::Top::None || (c.max[0] < g_.x0 - 200 || c.min[0] > x1 + 200 || c.max[2] < g_.z0 - 200 || c.min[2] > z1 + 200))
-			continue;
-		if (c.max[1] + prm.topTerrainTol < terrainMin)	// wholly under the lowest terrain of the window: keeps nothing
+		const Cutter& c = *sources_[si].owner;
+		const Cutter* src = sources_[si].faces;
+		for (size_t tk = 0; tk + 2 < src->tris.size(); tk += 3)
 		{
-			st.underTerrain.push_back(c.label);
-			continue;
-		}
-		++st.topShapes;
-		int label = -1;
-		// a map feature is a plain Havok input: its top is walkable below 40 deg (kenshi-rwh.338), a building's by surfgen's limit
-		const double slopeDeg = materialOfLabel(c.label) == Material::Feature ? prm.featureSlopeDeg : prm.topSlopeDeg;
-		const double minNy = minNyOf(slopeDeg);
-		// the up-facing faces of the shape (normal() is w x u, y > 0 for the xz-counter-clockwise order cross2 takes; a mesh's outward normal is
-		// u x w, so up-facing is cross2 < 0), 200 u round the window so a deck's far end is known
-		struct Up
-		{
-			size_t k;
-			double fA, fB, fC, area;
-			bool seed = false, ok = true, steep = false;
-			double nyz = 1;
-			double clearMax = 0;
-		};
-		std::vector<Up> ups;
-		for (size_t k = 0; k + 2 < c.tris.size(); k += 3)
-		{
-			const P3& a = c.tris[k], & b = c.tris[k + 1], & d = c.tris[k + 2];
+			const P3& a = src->tris[tk], & b = src->tris[tk + 1], & d = src->tris[tk + 2];
 			const P3 un = normal(a, b, d);
 			const P3 n = { -un[0], -un[1], -un[2] };
 			const double len = length(n);
-			if (len < 1e-9 || n[1] <= 0 || n[1] / len < minNy)
+			if (len < 1e-9 || n[1] <= 0)
 				continue;
-			const double area = -cross2(a, b, d) * 0.5, longest = std::max({ std::hypot(b[0] - a[0], b[2] - a[2]), std::hypot(d[0] - b[0], d[2] - b[2]), std::hypot(a[0] - d[0], a[2] - d[2]) });
-			if (area <= 0 || area * 2 / longest < 0.05)
-				continue;
-			if (std::max({ a[0], b[0], d[0] }) < g_.x0 - 200 || std::min({ a[0], b[0], d[0] }) > x1 + 200 || std::max({ a[2], b[2], d[2] }) < g_.z0 - 200
-				|| std::min({ a[2], b[2], d[2] }) > z1 + 200)
-				continue;
-			Up u;
-			u.k = k;
-			u.fA = -n[0] / n[1];
-			u.fB = -n[2] / n[1];
-			u.fC = a[1] - u.fA * a[0] - u.fB * a[2];
-			u.area = area;
-			u.nyz = n[1] / len;
-			ups.push_back(u);
-		}
-		// Step 1 by surfgen (kenshi-ffmi.7; section 12: "an object uses the same machinery as a building with no mask"): the kept up-facing
-		// triangles are the walkable shape, the whole object an obstacle shape for its own cuts (railings, posts), no mask, no pruning (the prune
-		// is step 4's). Its faces (merged, welded, the narrow cut) replace the raw triangles; steps 2-4 run on them as before. Without this every
-		// source triangle stayed its own face, split again by its own span cut and the terrain cells: a Metal Arch Bridge deck came out 922 faces,
-		// median 20 u2, against surfgen's 280 on the same collision. A prebuilt top (a zone side) is surfgen's already.
-		const Cutter* src = &c;
-		if (!c.prebuilt)
-		{
-			kworld::WorldShape walk, whole;
-			walk.use = kworld::NavUse::Walkable;
-			whole.use = kworld::NavUse::Obstacle;
-			const auto addTri = [](kworld::WorldShape& s, const P3& a, const P3& b, const P3& d)
-			{
-				for (const P3* q : { &a, &b, &d })
-				{
-					s.indices.push_back((std::uint32_t)(s.vertices.size() / 3));
-					for (int i = 0; i < 3; ++i)
-						s.vertices.push_back((float)(*q)[i]);
-				}
-			};
-			// A building's own other shapes cut its top as the original does (kenshi-k16.7.251, oracle rwh.337): on each INPUT triangle, whole:
-			// 4 samples (the centroid and the 3 corners pulled in to 0.51) that must all fall under the solid; the triangle is never clipped, so a
-			// thin plank across a long top leaves no hole. Before surfgen merges and cuts the top into other pieces.
-			std::vector<double> hits;
-			std::vector<int> near;
-			for (const Up& u : ups)
-			{
-				if (!u.ok)
-					continue;
-				const P3& a = c.tris[u.k], & b = c.tris[u.k + 1], & d = c.tris[u.k + 2];
-				const P3 n = normal(a, b, d);
-				const double fA = -n[0] / n[1], fB = -n[2] / n[1], fC = a[1] - fA * a[0] - fB * a[2];
-				const P2 cen = { (a[0] + b[0] + d[0]) / 3, (a[2] + b[2] + d[2]) / 3 };
-				const P2 samples[4] = { cen, { cen[0] + 0.51 * (a[0] - cen[0]), cen[1] + 0.51 * (a[2] - cen[1]) },
-					{ cen[0] + 0.51 * (b[0] - cen[0]), cen[1] + 0.51 * (b[2] - cen[1]) }, { cen[0] + 0.51 * (d[0] - cen[0]), cen[1] + 0.51 * (d[2] - cen[1]) } };
-				// each sample's ray starts 0.01 u below the face and reaches 18 u up; it hits any triangle of the building's other shapes
-				// (no span or inside-solid rule), and all 4 must hit (they may hit different shapes)
-				bool cut = true;
-				for (const P2& m : samples)
-				{
-					const double g = fA * m[0] + fB * m[1] + fC;
-					bool hit = false;
-					for (const PreparedCutter& pc : pcs_)
-					{
-						if (hit || pc.src == &c || pc.src->label != c.label || !pc.box.contains(m))
-							continue;
-						hitsAt(pc, m, hits, near);
-						for (const double h : hits)
-							hit = hit || (h >= g - 0.01 && h <= g - 0.01 + 18.0);
-					}
-					cut = cut && hit;
-					if (!cut)
-						break;
-				}
-				if (!cut)
-					addTri(walk, a, b, d);
-			}
-			for (size_t k = 0; k + 2 < c.tris.size(); k += 3)
-				addTri(whole, c.tris[k], c.tris[k + 1], c.tris[k + 2]);
-			for (kworld::WorldShape* s : { &walk, &whole })
-			{
-				s->min = { 1e30f, 1e30f, 1e30f };
-				s->max = { -1e30f, -1e30f, -1e30f };
-				for (size_t i = 0; i < s->vertices.size(); ++i)
-				{
-					s->min[i % 3] = std::min(s->min[i % 3], s->vertices[i]);
-					s->max[i % 3] = std::max(s->max[i % 3], s->vertices[i]);
-				}
-			}
-			if (walk.indices.empty())
-				continue;
-			surfgen::Input in;
-			in.shapes = { &walk, &whole };
-			in.paintDoors = false;
-			surfgen::Settings sg;
-			sg.slopeDegrees = slopeDeg;
-			sg.characterHeight = prm.characterHeight;
-			sg.cutBase = prm.cutBase;
-			sg.keepIslands = true;
-			// no narrow cut: surfgen normalises the tops here, it does not decide what is walkable. The tops had no width rule before (a fallen
-			// tree's trunk, TreeFall01 in knav_ground_objects, is under minPassage wide and lost its top with it); one is ksim's call.
-			sg.minPassage = 0;
-			const native::Mesh made = surfgen::generate(in, sg);
-			madeTops_.push_back(zoneSideCutter(made, c.label));
-			madeTops_.back().prebuilt = false;
-			madeTops_.back().seam.clear();
-			src = &madeTops_.back();
-			++st.topSurfgen;
-			ups.clear();
-			for (size_t k = 0; k + 2 < src->tris.size(); k += 3)
-			{
-				const P3& a = src->tris[k], & b = src->tris[k + 1], & d = src->tris[k + 2];
-				const P3 un = normal(a, b, d);
-				const P3 n = { -un[0], -un[1], -un[2] };
-				if (length(n) < 1e-9 || n[1] <= 0)
-					continue;
-				Up u;
-				u.k = k;
-				u.fA = -n[0] / n[1];
-				u.fB = -n[2] / n[1];
-				u.fC = a[1] - u.fA * a[0] - u.fB * a[2];
-				u.area = -cross2(a, b, d) * 0.5;
-				ups.push_back(u);
-			}
-		}
-		for (const Up& u : ups)
-		{
-			if (!u.ok)
-				continue;
-			const P3& a = src->tris[u.k], & b = src->tris[u.k + 1], & d = src->tris[u.k + 2];
-			const double fA = u.fA, fB = u.fB, fC = u.fC, area = u.area;
-			(void)area;
+			const double fA = -n[0] / n[1], fB = -n[2] / n[1], fC = a[1] - fA * a[0] - fB * a[2];
 			std::vector<P2> poly = { { a[0], a[2] }, { d[0], d[2] }, { b[0], b[2] } };
 			bool alive = true;
 			for (const Line& L : window)
@@ -1889,272 +2027,499 @@ void Gen::tops(const std::vector<Cutter>& cutters, const Params& prm, Stats& st)
 			if (!alive)
 				continue;
 			++st.topTris;
-			// step 2: the terrain cut. Over each terrain triangle the face is a plane over a plane: keep where it is more than topTerrainTol above.
 			const Box2 pb = boxOf(poly);
 			const int i0 = std::clamp((int)std::floor((pb.x0 - g_.x0) / g_.step), 0, g_.nx - 2), i1 = std::clamp((int)std::floor((pb.x1 - g_.x0) / g_.step), 0, g_.nx - 2);
 			const int j0 = std::clamp((int)std::floor((pb.z0 - g_.z0) / g_.step), 0, g_.nz - 2), j1 = std::clamp((int)std::floor((pb.z1 - g_.z0) / g_.step), 0, g_.nz - 2);
 			std::vector<std::vector<P2>> pieces;
 			// well above every terrain sample under its box (the 4 cell corners of each cell it touches): the face stays whole
-			double terrMax = -1e300, faceMin = 1e300;
+			double under = -1e300, faceMin = 1e300;
 			for (int j = j0; j <= j1 + 1; ++j)
 				for (int i = i0; i <= i1 + 1; ++i)
-					terrMax = std::max(terrMax, g_.at(std::min(i, g_.nx - 1), std::min(j, g_.nz - 1)));
+					under = std::max(under, g_.at(std::min(i, g_.nx - 1), std::min(j, g_.nz - 1)));
 			for (const P2& p : poly)
 				faceMin = std::min(faceMin, fA * p[0] + fB * p[1] + fC);
-			if (faceMin > terrMax + prm.topTerrainTol)
+			if (faceMin > under + prm.cutBase)
 				pieces.push_back(poly);
 			else
-			for (int j = j0; j <= j1; ++j)
-				for (int i = i0; i <= i1; ++i)
-				{
-					TerrTri tt[2];
-					terrTris(i, j, tt);
-					for (const TerrTri& t : tt)
+				// The face stays where it is more than cutBase over the terrain: per terrain triangle under it, the part on the upper side of the line
+				// where the two planes are cutBase apart. The ground is cut along the same pieces after, so the two meet on that line.
+				for (int j = j0; j <= j1; ++j)
+					for (int i = i0; i <= i1; ++i)
 					{
-						std::vector<P2> piece = poly;
-						bool ok = true;
-						for (int e = 0; e < 3 && ok; ++e)
-							ok = clipKeep(piece, t.edge[e]);
-						if (!ok)
-							continue;
-						const double da = fA - t.A, db = fB - t.B, dc = fC - t.C - prm.topTerrainTol, len = std::hypot(da, db);
-						if (len < 1e-9)
-							ok = dc >= 0;
-						else
-							ok = clipKeep(piece, Line{ da / len, db / len, dc / len });
-						if (ok)
-							pieces.push_back(std::move(piece));
+						TerrTri tt[2];
+						terrTris(i, j, tt);
+						for (const TerrTri& t : tt)
+						{
+							std::vector<P2> piece = poly;
+							bool ok = true;
+							for (int e = 0; e < 3 && ok; ++e)
+								ok = clipKeep(piece, t.edge[e]);
+							if (!ok)
+								continue;
+							const double da = fA - t.A, db = fB - t.B, dc = fC - t.C - prm.cutBase, dl = std::hypot(da, db);
+							if (dl < 1e-9)
+								ok = dc >= 0;
+							else
+								ok = clipKeep(piece, Line{ da / dl, db / dl, dc / dl });
+							if (ok)
+								pieces.push_back(std::move(piece));
+						}
 					}
-				}
 			if (pieces.empty())
 				continue;
-			// F4: the cut rule against every other solid above the face (surfgen cut the object by its own shape)
+			// A prebuilt top (a building's zone side) was cut by its own building's shapes in its own surfgen call and joins no group: every solid that
+			// is not its building's cuts it here, by the ground's span rule (kenshi-k16.7.234: a tall wall piece of another building stood on the floor
+			// faces of Shark's wall complex and left a walkable lane under its body, round the end of the wall line)
 			const Box2 fb = boxOf(poly);
-			// A prebuilt top (a building's zone side) is cut by every solid that is not its own building's (kenshi-k16.7.234: a tall wall piece of another
-			// building stood on the floor faces of Shark's wall complex and left a walkable lane under its body, round the end of the wall line)
-			for (const PreparedCutter& pc : pcs_)
-			{
-				if (pieces.empty())
-					break;
-				if (pc.src == &c || !pc.box.overlaps(fb) || pc.src->label == c.label)	// a building's own shapes cut the source triangles above
-					continue;
-				const std::size_t before = pieces.size();
-				const std::size_t dropped = cutByCutter(pc, pieces, fA, fB, fC, prm.cutBase, prm.characterHeight, 0.05);
-				if (c.prebuilt && (dropped > 0 || pieces.size() != before))
-					++st.topForeignCut;
-			}
-			for (const std::vector<P2>& piece : pieces)
+			if (c.prebuilt)
+				for (const PreparedCutter& pc : pcs_)
+				{
+					if (pieces.empty())
+						break;
+					if (!pc.box.overlaps(fb) || pc.src->label == c.label)
+						continue;
+					const std::size_t before = pieces.size();
+					const std::size_t dropped = cutByCutter(pc, pieces, fA, fB, fC, prm.cutBase, prm.characterHeight, 0.05);
+					if (dropped > 0 || pieces.size() != before)
+						++st.topForeignCut;
+				}
+			else
+				// Any other top was cut in step 1 along the shadow of every surface within characterHeight above it, a wall through it included (a slit). A
+				// piece that still stands inside a solid, under more of its body than that, is no walkable face (a rock's top inside a bigger rock,
+				// kenshi-k16.7.262): dropped whole by its centre, no new cut line. Its own shape cannot bury it.
+				std::erase_if(pieces, [&](const std::vector<P2>& piece)
+				{
+					P2 m = { 0, 0 };
+					for (const P2& p : piece)
+						m = { m[0] + p[0] / piece.size(), m[1] + p[1] / piece.size() };
+					const double g = fA * m[0] + fB * m[1] + fC;
+					for (const PreparedCutter& pc : pcs_)
+					{
+						if (pc.src == &c || !pc.box.contains(m))
+							continue;
+						hitsAt(pc, m, buriedHits, buriedNear);
+						std::erase_if(buriedHits, [&](double h) { return std::fabs(h - g) <= 0.05; });
+						if (cutterDrops(pc, m, g, prm.cutBase, prm.characterHeight, buriedHits, false, true))
+							return true;
+					}
+					return false;
+				});
+			for (std::vector<P2>& piece : pieces)
 			{
 				double perimeter = 0;
 				for (size_t k = 0; k < piece.size(); ++k)
 					perimeter += std::hypot(piece[(k + 1) % piece.size()][0] - piece[k][0], piece[(k + 1) % piece.size()][1] - piece[k][1]);
 				if (std::fabs(area2(piece)) < 0.04 || std::fabs(area2(piece)) / perimeter < 0.02)	// a sliver (the cuts leave them along a cell border)
 					continue;
-				std::vector<int> ids;
-				for (const P2& p : piece)
-				{
-					const int v = topVertex(p[0], fA * p[0] + fB * p[1] + fC, p[1]);
-					if (ids.empty() || (ids.back() != v && ids.front() != v))
-						ids.push_back(v);
-				}
-				if (ids.size() < 3)
-					continue;
-				if (label < 0)
-				{
-					label = (int)topLabels_.size();
-					topLabels_.push_back(c.label);
-					topCutter_.push_back(&c);
-				}
-				topPolys_.push_back(std::move(ids));
-				topLabel_.push_back(label);
-				++st.topPieces;
+				if (area2(piece) < 0)
+					std::reverse(piece.begin(), piece.end());
+				pieces_.push_back({ std::move(piece), fA, fB, fC, (int)si });
 			}
 		}
 	}
-	if (prm.uniqueTops)
+	// the pieces as cutters of the ground, one per source: each piece's fan on its plane
+	std::vector<Cutter*> of(sources_.size(), nullptr);
+	for (const TopPiece& tp : pieces_)
 	{
-		// One surface per covered area (kenshi-k16.7.207): two collision parts with the same flat top (or one object's overlapping triangles) made two
-		// pieces over each other; the earlier one stays whole and a later piece keeps only what is not under an earlier piece at the same height
-		// (within 0.3 u at the overlap's centre; a deck over the ground or a roof over a deck is another layer and stays).
-		struct Kept
+		if (of[tp.source] == nullptr)
 		{
-			std::vector<P2> xz;
-			size_t src; // the original piece whose surface it is
-			Box2 box;
-		};
-		const std::vector<std::vector<int>> orig = topPolys_;
-		// height of an original piece at (x, z): its fan triangle that holds the point (the pieces are not all planar), else the nearest triangle's plane
-		const auto hAt = [&](size_t piece, double x, double z)
-		{
-			const std::vector<int>& ids = orig[piece];
-			double best = 1e300, y = P_[ids[0]][1];
-			for (size_t k = 1; k + 1 < ids.size(); ++k)
-			{
-				const P3& p0 = P_[ids[0]], & p1 = P_[ids[k]], & p2 = P_[ids[k + 1]];
-				const double det = (p1[0] - p0[0]) * (p2[2] - p0[2]) - (p2[0] - p0[0]) * (p1[2] - p0[2]);
-				if (std::fabs(det) < 1e-12)
-					continue;
-				const double u = ((x - p0[0]) * (p2[2] - p0[2]) - (p2[0] - p0[0]) * (z - p0[2])) / det;
-				const double v = ((p1[0] - p0[0]) * (z - p0[2]) - (x - p0[0]) * (p1[2] - p0[2])) / det;
-				const double out = std::max({ -u, -v, u + v - 1.0, 0.0 }); // how far outside the triangle (barycentric)
-				if (out < best)
-				{
-					best = out;
-					y = p0[1] + u * (p1[1] - p0[1]) + v * (p2[1] - p0[1]);
-				}
-			}
-			return y;
-		};
-		std::vector<Kept> kept;
-		std::unordered_map<uint64_t, std::vector<size_t>> cells;
-		constexpr double cell = 32.0;
-		const auto cellOf = [&](double v) { return (int64_t)std::floor(v / cell); };
-		std::vector<std::vector<int>> outPolys;
-		std::vector<int> outLabel;
-		const auto edges = [](const std::vector<P2>& q)
-		{
-			std::vector<Line> lines;
-			const double sg = area2(q) < 0 ? -1.0 : 1.0;
-			for (size_t e = 0; e < q.size(); ++e)
-			{
-				const P2& u = q[e], & w = q[(e + 1) % q.size()];
-				const double nx = -sg * (w[1] - u[1]), nz = sg * (w[0] - u[0]), l = std::hypot(nx, nz);
-				if (l > 1e-12)
-					lines.push_back({ nx / l, nz / l, -(nx * u[0] + nz * u[1]) / l });
-			}
-			return lines;
-		};
-		for (size_t i = 0; i < topPolys_.size(); ++i)
-		{
-			std::vector<P2> xz;
-			for (const int v : topPolys_[i])
-				xz.push_back({ P_[v][0], P_[v][2] });
-			{
-				const double sg = area2(xz) < 0 ? -1.0 : 1.0;
-				for (size_t k = 0; k < xz.size(); ++k)
-				{
-					const P2& u = xz[k], & v = xz[(k + 1) % xz.size()], & w = xz[(k + 2) % xz.size()];
-					if (sg * ((v[0] - u[0]) * (w[1] - v[1]) - (v[1] - u[1]) * (w[0] - v[0])) < -1e-3)
-					{
-						++st.topNonConvex;
-						break;
-					}
-				}
-			}
-			const Box2 box = boxOf(xz);
-			bool touched = false;
-			std::vector<std::vector<P2>> frags = { xz };
-			std::set<size_t> near;
-			for (int64_t cx = cellOf(box.x0); cx <= cellOf(box.x1); ++cx)
-				for (int64_t cz = cellOf(box.z0); cz <= cellOf(box.z1); ++cz)
-					if (const auto it = cells.find(cellKeyOf(cx, cz)); it != cells.end())
-						near.insert(it->second.begin(), it->second.end());
-			for (const size_t j : near)
-			{
-				const Kept& k = kept[j];
-				if (!k.box.overlaps(box))
-					continue;
-				const std::vector<Line> cover = edges(k.xz);
-				std::vector<std::vector<P2>> next;
-				for (std::vector<P2>& frag : frags)
-				{
-					// the part under k
-					std::vector<P2> in = frag;
-					std::vector<P2> neg, pos;
-					bool ok = true;
-					for (const Line& L : cover)
-					{
-						if (splitBy(in, L, neg, pos))
-							in = pos;
-						else
-							for (const P2& q : in)
-								if (L.at(q) < -1e-4)
-								{
-									ok = false;
-									break;
-								}
-						if (!ok)
-							break;
-					}
-					if (!ok || in.size() < 3 || std::fabs(area2(in)) / 2 <= 0.005)
-					{
-						next.push_back(std::move(frag));
-						continue;
-					}
-					P2 mid = { 0, 0 };
-					for (const P2& q : in)
-						mid = { mid[0] + q[0] / in.size(), mid[1] + q[1] / in.size() };
-					if (std::fabs(hAt(i, mid[0], mid[1]) - hAt(k.src, mid[0], mid[1])) > 0.3)
-					{
-						next.push_back(std::move(frag));
-						continue;
-					}
-					touched = true;
-					// subtract: the part outside each cover edge in turn
-					std::vector<P2> rest = std::move(frag);
-					for (const Line& L : cover)
-					{
-						if (splitBy(rest, L, neg, pos))
-						{
-							next.push_back(neg);
-							rest = pos;
-						} else {
-							bool outside = false;
-							for (const P2& q : rest)
-								outside = outside || L.at(q) < -1e-4;
-							if (outside)
-							{
-								next.push_back(std::move(rest));
-								rest.clear();
-								break;
-							}
-						}
-					}
-				}
-				frags = std::move(next);
-				if (frags.empty())
-					break;
-			}
-			for (const std::vector<P2>& frag : frags)
-			{
-				if (frag.size() < 3)
-					continue;
-				double perimeter = 0;
-				for (size_t k = 0; k < frag.size(); ++k)
-					perimeter += std::hypot(frag[(k + 1) % frag.size()][0] - frag[k][0], frag[(k + 1) % frag.size()][1] - frag[k][1]);
-				if (std::fabs(area2(frag)) < 0.04 || std::fabs(area2(frag)) / perimeter < 0.02)
-					continue;
-				std::vector<int> ids;
-				if (!touched)
-					ids = topPolys_[i]; // untouched
-				else
-					for (const P2& q : frag)
-					{
-						const int v = topVertex(q[0], hAt(i, q[0], q[1]), q[1]);
-						if (ids.empty() || (ids.back() != v && ids.front() != v))
-							ids.push_back(v);
-					}
-				if (ids.size() < 3)
-					continue;
-				Kept k{ frag, i, boxOf(frag) };
-				kept.push_back(k);
-				for (int64_t cx = cellOf(k.box.x0); cx <= cellOf(k.box.x1); ++cx)
-					for (int64_t cz = cellOf(k.box.z0); cz <= cellOf(k.box.z1); ++cz)
-						cells[cellKeyOf(cx, cz)].push_back(kept.size() - 1);
-				outPolys.push_back(std::move(ids));
-				outLabel.push_back(topLabel_[i]);
-			}
+			of[tp.source] = &pieceCutters_.emplace_back();
+			of[tp.source]->label = sources_[tp.source].owner->label;
+			of[tp.source]->min = { 1e300, 1e300, 1e300 };
+			of[tp.source]->max = { -1e300, -1e300, -1e300 };
 		}
-		st.topPieces = st.topPieces - topPolys_.size() + outPolys.size();
-		topPolys_ = std::move(outPolys);
-		topLabel_ = std::move(outLabel);
+		Cutter& pcut = *of[tp.source];
+		const auto at = [&](const P2& p) { return P3{ p[0], tp.A * p[0] + tp.B * p[1] + tp.C, p[1] }; };
+		for (size_t k = 1; k + 1 < tp.poly.size(); ++k)
+			for (const P3& q : { at(tp.poly[0]), at(tp.poly[k]), at(tp.poly[k + 1]) })
+			{
+				pcut.tris.push_back(q);
+				for (int i = 0; i < 3; ++i)
+				{
+					pcut.min[i] = std::min(pcut.min[i], q[i]);
+					pcut.max[i] = std::max(pcut.max[i], q[i]);
+				}
+			}
 	}
-	st.msTops = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	for (const Cutter& pcut : pieceCutters_)
+	{
+		facePcs_.push_back(prepare(pcut));
+		facePcs_.back().top = true;
+	}
+	st.msTops += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
-// Step 3: link the tops' boundary edges to the ground's and to each other. Two boundary edges of different faces link where they run against each
-// other within matchSeparation in xz and matchStep in height over at least matchOverlap (the stretch of the overlap where both hold); an edge is split
-// at the overlap ends (each side at its own end), and a stretch links once. A pair of ground edges never links here.
+// The pieces become polygons over P_ once the ground is cut: a piece's corner over a corner of the ground's is the seam (topVertex).
+void Gen::tops(const Params& prm, Stats& st)
+{
+	const auto t0 = std::chrono::steady_clock::now();
+	groundPos_.clear();
+	{
+		std::vector<uint8_t> seen(P_.size(), 0);
+		for (const Tri& t : T_)
+			if (t.alive)
+				for (const int v : t.v)
+					if (!seen[v])
+					{
+						seen[v] = 1;
+						groundPos_[cellKeyOf((int64_t)std::floor(P_[v][0] * 1e3), (int64_t)std::floor(P_[v][2] * 1e3))].push_back(v);
+					}
+	}
+	std::vector<std::array<double, 3>> planeOf;	// per top polygon: its plane (the census below)
+	std::vector<const Cutter*> facesOf;	// per top polygon: the cutter its faces came from
+	std::vector<int> labelOf(sources_.size(), -1);
+	for (const TopPiece& tp : pieces_)
+	{
+		std::vector<int> ids;
+		for (const P2& p : tp.poly)
+		{
+			const int v = topVertex(p[0], tp.A * p[0] + tp.B * p[1] + tp.C, p[1]);
+			if (ids.empty() || (ids.back() != v && ids.front() != v))
+				ids.push_back(v);
+		}
+		if (ids.size() < 3)
+			continue;
+		if (labelOf[tp.source] < 0)
+		{
+			labelOf[tp.source] = (int)topLabels_.size();
+			topLabels_.push_back(sources_[tp.source].owner->label);
+			topCutter_.push_back(sources_[tp.source].owner);
+		}
+		topPolys_.push_back(std::move(ids));
+		topLabel_.push_back(labelOf[tp.source]);
+		planeOf.push_back({ tp.A, tp.B, tp.C });
+		facesOf.push_back(sources_[tp.source].faces);
+		++st.topPieces;
+	}
+	if (prm.topOverlapCensus)
+	{
+		// The tops' own output, before any link, merge or weld: no two pieces lie over each other within characterHeight (the lower one was cut by
+		// the upper one's shadow, or surfgen's merge left one of them). The pieces are convex (a triangle clipped by lines).
+		constexpr double cell = 32.0;
+		const auto cellOf = [&](double v) { return (int64_t)std::floor(v / cell); };
+		std::unordered_map<uint64_t, std::vector<size_t>> cells;
+		std::vector<std::vector<P2>> xz(topPolys_.size());
+		std::vector<Box2> box(topPolys_.size());
+		for (size_t i = 0; i < topPolys_.size(); ++i)
+		{
+			for (const int v : topPolys_[i])
+				xz[i].push_back({ P_[v][0], P_[v][2] });
+			if (area2(xz[i]) < 0)
+				std::reverse(xz[i].begin(), xz[i].end());
+			box[i] = boxOf(xz[i]);
+			std::set<size_t> seen;
+			for (int64_t cx = cellOf(box[i].x0); cx <= cellOf(box[i].x1); ++cx)
+				for (int64_t cz = cellOf(box[i].z0); cz <= cellOf(box[i].z1); ++cz)
+				{
+					std::vector<size_t>& here = cells[cellKeyOf(cx, cz)];
+					seen.insert(here.begin(), here.end());
+					here.push_back(i);
+				}
+			for (const size_t j : seen)
+			{
+				if (!box[j].overlaps(box[i], 0))
+					continue;
+				std::vector<P2> both = xz[i], neg, pos;
+				for (size_t e = 0; e < xz[j].size() && both.size() >= 3; ++e)
+				{
+					const P2& u = xz[j][e], & w = xz[j][(e + 1) % xz[j].size()];
+					const double l = std::hypot(w[0] - u[0], w[1] - u[1]);
+					if (l < 1e-12)
+						continue;
+					const Line L{ -(w[1] - u[1]) / l, (w[0] - u[0]) / l, ((w[1] - u[1]) * u[0] - (w[0] - u[0]) * u[1]) / l };
+					if (splitBy(both, L, neg, pos))
+					{
+						both = pos;
+					} else {
+						bool outside = false;
+						for (const P2& q : both)
+							outside = outside || L.at(q) < -1e-9;
+						if (outside)
+							both.clear();
+					}
+				}
+				const double area = both.size() < 3 ? 0.0 : std::fabs(area2(both)) / 2;
+				if (area <= 0)
+					continue;
+				P2 mid = { 0, 0 };
+				for (const P2& q : both)
+					mid = { mid[0] + q[0] / both.size(), mid[1] + q[1] / both.size() };
+				const double apart = std::fabs(planeOf[i][0] * mid[0] + planeOf[i][1] * mid[1] + planeOf[i][2] - (planeOf[j][0] * mid[0] + planeOf[j][1] * mid[1] + planeOf[j][2]));
+				if (apart > prm.characterHeight)
+					continue;
+				// The noise floor: an overlap narrower than 0.1 u. surfgen closes cracks under 2 weld (0.04 u) in each surface's region on its own, so two
+				// surfaces that meet along a line (a slope's top edge on a flat) each reach that far over it.
+				double reach = 0;
+				for (const P2& q : both)
+					for (const P2& r : both)
+						reach = std::max(reach, std::hypot(q[0] - r[0], q[1] - r[1]));
+				if (area / reach <= 0.1)
+				{
+					st.topOverlapNoise += area;
+					continue;
+				}
+				if (facesOf[i] == facesOf[j] && facesOf[i]->prebuilt)	// inside one building's zone side: the building bake's own output (surfgen's invariant), not step 1's
+				{
+					st.topOverlapZoneSide += area;
+					continue;
+				}
+				st.topOverlapArea += area;
+				++st.topOverlapPairs;
+				st.topOverlaps.push_back({ area, mid[0], mid[1], apart, topLabels_[topLabel_[j]], topLabels_[topLabel_[i]] });
+			}
+		}
+		std::sort(st.topOverlaps.begin(), st.topOverlaps.end(), [](const Stats::TopOverlap& a, const Stats::TopOverlap& b) { return a.area > b.area; });
+	}
+	st.msTops += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// The seam's vertices stay through the simplifier: a ground vertex a top piece uses, one that lies on a top piece's edge (xz, within
+// characterHeight in height: the band the top's faces cut the ground in), and both ends of a ground border edge that a top piece's corner lies on.
+// Of the last two kinds, one with no top corner on its own xz is held to the line only (`seamLine_`): the simplifier takes it when it is straight
+// on the ground's border, which moves nothing.
+void Gen::fixSeams()
+{
+	constexpr double cell = 8, on = kSeamOn;
+	const auto cellOf = [&](double v) { return (int64_t)std::floor(v / cell); };
+	std::vector<uint8_t> ground(P_.size(), 0), top(P_.size(), 0);
+	std::set<std::pair<int, int>> dir;
+	for (const Tri& t : T_)
+		if (t.alive)
+			for (int k = 0; k < 3; ++k)
+			{
+				ground[t.v[k]] = 1;
+				dir.insert({ t.v[k], t.v[(k + 1) % 3] });
+			}
+	for (const std::vector<int>& tp : topPolys_)
+		for (size_t k = 0; k < tp.size(); ++k)
+		{
+			const int u = tp[k], w = tp[(k + 1) % tp.size()];
+			if (ground[u])
+				fixed_[u] = 1;
+			if (!top[u])
+			{
+				top[u] = 1;
+				topVertCells_[cellKeyOf(cellOf(P_[u][0]), cellOf(P_[u][2]))].push_back(u);
+			}
+			for (int64_t cx = cellOf(std::min(P_[u][0], P_[w][0]) - on); cx <= cellOf(std::max(P_[u][0], P_[w][0]) + on); ++cx)
+				for (int64_t cz = cellOf(std::min(P_[u][2], P_[w][2]) - on); cz <= cellOf(std::max(P_[u][2], P_[w][2]) + on); ++cz)
+					topEdgeCells_[cellKeyOf(cx, cz)].push_back({ u, w });
+		}
+	const auto heightOn = [&](const P3& a, const P3& b, const P3& q)
+	{
+		const double dx = b[0] - a[0], dz = b[2] - a[2], len2 = dx * dx + dz * dz;
+		const double t = len2 < 1e-12 ? 0 : std::clamp(((q[0] - a[0]) * dx + (q[2] - a[2]) * dz) / len2, 0.0, 1.0);
+		return a[1] + t * (b[1] - a[1]);
+	};
+	seamLine_.assign(P_.size(), 0);
+	// a top's corner on the vertex's own xz: the seam turns there, or a step stands on it
+	const auto underCorner = [&](int v)
+	{
+		for (int64_t cx = cellOf(P_[v][0] - on); cx <= cellOf(P_[v][0] + on); ++cx)
+			for (int64_t cz = cellOf(P_[v][2] - on); cz <= cellOf(P_[v][2] + on); ++cz)
+				if (const auto it = topVertCells_.find(cellKeyOf(cx, cz)); it != topVertCells_.end())
+					for (const int q : it->second)
+						if (std::fabs(P_[q][0] - P_[v][0]) <= on && std::fabs(P_[q][2] - P_[v][2]) <= on)
+							return true;
+		return false;
+	};
+	const auto hold = [&](int v)
+	{
+		if (underCorner(v))
+			fixed_[v] = 1;
+		else
+			seamLine_[v] = 1;
+	};
+	for (int v = 0; v < (int)P_.size(); ++v)
+	{
+		if (!ground[v] || fixed_[v])
+			continue;
+		const auto it = topEdgeCells_.find(cellKeyOf(cellOf(P_[v][0]), cellOf(P_[v][2])));
+		if (it == topEdgeCells_.end())
+			continue;
+		for (const auto& e : it->second)
+			if (segDist(P_[e[0]], P_[e[1]], P_[v]) <= on && std::fabs(heightOn(P_[e[0]], P_[e[1]], P_[v]) - P_[v][1]) <= prm_.characterHeight)
+			{
+				hold(v);
+				break;
+			}
+	}
+	for (const auto& [a, b] : dir)
+	{
+		if (dir.count({ b, a }) || ((fixed_[a] || seamLine_[a]) && (fixed_[b] || seamLine_[b])))
+			continue;
+		const P3& A = P_[a], & B = P_[b];
+		bool seam = false;
+		for (int64_t cx = cellOf(std::min(A[0], B[0]) - on); cx <= cellOf(std::max(A[0], B[0]) + on) && !seam; ++cx)
+			for (int64_t cz = cellOf(std::min(A[2], B[2]) - on); cz <= cellOf(std::max(A[2], B[2]) + on) && !seam; ++cz)
+			{
+				const auto it = topVertCells_.find(cellKeyOf(cx, cz));
+				if (it == topVertCells_.end())
+					continue;
+				for (const int q : it->second)
+					if (segDist(A, B, P_[q]) <= on && std::fabs(heightOn(A, B, P_[q]) - P_[q][1]) <= prm_.characterHeight)
+					{
+						seam = true;
+						break;
+					}
+			}
+		if (seam)
+			for (const int v : { a, b })
+				if (!fixed_[v] && !seamLine_[v])
+					hold(v);
+	}
+}
+
+// Whether the cap a concave border removal adds to the ground (the triangle A, V, B) reaches a top piece within characterHeight: a corner of one
+// inside it, or one's edge across the new border A - B.
+bool Gen::capOverTop(const P3& A, const P3& V, const P3& B) const
+{
+	constexpr double cell = 8;
+	const auto cellOf = [&](double v) { return (int64_t)std::floor(v / cell); };
+	const double s = cross2(A, V, B) >= 0 ? 1 : -1;
+	const double y = (A[1] + V[1] + B[1]) / 3;
+	for (int64_t cx = cellOf(std::min({ A[0], V[0], B[0] })); cx <= cellOf(std::max({ A[0], V[0], B[0] })); ++cx)
+		for (int64_t cz = cellOf(std::min({ A[2], V[2], B[2] })); cz <= cellOf(std::max({ A[2], V[2], B[2] })); ++cz)
+		{
+			const auto vt = topVertCells_.find(cellKeyOf(cx, cz));
+			if (vt != topVertCells_.end())
+				for (const int q : vt->second)
+					if (std::fabs(P_[q][1] - y) <= prm_.characterHeight && s * cross2(A, V, P_[q]) > 1e-9 && s * cross2(V, B, P_[q]) > 1e-9 && s * cross2(B, A, P_[q]) > 1e-9)
+						return true;
+			const auto et = topEdgeCells_.find(cellKeyOf(cx, cz));
+			if (et != topEdgeCells_.end())
+				for (const auto& e : et->second)
+					if (std::fabs((P_[e[0]][1] + P_[e[1]][1]) / 2 - y) <= prm_.characterHeight && properCross(A, B, P_[e[0]], P_[e[1]]))
+						return true;
+		}
+	return false;
+}
+
+// Before the links: a boundary edge takes every corner of another face's boundary that lies on it in xz (within float noise: the cut made both on the
+// same lines). At the edge's own height there the corner itself goes in (the two faces then share it); a step up or down within matchStep gets a
+// vertex of the edge's own on the corner's xz. After it two borders that run on one line have the same xz corners, so a ground / top seam is shared
+// edges where they meet and whole-edge steps where the top hovers, and no later stage has to move a vertex to pair them.
+void Gen::conform(std::vector<std::vector<int>>& poly, const std::vector<uint8_t>& dead, std::unordered_map<uint64_t, int>& owner, Stats& st)
+{
+	const auto key = [](int a, int b) { return ((uint64_t)(uint32_t)a << 32) | (uint32_t)b; };
+	constexpr double cell = 16, on = kSeamOn;
+	std::vector<uint8_t> border(P_.size(), 0);
+	std::unordered_map<uint64_t, std::vector<int>> byCell, byPos;
+	for (size_t f = 0; f < poly.size(); ++f)
+	{
+		if (dead[f])
+			continue;
+		for (size_t k = 0; k < poly[f].size(); ++k)
+		{
+			const int u = poly[f][k], w = poly[f][(k + 1) % poly[f].size()];
+			if (!owner.count(key(w, u)))
+				border[u] = border[w] = 1;
+		}
+	}
+	for (size_t f = 0; f < poly.size(); ++f)
+		if (!dead[f])
+			for (const int v : poly[f])
+				if (border[v] != 3)
+				{
+					if (border[v] == 1)
+						byCell[cellKeyOf((int64_t)std::floor(P_[v][0] / cell), (int64_t)std::floor(P_[v][2] / cell))].push_back(v);
+					byPos[cellKeyOf((int64_t)std::floor(P_[v][0] * 1e3), (int64_t)std::floor(P_[v][2] * 1e3))].push_back(v);
+					border[v] = 3;	// entered
+				}
+	const auto vertexAt = [&](double x, double y, double z)
+	{
+		const int64_t cx = (int64_t)std::floor(x * 1e3), cz = (int64_t)std::floor(z * 1e3);
+		for (int64_t dx = -1; dx <= 1; ++dx)
+			for (int64_t dz = -1; dz <= 1; ++dz)
+			{
+				const auto it = byPos.find(cellKeyOf(cx + dx, cz + dz));
+				if (it == byPos.end())
+					continue;
+				for (const int v : it->second)
+					if (std::fabs(P_[v][0] - x) < on && std::fabs(P_[v][2] - z) < on && std::fabs(P_[v][1] - y) < 1e-3)
+						return v;
+			}
+		const int v = addVertex({ x, y, z });
+		byPos[cellKeyOf(cx, cz)].push_back(v);
+		return v;
+	};
+	std::vector<std::pair<double, int>> found;
+	std::vector<int> out;
+	for (size_t f = 0; f < poly.size(); ++f)
+	{
+		if (dead[f])
+			continue;
+		out.clear();
+		bool any = false;
+		const std::vector<int> ring = poly[f];
+		for (size_t k = 0; k < ring.size(); ++k)
+		{
+			const int u = ring[k], w = ring[(k + 1) % ring.size()];
+			out.push_back(u);
+			if (owner.count(key(w, u)))
+				continue;
+			const P3 U = P_[u], W = P_[w];	// copies: vertexAt grows P_
+			const double dx = W[0] - U[0], dz = W[2] - U[2], len2 = dx * dx + dz * dz, len = std::sqrt(len2);
+			if (len < 2 * on)
+				continue;
+			found.clear();
+			for (int64_t cx = (int64_t)std::floor((std::min(U[0], W[0]) - on) / cell); cx <= (int64_t)std::floor((std::max(U[0], W[0]) + on) / cell); ++cx)
+				for (int64_t cz = (int64_t)std::floor((std::min(U[2], W[2]) - on) / cell); cz <= (int64_t)std::floor((std::max(U[2], W[2]) + on) / cell); ++cz)
+				{
+					const auto it = byCell.find(cellKeyOf(cx, cz));
+					if (it == byCell.end())
+						continue;
+					for (const int q : it->second)
+					{
+						if (q == u || q == w)
+							continue;
+						const P3 Q = P_[q];
+						const double t = ((Q[0] - U[0]) * dx + (Q[2] - U[2]) * dz) / len2;
+						if (t * len <= on || (1 - t) * len <= on || std::fabs((Q[0] - U[0]) * dz - (Q[2] - U[2]) * dx) / len >= on)
+							continue;
+						const double y = U[1] + t * (W[1] - U[1]);
+						if (std::fabs(Q[1] - y) > prm_.matchStep)
+							continue;
+						// within the cut's threshold in height the two meet there (topVertex's rule): the corner itself
+						found.push_back({ t, std::fabs(Q[1] - y) <= prm_.cutBase + 1e-3 ? q : vertexAt(Q[0], y, Q[2]) });
+					}
+				}
+			std::sort(found.begin(), found.end());
+			for (const auto& [t, q] : found)
+			{
+				(void)t;
+				if (std::find(ring.begin(), ring.end(), q) != ring.end() || std::find(out.begin(), out.end(), q) != out.end())
+					continue;
+				// near a needle's tip the corner can lie beyond the face's next edge (the face is thinner there than the tolerance): it stays out
+				bool crosses = false;
+				for (size_t i = 0; i < ring.size() && !crosses; ++i)
+					crosses = i != k && (properCross(P_[out.back()], P_[q], P_[ring[i]], P_[ring[(i + 1) % ring.size()]]) || properCross(P_[q], W, P_[ring[i]], P_[ring[(i + 1) % ring.size()]]));
+				if (crosses)
+					continue;
+				out.push_back(q);
+				++st.conformed;
+				any = true;
+			}
+		}
+		if (!any)
+			continue;
+		for (size_t k = 0; k < ring.size(); ++k)
+		{
+			const auto it = owner.find(key(ring[k], ring[(k + 1) % ring.size()]));
+			if (it != owner.end() && it->second == (int)f)
+				owner.erase(it);
+		}
+		poly[f] = out;
+		for (size_t k = 0; k < out.size(); ++k)
+			owner[key(out[k], out[(k + 1) % out.size()])] = (int)f;
+	}
+}
+
+// Step 3: link the tops' boundary edges to the ground's and to each other: the steps a character takes. The original's predicate (kinspect rwh.346,
+// findings/rwh346_edge_match_predicate_static.md): two boundary edges of different faces link where they run against each other within matchAlignDeg
+// in xz, their slopes within matchSlopeDeg of each other, over the stretch of their overlap where they are within matchSeparation in xz (one not more
+// than matchOverhang behind the other) and matchStep in height, at least matchOverlap long unless it is a whole edge; an edge is split at the stretch's
+// ends (each side at its own end), and a stretch links once. A pair of ground edges never links here.
 void Gen::linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& dead, std::vector<uint8_t>& isTop,
 	std::unordered_map<uint64_t, int>& owner, std::vector<Link>& links, std::vector<std::pair<int, int>>& touching, Stats& st)
 {
@@ -2167,6 +2532,14 @@ void Gen::linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& de
 		std::vector<std::pair<double, double>> claimed;	// fractions along the edge
 		std::vector<double> cuts;
 		std::map<double, int> at;	// fraction -> vertex id after the split
+		// fraction -> the other edge's end it faces, when the two are one point in xz (kSeamOn): the cut is made on its xz, and is that end's own
+		// vertex (`id`, when it has one yet) if the heights agree too
+		struct Facing
+		{
+			P2 xz;
+			int id;
+		};
+		std::map<double, Facing> over;
 	};
 	std::vector<Edge> E;
 	for (size_t f = 0; f < poly.size(); ++f)
@@ -2179,9 +2552,9 @@ void Gen::linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& de
 			if (owner.count(key(w, u)))
 				continue;
 			const double len = std::hypot(P_[w][0] - P_[u][0], P_[w][2] - P_[u][2]);
-			if (len < prm_.cutBase)
+			if (len < 1e-3)
 				continue;
-			E.push_back({ (int)f, (int)k, u, w, len, {}, {}, {} });
+			E.push_back({ (int)f, (int)k, u, w, len, {}, {}, {}, {} });
 		}
 	}
 	constexpr double cell = 8;
@@ -2203,6 +2576,7 @@ void Gen::linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& de
 	// the edge that last tested each edge: an edge lies in several cells and is tested once (a list searched per test was quadratic in the edges near a
 	// long edge: 52,52's ground took 1000 s on it, kenshi-k16.7.212)
 	std::vector<int> seenBy(E.size(), -1);
+	const double alignCos = std::cos(prm_.matchAlignDeg * 3.14159265358979 / 180.0), slopeMax = prm_.matchSlopeDeg * 3.14159265358979 / 180.0;
 	for (size_t ea = 0; ea < E.size(); ++ea)
 	{
 		const Edge& A = E[ea];
@@ -2224,11 +2598,15 @@ void Gen::linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& de
 					const Edge& B = E[eb];
 					const P3& b0 = P_[B.u], & b1 = P_[B.w];
 					const double dbx = b1[0] - b0[0], dbz = b1[2] - b0[2];
-					if ((dax * dbx + daz * dbz) / (A.len * B.len) > -0.9)
+					if ((dax * dbx + daz * dbz) / (A.len * B.len) > -alignCos)
+						continue;
+					// the slopes along the edges (B's read against its direction)
+					if (std::fabs(std::atan2(a1[1] - a0[1], A.len) - std::atan2(b0[1] - b1[1], B.len)) > slopeMax)
 						continue;
 					const double t0a = ((b0[0] - a0[0]) * dax + (b0[2] - a0[2]) * daz) / (A.len * A.len), t1a = ((b1[0] - a0[0]) * dax + (b1[2] - a0[2]) * daz) / (A.len * A.len);
 					double lo = std::max(0.0, std::min(t0a, t1a)), hi = std::min(1.0, std::max(t0a, t1a));
-					if ((hi - lo) * A.len < prm_.matchOverlap)
+					const bool whole = (lo <= 1e-9 && hi >= 1 - 1e-9) || (std::min(t0a, t1a) >= -1e-9 && std::max(t0a, t1a) <= 1 + 1e-9);	// all of A, or all of B
+					if ((hi - lo) * A.len < (whole ? 1e-3 : prm_.matchOverlap))
 						continue;
 					// the rule at a point of A: the nearest point of B within matchSeparation in xz and matchStep in height
 					const auto meets = [&](double t)
@@ -2236,7 +2614,8 @@ void Gen::linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& de
 						const double px = a0[0] + t * dax, pz = a0[2] + t * daz, py = a0[1] + t * (a1[1] - a0[1]);
 						const double s = std::clamp(((px - b0[0]) * dbx + (pz - b0[2]) * dbz) / (B.len * B.len), 0.0, 1.0);
 						const double qx = b0[0] + s * dbx, qz = b0[2] + s * dbz, qy = b0[1] + s * (b1[1] - b0[1]);
-						return std::hypot(qx - px, qz - pz) <= prm_.matchSeparation && std::fabs(qy - py) <= prm_.matchStep;
+						return std::hypot(qx - px, qz - pz) <= prm_.matchSeparation && std::fabs(qy - py) <= prm_.matchStep
+							&& ((px - b0[0]) * dbz - (pz - b0[2]) * dbx) / B.len >= -prm_.matchOverhang - 1e-9;	// not behind B's edge, inside its face
 					};
 					if (!meets(lo) || !meets(hi))
 					{
@@ -2253,11 +2632,12 @@ void Gen::linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& de
 						double gap0, step0, gap1, step1, u0 = 0, u1 = 1;	// the stretch as fractions of lo .. hi
 						off(lo, gap0, step0);
 						off(hi, gap1, step1);
-						const auto clip = [&](double f0, double f1, double limit)
+						const auto clip = [&](double f0, double f1, double below, double above)
 						{
 							for (const double sign : { 1.0, -1.0 })
 							{
-								// sign * f(u) <= limit, f linear from f0 to f1
+								// -below <= f(u) <= above, f linear from f0 to f1
+								const double limit = sign > 0 ? above : below;
 								const double g0 = sign * f0 - limit, g1 = sign * f1 - limit;
 								if (g0 > 0 && g1 > 0)
 									u1 = -1;
@@ -2267,8 +2647,8 @@ void Gen::linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& de
 									u1 = std::min(u1, g0 / (g0 - g1));
 							}
 						};
-						clip(gap0, gap1, prm_.matchSeparation);
-						clip(step0, step1, prm_.matchStep);
+						clip(gap0, gap1, prm_.matchOverhang, prm_.matchSeparation);
+						clip(step0, step1, prm_.matchStep, prm_.matchStep);
 						if (u1 <= u0)
 							continue;
 						// a hair inside, so the rule holds at the ends in floating point
@@ -2325,9 +2705,10 @@ void Gen::linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& de
 			free.push_back({ at, cd.hi });
 		for (const auto& [p, q] : free)
 		{
-			if ((q - p) * A.len < prm_.matchOverlap)
-				continue;
 			const double sp = bOfA(p), sq = bOfA(q);
+			const bool whole = (p <= 1e-9 && q >= 1 - 1e-9) || (std::min(sp, sq) <= 1e-9 && std::max(sp, sq) >= 1 - 1e-9);	// a whole edge links at any length
+			if ((q - p) * A.len < (whole ? 1e-3 : prm_.matchOverlap))
+				continue;
 			Piece pc = { cd.a, cd.b, p, q, std::min(sp, sq), std::max(sp, sq) };
 			// B's claims in B's own fractions: the projection of A's free part can reach a few hundredths into a stretch B already linked
 			// (the edges are not parallel), and a cut inside that stretch leaves the earlier link's ends on two sub-edges, so it is lost
@@ -2380,8 +2761,21 @@ void Gen::linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& de
 			snapCut(A, pc.a1);
 			snapCut(B, pc.b0);
 			snapCut(B, pc.b1);
-			if ((pc.a1 - pc.a0) * A.len < prm_.matchOverlap || (pc.b1 - pc.b0) * B.len < prm_.matchOverlap)
+			if ((pc.a1 - pc.a0) * A.len < (whole ? 1e-3 : prm_.matchOverlap) || (pc.b1 - pc.b0) * B.len < (whole ? 1e-3 : prm_.matchOverlap))
 				continue;
+			// The ends of the stretch face each other in pairs. Where a pair is one point in xz (the edges run on one line: a top's border over the
+			// ground's) a new cut takes the xz of the end it faces, so the two sides of the link have the same xz ends.
+			for (const auto& [fa, fb] : { std::pair{ pc.a0, same ? pc.b0 : pc.b1 }, std::pair{ pc.a1, same ? pc.b1 : pc.b0 } })
+			{
+				const P2 pa = { a0[0] + fa * dax, a0[2] + fa * daz }, pb = { b0[0] + fb * dbx, b0[2] + fb * dbz };
+				if (std::hypot(pa[0] - pb[0], pa[1] - pb[1]) >= kSeamOn)
+					continue;
+				const bool cutA = fa > 0 && fa < 1 && !A.over.count(fa), cutB = fb > 0 && fb < 1 && !B.over.count(fb);
+				if (cutB)
+					B.over[fb] = A.over.count(fa) ? A.over[fa] : Edge::Facing{ pa, fa <= 0 ? A.u : fa >= 1 ? A.w : -1 };
+				else if (cutA)
+					A.over[fa] = B.over.count(fb) ? B.over[fb] : Edge::Facing{ pb, fb <= 0 ? B.u : fb >= 1 ? B.w : -1 };
+			}
 			A.claimed.push_back({ pc.a0, pc.a1 });
 			B.claimed.push_back({ pc.b0, pc.b1 });
 			for (const double f : { pc.a0, pc.a1 })
@@ -2395,6 +2789,7 @@ void Gen::linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& de
 	}
 	// split the edges at the cut fractions, each cut a new vertex on the edge's own line and height
 	std::unordered_map<uint64_t, int> edgeAt;	// (f, k) -> edge index
+	std::map<P2, std::vector<int>> cutAt;	// the cuts made, by xz
 	for (size_t e = 0; e < E.size(); ++e)
 	{
 		Edge& ed = E[e];
@@ -2404,7 +2799,33 @@ void Gen::linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& de
 		const P3 U = P_[ed.u], W = P_[ed.w];
 		for (const double f : ed.cuts)
 			if (!ed.at.count(f))
-				ed.at[f] = addVertex({ U[0] + f * (W[0] - U[0]), U[1] + f * (W[1] - U[1]), U[2] + f * (W[2] - U[2]) });
+			{
+				auto on = ed.over.find(f);
+				if (on != ed.over.end())
+				{
+					// near a needle's tip the facing end can lie beyond the face's next edge: the cut then stays on the edge's own line
+					const P3 q = { on->second.xz[0], 0, on->second.xz[1] };
+					const std::vector<int>& ring = poly[ed.f];
+					for (size_t i = 0; i < ring.size() && on != ed.over.end(); ++i)
+						if ((int)i != ed.k && (properCross(U, q, P_[ring[i]], P_[ring[(i + 1) % ring.size()]]) || properCross(q, W, P_[ring[i]], P_[ring[(i + 1) % ring.size()]])))
+							on = ed.over.end();
+				}
+				const P3 at = { on != ed.over.end() ? on->second.xz[0] : U[0] + f * (W[0] - U[0]), U[1] + f * (W[1] - U[1]), on != ed.over.end() ? on->second.xz[1] : U[2] + f * (W[2] - U[2]) };
+				// one vertex where the heights agree as well: the facing end's own, or the cut another edge made on this xz
+				int v = -1;
+				if (on != ed.over.end() && on->second.id >= 0 && std::fabs(P_[on->second.id][1] - at[1]) <= 1e-3)
+					v = on->second.id;
+				std::vector<int>& here = cutAt[{ at[0], at[2] }];
+				for (const int made : here)
+					if (v < 0 && std::fabs(P_[made][1] - at[1]) <= 1e-3)
+						v = made;
+				if (v < 0)
+				{
+					v = addVertex(at);
+					here.push_back(v);
+				}
+				ed.at[f] = v;
+			}
 		edgeAt[key(ed.f, ed.k)] = (int)e;
 	}
 	for (size_t f = 0; f < poly.size(); ++f)
@@ -2481,9 +2902,6 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 				c /= len;
 		return n;
 	};
-	// Production merge first (aligned faces only, as before straighten), then the straighten pass over what is left: a union that spans the
-	// same faces in another order leaves needles stranded (knav_ground zone 46.16)
-	for (int pass = 0; pass < (prm_.straighten ? 2 : 1); ++pass)
 	{
 		std::vector<std::tuple<double, int, int>> shared;
 		for (const auto& [k, f] : owner)
@@ -2501,12 +2919,12 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 			if (ia == owner.end() || ib == owner.end())
 				continue;
 			const int fp = ia->second, fq = ib->second;
-			if (fp == fq || dead[fp] || dead[fq])
+			if (fp == fq || dead[fp] || dead[fq] || isTop[fp] != isTop[fq])	// a top that meets the ground shares the edge and stays a top
 				continue;
 			const std::vector<int>& p = poly[fp], & q = poly[fq];
 			const P3 np = polyNormal(p), nq = polyNormal(q);
 			const bool aligned = np[0] * nq[0] + np[1] * nq[1] + np[2] * nq[2] >= prm_.planarCos;
-			if (!aligned && (pass == 0 || isTop[fp] || isTop[fq]))	// a deck never merges across its slope limit
+			if (!aligned)
 				continue;
 			// p holds a -> b, q holds b -> a: p from b round to a, then q's vertices after a up to before b
 			const size_t pb = std::find(p.begin(), p.end(), b) - p.begin(), qa = std::find(q.begin(), q.end(), a) - q.begin();
@@ -2524,27 +2942,6 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 				convex = cross2(P_[m[k]], P_[m[(k + 1) % m.size()]], P_[m[(k + 2) % m.size()]]) >= -1e-9;
 			if (!convex || m.size() >= 255)	// the original's maxNumEdgesPerFace: nA + nB - 2 < 255 (kenshi-rwh.337)
 				continue;
-			if (!aligned)
-			{
-				// two corners on one spot (a zero-area triangle the union would carry in) keep the union out of the straighten pass
-				bool twice = false;
-				for (size_t k = 0; k < m.size() && !twice; ++k)
-					for (size_t l = k + 1; l < m.size() && !twice; ++l)
-						twice = std::hypot(P_[m[k]][0] - P_[m[l]][0], P_[m[k]][2] - P_[m[l]][2]) < 0.01;
-				if (twice)
-					continue;
-				// straighten: the union's corners within slopY of its best-fit plane (area-weighted normal through the centroid)
-				const P3 nm = polyNormal(m);
-				P3 c = { 0, 0, 0 };
-				for (const int x : m)
-					for (int k = 0; k < 3; ++k)
-						c[k] += P_[x][k] / m.size();
-				double dev = 0;
-				for (const int x : m)
-					dev = std::max(dev, std::fabs(nm[0] * (P_[x][0] - c[0]) + nm[1] * (P_[x][1] - c[1]) + nm[2] * (P_[x][2] - c[2])));
-				if (dev > prm_.slopY)
-					continue;
-			}
 			owner.erase(key(a, b));
 			owner.erase(key(b, a));
 			for (size_t k = 0; k < q.size(); ++k)
@@ -2560,10 +2957,13 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 	std::vector<Link> links;
 	std::vector<std::pair<int, int>> touching;
 	if (!topPolys_.empty())
+	{
+		conform(poly, dead, owner, st);
 		linkTops(poly, dead, isTop, owner, links, touching, st);
+	}
 	const auto t1 = std::chrono::steady_clock::now();
 
-	// Components over shared edges and the tops' links; keep those with a seed point or a rim edge
+	// Components over shared edges and the tops' links; keep those with a seed point, and (undecided, for cullUnseeded) those with a rim edge
 	std::vector<int> parent(poly.size());
 	for (size_t f = 0; f < poly.size(); ++f)
 		parent[f] = (int)f;
@@ -2581,15 +2981,45 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 	// kenshi-k16.7.212; before, the fragments of the cut left enough spare edges). nativeTiles pairs the edges still open.
 	for (const auto& [fa, fb] : touching)
 		parent[root(fa)] = root(fb);
-	std::vector<uint8_t> keepRoot(poly.size(), 0);
+	// A seed or a rim edge inside a feature or foliage solid keeps nothing: the band-only cut leaves the ground inside a sunk rock (its surface never
+	// crosses the band there), and an island there touching the window rim or holding a seed would pass the prune whole (zone 52,52,
+	// kenshi-k16.7.262). The span rule on the hits at the point, over ground height y.
+	std::vector<double> solidHits;
+	std::vector<int> solidNear;
+	const auto inSolid = [&](const P2& q, double y)
+	{
+		for (const PreparedCutter& pc : pcs_)
+		{
+			if (!pc.band || !pc.box.contains(q))
+				continue;
+			hitsAt(pc, q, solidHits, solidNear);
+			if (solidHits.size() % 2)
+				solidHits.insert(solidHits.begin(), -1e300);
+			for (size_t k = 0; k + 1 < solidHits.size(); k += 2)
+				if (solidHits[k] < y + prm_.characterHeight && solidHits[k + 1] > y + prm_.cutBase)
+					return true;
+		}
+		return false;
+	};
+	const auto seedInSolid = [&](const std::vector<int>& p, const std::array<double, 2>& s)
+	{
+		// the face's plane by its fan normal: the first three corners of a merged face can lie on one line (three rim corners in a row), and the
+		// test was then skipped and a seed inside a rock taken (kenshi-k16.7.310: zone 28,44, 20,500 u2 kept or not by where the ring started)
+		const P3 n = polyNormal(p);
+		return std::fabs(n[1]) >= 1e-9 && inSolid(s, P_[p[0]][1] - (n[0] * (s[0] - P_[p[0]][0]) + n[2] * (s[1] - P_[p[0]][2])) / n[1]);
+	};
+	std::vector<uint8_t> keepRoot(poly.size(), 0), seededRoot(poly.size(), 0);
 	for (size_t f = 0; f < poly.size(); ++f)
 	{
 		if (dead[f])
 			continue;
 		const std::vector<int>& p = poly[f];
-		bool keep = false;
-		for (size_t k = 0; k < p.size() && !keep && prm_.keepRim; ++k)
-			keep = (rim_[p[k]] & rim_[p[(k + 1) % p.size()]]) != 0;
+		bool keep = false, rimKeep = false;
+		for (size_t k = 0; k < p.size() && !rimKeep && prm_.keepRim; ++k)
+		{
+			const P3& u = P_[p[k]], & w = P_[p[(k + 1) % p.size()]];
+			rimKeep = (rim_[p[k]] & rim_[p[(k + 1) % p.size()]]) != 0 && (isTop[f] || !inSolid({ (u[0] + w[0]) / 2, (u[2] + w[2]) / 2 }, (u[1] + w[1]) / 2));
+		}
 		for (const auto& s : seeds)
 		{
 			if (keep || isTop[f])
@@ -2598,7 +3028,7 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 			const P3 q = { s[0], 0, s[1] };
 			for (size_t k = 0; k < p.size() && inside; ++k)
 				inside = cross2(P_[p[k]], P_[p[(k + 1) % p.size()]], q) >= -1e-9;
-			keep = inside;
+			keep = inside && !seedInSolid(p, s);
 		}
 		if (!keep && isTop[f] && !topCutter_[polyLabel[f]]->seam.empty())
 			for (size_t k = 0; k < p.size() && !keep; ++k)
@@ -2617,6 +3047,8 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 				}
 			}
 		if (keep || (isTop[f] && prm_.keepLooseTops))
+			seededRoot[root((int)f)] = 1;
+		if (keep || rimKeep || (isTop[f] && prm_.keepLooseTops))
 			keepRoot[root((int)f)] = 1;
 	}
 	std::vector<uint8_t> seenRoot(poly.size(), 0);
@@ -2759,6 +3191,7 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 			mesh.edges.push_back(e);
 		}
 		mesh.faces.push_back(face);
+		st.faceSeeded.push_back(seededRoot[root((int)f)]);
 		meshFace[f] = (int)mesh.faces.size() - 1;
 		if (isTop[f])
 		{
@@ -2816,15 +3249,24 @@ native::Mesh generate(const Grid& grid, const std::vector<std::array<double, 2>>
 	Stats& st = stats ? *stats : local;
 	st = {};
 	Gen gen(grid, params);
+	// The order (kenshi-k16.7.297, review kenshi-k16.7.289 item B as written): the terrain grid; the tops (step 1) and their pieces, cut against the
+	// terrain; the pieces and the shapes cut into the terrain, so the ground's border under a top is the top's own outline and the two meet on shared
+	// vertices by construction; the trim; then the simplifier once, on the joined mesh, with the seam's vertices fixed. A runtime rebake of a zone
+	// runs the same code.
 	const auto t0 = std::chrono::steady_clock::now();
 	gen.build(st);
 	const auto t1 = std::chrono::steady_clock::now();
 	gen.prepareCutters(cutters);
+	gen.topFaces(cutters, params, st);
+	gen.topPieces(params, st);
+	const auto t3 = std::chrono::steady_clock::now();
 	gen.cut(cutters, st);
-	const auto tt = std::chrono::steady_clock::now();
+	const auto t4 = std::chrono::steady_clock::now();
 	gen.trim(st);
-	const auto tc = std::chrono::steady_clock::now();
-	st.msTrim = std::chrono::duration<double, std::milli>(tc - tt).count();
+	const auto t5 = std::chrono::steady_clock::now();
+	gen.tops(params, st);
+	gen.fixSeams();
+	const auto t6 = std::chrono::steady_clock::now();
 	gen.simplify(st);
 	if (params.trimAfterSimplify)
 	{
@@ -2834,11 +3276,10 @@ native::Mesh generate(const Grid& grid, const std::vector<std::array<double, 2>>
 		st.postTrimmedTips = st.trimmedTips - tips;
 		st.postTrimmedArea = st.trimmedArea - area;
 	}
-	const auto t2 = std::chrono::steady_clock::now();
-	gen.tops(cutters, params, st);
+	st.msSimplify = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t6).count();
 	st.msGrid = std::chrono::duration<double, std::milli>(t1 - t0).count();
-	st.msCut = std::chrono::duration<double, std::milli>(tt - t1).count();
-	st.msSimplify = std::chrono::duration<double, std::milli>(t2 - tc).count();
+	st.msCut = std::chrono::duration<double, std::milli>(t4 - t3).count();
+	st.msTrim = std::chrono::duration<double, std::milli>(t5 - t4).count();
 	return gen.finish(seeds, st);
 }
 
@@ -2882,8 +3323,10 @@ std::size_t insertOnLine(native::Mesh& m, int axis, double edge, const std::vect
 				at.push_back({ t, it->second });
 			}
 			std::sort(at.begin(), at.end());
+			// a point two of the neighbour's faces hold comes twice: once into the edge (a second copy was an edge of no length, kenshi-k16.7.297)
 			for (const auto& [t, v] : at)
-				split[e].push_back(v);
+				if (split[e].empty() || split[e].back() != v)
+					split[e].push_back(v);
 		}
 	if (n == 0)
 		return 0;
@@ -2940,108 +3383,181 @@ std::size_t stitchRims(native::Mesh& a, native::Mesh& b, int axis, double edge)
 	return insertOnLine(a, axis, edge, vb) + insertOnLine(b, axis, edge, va);
 }
 
-std::size_t pruneJoined(native::Mesh& world, const std::vector<std::uint32_t>& worldTops, const std::vector<JoinedSide>& sides,
-	const std::vector<std::array<std::uint32_t, 2>>* worldTouching)
+CullStats cullUnseeded(native::Mesh& world, std::vector<std::uint8_t>& seeded, const CullWindow& own, const CullFetch& fetch, int maxWindows)
 {
-	// Faces of every mesh in one numbering; union over opposite edges, and over the rim edges that run over the same two points across a seam.
-	std::vector<const native::Mesh*> meshes{ &world };
-	std::vector<const std::vector<std::uint32_t>*> topLists{ &worldTops };
-	std::vector<const std::vector<std::array<std::uint32_t, 2>>*> touching{ worldTouching };
-	for (const JoinedSide& side : sides)
+	CullStats stats;
+	// A window as the flood sees it: its faces' components (opposite edges and touching pairs), which hold a seed, and the boundary edges on each
+	// side of its box as stretches of that side's line.
+	struct Rim
 	{
-		meshes.push_back(side.mesh);
-		topLists.push_back(side.tops);
-		touching.push_back(side.touching);
-	}
-	std::vector<std::size_t> base(meshes.size() + 1, 0);
-	for (std::size_t i = 0; i < meshes.size(); ++i)
-		base[i + 1] = base[i] + meshes[i]->faces.size();
-	std::vector<std::size_t> parent(base.back());
-	for (std::size_t i = 0; i < parent.size(); ++i)
-		parent[i] = i;
-	const std::function<std::size_t(std::size_t)> find = [&](std::size_t x) { while (parent[x] != x) x = parent[x] = parent[parent[x]]; return x; };
-	const auto unite = [&](std::size_t a, std::size_t b) { parent[find(a)] = find(b); };
-	for (std::size_t i = 0; i < meshes.size(); ++i)
-		if (touching[i] != nullptr)
-			for (const auto& pair : *touching[i])
-				unite(base[i] + pair[0], base[i] + pair[1]);
-	std::vector<uint8_t> open(base.back(), 0);	// a face with a way out of what is known: ground, a seam to an interior, a rim edge to a window not given
-	std::map<std::array<std::int64_t, 4>, std::size_t> rimAt;	// (a, b) xz in 1/1000 u -> the face on it
-	const auto q = [](double v) { return (std::int64_t)std::llround(v * 1000.0); };
-	for (std::size_t i = 0; i < meshes.size(); ++i)
+		double lo, hi, yLo, yHi;	// along the side's line, with the heights at the two ends
+		std::uint32_t root;
+	};
+	struct Win
 	{
-		const native::Mesh& m = *meshes[i];
-		std::vector<uint8_t> top(m.faces.size(), 0);
-		for (const std::uint32_t f : *topLists[i])
-			top[f] = 1;
-		double lo[2] = { 1e300, 1e300 }, hi[2] = { -1e300, -1e300 };
-		for (const native::Edge& e : m.edges)
-			for (const std::uint32_t v : { e.a, e.b })
-				for (int k = 0; k < 2; ++k)
-				{
-					lo[k] = std::min(lo[k], m.vertices[v][k * 2]);
-					hi[k] = std::max(hi[k], m.vertices[v][k * 2]);
-				}
+		int state = 1;	// CullFetch's answer
+		std::vector<std::uint32_t> root;
+		std::vector<std::uint8_t> rootSeeded;
+		std::array<std::vector<Rim>, 4> rims;	// sides: 0 x1, 1 x0, 2 z1, 3 z0
+	};
+	const auto prepare = [](const CullWindow& w, Win& out)
+	{
+		const native::Mesh& m = *w.mesh;
+		out.root.resize(m.faces.size());
+		for (std::size_t f = 0; f < m.faces.size(); ++f)
+			out.root[f] = (std::uint32_t)f;
+		const std::function<std::uint32_t(std::uint32_t)> find = [&](std::uint32_t x) { while (out.root[x] != x) x = out.root[x] = out.root[out.root[x]]; return x; };
+		if (w.touching != nullptr)
+			for (const auto& pair : *w.touching)
+				if (pair[0] < m.faces.size() && pair[1] < m.faces.size())
+					out.root[find(pair[0])] = find(pair[1]);
+		for (std::size_t f = 0; f < m.faces.size(); ++f)
+			for (std::uint32_t k = m.faces[f].startEdge; k < m.faces[f].startEdge + m.faces[f].numEdges; ++k)
+				if (m.edges[k].oppositeEdge >= 0 && m.edges[k].oppositeFace >= 0)
+					out.root[find((std::uint32_t)f)] = find((std::uint32_t)m.edges[k].oppositeFace);
+		out.rootSeeded.assign(m.faces.size(), 0);
+		const double side[4] = { w.x1, w.x0, w.z1, w.z0 };
 		for (std::size_t f = 0; f < m.faces.size(); ++f)
 		{
-			open[base[i] + f] = !top[f];
+			out.root[f] = find((std::uint32_t)f);
+			out.rootSeeded[out.root[f]] |= f < w.seeded->size() && (*w.seeded)[f] != 0;
 			for (std::uint32_t k = m.faces[f].startEdge; k < m.faces[f].startEdge + m.faces[f].numEdges; ++k)
 			{
 				const native::Edge& e = m.edges[k];
 				if (e.oppositeEdge >= 0)
-				{
-					unite(base[i] + f, base[i] + (std::size_t)e.oppositeFace);
 					continue;
-				}
 				const auto& a = m.vertices[e.a];
 				const auto& b = m.vertices[e.b];
-				bool border = false;
-				for (int c = 0; c < 2; ++c)
-					for (const double edge : { lo[c], hi[c] })
-						border = border || (std::fabs(a[c * 2] - edge) < 1e-6 && std::fabs(b[c * 2] - edge) < 1e-6);
-				if (!border)
+				for (int s = 0; s < 4; ++s)
 				{
-					open[base[i] + f] |= e.linked;	// a seam to an interior keeps the top
-					continue;
+					const int axis = s < 2 ? 0 : 2, along = 2 - axis;
+					if (std::fabs(a[axis] - side[s]) > 1e-3 || std::fabs(b[axis] - side[s]) > 1e-3 || std::fabs(a[along] - b[along]) < 1e-6)
+						continue;
+					const bool forward = a[along] < b[along];
+					out.rims[s].push_back({ forward ? a[along] : b[along], forward ? b[along] : a[along], forward ? a[1] : b[1], forward ? b[1] : a[1], 0 });
+					out.rims[s].back().root = (std::uint32_t)f;	// the face for now: roots are final after this loop
 				}
-				// a rim edge: its mirror on the other window joins the two faces (the other way round, the same points)
-				const auto mirror = rimAt.find({ q(b[0]), q(b[2]), q(a[0]), q(a[2]) });
-				if (mirror != rimAt.end())
-				{
-					unite(base[i] + f, mirror->second);
-					open[base[i] + f] = open[mirror->second] = open[base[i] + f] || open[mirror->second];
-				}
-				else
-					rimAt[{ q(a[0]), q(a[2]), q(b[0]), q(b[2]) }] = base[i] + f;
 			}
 		}
-	}
-	// a rim edge whose mirror never turned up (a window beyond, or the world's edge) leaves the face undecided: kept
-	std::vector<uint8_t> rootOpen(base.back(), 0);
-	for (const auto& [key, f] : rimAt)
+		for (auto& list : out.rims)
+			for (Rim& r : list)
+				r.root = out.root[r.root];
+	};
+	std::map<std::pair<int, int>, Win> wins;
+	prepare(own, wins[{ 0, 0 }]);
+	const auto window = [&](int dx, int dz) -> Win&
 	{
-		bool matched = false;
-		const auto mirror = rimAt.find({ key[2], key[3], key[0], key[1] });
-		matched = mirror != rimAt.end();
-		if (!matched)
-			open[f] = 1;
-	}
-	for (std::size_t f = 0; f < open.size(); ++f)
-		rootOpen[find(f)] |= open[f];
-	std::vector<uint8_t> dead(world.faces.size(), 0);
-	std::size_t dropped = 0;
-	for (const std::uint32_t f : worldTops)
-		if (!rootOpen[find(f)] && !dead[f])
+		const auto found = wins.find({ dx, dz });
+		if (found != wins.end())
+			return found->second;
+		Win& made = wins[{ dx, dz }];
+		if ((int)wins.size() - 1 > maxWindows)
 		{
-			dead[f] = 1;
-			++dropped;
+			made.state = 2;	// past the cap: undecided
+			return made;
 		}
-	if (dropped == 0)
-		return 0;
+		CullWindow w;
+		made.state = fetch(dx, dz, w);
+		if (made.state == 1)
+		{
+			prepare(w, made);
+			++stats.windows;
+		}
+		return made;
+	};
+	// verdict per (window, component): 1 reaches seeded ground, 2 does not
+	std::map<std::array<int, 3>, int> verdict;
+	const Win& mine = wins[{ 0, 0 }];
+	static constexpr int kDx[4] = { 1, -1, 0, 0 }, kDz[4] = { 0, 0, 1, -1 }, kMirror[4] = { 1, 0, 3, 2 };
+	for (std::size_t f = 0; f < world.faces.size(); ++f)
+	{
+		const std::array<int, 3> start = { 0, 0, (int)mine.root[f] };
+		if (mine.rootSeeded[mine.root[f]] || verdict.count(start) != 0)
+			continue;
+		std::vector<std::array<int, 3>> queue{ start };
+		std::set<std::array<int, 3>> seen{ start };
+		bool alive = false, undecided = false;
+		for (std::size_t at = 0; at < queue.size() && !alive; ++at)
+		{
+			const std::array<int, 3> node = queue[at];
+			// the stretches of this component on each side, against the neighbour's on the mirrored side: an overlap within the matcher's step joins them
+			for (int s = 0; s < 4 && !alive; ++s)
+			{
+				const std::vector<Rim>& here = wins[{ node[0], node[1] }].rims[s];
+				bool any = false;
+				for (const Rim& r : here)
+					any = any || (int)r.root == node[2];
+				if (!any)
+					continue;
+				const Win& next = window(node[0] + kDx[s], node[1] + kDz[s]);
+				if (next.state == 0)
+					continue;
+				if (next.state == 2)
+				{
+					undecided = true;
+					continue;
+				}
+				for (const Rim& r : wins[{ node[0], node[1] }].rims[s])
+				{
+					if ((int)r.root != node[2])
+						continue;
+					for (const Rim& o : next.rims[kMirror[s]])
+					{
+						const double lo = std::max(r.lo, o.lo), hi = std::min(r.hi, o.hi);
+						if (hi - lo < 1e-3)
+							continue;
+						const double mid = (lo + hi) / 2;
+						const double yr = r.yLo + (r.yHi - r.yLo) * (mid - r.lo) / (r.hi - r.lo), yo = o.yLo + (o.yHi - o.yLo) * (mid - o.lo) / (o.hi - o.lo);
+						if (std::fabs(yr - yo) > 5.0)
+							continue;
+						if (next.rootSeeded[o.root])
+						{
+							alive = true;
+							break;
+						}
+						const std::array<int, 3> to = { node[0] + kDx[s], node[1] + kDz[s], (int)o.root };
+						if (seen.insert(to).second)
+							queue.push_back(to);
+					}
+					if (alive)
+						break;
+				}
+			}
+		}
+		if (!alive && undecided)
+		{
+			alive = true;
+			++stats.capped;
+		}
+		for (const std::array<int, 3>& node : seen)
+			verdict[node] = alive ? 1 : 2;
+	}
+	std::vector<uint8_t> dead(world.faces.size(), 0);
+	seeded.resize(world.faces.size(), 0);
+	for (std::size_t f = 0; f < world.faces.size(); ++f)
+	{
+		if (mine.rootSeeded[mine.root[f]])
+			continue;
+		double twice = 0;
+		for (std::uint32_t k = world.faces[f].startEdge; k < world.faces[f].startEdge + world.faces[f].numEdges; ++k)
+			twice += world.vertices[world.edges[k].a][0] * world.vertices[world.edges[k].b][2] - world.vertices[world.edges[k].b][0] * world.vertices[world.edges[k].a][2];
+		if (verdict[{ 0, 0, (int)mine.root[f] }] == 1)
+		{
+			seeded[f] = 1;	// reaches seeded ground through a neighbour
+			stats.keptArea += std::fabs(twice) / 2;
+			continue;
+		}
+		dead[f] = 1;
+		++stats.faces;
+		(world.faces[f].top ? stats.topArea : stats.groundArea) += std::fabs(twice) / 2;
+	}
+	if (stats.faces == 0)
+		return stats;
 	native::Mesh out = world;
 	out.faces.clear();
 	out.edges.clear();
 	std::vector<std::int32_t> newEdge(world.edges.size(), -1), newFace(world.faces.size(), -1);
+	std::vector<std::uint8_t> keptSeeded;
 	for (std::size_t f = 0; f < world.faces.size(); ++f)
 	{
 		if (dead[f])
@@ -3055,6 +3571,7 @@ std::size_t pruneJoined(native::Mesh& world, const std::vector<std::uint32_t>& w
 			out.edges.push_back(world.edges[k]);
 		}
 		out.faces.push_back(face);
+		keptSeeded.push_back(seeded[f]);
 	}
 	for (native::Edge& e : out.edges)
 		if (e.oppositeEdge >= 0)
@@ -3064,209 +3581,22 @@ std::size_t pruneJoined(native::Mesh& world, const std::vector<std::uint32_t>& w
 			e.oppositeEdge = to;
 		}
 	world = std::move(out);
-	return dropped;
+	seeded = std::move(keptSeeded);
+	return stats;
 }
 
 WeldStats weldMesh(native::Mesh& m, double grid, double climb)
 {
 	WeldStats stats;
 	const std::size_t nv = m.vertices.size();
-	// (i) clusters (kenshi-ffmi.10): vertices within `grid` of each other in xz and `climb` in y join, transitively (a first-seen pick split a fan
-	// apex's cluster: two corners 0.012 u apart ended 0.145 u apart, a 2.4 u2 overlap). A cluster sits at its root: a rim vertex (an end of a
-	// `linked` edge: the window border and the interior seam stay put) if it has one, else its lowest index; two rim vertices join only along
-	// one border line, and two clusters join only while their roots are within `grid` of each other (no chains).
+	// (i) No cluster weld (removed, kenshi-k16.7.291): the generator makes its seams on shared vertices (the insertion, conform) and the door cut keeps
+	// the corners it does not make, so nothing is left to pull together; a vertex is never moved here. Vertices at one position are one.
 	std::vector<std::uint32_t> rep(nv);
 	for (std::size_t i = 0; i < nv; ++i)
 		rep[i] = (std::uint32_t)i;
-	std::vector<uint8_t> used(nv, 0), rim(nv, 0);
+	std::vector<uint8_t> used(nv, 0);
 	for (const native::Edge& e : m.edges)
-	{
 		used[e.a] = used[e.b] = 1;
-		if (e.linked)
-			rim[e.a] = rim[e.b] = 1;
-	}
-	{
-		std::vector<std::uint32_t> up(nv);
-		for (std::size_t i = 0; i < nv; ++i)
-			up[i] = (std::uint32_t)i;
-		const std::function<std::uint32_t(std::uint32_t)> root = [&](std::uint32_t v) { while (up[v] != v) v = up[v] = up[up[v]]; return v; };
-		const auto near = [&](std::uint32_t a, std::uint32_t b, double r)
-		{
-			const auto& p = m.vertices[a];
-			const auto& q = m.vertices[b];
-			return std::hypot(p[0] - q[0], p[2] - q[2]) <= r && std::fabs(p[1] - q[1]) <= climb;
-		};
-		// two clusters join only while their roots are within `reach` (so no corner moves farther than that)
-		const auto join = [&](std::uint32_t a, std::uint32_t b, double reach)
-		{
-			const std::uint32_t ra = root(a), rb = root(b);
-			if (ra == rb || !near(ra, rb, reach))
-				return;
-			// two rim vertices join only on one border line (one coordinate equal): the root stays on the border wherever the cluster sits
-			const auto& pa = m.vertices[ra];
-			const auto& pb = m.vertices[rb];
-			if (rim[ra] && rim[rb] && pa[0] != pb[0] && pa[2] != pb[2])
-				return;
-			// the root: the rim vertex, else the lower index
-			if (rim[rb] || (!rim[ra] && rb < ra))
-				up[ra] = rb;
-			else
-				up[rb] = ra;
-		};
-		// opposite edges first: their ends are one vertex in nativeTiles (weldedVertices) and on the ground; linkTops keeps each side's own (up to
-		// 0.125 u apart on surfgen's tops), and a pair whose ends stay apart is a sliver of overlap or gap along the whole edge
-		for (const native::Edge& e : m.edges)
-			if (e.oppositeEdge >= 0)
-			{
-				const native::Edge& o = m.edges[(std::size_t)e.oppositeEdge];
-				if (near(e.a, o.b, grid))
-					join(e.a, o.b, grid);
-				if (near(e.b, o.a, grid))
-					join(e.b, o.a, grid);
-			}
-		const double cell = grid;
-		std::unordered_map<uint64_t, std::vector<std::uint32_t>> grid2;
-		const auto cellOf = [&](double v) { return (int64_t)std::floor(v / cell); };
-		for (std::size_t i = 0; i < nv; ++i)
-			if (used[i])
-				grid2[cellKeyOf(cellOf(m.vertices[i][0]), cellOf(m.vertices[i][2]))].push_back((std::uint32_t)i);
-		for (std::size_t i = 0; i < nv; ++i)
-		{
-			if (!used[i])
-				continue;
-			const auto& v = m.vertices[i];
-			const int64_t cx = cellOf(v[0]), cz = cellOf(v[2]);
-			for (int64_t dx = -1; dx <= 1; ++dx)
-				for (int64_t dz = -1; dz <= 1; ++dz)
-				{
-					const auto it = grid2.find(cellKeyOf(cx + dx, cz + dz));
-					if (it == grid2.end())
-						continue;
-					for (const std::uint32_t o : it->second)
-					{
-						if (o > i && near((std::uint32_t)i, o, grid))
-							join((std::uint32_t)i, o, grid);
-					}
-				}
-		}
-		for (std::size_t i = 0; i < nv; ++i)
-			rep[i] = root((std::uint32_t)i);
-	}
-	// (i b) no face may come out of the merge worse than it went in: one that was convex (reflex depth under 0.05 u), wound one way and simple
-	// must stay so, unless it collapses (the thin-face drop below takes it). A face that fails gets its moved corners back (rep = itself), and
-	// the faces round them are checked again. Nothing re-checked after the first weld: 40 of 43 reflex tops on the Metal Arch Bridge were its moves.
-	{
-		const auto shape = [&](std::uint32_t f, bool welded, double& reflex, double& area2, bool& simple, double& perimeter, bool& crossing)
-		{
-			std::vector<std::uint32_t> ring;
-			for (std::uint32_t k = m.faces[f].startEdge; k < m.faces[f].startEdge + m.faces[f].numEdges; ++k)
-			{
-				const std::uint32_t v = welded ? rep[m.edges[k].a] : m.edges[k].a;
-				if (ring.empty() || ring.back() != v)
-					ring.push_back(v);
-			}
-			while (ring.size() > 1 && ring.front() == ring.back())
-				ring.pop_back();
-			reflex = 0;
-			area2 = 0;
-			perimeter = 0;
-			simple = true;
-			crossing = false;
-			const std::size_t n = ring.size();
-			for (std::size_t k = 0; k < n; ++k)
-			{
-				const auto& p = m.vertices[ring[k]];
-				const auto& q = m.vertices[ring[(k + 1) % n]];
-				area2 += p[0] * q[2] - q[0] * p[2];
-				perimeter += std::hypot(q[0] - p[0], q[2] - p[2]);
-				for (std::size_t j = k + 1; j < n && simple; ++j)
-					simple = ring[j] != ring[k];
-			}
-			// two non-adjacent edges crossing properly in xz (the fold the census counts as a self-crossing face)
-			const auto orient = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c)
-			{
-				return (m.vertices[b][0] - m.vertices[a][0]) * (m.vertices[c][2] - m.vertices[a][2]) - (m.vertices[b][2] - m.vertices[a][2]) * (m.vertices[c][0] - m.vertices[a][0]);
-			};
-			for (std::size_t i = 0; i < n && !crossing; ++i)
-				for (std::size_t j = i + 2; j < n && !crossing; ++j)
-				{
-					if (i == 0 && j == n - 1)
-						continue;
-					const std::uint32_t a = ring[i], b = ring[(i + 1) % n], c = ring[j], d = ring[(j + 1) % n];
-					const double o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
-					crossing = ((o1 > 1e-6 && o2 < -1e-6) || (o1 < -1e-6 && o2 > 1e-6)) && ((o3 > 1e-6 && o4 < -1e-6) || (o3 < -1e-6 && o4 > 1e-6));
-				}
-			const double s = area2 >= 0 ? 1 : -1;
-			for (std::size_t k = 0; k < n && n >= 3; ++k)
-			{
-				const auto& a = m.vertices[ring[(k + n - 1) % n]];
-				const auto& b = m.vertices[ring[k]];
-				const auto& c = m.vertices[ring[(k + 1) % n]];
-				const double len = std::hypot(c[0] - a[0], c[2] - a[2]);
-				if (len < 1e-9)
-					continue;
-				const double turn = (b[0] - a[0]) * (c[2] - b[2]) - (b[2] - a[2]) * (c[0] - b[0]);	// > 0 with s > 0: a convex corner
-				if (s * turn < 0)
-					reflex = std::max(reflex, -s * turn / len);
-			}
-			return n;
-		};
-		std::vector<std::vector<std::uint32_t>> facesOf(nv);
-		for (std::uint32_t f = 0; f < m.faces.size(); ++f)
-			for (std::uint32_t k = m.faces[f].startEdge; k < m.faces[f].startEdge + m.faces[f].numEdges; ++k)
-				facesOf[m.edges[k].a].push_back(f);
-		struct Before
-		{
-			double reflex, area2;
-			bool simple, crossing;
-		};
-		std::vector<Before> before(m.faces.size());
-		std::vector<std::uint32_t> check;
-		for (std::uint32_t f = 0; f < m.faces.size(); ++f)
-		{
-			double r, a, p;
-			bool s, x;
-			shape(f, false, r, a, s, p, x);
-			before[f] = { r, a, s, x };
-			check.push_back(f);
-		}
-		std::vector<uint8_t> queued(m.faces.size(), 1);
-		while (!check.empty())
-		{
-			const std::uint32_t f = check.back();
-			check.pop_back();
-			queued[f] = 0;
-			double r, a, p;
-			bool s, x;
-			const std::size_t n = shape(f, true, r, a, s, p, x);
-			if (n < 3 || std::fabs(a) / 2 < p / 2 / 32)
-				continue;	// collapsed: the thin-face drop's
-			// 0.05 u: at 0.005 the given-back corners left Deadlands 189 open edge pairs; 0.05 keeps the worst merge-made reflex corner near 0.1 u
-			const bool ok = (s || !before[f].simple) && (!x || before[f].crossing) && (a > 0) == (before[f].area2 > 0) && r <= std::max(0.05, before[f].reflex + 1e-9);
-			if (ok)
-				continue;
-			++stats.refused;
-			for (std::uint32_t k = m.faces[f].startEdge; k < m.faces[f].startEdge + m.faces[f].numEdges; ++k)
-			{
-				const std::uint32_t v = m.edges[k].a;
-				if (rep[v] == v)
-					continue;
-				rep[v] = v;
-				for (const std::uint32_t g : facesOf[v])
-					if (!queued[g])
-					{
-						queued[g] = 1;
-						check.push_back(g);
-					}
-			}
-			if (!queued[f])
-			{
-				queued[f] = 1;
-				check.push_back(f);
-			}
-		}
-	}
-	// (i c) vertices at one position are one (a corner given back above can sit exactly on another given back: no move, so no face changes)
 	{
 		std::map<std::array<double, 3>, std::uint32_t> at;
 		for (std::size_t i = 0; i < nv; ++i)
@@ -3280,7 +3610,10 @@ WeldStats weldMesh(native::Mesh& m, double grid, double climb)
 			rep[i] = rep[rep[i]];
 	}
 	for (std::size_t i = 0; i < nv; ++i)
+	{
 		stats.welded += used[i] && rep[i] != i;
+		stats.moved += used[i] && rep[i] != i && m.vertices[rep[i]] != m.vertices[i];
+	}
 	// the faces as loops of entries: the old edge each came from, -1 for a part made by a split
 	struct Entry
 	{
@@ -3297,64 +3630,6 @@ WeldStats weldMesh(native::Mesh& m, double grid, double climb)
 			if (rep[e.a] != rep[e.b])
 				loops[f].push_back({ rep[e.a], rep[e.b], (std::int32_t)k, e.linked, e.flags });
 		}
-	// a face with no width left on the grid (area / half perimeter under a 32nd of a unit: collinear after the weld, or thinner than the tile's 1/8 u
-	// quanta can keep apart) is dropped: nativeTiles could not place it, and its neighbours would stay open over its edges. Its neighbours' edges become
-	// boundary edges and take part in the split and pair steps below.
-	std::vector<std::int32_t> through(m.edges.size(), -1); // old edge -> the old edge it became the opposite of, across a dropped strip
-	std::vector<std::int32_t> faceOfEdge(m.edges.size(), -1);
-	for (std::size_t f = 0; f < m.faces.size(); ++f)
-		for (std::uint32_t k = m.faces[f].startEdge; k < m.faces[f].startEdge + m.faces[f].numEdges; ++k)
-			faceOfEdge[k] = (std::int32_t)f;
-	std::vector<std::int32_t> droppedOpp; // old edges whose opposite went with a dropped face
-	for (std::size_t f = 0; f < loops.size(); ++f)
-	{
-		double area = 0, perimeter = 0;
-		for (const Entry& en : loops[f])
-		{
-			const auto& p = m.vertices[en.a];
-			const auto& q = m.vertices[en.b];
-			area += p[0] * q[2] - q[0] * p[2];
-			perimeter += std::hypot(q[0] - p[0], q[2] - p[2]);
-		}
-		if (loops[f].size() >= 3 && std::fabs(area) / 2 >= perimeter / 2 / 32)
-			continue;
-		std::size_t live = 0;
-		// the keep rule: two edges of the dropped face that run over the same two vertices, opposite ways (a collapsed strip: a digon, or a
-		// triangle folded on itself) are one weld of their two neighbours, which become each other's opposite
-		for (std::size_t i = 0; i < loops[f].size(); ++i)
-		{
-			const Entry& ei = loops[f][i];
-			if (ei.old < 0 || m.edges[ei.old].oppositeEdge < 0 || through[(std::size_t)m.edges[ei.old].oppositeEdge] >= 0)
-				continue;
-			for (std::size_t j = i + 1; j < loops[f].size(); ++j)
-			{
-				const Entry& ej = loops[f][j];
-				if (ej.old < 0 || m.edges[ej.old].oppositeEdge < 0 || ej.a != ei.b || ej.b != ei.a
-					|| through[(std::size_t)m.edges[ej.old].oppositeEdge] >= 0)
-					continue;
-				const std::int32_t oi = m.edges[ei.old].oppositeEdge, oj = m.edges[ej.old].oppositeEdge;
-				through[(std::size_t)oi] = oj;
-				through[(std::size_t)oj] = oi;
-				++stats.through;
-				break;
-			}
-		}
-		for (const Entry& en : loops[f])
-			if (en.old >= 0 && m.edges[en.old].oppositeEdge >= 0)
-			{
-				droppedOpp.push_back(m.edges[en.old].oppositeEdge);
-				++live;
-			}
-		++stats.byLive[std::min<std::size_t>(live, 3)];
-		loops[f].clear();
-		++stats.dropped;
-	}
-	std::vector<uint8_t> orphan(m.edges.size(), 0);
-	for (const std::int32_t e : droppedOpp)
-		orphan[(std::size_t)e] = 1;
-	for (std::size_t e = 0; e < through.size(); ++e)
-		if (through[e] >= 0)
-			orphan[e] = 0;
 	// (ii) vertices on boundary edges
 	struct Ref
 	{
@@ -3362,7 +3637,7 @@ WeldStats weldMesh(native::Mesh& m, double grid, double climb)
 	};
 	std::unordered_map<uint64_t, std::vector<Ref>> byCell;
 	constexpr double cell = 4;
-	const auto isBoundary = [&](const Entry& en) { return !en.linked && (en.old < 0 || m.edges[en.old].oppositeEdge < 0 || orphan[(std::size_t)en.old]); };
+	const auto isBoundary = [&](const Entry& en) { return !en.linked && (en.old < 0 || m.edges[en.old].oppositeEdge < 0); };
 	for (std::uint32_t f = 0; f < loops.size(); ++f)
 		for (std::uint32_t k = 0; k < loops[f].size(); ++k)
 		{
@@ -3427,7 +3702,6 @@ WeldStats weldMesh(native::Mesh& m, double grid, double climb)
 	out.faces.clear();
 	out.edges.clear();
 	std::vector<std::int32_t> newOf(m.edges.size(), -1);
-	std::vector<std::uint32_t> faceOfOld(m.edges.size(), 0);
 	std::vector<std::int32_t> faceIndex(m.faces.size(), -1);
 	for (std::uint32_t f = 0; f < loops.size(); ++f)
 	{
@@ -3493,16 +3767,8 @@ WeldStats weldMesh(native::Mesh& m, double grid, double climb)
 			if (en.old >= 0)
 			{
 				newOf[en.old] = (std::int32_t)out.edges.size();
-				if (through[(std::size_t)en.old] >= 0)
-				{
-					e.oppositeEdge = through[(std::size_t)en.old];
-					e.oppositeFace = faceOfEdge[(std::size_t)e.oppositeEdge];
-				}
-				else if (!orphan[(std::size_t)en.old])
-				{
-					e.oppositeEdge = m.edges[en.old].oppositeEdge;
-					e.oppositeFace = m.edges[en.old].oppositeFace;
-				}
+				e.oppositeEdge = m.edges[en.old].oppositeEdge;
+				e.oppositeFace = m.edges[en.old].oppositeFace;
 			}
 			out.edges.push_back(e);
 		}
@@ -3601,64 +3867,950 @@ WeldStats weldMesh(native::Mesh& m, double grid, double climb)
 			++stats.declared;
 		}
 	}
-	(void)faceOfOld;
-	std::unordered_map<uint64_t, std::vector<std::int32_t>> openCells; // the unpaired edges by the 4 u cells their endpoints are in
-	for (std::size_t k = 0; k < out.edges.size(); ++k)
-		if (out.edges[k].oppositeEdge < 0 && !out.edges[k].linked)
-			for (const std::uint32_t v : { out.edges[k].a, out.edges[k].b })
-			{
-				auto& list = openCells[cellKeyOf((std::int64_t)std::floor(out.vertices[v][0] / 4), (std::int64_t)std::floor(out.vertices[v][2] / 4))];
-				if (list.empty() || list.back() != (std::int32_t)k)
-					list.push_back((std::int32_t)k);
-			}
-	for (std::size_t f = 0; f < loops.size(); ++f)
-		for (std::uint32_t k = 0; k < loops[f].size(); ++k)
-		{
-			const Entry& en = loops[f][k];
-			if (en.old < 0 || !orphan[(std::size_t)en.old] || newOf[(std::size_t)en.old] < 0)
-				continue;
-			const native::Edge& e = out.edges[(std::size_t)newOf[(std::size_t)en.old]];
-			if (e.oppositeEdge >= 0)
-				continue;
-			++stats.orphanOpen;
-			{
-				// an unpaired edge running the other way along the same line (within 1/8 u, a climb in y), overlapping this one: a gap the weld left
-				const auto& p = out.vertices[e.a];
-				const auto& q = out.vertices[e.b];
-				const double dx = q[0] - p[0], dz = q[2] - p[2], l = std::hypot(dx, dz);
-				bool partner = false;
-				const std::int64_t cx0 = (std::int64_t)std::floor((std::min(p[0], q[0]) - 0.25) / 4), cx1 = (std::int64_t)std::floor((std::max(p[0], q[0]) + 0.25) / 4);
-				const std::int64_t cz0 = (std::int64_t)std::floor((std::min(p[2], q[2]) - 0.25) / 4), cz1 = (std::int64_t)std::floor((std::max(p[2], q[2]) + 0.25) / 4);
-				for (std::int64_t cx = cx0; cx <= cx1 && !partner; ++cx)
-				for (std::int64_t cz = cz0; cz <= cz1 && !partner; ++cz)
-				{
-				const auto cell = openCells.find(cellKeyOf(cx, cz));
-				if (cell == openCells.end())
-					continue;
-				for (const std::int32_t j : cell->second)
-				{
-					const native::Edge& o = out.edges[(std::size_t)j];
-					if (partner || &o == &e)
-						continue;
-					const auto& a2 = out.vertices[o.a];
-					const auto& b2 = out.vertices[o.b];
-					const auto along = [&](const std::array<double, 3>& v) { return ((v[0] - p[0]) * dx + (v[2] - p[2]) * dz) / l; };
-					const auto off = [&](const std::array<double, 3>& v) { return std::fabs((v[0] - p[0]) * dz - (v[2] - p[2]) * dx) / l; };
-					const double s0 = along(a2), s1 = along(b2);
-					if (s1 < s0 && off(a2) < 0.125 && off(b2) < 0.125 && std::min(s0, l) - std::max(s1, 0.0) > 0.05 && std::fabs(a2[1] - p[1]) < 5)
-						partner = true;
-				}
-				}
-				if (partner)
-					++stats.orphanGap;
-			}
-		}
 	m = std::move(out);
 	return stats;
 }
 
-std::size_t dropCollinearWallVertices(native::Mesh& m, double tol, double tolY)
+std::vector<std::array<double, 3>> linkCorners(const native::Mesh& m, const TileLines& tiles)
 {
+	std::vector<std::array<double, 3>> out;
+	const auto onLine = [&](const std::array<double, 3>& a, const std::array<double, 3>& b)
+	{
+		return tiles.size > 0 && ((a[0] == b[0] && std::remainder(a[0] - tiles.x0, tiles.size) == 0) || (a[2] == b[2] && std::remainder(a[2] - tiles.z0, tiles.size) == 0));
+	};
+	for (const native::Edge& e : m.edges)
+		if (e.linked && e.oppositeFace < 0 && !onLine(m.vertices[e.a], m.vertices[e.b]))
+		{
+			out.push_back(m.vertices[e.a]);
+			out.push_back(m.vertices[e.b]);
+		}
+	std::sort(out.begin(), out.end());
+	out.erase(std::unique(out.begin(), out.end()), out.end());
+	return out;
+}
+
+LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer, const TileLines& tiles, double join, const LatticeLinks* links)
+{
+	LatticeStats stats;
+	// the tile lines in lattice steps (the tile's side and corner are on the lattice)
+	const std::int64_t tileSteps = tiles.size > 0 ? std::llround(tiles.size / cell) : 0;
+	const std::int64_t tileAt[2] = { std::llround(tiles.x0 / cell), std::llround(tiles.z0 / cell) };
+	const std::size_t nv = m.vertices.size();
+	struct Q
+	{
+		std::int64_t x, z;
+	};
+	std::vector<Q> q(nv);
+	std::vector<std::array<double, 2>> exact(nv);	// where the corner was, in lattice steps
+	const auto faceArea = [&](const native::Face& f)
+	{
+		double twice = 0;
+		for (std::uint32_t k = f.startEdge; k < f.startEdge + f.numEdges; ++k)
+			twice += m.vertices[m.edges[k].a][0] * m.vertices[m.edges[k].b][2] - m.vertices[m.edges[k].b][0] * m.vertices[m.edges[k].a][2];
+		return twice / 2;
+	};
+	std::vector<std::int64_t> sign(m.faces.size(), 0);
+	for (std::size_t f = 0; f < m.faces.size(); ++f)
+	{
+		const double area = faceArea(m.faces[f]);
+		sign[f] = area < 0 ? -1 : 1;
+		stats.areaIn += std::fabs(area);
+	}
+	// Columns (kenshi-k16.7.306). Two faces the generator linked along an edge (opposites) each end that edge on a corner of their own; where the two
+	// corners are within `join` of each other in xz they are one point of the plan, whatever their heights (the surfaces of two shapes that meet
+	// stop a crack apart, and surfgen closes a crack that narrow only inside one surface). Left as two they round to two lattice points as often
+	// as to one, and the two edges, a step apart at one end, lie over each other along their whole length. The later one takes the earlier one's
+	// xz before the rounding.
+	if (join > 0)
+	{
+		std::vector<std::uint32_t> column(nv);
+		for (std::size_t i = 0; i < nv; ++i)
+			column[i] = (std::uint32_t)i;
+		const auto root = [&column](std::uint32_t v)
+		{
+			while (column[v] != v)
+				v = column[v] = column[column[v]];
+			return v;
+		};
+		for (const native::Edge& e : m.edges)
+		{
+			if (e.oppositeEdge < 0 || (std::size_t)e.oppositeEdge >= m.edges.size())
+				continue;
+			const native::Edge& o = m.edges[(std::size_t)e.oppositeEdge];
+			for (const auto& [u, w] : { std::pair{ e.a, o.b }, std::pair{ e.b, o.a } })
+			{
+				const std::uint32_t ru = root(u), rw = root(w);
+				if (ru != rw && std::hypot(m.vertices[u][0] - m.vertices[w][0], m.vertices[u][2] - m.vertices[w][2]) <= join)
+					column[std::max(ru, rw)] = std::min(ru, rw);
+			}
+		}
+		// An edge shorter than `join` is no edge (kenshi-k16.7.307): its two ends are one point of the plan too. The generator's cut and surfgen's
+		// partition leave corners that near each other (a cut point beside the corner it was cut next to, two parts' corners a crack apart with no
+		// link between them); on the lattice the short edge is a step or two long, and a face that narrow at one end turns over or lies over
+		// its neighbour. Never a chain: a corner joins a column only within `join` of the column's own place.
+		for (const native::Edge& e : m.edges)
+		{
+			const std::uint32_t ra = root(e.a), rb = root(e.b);
+			if (ra == rb || (ra != e.a && rb != e.b))
+				continue;
+			const std::uint32_t keep = ra != e.a ? ra : rb != e.b ? rb : std::min(ra, rb), go = keep == ra ? rb : ra;
+			if (std::hypot(m.vertices[keep][0] - m.vertices[go][0], m.vertices[keep][2] - m.vertices[go][2]) <= join)
+			{
+				column[go] = keep;
+				++stats.shortEdges;
+			}
+		}
+		// And two corners of any two faces within `join` of each other in xz and `layer` in height: two tops that abut with no link, each cut on its
+		// own, end the one line on corners a hundredth apart. Same rule: one point of the plan, never a chain.
+		{
+			std::vector<uint8_t> edged(nv, 0), holds(nv, 0);
+			for (const native::Edge& e : m.edges)
+				edged[e.a] = edged[e.b] = 1;
+			for (std::size_t i = 0; i < nv; ++i)
+				if (const std::uint32_t r = root((std::uint32_t)i); r != i)
+					holds[r] = 1;
+			const auto cellOf = [&](double v) { return (std::int64_t)std::floor(v / join); };
+			std::unordered_map<uint64_t, std::vector<std::uint32_t>> roots;
+			for (std::uint32_t i = 0; i < nv; ++i)
+			{
+				if (!edged[i] || root(i) != i)
+					continue;
+				std::uint32_t to = i;
+				for (std::int64_t cx = cellOf(m.vertices[i][0]) - 1; cx <= cellOf(m.vertices[i][0]) + 1 && to == i; ++cx)
+					for (std::int64_t cz = cellOf(m.vertices[i][2]) - 1; cz <= cellOf(m.vertices[i][2]) + 1 && to == i; ++cz)
+						if (const auto it = roots.find(cellKeyOf(cx, cz)); it != roots.end())
+							for (const std::uint32_t r : it->second)
+								if (!(holds[i] && holds[r]) && root(r) == r && std::fabs(m.vertices[r][1] - m.vertices[i][1]) <= layer
+									&& std::hypot(m.vertices[r][0] - m.vertices[i][0], m.vertices[r][2] - m.vertices[i][2]) <= join)
+								{
+									to = r;
+									break;
+								}
+				if (to == i)
+				{
+					roots[cellKeyOf(cellOf(m.vertices[i][0]), cellOf(m.vertices[i][2]))].push_back(i);
+					continue;
+				}
+				// the one that holds a column already keeps its place
+				if (holds[i])
+				{
+					column[to] = i;
+					roots[cellKeyOf(cellOf(m.vertices[i][0]), cellOf(m.vertices[i][2]))].push_back(i);
+				} else {
+					column[i] = to;
+					holds[to] = 1;
+				}
+				++stats.nearCorners;
+			}
+		}
+		// A column is a point of the plan: every corner on the xz of one that moved comes with it (the same corner at another height: a step's two
+		// ends, a top's corner over the ground's), or the two copies of one line end a step apart.
+		{
+			std::map<std::pair<double, double>, std::uint32_t> movedTo;
+			for (std::uint32_t i = 0; i < nv; ++i)
+				if (const std::uint32_t r = root(i); r != i && (m.vertices[i][0] != m.vertices[r][0] || m.vertices[i][2] != m.vertices[r][2]))
+					movedTo.try_emplace({ m.vertices[i][0], m.vertices[i][2] }, r);
+			for (std::uint32_t i = 0; i < nv; ++i)
+				if (root(i) == i)
+					if (const auto it = movedTo.find({ m.vertices[i][0], m.vertices[i][2] }); it != movedTo.end() && root(it->second) != i)
+						column[i] = root(it->second);
+		}
+		for (std::size_t i = 0; i < nv; ++i)
+			if (const std::uint32_t r = root((std::uint32_t)i); r != i && (m.vertices[i][0] != m.vertices[r][0] || m.vertices[i][2] != m.vertices[r][2]))
+			{
+				m.vertices[i][0] = m.vertices[r][0];
+				m.vertices[i][2] = m.vertices[r][2];
+				++stats.columned;
+			}
+	}
+	// The doorway's corners (kenshi-k16.7.306): a corner of this mesh's streaming-link edges takes the place of the nearest corner the other mesh
+	// has there (within `snap`), and every copy of it on its xz comes with it (after the columns above). Done here, before the rounding, so the faces round it are made
+	// simple again by the pass below (the tile converter did it after, on the finished mesh, and folded what it moved a corner across).
+	const auto onOneTileLine = [&](const std::array<double, 3>& a, const std::array<double, 3>& b)
+	{
+		return tiles.size > 0 && ((a[0] == b[0] && std::remainder(a[0] - tiles.x0, tiles.size) == 0) || (a[2] == b[2] && std::remainder(a[2] - tiles.z0, tiles.size) == 0));
+	};
+	if (links != nullptr && links->snap > 0 && !links->corners.empty())
+	{
+		std::map<std::pair<double, double>, std::vector<std::uint32_t>> copies;
+		for (std::size_t i = 0; i < nv; ++i)
+			copies[{ m.vertices[i][0], m.vertices[i][2] }].push_back((std::uint32_t)i);
+		std::vector<uint8_t> done(nv, 0);
+		for (const native::Edge& e : m.edges)
+		{
+			if (!e.linked || e.oppositeFace >= 0 || onOneTileLine(m.vertices[e.a], m.vertices[e.b]))
+				continue;
+			for (const std::uint32_t v : { e.a, e.b })
+			{
+				if (done[v])
+					continue;
+				const std::array<double, 3> from = m.vertices[v];
+				const std::array<double, 3>* to = nullptr;
+				double nearest = links->snap;
+				for (const std::array<double, 3>& c : links->corners)
+					if (const double apart = std::hypot(c[0] - from[0], c[1] - from[1], c[2] - from[2]); apart < nearest)
+					{
+						nearest = apart;
+						to = &c;
+					}
+				if (to == nullptr)
+					continue;
+				for (const std::uint32_t copy : copies[{ from[0], from[2] }])
+					if (std::fabs(m.vertices[copy][1] - from[1]) < 0.25 && !done[copy])
+					{
+						stats.linkSnapped += m.vertices[copy][0] != (*to)[0] || m.vertices[copy][2] != (*to)[2];
+						m.vertices[copy] = *to;
+						done[copy] = 1;
+					}
+			}
+		}
+	}
+	// the lattice, and one vertex per lattice point and height
+	std::vector<uint8_t> used(nv, 0);
+	for (const native::Edge& e : m.edges)
+		used[e.a] = used[e.b] = 1;
+	std::vector<std::uint32_t> rep(nv);
+	std::map<std::pair<std::int64_t, std::int64_t>, std::vector<std::uint32_t>> onLine;	// the corners made here (on tile lines, on the other mesh's doorway corners), by lattice point
+	{
+		std::map<std::pair<std::int64_t, std::int64_t>, std::vector<std::uint32_t>> at;
+		for (std::size_t i = 0; i < nv; ++i)
+		{
+			rep[i] = (std::uint32_t)i;
+			exact[i] = { m.vertices[i][0] / cell, m.vertices[i][2] / cell };
+			q[i] = { std::llround(exact[i][0]), std::llround(exact[i][1]) };
+			const double x = (double)q[i].x * cell, z = (double)q[i].z * cell;
+			stats.moved += used[i] && (x != m.vertices[i][0] || z != m.vertices[i][2]);
+			m.vertices[i][0] = x;
+			m.vertices[i][2] = z;
+			if (used[i])
+				at[{ q[i].x, q[i].z }].push_back((std::uint32_t)i);
+		}
+		for (auto& [key, list] : at)
+		{
+			std::sort(list.begin(), list.end(), [&](std::uint32_t a, std::uint32_t b) { return m.vertices[a][1] != m.vertices[b][1] ? m.vertices[a][1] < m.vertices[b][1] : a < b; });
+			std::uint32_t first = list[0];
+			for (std::size_t k = 1; k < list.size(); ++k)
+				if (m.vertices[list[k]][1] - m.vertices[first][1] <= meet)
+				{
+					rep[list[k]] = first;
+					++stats.joined;
+				} else {
+					first = list[k];
+				}
+		}
+	}
+	// the faces as rings of corners, each with the old edge that leaves it (-1: a part of a split edge)
+	struct Corner
+	{
+		std::uint32_t v;
+		std::int32_t old;
+		bool linked;
+		std::uint8_t flags;
+		bool paired;	// the edge, or the edge it is a part of, had an opposite
+		std::uint32_t a0;	// the edge's own start vertex before the copies became one (its position before the rounding)
+	};
+	struct Ring
+	{
+		std::vector<Corner> c;
+		std::uint32_t face;
+	};
+	std::vector<Ring> rings;
+	const auto twiceArea = [&](const std::vector<Corner>& c)
+	{
+		std::int64_t sum = 0;
+		for (std::size_t k = 1; k + 1 < c.size(); ++k)
+			sum += (q[c[k].v].x - q[c[0].v].x) * (q[c[k + 1].v].z - q[c[0].v].z) - (q[c[k].v].z - q[c[0].v].z) * (q[c[k + 1].v].x - q[c[0].v].x);
+		return sum;
+	};
+	// A ring made simple in xz: an edge of no length and a spike (out and back over one edge) go; a point passed twice splits the ring there. By
+	// lattice point, not by vertex (kenshi-k16.7.306): two corners of one face on one point at two heights (a top's corner over the ground's, more
+	// than `meet` apart) are one point of its outline, and the edge out and back between them has no area. The edges that lose their run here pair
+	// up again by lattice point at the end.
+	const auto same = [&](std::uint32_t a, std::uint32_t b) { return q[a].x == q[b].x && q[a].z == q[b].z; };
+	const auto tidy = [&](std::vector<Corner> c, std::vector<std::vector<Corner>>& out)
+	{
+		std::vector<std::vector<Corner>> work;
+		work.push_back(std::move(c));
+		while (!work.empty())
+		{
+			std::vector<Corner> r = std::move(work.back());
+			work.pop_back();
+			for (bool again = true; again && r.size() >= 2;)
+			{
+				again = false;
+				for (std::size_t k = 0; k < r.size() && r.size() >= 2; ++k)
+				{
+					const std::size_t n = r.size(), next = (k + 1) % n, prev = (k + n - 1) % n;
+					if (same(r[k].v, r[next].v))
+					{
+						r.erase(r.begin() + (std::ptrdiff_t)k);	// the edge of no length leaves k: the corner stays with the next edge
+						again = true;
+						--k;
+					} else if (n >= 3 && same(r[prev].v, r[next].v)) {
+						// prev -> k -> next (= prev): both edges go, the corner stays with next's edge
+						if (k > prev)
+						{
+							r.erase(r.begin() + (std::ptrdiff_t)k);
+							r.erase(r.begin() + (std::ptrdiff_t)prev);
+						} else {
+							r.erase(r.begin() + (std::ptrdiff_t)prev);
+							r.erase(r.begin() + (std::ptrdiff_t)k);
+						}
+						again = true;
+						k = (std::size_t)-1;
+					}
+				}
+			}
+			if (r.size() < 3)
+				continue;
+			bool split = false;
+			for (std::size_t i = 0; i < r.size() && !split; ++i)
+				for (std::size_t j = i + 1; j < r.size() && !split; ++j)
+					if (same(r[i].v, r[j].v))
+					{
+						work.emplace_back(r.begin() + (std::ptrdiff_t)i, r.begin() + (std::ptrdiff_t)j);
+						std::vector<Corner> rest(r.begin(), r.begin() + (std::ptrdiff_t)i);
+						rest.insert(rest.end(), r.begin() + (std::ptrdiff_t)j, r.end());
+						work.push_back(std::move(rest));
+						split = true;
+					}
+			if (!split)
+				out.push_back(std::move(r));
+		}
+	};
+	for (std::uint32_t f = 0; f < m.faces.size(); ++f)
+	{
+		std::vector<Corner> c;
+		for (std::uint32_t k = m.faces[f].startEdge; k < m.faces[f].startEdge + m.faces[f].numEdges; ++k)
+			c.push_back({ rep[m.edges[k].a], (std::int32_t)k, m.edges[k].linked, m.edges[k].flags, m.edges[k].oppositeEdge >= 0, m.edges[k].a });
+		std::vector<std::vector<Corner>> made;
+		tidy(std::move(c), made);
+		for (std::vector<Corner>& one : made)
+			rings.push_back({ std::move(one), f });
+	}
+	// corners in an edge's way, until none is
+	std::map<std::array<std::int64_t, 3>, std::uint32_t> over;	// (x, z, height in 1e-3 u) -> a corner made over another, at an edge's own height
+	for (int round = 0; round < 16; ++round)
+	{
+		constexpr std::int64_t block = 256;
+		const auto blockOf = [](std::int64_t v) { return v >= 0 ? v / block : -((-v + block - 1) / block); };
+		std::unordered_map<uint64_t, std::vector<std::uint32_t>> cells;
+		std::vector<uint8_t> entered(m.vertices.size(), 0);
+		for (const Ring& r : rings)
+			for (const Corner& c : r.c)
+				if (!entered[c.v])
+				{
+					entered[c.v] = 1;
+					cells[cellKeyOf(blockOf(q[c.v].x), blockOf(q[c.v].z))].push_back(c.v);
+				}
+		bool any = false;
+		std::vector<Ring> next;
+		std::vector<std::pair<double, std::uint32_t>> found;
+		// the corners near an edge a -> b that lie between its ends: fn(corner, its place along the edge, its side)
+		const auto scan = [&](std::uint32_t a, std::uint32_t b, const auto& fn)
+		{
+			const std::int64_t dx = q[b].x - q[a].x, dz = q[b].z - q[a].z;
+			const double len2 = (double)dx * (double)dx + (double)dz * (double)dz;
+			const std::int64_t bx0 = blockOf(std::min(q[a].x, q[b].x) - 1), bx1 = blockOf(std::max(q[a].x, q[b].x) + 1), bz0 = blockOf(std::min(q[a].z, q[b].z) - 1), bz1 = blockOf(std::max(q[a].z, q[b].z) + 1);
+			for (std::int64_t bx = bx0; bx <= bx1; ++bx)
+				for (std::int64_t bz = bz0; bz <= bz1; ++bz)
+				{
+					// the blocks the edge itself comes near (a long diagonal's box holds many it does not)
+					if (bx1 - bx0 > 2 && bz1 - bz0 > 2)
+					{
+						const double cx = ((double)bx + 0.5) * block - (double)q[a].x, cz = ((double)bz + 0.5) * block - (double)q[a].z;
+						if (std::fabs(cx * (double)dz - cz * (double)dx) > (double)block * 1.5 * std::sqrt(len2))
+							continue;
+					}
+					const auto it = cells.find(cellKeyOf(bx, bz));
+					if (it == cells.end())
+						continue;
+					for (const std::uint32_t v : it->second)
+					{
+						if (v == a || v == b || (q[v].x == q[a].x && q[v].z == q[a].z) || (q[v].x == q[b].x && q[v].z == q[b].z))
+							continue;
+						const std::int64_t px = q[v].x - q[a].x, pz = q[v].z - q[a].z;
+						const double t = (double)px * (double)dx + (double)pz * (double)dz;
+						if (t > 0 && t < len2)
+							fn(v, t, dx * pz - dz * px);
+					}
+				}
+		};
+		// An edge not yet split is tested where it was before the rounding (its two ends' own positions): a corner whose cell that segment passes
+		// through is in its way, whichever side of the rounded edge it ends on. Every edge over one run of the lattice (the two faces either side of
+		// it, each with its own copies of the ends; a top's edge over the ground's) decides alike: a cell that the segment of any of them passes
+		// through is in the way of all (kenshi-k16.7.306: each tested only its own, and a sliver whose neighbour was led through a corner while it
+		// was not stayed, lying over that neighbour).
+		const auto isFirst = [&](const Corner& from, std::uint32_t a, std::uint32_t b) { return from.old >= 0 && a < nv && b < nv; };
+		const auto runOf = [&](std::uint32_t a, std::uint32_t b)
+		{
+			const bool swap = std::pair{ q[b].x, q[b].z } < std::pair{ q[a].x, q[a].z };
+			return std::array<std::int64_t, 4>{ q[swap ? b : a].x, q[swap ? b : a].z, q[swap ? a : b].x, q[swap ? a : b].z };
+		};
+		std::map<std::array<std::int64_t, 4>, std::vector<std::pair<std::int64_t, std::int64_t>>> inWay;
+		std::size_t nearOnly = 0;
+		for (const Ring& r : rings)
+			for (std::size_t k = 0; k < r.c.size(); ++k)
+			{
+				const Corner& from = r.c[k];
+				const std::uint32_t a = from.v, b = r.c[(k + 1) % r.c.size()].v;
+				if (!isFirst(from, a, b))
+					continue;
+				const std::array<double, 2>& ea = exact[from.a0];
+				const std::array<double, 2>& eb = exact[m.edges[from.old].b];
+				std::vector<std::pair<std::int64_t, std::int64_t>>* list = nullptr;
+				scan(a, b, [&](std::uint32_t v, double, std::int64_t)
+				{
+					// the segment against the open unit square round q[v] (Liang-Barsky)
+					double t0 = 0, t1 = 1;
+					bool hit = true;
+					for (int axis = 0; axis < 2 && hit; ++axis)
+					{
+						const double d = eb[axis] - ea[axis], lo = (axis == 0 ? (double)q[v].x : (double)q[v].z) - 0.5 - ea[axis], hi = lo + 1.0;
+						if (std::fabs(d) < 1e-12)
+						{
+							hit = lo < 0 && hi > 0;
+							continue;
+						}
+						const double u0 = std::min(lo / d, hi / d), u1 = std::max(lo / d, hi / d);
+						t0 = std::max(t0, u0);
+						t1 = std::min(t1, u1);
+						hit = t0 < t1;
+					}
+					// Or the corner's own place lies within `join` of the segment, between its ends (kenshi-k16.7.310): the same point of the plan
+					// as a point of the edge, as two corners that near are one column. The columns alone close a slit at its corners and leave
+					// its edges a hair apart, a moved one across the corners of the other side.
+					bool near = false;
+					if (!hit && join > 0 && v < nv)
+					{
+						const double ex = eb[0] - ea[0], ez = eb[1] - ea[1], el2 = ex * ex + ez * ez;
+						const double along = el2 > 0 ? ((exact[v][0] - ea[0]) * ex + (exact[v][1] - ea[1]) * ez) / el2 : -1;
+						near = along > 0 && along < 1 && std::fabs((exact[v][0] - ea[0]) * ez - (exact[v][1] - ea[1]) * ex) <= join / cell * std::sqrt(el2);
+					}
+					if (!hit && !near)
+						return;
+					if (list == nullptr)
+						list = &inWay[runOf(a, b)];
+					list->push_back({ q[v].x, q[v].z });
+					nearOnly += !hit;
+				});
+			}
+		stats.nearEdges += nearOnly;
+		// the corner on lattice point `at` at height y: one that is there (within `meet`), or a new one, counted
+		const auto cornerAt = [&](const Q& at, double y, std::size_t& made)
+		{
+			std::vector<std::uint32_t>& column = onLine[{ at.x, at.z }];
+			std::uint32_t v = (std::uint32_t)m.vertices.size();
+			for (const std::uint32_t c : column)
+				if (std::fabs(m.vertices[c][1] - y) <= meet)
+					v = c;
+			if (const auto here = cells.find(cellKeyOf(blockOf(at.x), blockOf(at.z))); here != cells.end())
+				for (const std::uint32_t c : here->second)
+					if (q[c].x == at.x && q[c].z == at.z && std::fabs(m.vertices[c][1] - y) <= meet)
+						v = c;
+			if (v == m.vertices.size())
+			{
+				m.vertices.push_back({ (double)at.x * cell, y, (double)at.z * cell });
+				q.push_back(at);
+				column.push_back(v);
+				++made;
+			}
+			return v;
+		};
+		// A face whose outline crosses itself on the lattice (surfgen leaves a few, crossed by a step of its own finer lattice near a needle's tip,
+		// with no corner near the crossing for the rounding to lead an edge through): the crossing is a point of both edges, a corner on its lattice
+		// point goes into each, and the ring splits there into its lobes (the one wound the other way goes at the end).
+		// Not in the first round (kenshi-k16.7.310): the edges are led through the corners in their way first, each on its own unrounded segment. A
+		// wedge that crosses itself here mostly has a corner of its own within `join` of the crossed edge; split first, the parts of that edge
+		// were tested between cell centres only and the face across it, led through the corner, lay over the wedge.
+		for (std::size_t ri = 0, count = round == 0 ? 0 : rings.size(); ri < count; ++ri)
+		{
+			std::vector<Corner>& rc = rings[ri].c;
+			const std::size_t n = rc.size();
+			bool crossed = false;
+			for (std::size_t i = 0; i < n && !crossed; ++i)
+				for (std::size_t j = i + 2; j < n && !crossed; ++j)
+				{
+					if (i == 0 && j == n - 1)
+						continue;
+					const std::uint32_t a = rc[i].v, b = rc[i + 1].v, c = rc[j].v, d = rc[(j + 1) % n].v;
+					const auto orient = [&](std::uint32_t u, std::uint32_t w, std::uint32_t p) { return (q[w].x - q[u].x) * (q[p].z - q[u].z) - (q[w].z - q[u].z) * (q[p].x - q[u].x); };
+					const std::int64_t o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
+					if (!(((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))))
+						continue;
+					const double t = (double)o3 / (double)(o3 - o4), u = (double)o1 / (double)(o1 - o2);
+					const Q at{ std::llround((double)q[a].x + t * (double)(q[b].x - q[a].x)), std::llround((double)q[a].z + t * (double)(q[b].z - q[a].z)) };
+					const std::uint32_t vi = cornerAt(at, m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t, stats.crossed);
+					std::size_t other = 0;
+					const std::uint32_t vj = cornerAt(at, m.vertices[c][1] + (m.vertices[d][1] - m.vertices[c][1]) * u, other);
+					rc[i].old = rc[j].old = -1;
+					rc.insert(rc.begin() + (std::ptrdiff_t)j + 1, Corner{ vj, -1, rc[j].linked, rc[j].flags, rc[j].paired, vj });
+					rc.insert(rc.begin() + (std::ptrdiff_t)i + 1, Corner{ vi, -1, rc[i].linked, rc[i].flags, rc[i].paired, vi });
+					crossed = true;
+				}
+			if (!crossed)
+				continue;
+			any = true;
+			std::vector<std::vector<Corner>> made;
+			tidy(std::move(rc), made);
+			const std::uint32_t face = rings[ri].face;
+			rings[ri].c.clear();
+			for (std::vector<Corner>& one : made)
+				rings.push_back({ std::move(one), face });
+		}
+		std::erase_if(rings, [](const Ring& r) { return r.c.empty(); });
+		for (Ring& r : rings)
+		{
+			std::vector<Corner> c;
+			bool cut = false;
+			for (std::size_t k = 0; k < r.c.size(); ++k)
+			{
+				const Corner& from = r.c[k];
+				const std::uint32_t a = from.v, b = r.c[(k + 1) % r.c.size()].v;
+				c.push_back(from);
+				const std::int64_t dx = q[b].x - q[a].x, dz = q[b].z - q[a].z;
+				const double len2 = (double)dx * (double)dx + (double)dz * (double)dz;
+				// a part of a split edge runs between cell centres
+				const bool first = isFirst(from, a, b);
+				const std::array<std::array<double, 2>, 2> ends = { first ? exact[from.a0] : std::array<double, 2>{ (double)q[a].x, (double)q[a].z },
+					first ? exact[m.edges[from.old].b] : std::array<double, 2>{ (double)q[b].x, (double)q[b].z } };
+				const std::vector<std::pair<std::int64_t, std::int64_t>>* list = nullptr;
+				if (first)
+					if (const auto it = inWay.find(runOf(a, b)); it != inWay.end())
+						list = &it->second;
+				found.clear();
+				scan(a, b, [&](std::uint32_t v, double t, std::int64_t cross)
+				{
+					if (cross != 0 && (first ? list == nullptr || std::find(list->begin(), list->end(), std::pair{ q[v].x, q[v].z }) == list->end()
+						: 2 * std::llabs(cross) >= std::llabs(dx) + std::llabs(dz)))
+						return;
+					const double y = m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t / len2;
+					if (std::fabs(m.vertices[v][1] - y) <= layer)
+						found.push_back({ t, v });
+				});
+				// A corner the other mesh has on this streaming-link edge (within `on` of it in xz and `level` in height, between its ends): the edge is
+				// led through its lattice point, so the two meshes' doorway edges end on the same points (an edge on a tile line is a zone seam, left alone)
+				if (first && from.linked && links != nullptr && links->on > 0 && !onOneTileLine(m.vertices[a], m.vertices[b]))
+				{
+					const double ex = ends[1][0] - ends[0][0], ez = ends[1][1] - ends[0][1], el = std::hypot(ex, ez);
+					for (const std::array<double, 3>& c : links->corners)
+					{
+						const double fx = c[0] / cell, fz = c[2] / cell;
+						if (el <= 0 || std::min(ends[0][0], ends[1][0]) - links->on / cell > fx || std::max(ends[0][0], ends[1][0]) + links->on / cell < fx
+							|| std::min(ends[0][1], ends[1][1]) - links->on / cell > fz || std::max(ends[0][1], ends[1][1]) + links->on / cell < fz)
+							continue;
+						const double along = ((fx - ends[0][0]) * ex + (fz - ends[0][1]) * ez) / el;
+						const Q at{ std::llround(fx), std::llround(fz) };
+						const double t = (double)(at.x - q[a].x) * (double)dx + (double)(at.z - q[a].z) * (double)dz;
+						if (along < 0.05 / cell || along > el - 0.05 / cell || std::fabs((fx - ends[0][0]) * ez - (fz - ends[0][1]) * ex) / el > links->on / cell || t <= 0 || t >= len2
+							|| (at.x == q[a].x && at.z == q[a].z) || (at.x == q[b].x && at.z == q[b].z))
+							continue;
+						const double y = m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t / len2;
+						bool have = std::fabs(y - c[1]) > links->level;
+						for (const auto& [ft, fv] : found)
+							have = have || (q[fv].x == at.x && q[fv].z == at.z);
+						if (!have)
+							found.push_back({ t, cornerAt(at, y, stats.linkLed) });
+					}
+				}
+				// An end of the linked edge across (the opposite) that lies within `join` of this edge, between its ends: the same point of the plan as
+				// a point of this edge, so the edge is led through it, at any height (a step link's two edges are then one run in xz).
+				if (first && join > 0 && m.edges[from.old].oppositeEdge >= 0)
+				{
+					const native::Edge& o = m.edges[(std::size_t)m.edges[from.old].oppositeEdge];
+					const double ex = ends[1][0] - ends[0][0], ez = ends[1][1] - ends[0][1], el2 = ex * ex + ez * ez;
+					for (const std::uint32_t v : { rep[o.a], rep[o.b] })
+					{
+						if (v == a || v == b || same(v, a) || same(v, b) || el2 <= 0)
+							continue;
+						const double along = ((exact[v][0] - ends[0][0]) * ex + (exact[v][1] - ends[0][1]) * ez) / el2;
+						const double t = (double)(q[v].x - q[a].x) * (double)dx + (double)(q[v].z - q[a].z) * (double)dz;
+						if (along <= 0 || along >= 1 || t <= 0 || t >= len2 || std::fabs((exact[v][0] - ends[0][0]) * ez - (exact[v][1] - ends[0][1]) * ex) / std::sqrt(el2) > join / cell)
+							continue;
+						bool have = false;
+						for (const auto& [ft, fv] : found)
+							have = have || same(fv, v);
+						if (!have)
+						{
+							found.push_back({ t, v });
+							++stats.ledToLink;
+						}
+					}
+				}
+				// The tile lines the edge crosses: a corner on each, at the lattice point nearest the crossing of the edge between its two (rounded) ends,
+				// taken from the lower end so the face on the other side gets the same point. An existing corner there is found above, or is the one made
+				// for the other face (within `meet` in height: the same vertex).
+				for (int axis = 0; axis < 2 && tileSteps > 0; ++axis)
+				{
+					const auto co = [&](std::uint32_t v, int ax) { return ax == 0 ? q[v].x : q[v].z; };
+					const std::int64_t lo = std::min(co(a, axis), co(b, axis)), hi = std::max(co(a, axis), co(b, axis));
+					const auto floorDiv = [](std::int64_t v, std::int64_t d) { return v >= 0 ? v / d : -((-v + d - 1) / d); };
+					for (std::int64_t line = (floorDiv(lo - tileAt[axis], tileSteps) + 1) * tileSteps + tileAt[axis]; line < hi; line += tileSteps)
+					{
+						const bool swap = std::pair{ q[b].x, q[b].z } < std::pair{ q[a].x, q[a].z };
+						const std::uint32_t u = swap ? b : a, w = swap ? a : b;
+						std::int64_t other = co(u, 1 - axis) + std::llround((double)(line - co(u, axis)) * (double)(co(w, 1 - axis) - co(u, 1 - axis)) / (double)(co(w, axis) - co(u, axis)));
+						// A crossing one step from a tile corner is the tile corner (kenshi-k16.7.307): an edge that passes that near it crosses the
+						// other line there too, and the two crossings a step apart made the same edge of 1/64 u (the Hub bar's zone, at -49152,-512).
+						if (const std::int64_t past = other - tileAt[1 - axis] - floorDiv(other - tileAt[1 - axis], tileSteps) * tileSteps; past == 1 || past == tileSteps - 1)
+							other += past == 1 ? -1 : 1;
+						// A corner already on the line one step along it is the crossing: two corners a step apart there make a tile-side edge of
+						// 1/64 u, under what Detour links across a tile side (it shrinks both ends of a side's edge by 0.01 u), a wall in the open.
+						for (const std::int64_t step : { std::int64_t(-1), std::int64_t(1) })
+						{
+							const Q beside = axis == 0 ? Q{ line, other + step } : Q{ other + step, line };
+							bool taken = onLine.count({ beside.x, beside.z }) != 0;
+							if (const auto here = cells.find(cellKeyOf(blockOf(beside.x), blockOf(beside.z))); here != cells.end() && !taken)
+								for (const std::uint32_t c : here->second)
+									taken = taken || (q[c].x == beside.x && q[c].z == beside.z);
+							if (taken && !(beside.x == q[a].x && beside.z == q[a].z) && !(beside.x == q[b].x && beside.z == q[b].z))
+							{
+								other += step;
+								break;
+							}
+						}
+						const Q at = axis == 0 ? Q{ line, other } : Q{ other, line };
+						if ((at.x == q[a].x && at.z == q[a].z) || (at.x == q[b].x && at.z == q[b].z))
+							continue;
+						const double t = (double)(at.x - q[a].x) * (double)dx + (double)(at.z - q[a].z) * (double)dz;
+						if (t <= 0 || t >= len2)
+							continue;
+						const double y = m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t / len2;
+						// (a corner the edge is already led through on this line is its crossing: the other mesh's, on a doorway edge)
+						bool have = false;
+						for (const auto& [ft, fv] : found)
+							have = have || co(fv, axis) == line;
+						if (have)
+							continue;
+						const std::uint32_t v = cornerAt(at, y, stats.onTileLine);
+						found.push_back({ t, v });
+					}
+				}
+				if (found.empty())
+					continue;
+				std::sort(found.begin(), found.end());
+				std::int64_t lastX = q[a].x, lastZ = q[a].z;
+				for (const auto& [t, v0] : found)
+				{
+					if (q[v0].x == lastX && q[v0].z == lastZ)
+						continue;	// a second corner over the one just taken (another layer's)
+					std::uint32_t v = v0;
+					const double y = m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t / len2;
+					if (std::fabs(m.vertices[v0][1] - y) > meet)
+					{
+						const auto [it, fresh] = over.try_emplace({ q[v0].x, q[v0].z, std::llround(y * 1e3) }, (std::uint32_t)m.vertices.size());
+						if (fresh)
+						{
+							m.vertices.push_back({ m.vertices[v0][0], y, m.vertices[v0][2] });
+							q.push_back(q[v0]);
+						}
+						v = it->second;
+					}
+					lastX = q[v0].x;
+					lastZ = q[v0].z;
+					c.back().old = -1;
+					c.push_back({ v, -1, from.linked, from.flags, from.paired, v });
+					++stats.inserted;
+					cut = true;
+				}
+			}
+			if (!cut)
+			{
+				next.push_back(std::move(r));
+				continue;
+			}
+			any = true;
+			std::vector<std::vector<Corner>> made;
+			tidy(std::move(c), made);
+			stats.pinched += made.size() > 1;
+			for (std::vector<Corner>& one : made)
+				next.push_back({ std::move(one), r.face });
+		}
+		rings = std::move(next);
+		if (!any && round > 0)
+			break;
+	}
+	// A ring that turned over (kenshi-k16.7.307). A face narrower than a step whose corner ends on the far side of its own edge has the area of
+	// its neighbours' overlap: dropped as it is, the faces either side of it lie over each other there. The corner is a point of that edge: the
+	// edge is led through it in every ring that runs it (either way), so the ring closes to nothing and its neighbours meet on one line.
+	for (int round = 0; round < 8; ++round)
+	{
+		std::map<std::array<std::int64_t, 4>, std::uint32_t> lead;	// the run (lower end first) -> the corner it is led through
+		for (const Ring& r : rings)
+		{
+			const std::int64_t twice = twiceArea(r.c);
+			if (twice == 0 || (twice < 0) == (sign[r.face] < 0))
+				continue;
+			const std::size_t n = r.c.size();
+			double nearest = 1e300;
+			std::array<std::size_t, 2> pick{ n, n };
+			for (std::size_t k = 0; k < n; ++k)
+				for (std::size_t i = 0; i < n; ++i)
+				{
+					const std::uint32_t v = r.c[k].v, a = r.c[i].v, b = r.c[(i + 1) % n].v;
+					if (same(v, a) || same(v, b) || same(a, b))
+						continue;
+					const double dx = (double)(q[b].x - q[a].x), dz = (double)(q[b].z - q[a].z), px = (double)(q[v].x - q[a].x), pz = (double)(q[v].z - q[a].z);
+					const double t = std::clamp((px * dx + pz * dz) / (dx * dx + dz * dz), 0.0, 1.0);
+					const double apart = std::hypot(px - t * dx, pz - t * dz);
+					if (apart < nearest)
+					{
+						nearest = apart;
+						pick = { k, i };
+					}
+				}
+			if (pick[0] == n)
+				continue;
+			const std::uint32_t a = r.c[pick[1]].v, b = r.c[(pick[1] + 1) % n].v;
+			const bool swap = std::pair{ q[b].x, q[b].z } < std::pair{ q[a].x, q[a].z };
+			lead.try_emplace({ q[swap ? b : a].x, q[swap ? b : a].z, q[swap ? a : b].x, q[swap ? a : b].z }, r.c[pick[0]].v);
+		}
+		if (lead.empty())
+			break;
+		std::vector<Ring> next;
+		for (Ring& r : rings)
+		{
+			std::vector<Corner> c;
+			bool cut = false;
+			for (std::size_t k = 0; k < r.c.size(); ++k)
+			{
+				const Corner& from = r.c[k];
+				const std::uint32_t a = from.v, b = r.c[(k + 1) % r.c.size()].v;
+				c.push_back(from);
+				const bool swap = std::pair{ q[b].x, q[b].z } < std::pair{ q[a].x, q[a].z };
+				const auto it = lead.find({ q[swap ? b : a].x, q[swap ? b : a].z, q[swap ? a : b].x, q[swap ? a : b].z });
+				if (it == lead.end())
+					continue;
+				// at the edge's own height there (the corner itself where it is within `meet` of that)
+				const std::uint32_t v0 = it->second;
+				const double dx = (double)(q[b].x - q[a].x), dz = (double)(q[b].z - q[a].z);
+				const double t = std::clamp(((double)(q[v0].x - q[a].x) * dx + (double)(q[v0].z - q[a].z) * dz) / (dx * dx + dz * dz), 0.0, 1.0);
+				const double y = m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t;
+				std::uint32_t v = v0;
+				if (std::fabs(m.vertices[v0][1] - y) > meet)
+				{
+					const auto [at, fresh] = over.try_emplace({ q[v0].x, q[v0].z, std::llround(y * 1e3) }, (std::uint32_t)m.vertices.size());
+					if (fresh)
+					{
+						m.vertices.push_back({ m.vertices[v0][0], y, m.vertices[v0][2] });
+						q.push_back(q[v0]);
+					}
+					v = at->second;
+				}
+				c.back().old = -1;
+				c.push_back({ v, -1, from.linked, from.flags, from.paired, v });
+				cut = true;
+			}
+			if (!cut)
+			{
+				next.push_back(std::move(r));
+				continue;
+			}
+			++stats.turned;
+			std::vector<std::vector<Corner>> made;
+			tidy(std::move(c), made);
+			for (std::vector<Corner>& one : made)
+				next.push_back({ std::move(one), r.face });
+		}
+		rings = std::move(next);
+	}
+	// A sliver that lies over its neighbour's corner (kenshi-k16.7.306): a triangle x, y, z whose edges x -> y and y -> z another face runs too, the
+	// same way round, through its own corner y. The generator leaves such pairs (a cut piece a hundredth of a unit wide beside the piece it was cut
+	// from, one corner apart from it; on the lattice the sliver is a step wide and the two lie over each other over its whole area). The other
+	// face's corner goes: it runs x -> z, the chord, against the sliver's third edge, and the two are neighbours, not copies. A face that is the
+	// sliver again, corner for corner, goes whole.
+	for (bool again = true; again;)
+	{
+		again = false;
+		std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> ringsAt;	// corner -> the rings that hold it
+		for (std::uint32_t ri = 0; ri < rings.size(); ++ri)
+			for (const Corner& c : rings[ri].c)
+				ringsAt[c.v].push_back(ri);
+		for (std::uint32_t ti = 0; ti < rings.size(); ++ti)
+		{
+			std::vector<Corner>& t = rings[ti].c;
+			if (t.size() != 3 || twiceArea(t) == 0)
+				continue;
+			for (std::size_t k = 0; k < 3; ++k)
+			{
+				const std::uint32_t x = t[k].v, y = t[(k + 1) % 3].v, z = t[(k + 2) % 3].v;
+				for (const std::uint32_t ri : ringsAt[y])
+				{
+					std::vector<Corner>& r = rings[ri].c;
+					const std::size_t n = r.size();
+					std::size_t at = n;
+					for (std::size_t i = 0; i < n && ri != ti; ++i)
+						if (r[i].v == y && r[(i + n - 1) % n].v == x && r[(i + 1) % n].v == z)
+							at = i;
+					if (at == n || (twiceArea(r) < 0) != (twiceArea(t) < 0))
+						continue;
+					// the sliver's two edges stand for the other face's from here on: what was paired across those is paired across these
+					t[k].paired = t[k].paired || r[(at + n - 1) % n].paired;
+					t[(k + 1) % 3].paired = t[(k + 1) % 3].paired || r[at].paired;
+					if (n == 3)
+					{
+						r.clear();
+					} else {
+						Corner& from = r[(at + n - 1) % n];
+						from.old = -1;
+						from.linked = false;
+						from.paired = true;
+						t[(k + 2) % 3].paired = true;
+						r.erase(r.begin() + (std::ptrdiff_t)at);
+					}
+					++stats.earsCut;
+					again = true;
+					break;
+				}
+				if (again)
+					break;
+			}
+			if (again)
+				break;
+		}
+		std::erase_if(rings, [](const Ring& r) { return r.c.empty(); });
+	}
+	// the mesh again: a ring with no area or wound against its face goes
+	native::Mesh out = m;
+	out.faces.clear();
+	out.edges.clear();
+	std::vector<std::int32_t> newOf(m.edges.size(), -1), faceOfNew;
+	for (const Ring& r : rings)
+	{
+		const std::int64_t twice = twiceArea(r.c);
+		if (twice == 0 || (twice < 0) != (sign[r.face] < 0))
+		{
+			++(twice == 0 ? stats.dropped : stats.flipped);
+			continue;
+		}
+		native::Face face = m.faces[r.face];
+		face.startEdge = (std::uint32_t)out.edges.size();
+		face.numEdges = (std::uint16_t)r.c.size();
+		for (std::size_t k = 0; k < r.c.size(); ++k)
+		{
+			native::Edge e;
+			e.a = r.c[k].v;
+			e.b = r.c[(k + 1) % r.c.size()].v;
+			e.linked = r.c[k].linked;
+			e.flags = r.c[k].flags;
+			// an old edge that still runs between its two corners keeps its opposite, if that one does too
+			if (r.c[k].old >= 0 && rep[m.edges[r.c[k].old].b] == e.b)
+			{
+				newOf[r.c[k].old] = (std::int32_t)out.edges.size();
+				e.oppositeEdge = m.edges[r.c[k].old].oppositeEdge;
+			}
+			faceOfNew.push_back((std::int32_t)out.faces.size());
+			out.edges.push_back(e);
+		}
+		out.faces.push_back(face);
+	}
+	for (native::Edge& e : out.edges)
+	{
+		const std::int32_t to = e.oppositeEdge >= 0 ? newOf[(std::size_t)e.oppositeEdge] : -1;
+		e.oppositeEdge = to;
+		e.oppositeFace = to >= 0 ? faceOfNew[(std::size_t)to] : -1;
+	}
+	for (std::size_t k = 0; k < out.edges.size(); ++k)
+	{
+		// one whose opposite went: mutual or nothing
+		native::Edge& e = out.edges[k];
+		if (e.oppositeEdge >= 0 && out.edges[(std::size_t)e.oppositeEdge].oppositeEdge != (std::int32_t)k)
+			e.oppositeEdge = e.oppositeFace = -1;
+	}
+	// what lost its opposite here pairs with the edge that runs back over its two corners
+	{
+		std::vector<uint8_t> was(out.edges.size(), 0);	// had an opposite coming in, or is a part of an edge that had: never a wall
+		std::size_t k = 0;
+		for (const Ring& r : rings)
+		{
+			const std::int64_t twice = twiceArea(r.c);
+			if (twice == 0 || (twice < 0) != (sign[r.face] < 0))
+				continue;
+			for (std::size_t i = 0; i < r.c.size(); ++i, ++k)
+				was[k] = r.c[i].paired && !r.c[i].linked;
+		}
+		std::unordered_map<uint64_t, std::int32_t> open;
+		for (std::size_t i = 0; i < out.edges.size(); ++i)
+		{
+			native::Edge& e = out.edges[i];
+			if (e.oppositeEdge >= 0 || !was[i])
+				continue;
+			const auto o = open.find(((uint64_t)e.b << 32) | e.a);
+			if (o != open.end() && out.edges[(std::size_t)o->second].oppositeEdge < 0 && faceOfNew[(std::size_t)o->second] != faceOfNew[i])
+			{
+				native::Edge& other = out.edges[(std::size_t)o->second];
+				e.oppositeEdge = o->second;
+				e.oppositeFace = faceOfNew[(std::size_t)o->second];
+				other.oppositeEdge = (std::int32_t)i;
+				other.oppositeFace = faceOfNew[i];
+			} else {
+				open[((uint64_t)e.a << 32) | e.b] = (std::int32_t)i;
+			}
+		}
+		// and what is still open, with the edge that runs back over its two lattice points at another height (within the edge matcher's 5 u step, the
+		// nearest): the two sides of a spike that went, or an edge whose end is now the other corner on its point
+		std::map<std::array<std::int64_t, 4>, std::vector<std::int32_t>> openAt;
+		for (std::size_t i = 0; i < out.edges.size(); ++i)
+			if (out.edges[i].oppositeEdge < 0 && was[i])
+				openAt[{ q[out.edges[i].a].x, q[out.edges[i].a].z, q[out.edges[i].b].x, q[out.edges[i].b].z }].push_back((std::int32_t)i);
+		for (std::size_t i = 0; i < out.edges.size(); ++i)
+		{
+			native::Edge& e = out.edges[i];
+			if (e.oppositeEdge >= 0 || !was[i])
+				continue;
+			const auto back = openAt.find({ q[e.b].x, q[e.b].z, q[e.a].x, q[e.a].z });
+			if (back == openAt.end())
+				continue;
+			std::int32_t best = -1;
+			double apart = 5.0;
+			for (const std::int32_t j : back->second)
+			{
+				const native::Edge& o = out.edges[(std::size_t)j];
+				const double d = std::max(std::fabs(m.vertices[o.b][1] - m.vertices[e.a][1]), std::fabs(m.vertices[o.a][1] - m.vertices[e.b][1]));
+				if (o.oppositeEdge < 0 && faceOfNew[(std::size_t)j] != faceOfNew[i] && d <= apart)
+				{
+					apart = d;
+					best = j;
+				}
+			}
+			if (best < 0)
+				continue;
+			native::Edge& other = out.edges[(std::size_t)best];
+			e.oppositeEdge = best;
+			e.oppositeFace = faceOfNew[(std::size_t)best];
+			other.oppositeEdge = (std::int32_t)i;
+			other.oppositeFace = faceOfNew[i];
+			++stats.pairedAcross;
+		}
+	}
+	m = std::move(out);
+	for (const native::Face& f : m.faces)
+		stats.areaOut += std::fabs(faceArea(f));
+	return stats;
+}
+
+std::size_t oppositeAsymmetry(const native::Mesh& m)
+{
+	std::vector<std::int32_t> faceOf(m.edges.size(), -1);
+	for (std::size_t f = 0; f < m.faces.size(); ++f)
+		for (std::uint32_t k = m.faces[f].startEdge; k < m.faces[f].startEdge + m.faces[f].numEdges && k < m.edges.size(); ++k)
+			faceOf[k] = (std::int32_t)f;
+	std::size_t bad = 0;
+	for (std::size_t e = 0; e < m.edges.size(); ++e)
+	{
+		const std::int32_t o = m.edges[e].oppositeEdge;
+		if (o >= 0 && ((std::size_t)o >= m.edges.size() || m.edges[(std::size_t)o].oppositeEdge != (std::int32_t)e || faceOf[(std::size_t)o] != m.edges[e].oppositeFace))
+			++bad;
+	}
+	return bad;
+}
+
+std::size_t dropCollinearWallVertices(native::Mesh& m, double tol, double tolY, const TileLines& tiles)
+{
+	const auto onTileLine = [&](const std::array<double, 3>& v)
+	{
+		return tiles.size > 0 && (std::remainder(v[0] - tiles.x0, tiles.size) == 0 || std::remainder(v[2] - tiles.z0, tiles.size) == 0);
+	};
 	std::vector<std::uint16_t> holders(m.vertices.size(), 0);
 	for (const native::Edge& e : m.edges)
 		++holders[e.a];	// every face has one edge starting at each of its vertices
@@ -3677,7 +4829,7 @@ std::size_t dropCollinearWallVertices(native::Mesh& m, double tol, double tolY)
 				continue;
 			const auto& a = m.vertices[m.edges[e1].a], & b = m.vertices[m.edges[e2].a], & c = m.vertices[m.edges[e2].b];
 			const double len = std::hypot(c[0] - a[0], c[2] - a[2]);
-			if (len < 1e-9)
+			if (len < 1e-9 || onTileLine(b))
 				continue;
 			const double dx = (c[0] - a[0]) / len, dz = (c[2] - a[2]) / len;
 			const double t = (b[0] - a[0]) * dx + (b[2] - a[2]) * dz;
@@ -3934,6 +5086,44 @@ std::vector<Cutter> cuttersOfArea(const kworld::AreaGeometry& area, const kworld
 	if (area.features)
 		for (const kworld::WorldShape& s : *area.features)
 			add(s, n.features, Cutter::Top::Zone, "feature @ " + std::to_string((int)((s.min[0] + s.max[0]) / 2)) + ", " + std::to_string((int)((s.min[2] + s.max[2]) / 2)));
+	// The original's input weld (kenshi-rwh.341, weldInputVertices): on the whole soup before the top cut, an x-sorted sweep; the first vertex not yet
+	// merged is the representative and keeps its position, every later one within 0.1 u (3D) joins it. No averaging, not transitive.
+	{
+		std::vector<std::array<double, 3>*> v;
+		for (Cutter& c : cutters)
+			if (!c.prebuilt) // surfgen's zone sides are already cut and linked, their seam segments sit on these vertices: never moved
+				for (auto& p : c.tris)
+					v.push_back(&p);
+		std::stable_sort(v.begin(), v.end(), [](const auto* a, const auto* b) { return (*a)[0] < (*b)[0]; });
+		std::vector<uint8_t> merged(v.size(), 0);
+		for (size_t i = 0; i < v.size(); ++i)
+		{
+			if (merged[i])
+				continue;
+			const std::array<double, 3> rep = *v[i];
+			for (size_t j = i + 1; j < v.size() && (*v[j])[0] - rep[0] <= 0.1; ++j)
+			{
+				if (merged[j])
+					continue;
+				const auto& q = *v[j];
+				if (std::hypot(std::hypot(q[0] - rep[0], q[1] - rep[1]), q[2] - rep[2]) <= 0.1)
+				{
+					merged[j] = 1;
+					*v[j] = rep;
+				}
+			}
+		}
+		for (Cutter& c : cutters) // a moved vertex may leave the box by up to 0.1 u: grow it (the shape's own box stays the floor)
+			if (!c.prebuilt)
+			{
+				for (const auto& p : c.tris)
+					for (int k = 0; k < 3; ++k)
+					{
+						c.min[k] = std::min(c.min[k], p[k]);
+						c.max[k] = std::max(c.max[k], p[k]);
+					}
+			}
+	}
 	std::stable_sort(cutters.begin(), cutters.end(), [](const Cutter& a, const Cutter& b)
 	{
 		return (a.max[0] - a.min[0]) * (a.max[2] - a.min[2]) > (b.max[0] - b.min[0]) * (b.max[2] - b.min[2]);

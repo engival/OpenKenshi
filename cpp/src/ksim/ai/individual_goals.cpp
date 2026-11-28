@@ -2,7 +2,8 @@
 // and the squad AI (which yield to a running goal) do not overwrite them. kinspect `findings/dlgtasks_static.md` (10671bd) decoded the tasks.
 //
 //   (280 DA_RUN_AWAY is no individual goal any more: orderRunAwayGoal puts RUN_AWAY_FORCED in the member's Routine, like 164 / 19, and
-//   stepRunAwayGoals runs it: away from the threats' centroid, takes no fight (Fighter::fleeing), re-rolls, ends after kFleeTicks.)
+//   stepRunAwayGoals runs it: away from the threats' centroid, takes no fight (Fighter::fleeing), re-rolls, ends after kFleeTicks. 35 RUN_AWAY,
+//   32's other planner provider (dt34), runs the same way, started by the arena's pick (CombatArena::takeFlees); it ends with the aggression.)
 //   GoHome    DA_GO_HOME, task 19 GO_HOMEBUILDING: walks to the squad's home building (SquadInstance home point), else to its home town.
 //             Ends inside the home building (exe isAtHome) or within kArrive of the town point. No home at all: not given (exe: impossible).
 //             The exe has no timer; ours ends after kGoHomeTicks.
@@ -260,9 +261,10 @@ bool Simulation::fleePoint(std::uint64_t id, const state::Fighter& f, const stat
 	return true;
 }
 
-// 280 RUN_AWAY_FORCED (DA_RUN_AWAY) as an order-named Routine (kenshi-k16.6.12.5; the route of 164 / 19): the member's Routine names the goal and
-// the one fled from, stepRunAwayGoals runs it. A replace=1 order: the current task ends first (Character::giveOrder 1405d20d0).
-bool Simulation::orderRunAwayGoal(std::uint64_t id, std::uint64_t target)
+// 280 RUN_AWAY_FORCED (DA_RUN_AWAY) and 35 RUN_AWAY (32's plan step, kenshi-k16.6.12.14) as order-named Routines (kenshi-k16.6.12.5; the route of
+// 164 / 19): the member's Routine names the goal and the one fled from, stepRunAwayGoals runs it. A replace=1 order: the current task ends first
+// (Character::giveOrder 1405d20d0).
+bool Simulation::orderRunAwayGoal(std::uint64_t id, std::uint64_t target, std::uint16_t goal)
 {
 	state::Fighter* f = combat_ != nullptr ? combat_->find(id) : nullptr;
 	const state::Fighter* from = combat_ != nullptr ? combat_->find(target) : nullptr;
@@ -283,14 +285,15 @@ bool Simulation::orderRunAwayGoal(std::uint64_t id, std::uint64_t target)
 		mirrorFighter(id);
 		return false;
 	}
-	run.until = clockTick() + kFleeTicks; // OURS: nothing else would give the NPC its next order
+	// 35 ends when nobody is aggressing against the runner any more; 280 has no end of its own (ours: kFleeTicks)
+	run.until = goal == routines::task::RunAway ? std::numeric_limits<std::uint64_t>::max() : clockTick() + kFleeTicks;
 	runAway_[id] = run;
 	f->fleeing = true;
 	state::Routine routine;
-	routine.goal = routines::task::RunAwayForced;
+	routine.goal = goal;
 	routine.since = clockTick();
 	routine.chainTarget = target;
-	routine.plan = {routines::task::RunAwayForced};
+	routine.plan = {goal};
 	routine.nextScore = clockTick() + 100000; // the scorer does not re-score the member while the goal runs; endGoalRoutine hands it back
 	fighterEntity(id).set<state::Routine>(std::move(routine));
 	mirrorFighter(id);
@@ -300,7 +303,15 @@ bool Simulation::orderRunAwayGoal(std::uint64_t id, std::uint64_t target)
 // Task_Runaway never ends at its point: a new random one when idle or within 200 u of it. 280 has no end of its own in the exe (ours: kFleeTicks).
 void Simulation::stepRunAwayGoals()
 {
-	if (combat_ == nullptr || runAway_.empty())
+	if (combat_ == nullptr)
+		return;
+	// 32's plan chose 35 (the arena's pick offers no fight for it): start the run unless it already runs
+	for (const CombatArena::FleeNote& note : combat_->takeFlees())
+	{
+		if (!runAway_.contains(note.id))
+			orderRunAwayGoal(note.id, note.from, routines::task::RunAway);
+	}
+	if (runAway_.empty())
 		return;
 	const std::uint64_t now = clockTick();
 	std::vector<std::uint64_t> running;
@@ -311,7 +322,15 @@ void Simulation::stepRunAwayGoals()
 		state::Fighter* f = combat_->find(id);
 		const state::Routine* routine = f != nullptr ? fighterEntity(id).get<state::Routine>() : nullptr;
 		RunAwayRun& run = runAway_[id];
-		bool done = routine == nullptr || routine->goal != routines::task::RunAwayForced || !upright(f) || f->playerControlled || now >= run.until;
+		const bool ours = routine != nullptr && (routine->goal == routines::task::RunAwayForced || routine->goal == routines::task::RunAway);
+		bool done = !ours || !upright(f) || f->playerControlled || now >= run.until;
+		if (!done && routine->goal == routines::task::RunAway)
+		{
+			double cx = 0.0;
+			double cz = 0.0;
+			std::uint64_t nearest = 0;
+			done = threatsOf(*combat_, id, *f, cx, cz, nearest) == 0; // 32's goal holds: nobody is aggressing against the runner
+		}
 		if (!done && now % kGoalLookTicks == 0 && (!moving(*f) || std::hypot(f->x - run.x, f->z - run.z) <= kRerollNear))
 			done = !rerollFlee(id, *f, run.x, run.z);
 		if (done)
@@ -324,7 +343,9 @@ void Simulation::endRunAway(std::uint64_t id)
 	runAway_.erase(id);
 	if (state::Fighter* f = combat_->find(id))
 		f->fleeing = false;
-	endGoalRoutine(id, routines::task::RunAwayForced);
+	const state::Routine* routine = fighterEntity(id).get<state::Routine>();
+	if (routine != nullptr && (routine->goal == routines::task::RunAwayForced || routine->goal == routines::task::RunAway))
+		endGoalRoutine(id, routine->goal);
 	mirrorFighter(id);
 }
 
@@ -339,14 +360,6 @@ bool Simulation::giveIndividualGoal(std::uint64_t id, state::IndividualKind kind
 	const std::uint64_t now = clockTick();
 	switch (kind)
 	{
-	case state::IndividualKind::RunAway:
-	{
-		const state::Fighter* from = combat_->find(target);
-		if (!upright(from) || target == id || !fleePoint(id, *f, *from, goal.x, goal.z))
-			return false;
-		goal.until = std::numeric_limits<std::uint64_t>::max(); // a 35 ends with the aggression
-		break;
-	}
 	case state::IndividualKind::Summoned:
 		if (target == id || !upright(combat_->find(target)))
 			return false;
@@ -379,20 +392,12 @@ bool Simulation::giveIndividualGoal(std::uint64_t id, state::IndividualKind kind
 	}
 	// A replace=1 order: the current task ends first (Character::giveOrder 1405d20d0).
 	CombatArena::endFollow(*f);
-	if (kind == state::IndividualKind::RunAway)
-		combat_->dropTarget(id); // a walking NPC never re-picks, so a fight it held would run under the walk
 	f->clearRoute();
 	f->hold = false;
 	f->orderTarget = 0;
 	f->asleep = false;
 	f->leaveBed();
 	f->goal = goal;
-	// 35 is the plan step under 32: with no way to run at all there is no step, and 32 stays with the fight (the caller's goal)
-	if (kind == state::IndividualKind::RunAway && !walkGoal(id, *f, goal.x, goal.z) && !rerollFlee(id, *f, goal.x, goal.z))
-	{
-		f->goal = state::IndividualGoal{};
-		return false;
-	}
 	mirrorFighter(id);
 	return true;
 }
@@ -440,18 +445,6 @@ void Simulation::stepIndividualGoals()
 		double toZ = goal.z;
 		switch (goal.kind)
 		{
-		case state::IndividualKind::RunAway:
-		{
-			// Task_Runaway never ends at its point: it picks a new random one when idle or within 200 u of it. 35 ends when nobody is
-			// aggressing against the runner any more (nobody targets it).
-			double cx = 0.0;
-			double cz = 0.0;
-			std::uint64_t nearest = 0;
-			done = done || threatsOf(*combat_, id, f, cx, cz, nearest) == 0;
-			if (!done && now % kGoalLookTicks == 0 && (!moving(f) || std::hypot(f.x - goal.x, f.z - goal.z) <= kRerollNear))
-				done = !rerollFlee(id, f, f.goal.x, f.goal.z);
-			break;
-		}
 		case state::IndividualKind::Summoned:
 			if (!upright(target) || std::hypot(f.x - target->x, f.z - target->z) <= kSummonReach)
 			{
@@ -477,8 +470,7 @@ void Simulation::stepIndividualGoals()
 			break;
 		}
 		// A walk that ended short is planned again; one with no way on ends the goal (it must not wait for ever).
-		const bool runs = goal.kind == state::IndividualKind::RunAway; // re-rolled above
-		if (!done && !runs && !f.walking() && now % kGoalLookTicks == 0)
+		if (!done && !f.walking() && now % kGoalLookTicks == 0)
 			done = !walkGoal(id, f, toX, toZ);
 		if (done)
 		{

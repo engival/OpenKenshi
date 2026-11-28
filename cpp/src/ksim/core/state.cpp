@@ -147,7 +147,6 @@ void registerComponents(flecs::world& ecs)
 	ecs.component<WorldOptions>();
 	ecs.component<LockStates>();
 	ecs.component<BoardStates>();
-	ecs.component<ArrestStates>();
 	ecs.component<RunStates>();
 	ecs.component<MemberOf>().add(flecs::Exclusive);
 	ecs.component<Relation>();

@@ -2,6 +2,7 @@
 // on the Hub navmesh: an attacked non-fighter runs from its attacker's centroid and takes no fight; 35 ends with the aggression, 280 is the
 // same executor; a runner that is not moving re-rolls a random point 1000..1400 u away, and one with no way to run never holds the goal.
 
+#include "ksim/ai/goap.hpp"
 #include "ksim/core/clock.hpp"
 #include "ksim/nav/navigator.hpp"
 #include "ksim/core/simulation.hpp"
@@ -18,6 +19,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <sstream>
+#include <set>
 #include <string>
 
 #ifndef KENSHI_DATA
@@ -116,6 +119,18 @@ std::string raceWith(const kdata::GameData& gd, const routines::PackageTable& ta
 	throw std::runtime_error("no such race");
 }
 
+// A planner world where exactly the listed symbols hold.
+struct SetWorld final : goap::World
+{
+	std::set<goap::Sym> on;
+	bool holds(goap::Sym sym, std::uint64_t, double, double) const override { return on.count(sym) != 0; }
+};
+
+bool planHas(const goap::Plan& plan, std::uint16_t task)
+{
+	return std::any_of(plan.steps.begin(), plan.steps.end(), [task](const goap::Step& step) { return step.task == task; });
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -151,6 +166,32 @@ int main(int argc, char** argv)
 		check(std::count_if(merged.begin(), merged.end(), [](const routines::GoalRow& row) { return row.task == routines::task::SelfPreservation; }) == 1
 			&& merged.back().task == routines::task::SelfPreservation && merged.back().weight == 50,
 			"the merge keeps the package's 32 row, last, and drops the race's");
+	}
+
+	// 35 RUN_AWAY is 32's other planner provider (kenshi-k16.6.12.14, dt34): the planner takes 13 while its chain plans (oracle rwh.257: node
+	// cost is the TaskData+0x108 hook, 13 = 1.0, 35 = 0 / 0.001 / 1.0 when down; we assert the order, not a number), 35 when it does not, and 35's preconditions (not crouching or lying; LOCATION_IS_ACCESSIBLE via 67) gate it.
+	{
+		using goap::Sym;
+		SetWorld melee; // 13's chain plans: the melee row's needs hold, the actor can move
+		melee.on = {Sym::IsAggressionTowardsMe, Sym::IsMovementAllowed, Sym::ReadyForAction, Sym::HasWeaponEquipped, Sym::IsWithin50Meters};
+		const goap::Plan fight = goap::plan(melee, routines::task::SelfPreservation, 1, 0.0, 0.0);
+		check(fight.found() && planHas(fight, goap::kAttackAttackersOf) && !planHas(fight, goap::kRunAway), "32 plans 13, not 35, while 13's chain plans");
+
+		SetWorld cornered; // no melee chain (the 13 provider cannot plan), the actor can move
+		cornered.on = {Sym::IsAggressionTowardsMe, Sym::IsMovementAllowed};
+		const goap::Plan flee = goap::plan(cornered, routines::task::SelfPreservation, 1, 0.0, 0.0);
+		check(flee.found() && planHas(flee, goap::kRunAway) && !planHas(flee, goap::kAttackAttackersOf), "32 plans 35 when 13 does not plan");
+
+		SetWorld lying = cornered; // crouched or lying: 35's IS_CROUCHING_OR_LYING = 0 fails
+		lying.on.insert(Sym::IsCrouchingOrLying);
+		check(!goap::plan(lying, routines::task::SelfPreservation, 1, 0.0, 0.0).found(), "a crouched or lying character cannot take 35");
+		SetWorld pinned = melee; // 13 still plans for it: 32 is not lost
+		pinned.on.insert(Sym::IsCrouchingOrLying);
+		check(planHas(goap::plan(pinned, routines::task::SelfPreservation, 1, 0.0, 0.0), goap::kAttackAttackersOf), "a lying character with a melee chain still plans 13");
+
+		SetWorld still = cornered; // no movement: 67 does not plan, so no LOCATION_IS_ACCESSIBLE for 35
+		still.on.erase(Sym::IsMovementAllowed);
+		check(!goap::plan(still, routines::task::SelfPreservation, 1, 0.0, 0.0).found(), "35 needs a way to move (LOCATION_IS_ACCESSIBLE)");
 	}
 
 	// 32 never makes a member flee (dt35 / dt37 live): code gives every character a tier-3 weight-1.0 candidate on cond 39 and its plan is
@@ -222,6 +263,34 @@ int main(int argc, char** argv)
 		check(rig.routineGoal(runner) == routines::task::RunAwayForced && rig.f(runner).goal.kind == IndividualKind::None, "280 keeps running (the exe's task has no end of its own; ours the 120 s cap)");
 	}
 
+	// A save mid-flee, the load, and the run on: the 280 run (point, 120 s cap) is saved (v140), so the hash, the position and the end equal the straight
+	// run. The one fled from is a friend, so it does not chase (a chase's own state is not under test here).
+	{
+		Rig rig(nav);
+		const std::uint64_t runner = rig.add(4, 0, kHubX + 80.0, kHubZ);
+		const std::uint64_t speaker = rig.add(4, 0, kHubX, kHubZ);
+		check(rig.sim->orderRunAwayGoal(runner, speaker), "280 given for the save case");
+		rig.tick(20 * 40);
+		std::ostringstream out;
+		rig.sim->save(out);
+		const std::string bytes = out.str();
+		rig.tick(20 * 100); // past the 120 s cap
+		const std::uint64_t hash = rig.sim->stateHash();
+		const double endX = rig.f(runner).x;
+		const double endZ = rig.f(runner).z;
+		const std::uint16_t endGoal = rig.routineGoal(runner);
+		check(endGoal != routines::task::RunAwayForced && !rig.f(runner).fleeing, "the straight run ends at the 120 s cap");
+		std::istringstream in(bytes);
+		rig.sim->reload(in);
+		double px = 0.0;
+		double pz = 0.0;
+		check(rig.routineGoal(runner) == routines::task::RunAwayForced && rig.sim->runAwayPoint(runner, px, pz), "the load keeps the 280 run");
+		rig.tick(20 * 100);
+		check(rig.sim->stateHash() == hash, "the hash after a save and load mid-flee equals the straight run");
+		check(rig.f(runner).x == endX && rig.f(runner).z == endZ, "the position after the load equals the straight run");
+		check(rig.routineGoal(runner) == endGoal && !rig.f(runner).fleeing, "the loaded run ends the same way");
+	}
+
 	// A runner that is not moving re-rolls: 1000..1400 u from where it stands, within a second.
 	{
 		Rig rig(nav);
@@ -243,6 +312,20 @@ int main(int argc, char** argv)
 		check(reach > 700.0 && reach < 1500.0, "the new point is 1000..1400 u out (" + std::to_string(static_cast<int>(reach)) + " from where it stood)");
 	}
 
+	// 35 started as 32's plan step is the same Routine executor: away, no fight, and it ends once nobody targets the runner.
+	{
+		Rig rig(nav);
+		const std::uint64_t runner = rig.add(4, 0, kHubX + 80.0, kHubZ);
+		const std::uint64_t foe = rig.add(8, 1, kHubX + 80.0 - 30.0, kHubZ);
+		rig.f(foe).target = runner;
+		check(rig.sim->orderRunAwayGoal(runner, foe, routines::task::RunAway), "35 given");
+		rig.tick(40);
+		check(rig.routineGoal(runner) == routines::task::RunAway && rig.f(runner).fleeing && rig.f(runner).target == 0, "35 is the runner's Routine and takes no fight");
+		rig.f(foe).target = 0;
+		rig.tick(40);
+		check(rig.routineGoal(runner) != routines::task::RunAway && !rig.f(runner).fleeing, "35 ends when nobody is aggressing against the runner");
+	}
+
 	// No way to run (off the mesh): 35 is never taken, 280 does not stay stuck holding the goal.
 	{
 		Rig rig(nav);
@@ -250,10 +333,22 @@ int main(int argc, char** argv)
 		const std::uint64_t foe = rig.add(8, 1, -30000.0, 40040.0, false);
 		rig.f(foe).target = runner;
 		rig.tick(60);
-		check(rig.f(runner).goal.kind == IndividualKind::None, "off the mesh 35 is not taken (nowhere to run)");
+		check(rig.routineGoal(runner) != routines::task::RunAway && !rig.f(runner).fleeing, "off the mesh the sim never gives 35 (nowhere to run)");
+		check(rig.sim->orderRunAwayGoal(runner, foe, routines::task::RunAway) == false && rig.routineGoal(runner) == 0, "off the mesh 35 is not taken when ordered either");
 		rig.sim->orderRunAwayGoal(runner, foe);
 		rig.tick(60);
 		check(rig.routineGoal(runner) == 0 && !rig.f(runner).fleeing, "off the mesh 280 never stays stuck holding the goal");
+	}
+
+	// Asking what a member would fight (the goal selector's probe) never starts a flee: the FleeNote is queued on the commit path only.
+	{
+		Rig rig(nav);
+		const std::uint64_t runner = rig.add(4, 0, kHubX + 80.0, kHubZ);
+		const std::uint64_t foe = rig.add(8, 1, kHubX + 80.0 - 30.0, kHubZ);
+		rig.f(foe).target = runner;
+		for (int i = 0; i < 5; ++i)
+			const_cast<CombatArena*>(rig.sim->combat())->fightGoalOf(runner);
+		check(const_cast<CombatArena*>(rig.sim->combat())->takeFlees().empty(), "fightGoalOf queues no flee");
 	}
 
 	std::printf("ksim_run_away: ok\n");

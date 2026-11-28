@@ -101,6 +101,7 @@ std::string_view symName(Sym sym) noexcept
 	case Sym::AtDoorOutside: return "AT_LOCATION_BUILDING_DOOR_OUTSIDEPOS";
 	case Sym::HasTwoWorkingArms: return "hasTwoWorkingArm";
 	case Sym::HoldsCrossbow: return "holdsCrossbow";
+	case Sym::IsAggressionTowardsMe: return "isAggressionTowardsMe";
 	case Sym::OperatesTurret: return "operatesTurret";
 	case Sym::TurretFound: return "turretFound";
 	case Sym::StealthKoOrdered: return "stealthKoOrdered";
@@ -571,7 +572,24 @@ const std::vector<TaskRow>& table()
 			row.hasGoalState = true;
 			row.eff[0] = {Sym::IsAggressionTowards, false};
 			row.eff[1] = {Sym::IsAlliesFighting, false};
-			row.effCount = 2;
+			row.eff[2] = {Sym::IsAggressionTowardsMe, false}; // dt34: 13 is a provider of 32's goal
+			row.effCount = 3;
+			out.push_back(row);
+		}
+		{
+			// 35 (dt34 / dt24_32 registry row): pre LOCATION_IS_ACCESSIBLE = 1, IS_CROUCHING_OR_LYING = 0; effect isAggressionTowardsMe = 0. Oracle
+			// rwh.257: the A* node cost is the TaskData+0x108 hook (13 = 1.0; 35 = 0 / 0.001 / 1.0 when down), not a store field; 1.5 is a
+			// stand-in like every utility here (k16.6.652 applies the cost). Only the order is relied on: 13 wins when it can plan. Not modelled
+			// yet: its effect sym6 (isEnemy = 1), which would make 35 a weak provider of 16 / 41 / 144 (k16.6.652).
+			TaskRow row;
+			row.task = kRunAway;
+			row.name = "RUN_AWAY";
+			row.utility = 1.5;
+			row.pre[0] = {Sym::AtLocation, true};
+			row.pre[1] = {Sym::IsCrouchingOrLying, false};
+			row.preCount = 2;
+			row.eff[0] = {Sym::IsAggressionTowardsMe, false};
+			row.effCount = 1;
 			out.push_back(row);
 		}
 		{
@@ -603,12 +621,13 @@ const std::vector<TaskRow>& table()
 			out.push_back(row);
 		}
 		{
-			// 32 (dt35 / dt37 live): the plan is [13 ATTACK_ATTACKERS_OF, 32], our fight-back; no flee provider (35 is never planned).
+			// 32 (dt35 / dt37 live): the plan is [13 ATTACK_ATTACKERS_OF, 32], our fight-back; 35 RUN_AWAY is the other provider (dt34), chosen
+			// only when 13's chain does not plan (node costs per oracle rwh.257: 13 = 1.0, 35 = 0 / 0.001 / 1.0 when down; stand-ins here, k16.6.652).
 			TaskRow row;
 			row.task = routines::task::SelfPreservation;
 			row.name = "SELF_PRESERVATION";
 			row.utility = 1.0;
-			row.goalState = {Sym::IsAggressionTowards, false};
+			row.goalState = {Sym::IsAggressionTowardsMe, false};
 			row.hasGoalState = true;
 			out.push_back(row);
 		}
@@ -1597,6 +1616,17 @@ const TaskRow* rowOf(std::uint16_t task) noexcept
 		if (row.task == task)
 			return &row;
 	return nullptr;
+}
+
+bool needsFreeHands(std::uint16_t task) noexcept
+{
+	const TaskRow* row = rowOf(task);
+	if (row == nullptr)
+		return false;
+	for (std::uint8_t i = 0; i < row->preCount; ++i)
+		if (row->pre[i].sym == Sym::IsCarryingSomething && !row->pre[i].value)
+			return true;
+	return false;
 }
 
 bool needsUnarmed(std::uint16_t task) noexcept

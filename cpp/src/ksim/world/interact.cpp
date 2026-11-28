@@ -58,7 +58,7 @@ InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* ar
 			target.y = fighter->y;
 			target.z = fighter->z;
 			const RaceCombat* race = arena->data().race(fighter->raceSid);
-			const double radius = race != nullptr ? race->footprintRadius : 2.6;
+			const double radius = (race != nullptr ? race->footprintRadius : 2.6) * fighter->bodyScale();
 			const bool down = fighter->dead || fighter->unconscious;
 			target.reach = characterReach(radius, down, false);
 			target.reachStopped = characterReach(radius, down, true);
@@ -1402,8 +1402,8 @@ Simulation::Storage Simulation::findStorage(std::uint64_t id) const
 	storage.entity = entity.id();
 	storage.body = true;
 	const RaceCombat* race = combat_->data().race(fighter->raceSid);
-	storage.reach = characterReach(race != nullptr ? race->footprintRadius : 2.6, true, false);
-	storage.reachStopped = characterReach(race != nullptr ? race->footprintRadius : 2.6, true, true);
+	storage.reach = characterReach((race != nullptr ? race->footprintRadius : 2.6) * fighter->bodyScale(), true, false);
+	storage.reachStopped = characterReach((race != nullptr ? race->footprintRadius : 2.6) * fighter->bodyScale(), true, true);
 	storage.x = fighter->x;
 	storage.y = fighter->y;
 	storage.z = fighter->z;
@@ -2928,7 +2928,9 @@ std::vector<Simulation::TaskProgressRow> Simulation::taskProgress(bool everyone)
 				const ItemInfo* kit = fighter.kitCharges > 0.0 ? combat_->data().item(fighter.kitSid) : nullptr;
 				row.kind = 16;
 				row.progress = room > 0.0 ? static_cast<float>(std::clamp(have / room, 0.0, 1.0)) : 1.0f;
-				if (kit != nullptr && patient->wounds.empty() && room > 0.0)
+				if (patient != &fighter && combat_->kitlessAid(fighter, *patient) && patient->wounds.empty() && room > 0.0)
+					row.rate = static_cast<float>(combat_->rules().kitlessRate() / room); // rwh.223: flat 1.0/s, no kit
+				else if (kit != nullptr && patient->wounds.empty() && room > 0.0)
 				{
 					const CombatRules& rules = combat_->rules();
 					row.rate = static_cast<float>(rules.bandageRate(CombatRules::aidSkill(fighter, patient == &fighter), kit->quality, false) / room);

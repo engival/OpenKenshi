@@ -14,6 +14,8 @@
 // stored: clip speeds, block chances and the like are recomputed from here.
 // Cross references are state::Id values (0 = none), never flecs ids.
 
+#include "ksim/save/save_version.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -505,7 +507,7 @@ enum class IndividualKind : std::uint8_t
 	// 1 was Flee (280): now the Routine goal 280 (orderRunAwayGoal); the number stays free
 	GoHome = 2, // task 19 GO_HOMEBUILDING (DA_GO_HOME): walks to the squad's home building, else its home town
 	Summoned = 3, // task 67 MOVE_ON_FREE_WILL_FAST (DA_SUMMON_MY_SQUAD): runs to `target`, the summoner
-	RunAway = 4, // goal 32 SELF_PRESERVATION / task 35 RUN_AWAY: an attacked non-fighter runs from `target` until nobody is aggressing against it
+	// 4 was RunAway (35): now the Routine goal 35 (orderRunAwayGoal, planned under 32); the number stays free
 };
 
 struct IndividualGoal
@@ -678,6 +680,12 @@ struct Fighter
 	// rand * `animal age random` - 0.1 + entry v2 * 0.01, clamped >= 0). 1 for everything else. Only stored: no size-by-age scale or aging is
 	// decoded (UNSURE, FEATURES "Animal age"). Saved, v132; rebuilt by makeFighter from the member's dice seed, so a demoted member needs no delta.
 	double age = 1.0;
+	// The CHARACTER's `scale min` / `scale max` / `lifespan` (days), copied by makeFighter for an animal (rwh.248): body scale =
+	// scaleMin + (scaleMax - scaleMin) * age, grown by age += dt / 2618.2 / lifespan up to 1.1. A human keeps 1 / 1 / 0: scale 1, no growth. Saved, kAnimalScaleVersion.
+	double scaleMin = 1.0;
+	double scaleMax = 1.0;
+	double lifespan = 0.0;
+	double bodyScale() const noexcept { return scaleMin + (scaleMax - scaleMin) * age; }
 
 	// Kinematics (the hot part). yaw in radians, 0 = +z, increasing towards +x.
 	double x = 0.0;
@@ -1286,6 +1294,12 @@ struct Fighter
 			ar(self.fought);
 		if (ar.version >= 132)
 			ar(self.age);
+		if (ar.version >= kAnimalScaleVersion)
+		{
+			ar(self.scaleMin);
+			ar(self.scaleMax);
+			ar(self.lifespan);
+		}
 		ar(self.walkStuck);
 		ar(self.orderTarget);
 		ar(self.hold);

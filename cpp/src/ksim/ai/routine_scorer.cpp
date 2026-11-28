@@ -1031,10 +1031,6 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 	const double patrolAngle = dice.uniform01();
 	const double patrolRadius = dice.uniform01();
 
-	// A member carrying a chained captive (the 167 chain's lift, no cage to put it in) walks on with its squad (k16.6.3).
-	const state::Fighter* heldSlave = f.carrying != 0 ? combat_->find(f.carrying) : nullptr;
-	const bool escortsSlave = heldSlave != nullptr && heldSlave->slaveState == 1 && !heldSlave->dead;
-
 	// ---- candidates ----
 	// The squad's applied package is the platoon Blackboard's (G1: template `AI packages` by priority, the faction fallback, a pushed
 	// contract - dt19 / AITaskSytem::selectGoal 140510ef0), the same board the world squads' selector reads. The old lookup took the
@@ -2458,9 +2454,9 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 			e.z = homeSpot.z;
 			// rwh.203 / k16.6.513: 43's finder is the home building's Indoors slot, function mask 0x2049a (dt24_43 section 3) - bits 1, 3, 4, 7, 10
 			// and 17, of which the pieces we classify are the chairs (17; the rest: kenshi-k16.6.686). A free chair of the home layout is reserved like the bar's seats; a home
-			// with none has no slot, the finder returns 0 and the pair is blocked 20 s (a carrier escorting a captive keeps the squad's yard).
+			// with none has no slot, the finder returns 0 and the pair is blocked 20 s.
 			static_assert(routines::functionInMask(routines::kMaskGoal43, routines::kFunctionChair));
-			if (found && !escortsSlave)
+			if (found)
 				found = findSpecialFunction(candidate.task, routines::kMaskGoal43, homeKey, e);
 			break;
 		}
@@ -2531,20 +2527,6 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 		++townStats_.fallbacks;
 	}
 	(void)notYet;
-	// k16.6.3 (OURS, AIC special case; SLAVERY 4): a carrier of a chained captive that has nothing else to do (no cage to put it in) stays
-	// with its squad. The yard the home point sits on is fixed where the squad first stood, so 43 follows the squad's live position and
-	// is re-walked while it drifts, as 112's cage walk is.
-	Eval escort;
-	if (escortsSlave && best->candidate.task == routines::task::StayInHome)
-	{
-		escort = *best;
-		escort.site = {};
-		escort.x = homeX;
-		escort.z = homeZ;
-		escort.spot = true;
-		best = &escort;
-	}
-
 	// ---- adopt ----
 	const std::uint16_t goal = best->candidate.task;
 	const bool same = goal == r.goal && toState(best->site) == r.target;
@@ -2732,7 +2714,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 	// ---- move ----
 	const double toX = best->x;
 	const double toZ = best->z;
-	const bool atHome = goal == routines::task::StayInHome && !routines::isHomeSlot(best->site.kind) && std::hypot(f.x - (escortsSlave ? homeX : anchorX), f.z - (escortsSlave ? homeZ : anchorZ)) <= kHomeSettle;
+	const bool atHome = goal == routines::task::StayInHome && !routines::isHomeSlot(best->site.kind) && std::hypot(f.x - anchorX, f.z - anchorZ) <= kHomeSettle;
 	if (placement)
 	{
 		double x = toX;
@@ -3543,6 +3525,24 @@ void Simulation::knowHomeSeats()
 		indexBuilding(*residentData_, world_, ecs, *gameData_, building);
 }
 
+bool Simulation::scenarioLockHome(std::uint64_t id)
+{
+	state::Fighter* f = combat_ != nullptr ? combat_->find(id) : nullptr;
+	if (f == nullptr || gameData_ == nullptr)
+		return false;
+	if (residentData_ == nullptr)
+		residentData_ = std::make_shared<ResidentData>(*gameData_);
+	const std::uint64_t building = f->homeBuilding != 0 ? f->homeBuilding : buildingAt(f->x, f->y, f->z);
+	const HomeDoors hd = building != 0 ? homeDoorsOf(building, f->x, f->z) : HomeDoors{};
+	if (!hd.any)
+		return false;
+	applyHomeDoors(hd.doors, true);
+	f->homeBuilding = building;
+	f->building = building;
+	f->houseLocked = true;
+	return true;
+}
+
 bool Simulation::imprisonScenario(std::uint64_t bodyId, const std::string& which, std::int32_t bounty, bool peeler)
 {
 	const state::Fighter* body = combat_ != nullptr ? combat_->find(bodyId) : nullptr;
@@ -4045,7 +4045,7 @@ void Simulation::stepRoutines()
 			|| (f.walking() && f.routeSeq != 0)
 			|| f.goal.kind != state::IndividualKind::None || f.fleeing
 			|| entity.has<state::InteractTask>() || entity.has<state::DoorStep>() || (entity.has<state::CarryStep>() && !chainedCarry)
-			|| entity.has<state::TakeOut>() || (routine->goal == routines::task::GatePost && squad.has<state::GateCrew>()) || arrestOrders_.count(members[i].id) != 0
+			|| entity.has<state::TakeOut>() || (routine->goal == routines::task::GatePost && squad.has<state::GateCrew>()) || arrestRaised(*routine)
 			|| talkHold != nullptr) // the player is talking to it: it stands still (state::TalkHold)
 		{
 			state::Routine r = *routine;

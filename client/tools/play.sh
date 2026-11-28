@@ -26,6 +26,8 @@
 # The title's server: KSIM_SERVER=<path>, else the shared master build (client/tools/shared_server.sh), else
 # client/build/cpp/OpenKenshi-server (kenshi-k16.2.306.1); a shared one goes to kclient as --set session.server=PATH.
 # game / scenario / spectate leave the choice to demo.sh, which they run.
+# The shared world nav cache (KENSHI_NAV_CACHE_SHARED, default ~/.cache/kenshi/navcache_shared when the dir exists) reaches every server: demo.sh
+# gives it to its own, kclient to the title's (kenshi-udal).
 set -u
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)

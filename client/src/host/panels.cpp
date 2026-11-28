@@ -282,7 +282,7 @@ static ItemName item_name(const simlink::Inventory::Entry& e)
 // The status panel's rows from CHAR_STATS (kinspect ui_captures/hud_panel16.md 3-5, inspect_focus.md): State / Goal / Encumbrance / the skill
 // row, the stats rows by weapon class, the extended rows, the tag row. A stat is "N (+M)" in StatUp, "N (-M)" in StatDown (TOUGHNESS never
 // shows one); skills the sim lacks have no row. UNSURE: the KO point's second figure.
-void stats_info(const simlink::CharStats& cs, ui::HudInfo& info, bool playerFaction)
+void stats_info(const simlink::CharStats& cs, ui::HudInfo& info, bool playerFaction, bool animal)
 {
 	using CS = simlink::CharStats;
 	const uint16_t tagFlags = CS::shownTagFlags(cs.tagFlags, playerFaction);
@@ -307,6 +307,9 @@ void stats_info(const simlink::CharStats& cs, ui::HudInfo& info, bool playerFact
 			info.stats.push_back({ label, std::to_string(n) + mod, m > 0 ? "StatUp" : m < 0 ? "StatDown" : "" });
 		}
 	};
+	// AGE (the animal's life stage, the original's first stats row; capture guy_with_dog_start/original_soo_fido.jpg): the sim's own stage word (row 33's
+	// ageStage), never a cut of age here. Only an animal (its CHAR_APPEARANCE carries the `scale` body key): every character gets row 33, a human reads Adult.
+	if (animal && cs.hasAge) { if (const char* w = CS::ageStageName(cs.ageStage)) { info.stats.push_back({ "AGE:", w }); } }
 	if (cs.weaponClass == 1) { row(CS::kAttack, "ATTACK:"); row(CS::kDefence, "DEFENSE:"); }
 	else if (cs.weaponClass == 0) { row(CS::kMartialArts, "MARTIAL ARTS:"); }
 	row(CS::kStrength, "STRENGTH:");

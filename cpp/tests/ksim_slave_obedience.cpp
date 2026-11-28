@@ -166,7 +166,9 @@ bool play(const std::uint64_t seed, const bool rowGone)
 		test::require(again && sim.combat()->find(kPlayer)->followTarget != 0, "the cuffed player takes the master's slave goal 171 through the graft" + tag);
 		return true;
 	}
-	test::require(!again && sim.combat()->find(kPlayer)->followTarget == 0, "order 77: no master goal is scored for the slave" + tag);
+	// Only the graft's own scoring is checked: a slave may still trail a squadmate on the squad's peaceful follow (no goal scored: seeds 15 and 17 of the
+	// sweep below), which is not the master's goal 171.
+	test::require(!again, "order 77: no master goal is scored for the slave" + tag);
 	return false;
 }
 
@@ -210,7 +212,11 @@ int main()
 		// k16.6.495 (goal 16 on the strict FRESH flag, hold-join through plan 13) moved the fights again (KSIM_SEEDS 1-6, 2026-11-21): only seed 5 grafts.
 		// k16.7.118 (furniture off the squads' Id counter, every squad Id moved) moved them once more: of 1-7 only seed 5 grafts (KSIM_SEEDS survey 2026-11-21,
 		// kenshi-k16.6.655); 12 no longer does.
-		for (const std::uint64_t seed : {std::uint64_t{5}})
+		// Survey (KSIM_SEEDS above): which seeds free the slave inside the window depends on the fight, which every Id shift and cadence change moves
+		// (k16.6.320, 7.89, 7.95, 7.118, 6.651 each re-picked the seed). Of 1-45 (2026-11-21, kenshi-k16.6.657) only seeds 15 and 17 graft; the rest still have
+		// the slave carried (down) when the caravan's walk is over. Both are run; at least one must graft, with the row and without it.
+		// Merged (ksim's 5 with k16.6.657's 15 and 17): the union is run; at least one must graft.
+		for (const std::uint64_t seed : {std::uint64_t{5}, std::uint64_t{15}, std::uint64_t{17}})
 		{
 			grafted += play(seed, false) ? 1 : 0;
 			play(seed, true);

@@ -3,7 +3,10 @@
 // squads, residents) builds a fighter with. Every world SQUAD_TEMPLATE with an animals list is swept over seeds: each age lies in its own
 // range, and a template whose range has width shows more than one age. Anything not in such a list stays 1. The age is saved (v119).
 
+#include "ksim/combat/combat.hpp"
 #include "ksim/combat/combat_data.hpp"
+#include "ksim/core/clock.hpp"
+#include "ksim/economy/trade.hpp"
 #include "ksim/core/simulation.hpp"
 #include "ksim/save/scenario_file.hpp"
 
@@ -96,6 +99,66 @@ int main()
 			test::require(rolled.age == 0.25, "an explicit age did not win over the roll");
 		}
 
+		// rwh.248: what the age drives, on the Bonedog (scale min / max / lifespan read from its record, never hard-coded).
+		{
+			const kdata::Record* dog = nullptr;
+			for (const kdata::Record* animal : gd->byType(animalType))
+				if (animal->name == "Bonedog")
+					dog = animal;
+			test::require(dog != nullptr, "no Bonedog in the data");
+			const double scaleMin = dog->floatOr("scale min", 0.3f);
+			const double scaleMax = dog->floatOr("scale max", 1.0f);
+			const double lifespan = dog->floatOr("lifespan", 20.0f);
+			test::require(scaleMax > scaleMin && lifespan > 0.0, "the Bonedog's record has no scale range / lifespan");
+			const auto aged = [&](double age)
+			{
+				std::uint64_t seed = 11;
+				state::Fighter d = data->makeFighter(*gd, dog->stringID, "", seed);
+				const double from = d.bodyScale();
+				d.age = age;
+				data->applyBodyScale(d, from);
+				return d;
+			};
+			const state::Fighter adult = aged(1.0);
+			const state::Fighter pup = aged(0.0);
+			test::require(adult.scaleMin == scaleMin && adult.scaleMax == scaleMax && adult.lifespan == lifespan, "the fighter did not take the record's scale / lifespan");
+			test::require(std::abs(pup.bodyScale() - scaleMin) < 1e-9, "an age 0 Bonedog's scale is not scale min");
+			test::require(std::abs(adult.bodyScale() - scaleMax) < 1e-9, "an age 1 Bonedog's scale is not scale max");
+			const double pupRadius = data->pathRadius(pup);
+			test::require(std::abs(pupRadius - data->pathRadius(adult.raceSid) * scaleMin) < 1e-9, "the pup's path radius is not the race's x scale min");
+			test::require(std::abs(data->body(pup).radius - pupRadius) < 1e-9, "the pup's route body differs from its radius");
+			test::require(!pup.parts.empty() && std::abs(pup.parts[0].maxHealth - adult.parts[0].maxHealth * scaleMin / scaleMax) < 1e-9, "the pup's part max HP is not scaled");
+			test::require(pup.maxBloodRace < adult.maxBloodRace, "the pup's max blood is not smaller");
+			test::require(CombatRules::effectiveStat(pup, CombatRules::kStatStrength) == 0.0 && CombatRules::effectiveStat(pup, CombatRules::kStatAttack) == 0.0
+				&& CombatRules::effectiveStat(pup, CombatRules::kStatMartialArts) == 0.0 && CombatRules::weaponSkill(pup) == 0.0, "a pup has stat efficacy");
+			test::require(CombatRules::effectiveStat(adult, CombatRules::kStatStrength) > 0.0, "an adult has no strength");
+			test::require(trade::animalPrice(1000.0, 0.0) == 100 && trade::animalPrice(1000.0, 1.0) == 1100, "the animal price is not base x (age + 0.1)");
+			test::require(std::string(CombatData::ageWord(0.0)) == "Pup" && std::string(CombatData::ageWord(0.39)) == "Pup" && std::string(CombatData::ageWord(0.4)) == "Teen"
+				&& std::string(CombatData::ageWord(0.6)) == "Adult" && std::string(CombatData::ageWord(1.1)) == "Adult" && std::string(CombatData::ageWord(1.11)) == "Elder", "the AGE words");
+			// Growth: one game day at a time; Adult after 0.6 of the lifespan, 1.0 at the lifespan, and it stops at 1.1.
+			state::Fighter grower = pup;
+			double days = 0.0;
+			bool sawAdult = false;
+			while (grower.age < CombatData::kMaxAge && days < lifespan * 2.0)
+			{
+				data->growAnimal(grower, kGameDaySeconds);
+				days += 1.0;
+				sawAdult = sawAdult || std::string(CombatData::ageWord(grower.age)) == "Adult";
+			}
+			test::require(sawAdult && grower.age == CombatData::kMaxAge, "the pup did not grow to Adult and stop at 1.1");
+			test::require(std::abs(days - lifespan * CombatData::kMaxAge) <= 1.0, "growth took " + std::to_string(days) + " days over a " + std::to_string(lifespan) + " day lifespan");
+			test::require(std::abs(grower.bodyScale() - (scaleMin + (scaleMax - scaleMin) * 1.1)) < 1e-9, "the grown body scale");
+			const double stopped = grower.age;
+			data->growAnimal(grower, kGameDaySeconds * 10.0);
+			test::require(grower.age == stopped, "growth did not stop at 1.1");
+			// A human stays 1.0 with scale 1 and no growth.
+			std::uint64_t humanSeed = 3;
+			state::Fighter human = data->makeFighter(*gd, gd->byType(kworld::itemTypeByName("CHARACTER")).front()->stringID, "", humanSeed);
+			const double humanRadius = data->pathRadius(human.raceSid);
+			data->growAnimal(human, kGameDaySeconds * 100.0);
+			test::require(human.age == 1.0 && human.bodyScale() == 1.0 && data->pathRadius(human) == humanRadius, "a human's age or scale moved");
+		}
+
 		// The save keeps it.
 		Simulation sim = Simulation::load(KENSHI_DATA, 91);
 		sim.setGameData(gd);
@@ -104,6 +167,7 @@ int main()
 		sim.enableCombat(data, settings);
 		state::Fighter f = data->makeFighter(*gd, gd->byType(animalType).front()->stringID, "", rng);
 		f.age = 0.37;
+		const state::Fighter sent = f;
 		f.x = -50978.8;
 		f.z = 2932.48;
 		f.y = 1647.0;
@@ -115,6 +179,7 @@ int main()
 		const state::Fighter* back = sim.combat()->find(id);
 		test::require(back != nullptr, "the animal is gone after the reload");
 		test::require(back->age == 0.37, "the animal's age was not kept by the save: " + std::to_string(back->age));
+		test::require(back->scaleMin == sent.scaleMin && back->scaleMax == sent.scaleMax && back->lifespan == sent.lifespan, "the scale range / lifespan was not kept by the save");
 		std::cout << "ksim_animal_age: ok\n";
 		return 0;
 	} catch (const std::exception& e) {

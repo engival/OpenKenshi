@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 
 // Geometric navmesh generator for the surfaces of collision shapes: the original's interior job (docs/formats/NAVMESH_GENERATOR.md,
 // stage 1, kenshi-k16.7.131). A building's shapes (shell, stairs, furniture) go in, a knav::native::Mesh of convex polygons with exact
@@ -7,8 +8,8 @@
 // Rules (the design note's section 0 and sections 3-6; the rewrite on exact integer regions: kenshi-ffmi.4, helper docs/SURFGEN_REWRITE.md):
 //  - walkable: an up-facing triangle of a walkable shape, at most `slopeDegrees` steep; pieces within `ownerTolerance` of one plane form a surface;
 //  - cut: a solid above the surface by (cutBase, characterHeight] cuts it (exact integer booleans, Clipper2, 1 / `lattice` per unit); a PROJECTED
-//    shape cuts at every height; where two surfaces cross within `ownerTolerance` the lower index owns the strip; cracks and slivers under 2 `weld`
-//    are welded away;
+//    shape cuts at every height; where two surfaces still overlap in plan within `mergeHeight` of each other they merge: per piece of that overlap
+//    the higher keeps all of it, the other loses all of it (no overlap, one shared edge); cracks and slivers under 2 `weld` are welded away;
 //  - links: region edges facing each other across a gap and a step a character can take, nothing solid between; an edge with no link is a wall;
 //  - narrow: floor no disc of `minPassage` reaches without touching a wall goes (an opening: centres eroded by the walls, grown back mitred);
 //  - sides: the interior-mask hull splits each surface exactly (interior / zone side); door volumes paint their part;
@@ -31,7 +32,11 @@ struct Settings
 	double slopeDegrees = 60.0; // the building slope limit
 	double characterHeight = 18.0; // a solid this close above a face cuts it
 	double cutBase = 0.1; // ... but only above this rise (below it two surfaces are coplanar)
-	double ownerTolerance = 0.1; // pieces this close to one plane form one surface; where two surfaces cross this close the lower index owns the strip
+	double ownerTolerance = 0.1; // pieces this close to one plane form one surface
+	// Where two surfaces' regions (after the cut) overlap in plan within this of each other they merge: per connected piece of that overlap the
+	// higher (mean height over the piece; within `weld`: the lower index) keeps all of it, the other loses it (kenshi-k16.7.282). Well under a step, far
+	// under characterHeight; storeys stacked further apart are left alone.
+	double mergeHeight = 1.0;
 	double minWidth = 0.05; // a source triangle narrower than this is degenerate (Havok degenerateWidthThreshold)
 	double barrierHalfWidth = 0.05; // a sheet that cuts a line is widened to this
 	double weld = 0.02; // cracks and slivers narrower than twice this are closed / removed (float noise between shapes, not a gap anyone sees)
@@ -50,6 +55,9 @@ struct Settings
 	// An island (faces joined edge to edge, before any step or gap) smaller than this in xz goes before the flood, keepIslands or not: specks a
 	// split leaves behind (user 2026-11-24). 0: off.
 	double minIslandArea = 1.0;
+	// World up in the shapes' frame (unit; a placed building's R^-1 * (0,1,0)). Set by generate() with the shear below, not by callers: it tells the
+	// slope test which normal is walkable (kenshi-k16.7.299).
+	std::array<double, 3> up{ 0.0, 1.0, 0.0 };
 	bool keepIslands = false; // debug: every component stays on both sides (no pruning to the seed), so a viewer can show what would go
 };
 
@@ -73,13 +81,18 @@ struct Input
 	// (kworld::AreaBuilding::localShapes / localMask), the seed is in the world, and the mesh comes out in the world. Bake buildings in their own
 	// frame: there the walls lie on the lattice's axes, as in the lab. In world axes the pieces either side of the mask plane or a door volume (one
 	// surface) miss each other's corners on the lattice and do not join, and a slope's edge lands off the floor's: the Hub bar, yawed -46 degrees,
-	// lost its seam and its interior. Unset: the shapes' frame is the output's.
+	// lost its seam and its interior. A tilted placement is cut and slope-tested in world up, as Havok's column is world-vertical: generate() shears the
+	// frame along y so that world up is the y axis (x, z stay on the lattice's axes), bakes, and shears back; a level one is exactly the building
+	// frame (kenshi-k16.7.299). Unset: the shapes' frame is the output's.
 	struct Pose
 	{
 		std::array<double, 3> origin{};
 		std::array<double, 4> rotation{ 1.0, 0.0, 0.0, 0.0 };
 	};
 	std::optional<Pose> pose;
+	// The regions are cut to this xz box (x0, z0, x1, z1, the output's frame, no pose) before they are split into faces, so no face edge crosses its
+	// border: the corners on the border are the regions' own (the ground's window: two neighbouring windows then cut one top at the same points).
+	std::optional<std::array<double, 4>> clip;
 
 	// A placement's pose (CollisionLibrary places the building's shapes by it).
 	static Pose poseOf(const kworld::PlacedInstance& p) { return { { p.x, p.y, p.z }, { p.qw, p.qx, p.qy, p.qz } }; }
@@ -107,6 +120,9 @@ struct Report
 	double overlapArea = 0.0; // xz overlap of two faces within characterHeight in height (the invariant: 0)
 	std::size_t invalidFaces = 0; // faces that break the invariants: not convex, a corner twice, an edge under a grid step (the invariant: 0)
 	std::size_t triangulationFailures = 0; // pieces the triangulation refused (their floor is missing; the invariant: 0)
+	// The partition (kenshi-k16.7.300): corners of neighbouring surfaces a lattice step apart made one / corners led into another part's edge /
+	// corners still within 1.5 steps of an edge that does not hold them (the invariant: 0).
+	std::size_t joinedCorners = 0, edgeCorners = 0, unsharedCorners = 0;
 	std::size_t shortLinks = 0; // region links dropped: their run between two surfaces is shorter than minPassage
 	std::size_t narrowOutlines = 0; // removed polygons Clipper could not triangulate: in narrowQuads as their outline (viewers fan them)
 	std::size_t narrowCuts = 0; // polygons the narrow cut removed
@@ -126,6 +142,18 @@ struct Report
 	bool seedSuspect = false; // a warning: a component the seed did not reach is larger than every one it did
 	std::vector<std::size_t> faceShape; // per face: the index in Input::shapes of the shape that supplied its plane
 };
+
+// Counts after each stage, summed over every generate() call since the last reset (measurement of the top cut, kenshi-k16.7.267): regions are the
+// surfaces' polygons (paths) and their corners, faces the output of the stage.
+struct StepTotals
+{
+	std::atomic<std::size_t> calls{ 0 }, pieces{ 0 }, surfaces{ 0 }, cutPaths{ 0 }, cutCorners{ 0 }, mergePaths{ 0 }, mergeCorners{ 0 }, narrowPaths{ 0 }, narrowCorners{ 0 }, parts{ 0 }, faces7{ 0 }, faceCorners7{ 0 }, faces{ 0 };
+	// Regions whose Clipper2 triangles were off their area (surfgen.cpp `triangles`): ear-clipped or split instead / left as Clipper2 made them, no
+	// better cover found (an outline that crosses itself by a lattice step).
+	std::atomic<std::size_t> retriangulated{ 0 }, miscovered{ 0 };
+};
+StepTotals& stepTotals();
+void resetStepTotals();
 
 // The generated interior surfaces of one building, world coordinates, faces convex in xz. Deterministic for one input.
 native::Mesh generate(const Input& input, const Settings& settings = {}, Report* report = nullptr);

@@ -68,6 +68,7 @@ public:
 		// the live sleeper's Bip01 is the clip's own root (+6.66), not our postured one (+6.36 = dragged down by the default sliders).
 		bool posed = false;
 		std::vector<std::pair<std::string, float>> shape;	// editor sliders by name (raw values, Height 100); the rest at the race xml's mid
+		float scale = 1;	// the body's final size, a uniform factor on the skeleton root (an animal's CHAR_APPEARANCE `scale` body key, 1 = absent: every human)
 		float muscle = 0, skinny = 0;	// body condition (from stats in the game): muscle m (0..1, unclamped), skinny 0..1
 		float strong = 0;	// share of the strong normal map 0..1 (stats in the game; docs/reference/BODY_SHAPE.md)
 		// locomotion: an action on layer 1, full body: a COMBAT_TECHNIQUE (its anim name), an ANIMATION record (stumbles) or a raw clip
@@ -306,6 +307,9 @@ public:
 	std::string restLine(size_t i) const;
 	std::string contactReport(size_t i) const;	// dump contacts: the lower clips' sole contact windows and stride
 	std::string idleLines() const;	// debug (dump idle): per character (scene and --character ones too) its weapon category, combat / stealth and the idle record held
+	// kenshi-t14h: whether the build drawn for character i is its own (not a `was` stand-in) and mounts the named tool ITEM; the operate-clip gate and its log
+	bool actionNeedsHeld(const std::string& name) const;	// the named ANIMATION record has `has weapon R` set (an operate clip: it holds the producer's special tool)
+	bool toolShown(size_t i, const std::string& item) const;
 	std::string animSummary(size_t i) const;	// debug (dump anim): the clips playing above 5% weight, "clip weight"
 	// debug (log feet): this frame's locomotion state — the stride warp and the stop steer applied, the stop latch, the get-up, the lying fade
 	struct LocoState { bool warped = false, steered = false, stop = false, rising = false; int lie = -1; int action = -1; bool done = false; int lock[2] = {}; float drop = 0; bool footLock = false, footTerrain = false, onTerrain = false; float simY = 0, drawnY = 0, soleLift = 0, rootShift = 0; double terrainY = 0; };	// lock: the foot lock per foot (0 none, 1 held, 2 released past its reach); drop: the pelvis offset this frame (footLift)

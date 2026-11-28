@@ -3,7 +3,7 @@
 //   B - the same NPC with no kit stays down and conscious.
 //   C - an ordinary squadmate carrying a kit, 3 u from a kitless down one, does nothing for it.
 //   D - a medic-role character (the slaver caravan's package carries 58) treats a kitless down squadmate 6 u away, and does not at 49 u.
-//   E - a kit handed to an already-down NPC starts its self-aid after the ~6 game s goal onset (dt45 section 1, rwh.204).
+//   E - a kit handed to an already-down NPC starts its self-aid on its next goal turn (<= 1.5 s, rwh.216); F - carried at the collapse: 3-4.5 s.
 // Needs the world bake (argv[1], like ksim_medic; exit 77 without it).
 #include "ksim/ai/ai.hpp"
 #include "ksim/ai/behaviours.hpp"
@@ -401,7 +401,7 @@ int main(int argc, char** argv)
 		}
 		std::printf("C: the squadmate with a kit did nothing for 60 s\n");
 
-		// E - a kit handed to the down victim: self-aid starts after the goal onset.
+		// E - a kit handed to the down victim: self-aid starts on its next goal turn (rwh.216: 0.28-1.12 s at speed 1).
 		int aidStarts = 0; // FirstAid interacts the victim begins (counted by the task appearing), and event 13 FirstAid results sent for it
 		int aidEvents = 0;
 		sim.setInteractObserver([&](const InteractEvent& e)
@@ -417,7 +417,7 @@ int main(int argc, char** argv)
 			if (treating(sim, victim, victim))
 				started = tick + 1;
 		}
-		test::require(started > 20 * 5 && started <= 20 * 8, "E: a kit handed to a down NPC starts self-aid ~6 game s later");
+		test::require(started > 0 && started <= 30, "E: a kit handed to a down NPC starts self-aid within one goal turn (<= 1.5 s, rwh.216)");
 		std::printf("E: self-aid started %d tick(s) after the kit\n", started);
 
 		// A - ... and it stands.
@@ -458,6 +458,22 @@ int main(int argc, char** argv)
 		test::require(mateResults == 0, "F: no first aid result is sent for an aid that never ran");
 		sim.setInteractObserver(nullptr);
 		std::printf("F: a flesh kit on robotic legs: no aid, no result\n");
+
+		// G - a kit carried at the collapse: the KO skips a goal turn, so the onset is 3-4.5 s (rwh.216 table 2).
+		{
+			const std::uint64_t carrier = band[0].id;
+			packOf(sim, carrier).add(kit->stringID, 1);
+			cripple(sim, carrier);
+			int onset = -1;
+			for (int tick = 0; tick < 20 * 12 && onset < 0; ++tick)
+			{
+				sim.run(1);
+				if (treating(sim, carrier, carrier))
+					onset = tick + 1;
+			}
+			std::printf("G: self-aid started %d tick(s) after the collapse\n", onset);
+			test::require(onset >= 20 * 3 && onset <= 20 * 4.5, "G: a kit carried at the collapse starts self-aid 3-4.5 s later");
+		}
 
 		// D - a medic: the caravan's package carries 58. A fresh world, so no squad left over from the search above fights it (a squad in a
 		// fight runs no goals). A kitless victim 6 u from the medics is treated, one 49 u away is not.

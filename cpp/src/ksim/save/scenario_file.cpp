@@ -274,6 +274,7 @@ File parseFile(const std::string& path)
 			c.cage = r.str("cage");
 			c.bounty = static_cast<int>(r.num("bounty", 0.0));
 			c.peeler = r.flag("peeler");
+			c.locked = r.flag("locked");
 			c.noncombat = r.flag("noncombat");
 			c.shackled = r.flag("shackled");
 			c.task = r.str("task");
@@ -542,7 +543,11 @@ void applyChar(const kdata::GameData& gd, const CombatData& data, const Char& c,
 	f.name = c.name;
 	f.look.female = c.female ? 1 : 0; // the file's own sex, not makeFighter's roll
 	if (c.age >= 0.0)
-		f.age = c.age; // an explicit age wins over the spawn roll
+	{
+		const double from = f.bodyScale();
+		f.age = c.age; // an explicit age wins over the spawn roll, and carries its body scale
+		data.applyBodyScale(f, from);
+	}
 	applyStats(f.skills, c.stats);
 
 	// Equipment: what is on the body replaces the template's roll. The first weapon is wielded (the sim wields one), armour pieces are worn.
@@ -813,6 +818,8 @@ Placed apply(Simulation& sim, const kdata::GameData& gd, const CombatData& data,
 		placed.idOf[c.id] = id;
 		if (!c.cage.empty() && !sim.imprisonScenario(id, c.cage, c.bounty, c.peeler))
 			throw std::runtime_error("scenario: " + c.name + " (char " + std::to_string(c.id) + ") names cage=" + c.cage + " and no free cage matches");
+		if (c.locked && (c.player || !sim.scenarioLockHome(id)))
+			throw std::runtime_error("scenario: " + c.name + " (char " + std::to_string(c.id) + ") has locked=1 and no home building with doors to lock");
 		if (c.player)
 		{
 			placed.players.push_back(id);

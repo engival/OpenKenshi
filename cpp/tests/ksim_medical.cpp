@@ -432,6 +432,79 @@ int main()
 			test::require(entityOf(medic).get<state::Inventory>()->carried(robotKit) == 1, "the unused robotic kit was not opened");
 			std::printf("ok  first aid done: pool %.1f, kit left %.1f, First Aid %.4f\n", pooled, after.kitCharges, after.skills.medic);
 		}
+
+		// ---- first aid rates (rwh.223): kit path 3 x (1 + 14 x min(skill, quality) / 100), kit-less 1.0 / s per medic ----
+		{
+			CombatRules rules(data, settings);
+			// medic speed x (1 + 14 x min(skill, quality) / 100); the speed is the data constant (bandageRate at t = 0 is 1 x speed)
+			const double speed = rules.bandageRate(0.0, 100.0, false);
+			const auto kitRate = [&](double skill, double quality) { return speed * (1.0 + 14.0 * std::min(skill, quality) / 100.0); };
+			for (const double skill : {1.0, 2.0, 5.0, 20.0})
+				near(rules.bandageRate(skill, 100.0, false), kitRate(skill, 100.0), 1e-9, "kit path at skill 1 / 2 / 5 / 20");
+			near(rules.bandageRate(20.0, 5.0, false), kitRate(5.0, 5.0), 1e-9, "kit path, a Basic kit (quality 5) caps skill 20 at skill 5");
+			near(speed, 3.0, 1e-9, "the medic speed constant is 3 (rwh.223 section 2)");
+			near(rules.kitlessRate(), 1.0, 1e-12, "kit-less rate: flat 1.0 / s");
+			// the wound step at no kit: skill capped at 5.0, 6 x lerp(min / 100, 0.0005, 0.03) per second
+			for (const double skill : {2.0, 5.0, 20.0})
+			{
+				state::Fighter w = data->makeFighter(gd, servant->stringID, "", rng);
+				w.wounds = {0.5};
+				rules.clotWounds(w, skill, CombatRules::kNoKitSkillCap, false, 1.0);
+				const double capped = std::min(skill, 5.0);
+				near(0.5 - w.wounds[0], 6.0 * (0.0005 + capped / 100.0 * 0.0295), 1e-9, "no-kit wound step, skill capped at 5");
+			}
+			// Several medics on a faction's charge: each one's tick adds 1.0 / s whatever its skill; none opens a kit.
+			const auto kitless = [&](const std::vector<double>& skills)
+			{
+				state::Fighter p = data->makeFighter(gd, servant->stringID, "", rng);
+				p.x = 3000.0;
+				p.z = 0.0;
+				p.faction = 77;
+				p.slaveState = 1;
+				p.captorFaction = 77;
+				part(p, "Head")->health = 10.0;
+				part(p, "Chest")->health = 10.0;
+				const std::uint64_t patient = sim.spawnFighter(std::move(p)).get<state::Id>()->value;
+				std::vector<std::uint64_t> medics;
+				for (const double skill : skills)
+				{
+					state::Fighter m = data->makeFighter(gd, servant->stringID, "", rng);
+					m.x = 3000.0;
+					m.z = 0.0;
+					m.faction = 77;
+					m.skills.medic = skill;
+					medics.push_back(sim.spawnFighter(std::move(m)).get<state::Id>()->value);
+				}
+				const auto poolOf = [&]
+				{
+					double sum = 0.0;
+					for (const state::FighterPart& q : fighterOf(sim, patient).parts)
+						sum += q.pool;
+					return sum;
+				};
+				const double before = poolOf();
+				for (const std::uint64_t id : medics)
+				{
+					state::InteractTask task;
+					task.target = patient;
+					task.action = 10;
+					entityOf(id).set<state::InteractTask>(task);
+				}
+				sim.run(20); // 1 s
+				for (const std::uint64_t id : medics)
+				{
+					test::require(fighterOf(sim, id).kitCharges == 0.0, "a kit-less medic opens no kit");
+					const_cast<state::Fighter*>(sim.combat()->find(id))->dead = true; // out of the next scenario
+				}
+				const double gained = poolOf() - before;
+				const_cast<state::Fighter*>(sim.combat()->find(patient))->dead = true;
+				return gained;
+			};
+			near(kitless({2.0}), 1.0, 0.1, "kit-less aid, one medic at skill 2: 1.0 / s");
+			near(kitless({25.0}), 1.0, 0.1, "kit-less aid, one medic at skill 25: still 1.0 / s");
+			near(kitless({2.0, 5.0, 25.0}), 3.0, 0.15, "kit-less aid, three medics: 3.0 / s, additive");
+		}
+
 		// ---- k16.6.174 (rwh.154): several medics on one patient are one serial stream, and the aid ends on the medical state alone ----
 		{
 			const auto aid = [&](int medics, double& rate, double& endSpread)

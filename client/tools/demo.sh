@@ -11,9 +11,10 @@
 #   --scenario-file  a KSCEN save import (docs/reference/SCENARIO_IMPORT.md); its FILE.kclient_args sidecar (camera) goes to kclient
 #                 (without one, the camera starts on the file's source centre=, as --pos)
 #   --server-arg  one extra OpenKenshi-server argument, repeatable (e.g. --server-arg --log-world-squads --server-arg 30)
-#   --world-nav   the whole-world navmesh resident in the server (kenshi-8u0o, kenshi-4m9h): OpenKenshi-server --nav-resident world, with
-#                 KENSHI_NAV_CACHE_SHARED (the server's environment only; default $HOME/.cache/kenshi/navcache_shared, a set value wins; a
-#                 missing dir is an error and nothing starts). Opt-in, never the default: ~280 s to start, ~21 GB RAM. The navmesh round a far camera
+#   KENSHI_NAV_CACHE_SHARED=<dir>  every run gives the server this shared world nav cache (read-through: baked zones are read, not rebuilt
+#                 live; default $HOME/.cache/kenshi/navcache_shared, a set value wins; a missing dir is one stderr note) (kenshi-udal).
+#   --world-nav   the whole-world navmesh resident in the server (kenshi-8u0o, kenshi-4m9h): OpenKenshi-server --nav-resident world, on that
+#                 cache (a missing dir is an error and nothing starts). Opt-in, never the default: ~280 s to start, ~21 GB RAM. The navmesh round a far camera
 #                 and attacks on far squads work. The server wait allows 400 s without output (900 s overall) with it.
 #   --dry-run     print the server command line and its extra environment, start nothing
 #   --port        TCP port on 127.0.0.1 (default: a free port)
@@ -43,7 +44,7 @@ AI=none
 EXTRA=()
 WORLDNAV=0
 DRYRUN=0
-SRVENV=()	# extra environment for the server alone (--world-nav)
+SRVENV=()	# extra environment for the server alone (KENSHI_NAV_CACHE_SHARED)
 STALL=150 OVERALL=600
 SCENFILE=
 CAMARGS=()
@@ -84,10 +85,18 @@ then
 		exit 1
 	fi
 	NAVARGS=(--nav-resident world)	# two words: the server takes no --opt=value form
-	SRVENV=("KENSHI_NAV_CACHE_SHARED=$NAVCACHE")
 	STALL=400 OVERALL=900	# the resident load can log nothing for most of its ~280 s
 	echo "world navmesh: ~280 s to start, ~21 GB RAM"
+else
+	NAVCACHE=${KENSHI_NAV_CACHE_SHARED:-$HOME/.cache/kenshi/navcache_shared}
+	if [ ! -d "$NAVCACHE" ]
+	then
+		echo "demo.sh: note: no shared navmesh cache dir $NAVCACHE (KENSHI_NAV_CACHE_SHARED): the server bakes the zones it lacks live (~3 s each)" >&2
+		NAVCACHE=
+	fi
 fi
+# Every run: the server reads the baked zones from the shared tree (read-through; --world-nav adds the resident load), kenshi-udal.
+[ -z "$NAVCACHE" ] || SRVENV=("KENSHI_NAV_CACHE_SHARED=$NAVCACHE")
 WANT_PORT=$PORT	# --port N: kept or fails; unset: picked at each server start (retried on a bind failure, kenshi-k16.2.417.1)
 
 pick_server "$ROOT" "$SERVER"	# prints 'server: shared PATH' / 'server: built (reason)'; SHARED=1 for the first two sources

@@ -164,7 +164,6 @@ struct WorldRuntime
 		bool restored = false; // loaded from a save: the walker's routeSource / clearWhy are transient, so the first step adopts it by routeSeq alone; runtime only
 	};
 	std::unordered_map<std::uint64_t, FarOrder> farOrders_;
-	std::unordered_map<std::uint64_t, double> selfAidSince_; // sim time at which 269 first applied to each down character; derived, never saved
 	bool locationsChecked_ = false; // stepBuildings has re-derived every fighter's floor once since this Simulation was built or loaded; runtime only
 	PathRetries pathRetries_; // the failed-route ladder per walker (path_retry.hpp); runtime only
 	std::uint64_t retriesDoorPaints_ = 0; // MeshNavigator::doorPaints() the ladders were last valid for
@@ -279,16 +278,8 @@ struct WorldRuntime
 	std::map<std::uint64_t, ConstructionOrder> buildOrders_; // actor -> its construction order (unsaved)
 	std::map<std::uint64_t, double> buildPower_; // building -> this tick's summed builder power (Sum skillMult x 0.75^k, stepConstruction reads it)
 	std::map<std::uint64_t, unsigned> buildersOn_; // building -> builders counted this tick (the damping index k)
-	struct ArrestOrder
-	{
-		std::uint16_t lift = 240;
-		std::uint64_t victim = 0;
-		std::uint64_t since = 0;
-		bool started = false; // Task_Kidnapping's start (246 only) ran
-		bool snatched = false; // 213 took the body off its carrier once; after that a carried body is only waited for
-		bool gaveUp = false; // it failed (task+0x80): the next tick notices once more and ends the order
-	};
-	std::map<std::uint64_t, ArrestOrder> arrestOrders_; // guard -> its arrest order (saved: ArrestStates)
+	using LiftRun = state::RoutineLift; // the run of one Task_LiftSomething variant (liftStep, carry.cpp), kept in the member's saved Routine::lift
+	enum class LiftStatus { Proceed, Waiting, Carrying, Ended };
 	struct SmashOrder
 	{
 		std::uint64_t building = 0;
@@ -1012,6 +1003,9 @@ public:
 		std::uint8_t crime = 0; // CrimeEnum, 0 = none
 		float crimeTimer = 0.0f;
 		float escapeHoursLeft = -1.0f; // not modelled
+		float age = 1.0f; // rwh.248: the fighter's age (an animal's 0 pup .. 1.1; a human's 1). The AGE row's number is int(age x 100). CHAR_STATS row 33
+		std::string ageWord = "Adult"; // the AGE row's word: Pup / Teen / Adult / Elder
+		std::uint8_t ageStage = 2; // the same as a number: 0 Pup, 1 Teen, 2 Adult, 3 Elder (CHAR_STATS row 33)
 		std::string localFaction; // the town owner at the character's position, "" = none
 		std::vector<BountyTag> bountyTags; // one per row-14 entry, same order
 		// The engage trigger (row 34, k16.5.37): additive after row 32, no protocol bump. See Fighter::engageBasis.
@@ -1519,13 +1513,18 @@ public:
 	// order 2 / 71 / 95 / 96 are what a Build / Add materials / Repair / Dismantle button sends. Orders are not saved (as lock orders).
 	bool orderConstructionTask(std::uint64_t id, std::uint16_t task, std::uint64_t building);
 	std::size_t constructionOrderCount() const noexcept { return buildOrders_.size(); }
-	// 203 ARREST_TARGET as one generic order (arrest.cpp; the crime system, the dialogue actions DA_ARREST_TARGET / DA_PAY_BOUNTY and a
-	// player share it): `guard` waits for `victim` to be down, lifts it (`lift` 240 = a person lying there, 213 = also snatches it from its
-	// carrier), carries it to the nearest free cage its faction may use and puts it in (imprison: the sentence starts there). False for an
-	// unknown character. Orders are not saved.
+	// The arrest, raised as a runner goal (arrest.cpp; the crime system, the dialogue actions DA 29 / 30 / 40 / 10 and a player share it):
+	// `guard` gets Routine{goal 112, chainTarget = victim, plan [67, lift, 67, 108]}. The runner (stepSlaveTrade, carry.cpp) waits for the
+	// victim to be down, lifts it (`lift` 240 = a person lying there, 213 = also snatches it from its carrier), walks it to the nearest
+	// free cage its faction may use (arrestCage) and puts it in (imprison: the sentence starts there). False for an unknown character.
+	// The Routine is saved with the member.
 	bool orderArrest(std::uint64_t guard, std::uint64_t victim, std::uint16_t lift);
-	std::size_t arrestOrderCount() const noexcept { return arrestOrders_.size(); }
-	bool arrestOrdered(std::uint64_t guard) const noexcept { return arrestOrders_.count(guard) != 0; }
+	// A Routine that carries the arrest raise: goal 112 with the `arrest` mark orderArrest sets (a planned 112 chain has none). The scorer yields to it.
+	static bool arrestRaised(const state::Routine& r) noexcept;
+	std::size_t arrestOrderCount() const;
+	bool arrestOrdered(std::uint64_t guard) const;
+	// The free cage the guard's faction may use nearest to it (112's resolver for an arrest); null when none is free.
+	const routines::SiteEntry* arrestCage(std::uint64_t guard) const;
 	// The town alarm manager (alarm.hpp; kinspect dt41_E; crime_goals.cpp). raiseAlarm is the writer 1409335e0 for the exe's two call sites
 	// (Task_Kidnapping's failed stealth roll, not modelled; the dialogue effect DA_CRIME_ALARM): an alarm of `kind` at (x, z) on the town
 	// the point stands in, raised by `raiser` (its building and faction are the record's); null when the point is in no town. pickAlarm is the
@@ -1572,9 +1571,9 @@ public:
 	// The talk goals 102 / 159 / 164 / 165 (talk_goals.cpp): the Routine naming the hand `target`; false for another goal, an unable member or a
 	// target that is gone. world_tasks.cpp's executor runs it.
 	bool orderTalkGoal(std::uint64_t id, std::uint16_t goal, std::uint64_t target);
-	// 280 RUN_AWAY_FORCED (DA_RUN_AWAY): the member runs from `from`, taking no fight; a Routine goal 280, executed by stepRunAwayGoals. False
-	// for a player character, a downed one, no navmesh or no way to run at all.
-	bool orderRunAwayGoal(std::uint64_t id, std::uint64_t from);
+	// 280 RUN_AWAY_FORCED (DA_RUN_AWAY) or 35 RUN_AWAY (the planner's pick under 32; `goal` names which): the member runs from `from`, taking no
+	// fight; a Routine of that goal, executed by stepRunAwayGoals. False for a player character, a downed one, no navmesh or no way to run at all.
+	bool orderRunAwayGoal(std::uint64_t id, std::uint64_t from, std::uint16_t goal = routines::task::RunAwayForced);
 	std::uint16_t routineGoalOf(std::uint64_t id) const
 	{
 		const state::Routine* r = fighterEntity(id).get<state::Routine>();
@@ -1617,6 +1616,9 @@ public:
 	// kScenarioCageReach of the body) or a building's placement key (decimal). `bounty` > 0 first puts that bounty on the body with the cage owner's
 	// legal faction, so the put-in starts a sentence (without one the prisoner counts as served and the law frees it). False when no free cage matches.
 	static constexpr double kScenarioCageReach = 80.0;
+	// A scenario char's `locked=1`: every door of the building it stands in is locked and it keeps that building as its home; false when it has
+	// none or the building has no door. The squad's house-locked flag then follows from the doors (the scorer derives it).
+	bool scenarioLockHome(std::uint64_t id);
 	bool imprisonScenario(std::uint64_t body, const std::string& which, std::int32_t bounty = 0, bool peeler = false);
 	bool prisonerServed(std::uint64_t id) const;
 	// The character stands in its squad's home town (the exe's isAtHomeTown; DA_ARREST_TARGET's gate).
@@ -1665,7 +1667,7 @@ private:
 	void stepInteractions();
 	// medical.cpp, before stepInteractions: a down NPC that carries a kit starts the first aid interact on itself (goal 269).
 	void stepSelfAid();
-	static constexpr double kSelfAidOnsetSeconds = 6.0; // game s from 269 applying to its first aid (dt45 section 1, ~1.2 s wall at speed 5)
+	static constexpr double kSelfAidTurnSeconds = 1.35; // one per-AI selectGoal turn (rwh.216: 40-41 frames at ~30 fps; wall time, ours counts it in sim s)
 	// After the interactions: starts the next queued order (state::OrderQueue) of every character that has finished its last
 	// (interact.cpp). A character that is down loses its queue.
 	void stepOrderQueues();
@@ -1791,7 +1793,6 @@ private:
 	// ensureBlackboards: it builds each saved squad's Board from the data and lays the saved state over it.
 	// The singleton exists only around an encode: it is removed again after the write and after a load, so the state hash of a running
 	// world and of the same world loaded agree (the Boards are runtime state, not hashed).
-	// The same pair carries the arrest orders (state::ArrestStates, v109): restoreBoards rebuilds arrestOrders_ from the singleton.
 	// And limbPlay_, alarms_ and alarmDwell_ (state::RunStates, v110).
 	void syncBoardStates() const;
 	void dropBoardStates() const;
@@ -2426,7 +2427,7 @@ private:
 	bool walkGoal(std::uint64_t id, state::Fighter& f, double x, double z);
 	bool rerollFlee(std::uint64_t id, state::Fighter& f, double& outX, double& outZ);
 	bool fleePoint(std::uint64_t id, const state::Fighter& f, const state::Fighter& from, double& x, double& z) const;
-	void stepRunAwayGoals(); // individual_goals.cpp: 280 RUN_AWAY_FORCED (a Routine named by orderRunAwayGoal)
+	void stepRunAwayGoals(); // individual_goals.cpp: 35 RUN_AWAY / 280 RUN_AWAY_FORCED (a Routine named by orderRunAwayGoal)
 	void endRunAway(std::uint64_t id);
 	struct RunAwayRun
 	{
@@ -2434,7 +2435,7 @@ private:
 		double z = 0.0;
 		std::uint64_t until = 0; // OURS: the exe's 280 has no end
 	};
-	std::map<std::uint64_t, RunAwayRun> runAway_; // member -> its 280 run (unsaved: a loaded game's run ends)
+	std::map<std::uint64_t, RunAwayRun> runAway_; // member -> its 280 run (saved: RunStates, v140)
 public:
 	// An individual goal (individual_goals.cpp, DIALOGUE.md 5 step 6b; the dialogue effects give them): replaces the character's task with
 	// the goal. False when it does not apply (down, a player character, the target gone, no home).
@@ -2652,7 +2653,12 @@ private:
 	void stepCrops();
 	bool cropEdible(const state::CropPlot& plot) const;
 	void stepCropOrders(const std::function<bool(std::uint64_t, double, double)>& walk);
-	void stepArrestOrders(const std::function<bool(std::uint64_t, double, double)>& walk);
+	// The lift variants the task id selects (goap::liftRule), shared by the runner's lift step and the arrest side executor.
+	// liftStart: the 246 start rules; liftStep: gates, snatch, the carry order. Ended = the lift's order is over; Carrying = the body is in the arms.
+	LiftStatus liftStart(std::uint64_t id, std::uint64_t victimId, std::uint16_t task, LiftRun& run);
+	LiftStatus liftStep(std::uint64_t id, std::uint64_t victimId, std::uint16_t task, LiftRun& run);
+	// The lift task a member's CarryStep belongs to: the runner's current plan step, else its arrest order (0 = a plain lift).
+	std::uint16_t liftTaskOf(std::uint64_t id, std::uint64_t victimId) const;
 	void stepSmashOrders(const std::function<bool(std::uint64_t, double, double)>& walk);
 	void stepPrisonRelease(); // 211
 	void stepAnimalGoals(const std::function<bool(std::uint64_t, double, double)>& walk); // animal_goals.cpp: 238 / 259 / 277 / 278 / 279

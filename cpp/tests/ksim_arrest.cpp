@@ -405,8 +405,13 @@ void testArrest(Game& game)
 	test::require(perception::find(*fighterOf(sim, lifted), guard) == nullptr, "203: a successful lift force-noticed the arrester");
 	const std::uint64_t downed = spawnBody(sim, guard, g.x + 15.0, g.z);
 	test::require(sim.orderArrest(guard, downed, goap::kKidnapOrder), "246: the order was refused");
-	game.tick(2);
-	const state::SightRecord* told = perception::find(*fighterOf(sim, downed), guard);
+	// The raiser's plan walks to the target first (67), then runs the lift: the start fails at the arrival.
+	const state::SightRecord* told = nullptr;
+	for (int i = 0; i < 600 && told == nullptr; ++i)
+	{
+		game.tick();
+		told = perception::find(*fighterOf(sim, downed), guard);
+	}
 	test::require(told != nullptr && told->state == 1, "246: the failed start did not force-notice the arrester");
 	test::require(!sensor::detected(sim.sensorContext(), *fighterOf(sim, downed), *fighterOf(sim, guard), *told).friendly, "246: a stranger's entry is friendly");
 	game.tick(2);
@@ -415,9 +420,13 @@ void testArrest(Game& game)
 	const std::uint64_t mate = spawnBody(sim, guard, g.x + 15.0, g.z);
 	fighterOf(sim, mate)->faction = home.owner.id;
 	test::require(sim.orderArrest(guard, mate, goap::kKidnapOrder), "246: the order on an ally was refused");
-	game.tick(2);
+	const state::SightRecord* friendly = nullptr;
+	for (int i = 0; i < 600 && friendly == nullptr; ++i)
+	{
+		game.tick();
+		friendly = perception::find(*fighterOf(sim, mate), guard);
+	}
 	fighterOf(sim, mate)->unconscious = false; // detected() hides a downed observer's records; the record itself is what the notice wrote
-	const state::SightRecord* friendly = perception::find(*fighterOf(sim, mate), guard);
 	test::require(friendly != nullptr && sensor::detected(sim.sensorContext(), *fighterOf(sim, mate), *fighterOf(sim, guard), *friendly).friendly,
 		"246: an ally's entry is not friendly");
 	std::cout << "246 kidnap start / tick force-notice ok\n";
@@ -649,7 +658,7 @@ void testCrimeGoals(Game& game)
 }
 
 // kenshi-k16.6.15: a standing order whose route keeps being dropped (a failed re-plan, a path swap) still ends in the cage: the guard re-plans
-// every second while the order stands (stepArrestOrders), never idling on a dropped route. Own Game: the steps above leave the world in a state
+// every second while the order stands (the runner's walk step), never idling on a dropped route. Own Game: the steps above leave the world in a state
 // that depends on walker timing.
 void testRouteDrop(Game& game)
 {

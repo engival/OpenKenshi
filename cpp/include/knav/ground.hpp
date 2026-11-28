@@ -7,13 +7,19 @@
 //      new surface; a border vertex (walkable / not) by the original's border rule (rwh291): projected cap area under `borderArea`
 //      (concave: `concaveArea`) and height off the chord within `borderHeight`, plus the same sample check;
 //   3. planar merge of the triangles into convex polygons (Hertel-Mehlhorn, normals within `planarCos`);
-//   4. seed pruning: a component survives if it holds a seed point (the original's 3x3 probe grid per zone, C31 / C42) or touches the rim.
+//   4. seed pruning: a component survives if it holds a seed point (the original's 3x3 probe grid per zone, C31 / C42). One that holds none but
+//      touches the rim is undecided and stays (Stats::faceSeeded 0): cullUnseeded follows it over the neighbouring windows (kenshi-k16.7.293).
 // The window rim is pre-simplified on its own samples (Douglas-Peucker, `heightError`) so two neighbouring windows keep the same rim vertices.
-// Before step 2 the walkable triangles are cut by obstacles (Cutter, below): each touched grid triangle splits into convex pieces along the
-// cutters' xz edges and the lines where a cutter plane crosses ground + cutBase / + characterHeight, each piece kept or dropped by its centre,
-// T-junctions repaired, the pieces re-triangulated; the outlines then simplify by the border rule like any other border.
-// Walkable tops of objects (section 12): faces cut against the terrain grid, linked to the ground and each other, pruned to what reaches the ground.
-// Buildings' zone-side surfaces (surfgen) join as prebuilt tops (zoneSideCutter): terrain cut, links to the ground, prune to ground or seam.
+// The order (kenshi-k16.7.297; docs/reference/GROUND_NAVGEN.md "Simplify after the join"): the terrain grid is built (step 1); the tops' faces are
+// made (one surfgen call per cluster of walkable shapes, section 12 step 1); then the tops' pieces and the obstacles (Cutter, below) are cut into
+// the terrain: each touched ground triangle splits into convex pieces along the pieces' and cutters' xz edges and the lines where their planes
+// cross ground + cutBase / + characterHeight, each piece kept or dropped by its centre, T-junctions repaired, the pieces re-triangulated. A top
+// face stays where it is more than cutBase over the terrain (computed once), and the ground is cut along the kept pieces' own edges, so the two
+// borders are one line and share its vertices (where the two meet within cutBase: one vertex; where the top hovers: the same xz, a step in
+// height). The simplifier (step 2) runs after, on the joined mesh: every seam vertex is fixed, so an edge with ground on one side and a top on the
+// other is never a border it moves. A runtime rebake of a zone (a building placed or removed) runs the same code on the zone's window.
+// Walkable tops of objects (section 12): linked to the ground and each other by the original's edge matcher (real steps only), pruned to what
+// reaches the ground. Buildings' zone-side surfaces (surfgen) join as prebuilt tops (zoneSideCutter): the same insertion, prune to ground or seam.
 //
 // HARD RULE (user 2026-11-26, kenshi-k16.7.225): the walkable faces of one object (its tops, a building's zone side and interior floors)
 // cover at most 2 x 2 zone cells (4608 u each). So a zone plus its 8 neighbours always holds every walkable face of every object that
@@ -25,6 +31,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -50,6 +57,7 @@ struct Grid
 // `projected`: the xz cover cuts at every height (NavUse::Projected).
 // `top`: the walkable tops it keeps (NAVMESH_GENERATOR.md section 12, kenshi-k16.7.197). Zone: the up-facing faces of a Walkable shape
 // (a no-mask building's walkable parts, walkable foliage, a map feature: kept by the seed prune only). The triangles of a closed solid are wound outward.
+// Every cutter but a prebuilt one also cuts the tops under it (Params::topClusters).
 struct Cutter
 {
 	enum class Top { None, Zone };
@@ -93,7 +101,7 @@ struct Params
 	double rimBorderHeight = 1;
 	bool areaOrder = true;		// border removals go smallest cap area first, after the inner ones (the original, FUN_140df1c50); off: by height error with the inner ones (before kenshi-k16.7.231)
 	double planarCos = 0.99;	// merge: polygon normals at least this aligned
-	bool keepRim = true;		// pruning keeps components that reach the window rim
+	bool keepRim = true;		// a component with no seed that reaches the window rim stays, undecided (Stats::faceSeeded 0), for cullUnseeded; off: it is dropped here
 	int stride = 2;				// the caller's sampling: fullmap.tif every 2nd sample is the original's 36 u zone grid
 	double cutBase = 0.1;		// cutters: the span over the ground that blocks (knav surfgen's cutBase / characterHeight)
 	double characterHeight = 18;
@@ -102,24 +110,26 @@ struct Params
 	double trimWidth = 2;
 	double trimAngleDeg = 30;
 	double trimMaxDepth = 60;	// a needle (angle near 0) is cut at most this far from its tip
-	bool trimAfterSimplify = true;	// the same trim again on the simplified mesh: the simplifier makes new tips (kenshi-ffmi.10, Heft's 28 x 0.9 u needle)
+	bool trimAfterSimplify = true;	// the same trim again after the simplifier: it makes new tips (kenshi-ffmi.10, Heft's 28 x 0.9 u needle)
 	// Walkable tops (section 12 steps 1-5)
 	double topSlopeDeg = 60;	// surfgen's building slope limit
-	double topTerrainTol = 0.25;	// a top piece this close to the terrain (or under it) is the ground's
 	double featureSlopeDeg = 40;	// a map feature's top: the generic Havok slope limit (kenshi-rwh.338: no filter, every feature triangle is an input; the prune keeps what links to a seed)
 	double matchSeparation = 2;	// the edge matcher of surfgen.hpp (Settings::matchSeparationMax / matchStep / matchOverlap)
 	double matchStep = 5;
-	double matchOverlap = 0.2;
+	double matchOverlap = 0.2;	// a link's least length, unless it is a whole edge
+	double matchAlignDeg = 5;	// the two edges run against each other within this in xz (the original's edge matcher, kinspect rwh.346)
+	double matchSlopeDeg = 60;	// their slopes along the edge differ by at most this
+	double matchOverhang = 0.1;	// one edge lies at most this far behind the other (inside its face)
+	// The insertion (kenshi-k16.7.291, order of kenshi-k16.7.297): a top stays where it is more than cutBase over the terrain; the ground then goes
+	// wherever a kept top piece lies within characterHeight of it, cut along the piece's own edges; the simplifier runs after, on the joined mesh.
+	double seamTol = 0.02;		// a shape's cut line this close to a corner its owner's top faces made passes through that corner (surfgen puts a top's outline on its lattice, a step or two off the shape's own edge). 0.05 kept 0.6 M u2 of ground inside zone 52,52's rocks (ours / shipped 1.075 -> 1.114)
+	double seamPlane = 0.11;	// a surface of a shape whose owner has tops, at most cutBase + this over the terrain, does not cut the ground (its top was the ground's there: surfgen puts pieces within 0.1 u of one plane on it, so the shape's own triangle can read that much higher than the top did)
 	bool fixWholeRim = true;	// no rim sample goes by the inner rule: two neighbouring windows then keep the same rim vertices (no T-junction across the seam)
-	// Straightening with a slop (kenshi-k16.7.213, default off: the production mesh is unchanged; kenshi-k16.7.221 added the pinch guard, and knav_ground fails with it on at 2,2). Border vertices go while every outline point already
-	// dropped on their chord stays within `slopXZ` of it in xz and `slopY` in height (a drift bound against the ORIGINAL outline, not against the
-	// neighbours: the simplifier's area rule creeps along a curve); polygons merge when the union is convex and no vertex lies more than `slopY` off its
-	// best-fit plane (as well as by `planarCos`). A chord never ends at a pinch vertex (two pieces of ground touching) or passes within `slopXZ` of another
-	// piece's outline: reachability stays as without it (the prune drops islands); a removal past the bound only passes by the old border rule.
-	bool straighten = false;	// off until the user has inspected it in the helper's viewer (kenshi-ffmi.15); on at 2,2 passes the knav suite (kenshi-k16.7.221)
-	double slopY = 2;
-	double slopXZ = 2;
-	bool uniqueTops = true;	// one top surface per covered area: a top piece over another at the same height keeps only what the earlier one leaves (kenshi-k16.7.207)
+	// Tops by one rule (kenshi-k16.7.290, the original: kenshi-rwh.349): one surfgen call per group of walkable shapes, every shape near a member an obstacle, so a top is
+	// cut by the shadow of everything within characterHeight above it, whoever owns it. A group is a building's walkable shapes; with topClusters also every
+	// walkable shape (building, feature, foliage) whose box meets a member's in xz and within characterHeight in y, so two owners' tops are one mesh where they meet.
+	bool topClusters = true;
+	bool topOverlapCensus = false;	// measure Stats::topOverlapArea (tests and reports; the bake does not need it)
 	bool keepLooseTops = false;	// debug: tops that reach no ground stay, so a viewer or a test can see what the prune would drop
 };
 
@@ -132,6 +142,7 @@ struct Stats
 	std::size_t topCollinearDropped = 0;	// materialRule: collinear outline vertices dropped from building tops
 	std::size_t removedBuilding = 0, removedRim = 0, removedTerrain = 0;	// border removals by rule
 	std::size_t refusedLoop = 0, refusedCorridor = 0, refusedDepth = 0;	// convex removals a guard refused, counted per evaluation (a vertex is evaluated more than once)
+	std::size_t refusedGround = 0;	// concave removals refused because the cap would lie over other ground (kenshi-k16.7.307), per evaluation
 	double msGrid = 0, msSimplify = 0, msMerge = 0, msPrune = 0;
 	std::size_t cutters = 0, cutGroundTris = 0, piecesKept = 0, piecesDropped = 0, cutVertices = 0, tjunctions = 0, slivers = 0, clipFailed = 0;
 	double msCut = 0;
@@ -142,18 +153,35 @@ struct Stats
 	std::vector<std::array<std::array<double, 3>, 3>> culled;	// the trim's dropped triangles, world
 	// Walkable tops
 	std::size_t topShapes = 0, topTris = 0, topPieces = 0, topFaces = 0, topLinks = 0, topDroppedFaces = 0;
+	std::size_t conformed = 0;	// corners put into another face's boundary edge they lie on (the seam's T-junctions, before the links)
 	std::size_t topForeignCut = 0;	// prebuilt (zone side) face cuts that a solid of another building made (kenshi-k16.7.234)
 	double topArea = 0, topDroppedArea = 0;	// xz, of the output faces / of the faces the prune dropped
 	double msTops = 0, msLink = 0;
 	std::map<std::string, double> topDropped;	// dropped xz area per Cutter::label
 	std::map<std::string, double> topKept;	// kept xz area per Cutter::label
 	std::vector<std::string> underTerrain;	// the shapes of walkable objects that lie wholly under the terrain (the Pontoon Bridge outliers): reported, inert
-	std::size_t topNonConvex = 0;	// top pieces that are not convex (uniqueTops subtracts by half-planes and needs convex pieces); expected 0
+	// Params::topOverlapCensus: the tops as tops() leaves them (before any link, merge or weld): xz area where two pieces lie over each other within
+	// characterHeight, the pairs, and those pairs, largest first. The invariant of the one rule: 0. An overlap narrower than 0.1 u (area over its
+	// longest reach) is noise, summed in topOverlapNoise: surfgen closes cracks under 0.04 u in each surface's region on its own.
+	struct TopOverlap
+	{
+		double area, x, z, apart;
+		std::string a, b;	// the two pieces' labels
+	};
+	double topOverlapArea = 0, topOverlapNoise = 0;
+	double topOverlapZoneSide = 0;	// overlaps inside one prebuilt top (a masked building's zone side as its own surfgen call left it): not in topOverlapArea
+	std::size_t topOverlapPairs = 0;
+	std::vector<TopOverlap> topOverlaps;
 	std::vector<std::uint32_t> topFaceIndex;	// the output mesh's faces that are tops
 	// pairs of the output mesh's faces with edges that meet the matcher's rule (linkTops), whether that stretch got the link or not: one
 	// component for a prune (a stretch of an edge links once)
 	std::vector<std::array<std::uint32_t, 2>> topTouching;
-	std::size_t topSurfgen = 0;		// objects whose walkable faces surfgen built (step 1)
+	std::size_t topSurfgen = 0;		// surfgen calls of step 1: one per group of walkable shapes
+	std::size_t topGroupMax = 0;	// walkable shapes in the largest group
+	double msTopGroups = 0;		// of msTops: step 1
+	// per face of the output mesh: 1 = its component holds a seed on a ground face or meets an interior seam; 0 = it stays only because it reaches the
+	// window rim (undecided: cullUnseeded)
+	std::vector<std::uint8_t> faceSeeded;
 };
 
 // Seeds: xz points. Output in world coordinates; rim edges are marked `linked` (a seam to the next window). Cutters in the order given
@@ -175,47 +203,121 @@ Cutter zoneSideCutter(const native::Mesh& zoneSide, const std::string& label);
 // in xz. Returns the vertices inserted. (Each window's cut points on the rim exist only where its own ground is kept; the grid samples are the same.)
 std::size_t stitchRims(native::Mesh& a, native::Mesh& b, int axis, double edge);
 
-// The prune over the joined windows (kenshi-k16.7.189, 197 F4): `world` and its neighbours, tops given by face index. A top component that reaches
-// no ground face in any of them, no seam to an interior and no rim edge left without a mirror is dropped from `world` (a deck crossing a seam is
-// one component; an unlinked rim top is dropped once both sides are known). Call after stitchRims, before weldMesh (face indices stay). Returns the tops dropped.
-struct JoinedSide
+// The world cull (kenshi-k16.7.293, owner design on kenshi-k16.7.226): a component of `world` that holds no seed (Stats::faceSeeded 0) stays only if it
+// reaches seeded ground through the windows around it. The flood follows the component's boundary edges on the window's box into the neighbour on
+// that side (stretches of the same line that overlap, heights within the matcher's 5 u step), on through that window's own unseeded components, as
+// far as they go: a deck or a ground island that crosses a seam is one component, and both zones decide it alike. A component that reaches none is
+// dropped from `world`, ground and tops alike (the original keeps a region only if it holds a seed: rwh158 section 3; ours also keeps what a seed
+// reaches across a seam). No rim keep. Call after stitchRims, before weldMesh. `seeded` (the own window's faceSeeded) is updated: the faces kept
+// are 1, the vector follows the faces left.
+struct CullWindow
 {
-	const native::Mesh* mesh;
-	const std::vector<std::uint32_t>* tops;
-	const std::vector<std::array<std::uint32_t, 2>>* touching = nullptr;	// Stats::topTouching of that mesh: joined like opposite edges
+	const native::Mesh* mesh = nullptr;
+	const std::vector<std::uint8_t>* seeded = nullptr;	// Stats::faceSeeded of that mesh
+	const std::vector<std::array<std::uint32_t, 2>>* touching = nullptr;	// Stats::topTouching: joined like opposite edges
+	double x0 = 0, z0 = 0, x1 = 0, z1 = 0;	// the window's box
 };
-std::size_t pruneJoined(native::Mesh& world, const std::vector<std::uint32_t>& worldTops, const std::vector<JoinedSide>& sides,
-	const std::vector<std::array<std::uint32_t, 2>>* worldTouching = nullptr);
+struct CullStats
+{
+	std::size_t faces = 0;	// dropped
+	std::size_t windows = 0;	// windows read beside the own one
+	std::size_t capped = 0;	// components kept undecided: the flood met a window it could not have (unknown, or past maxWindows)
+	double topArea = 0, groundArea = 0;	// xz area dropped
+	double keptArea = 0;	// xz area of the faces with no seed in their own window that stay: a neighbour's seed reaches them
+};
+// The window dx, dz zones from the own one: 1 = `out` filled (it must stay valid for the call), 0 = there is none (outside the world), 2 = not known
+// (what reaches it stays undecided and is kept).
+using CullFetch = std::function<int(int dx, int dz, CullWindow& out)>;
+CullStats cullUnseeded(native::Mesh& world, std::vector<std::uint8_t>& seeded, const CullWindow& own, const CullFetch& fetch, int maxWindows = 24);
 
 struct WeldStats
 {
-	std::size_t welded = 0; // vertices merged into another (within `grid` in xz and `climb` in y)
-	std::size_t refused = 0; // faces the merge would have made reflex, flipped or pinched: their moved corners went back
+	std::size_t welded = 0; // vertices that were a second copy of one position
+	std::size_t moved = 0; // vertices moved to another position: none, there is no cluster weld (kenshi-k16.7.291; asserted 0 by knav_cutover)
 	std::size_t declared = 0; // boundary edge pairs declared opposite with their ends apart (up to grid), no vertex moved
 	std::size_t split = 0; // vertices inserted into a boundary edge they lie on
 	std::size_t cutRefused = 0; // faces whose cuts would have made them cross themselves: left uncut
-	std::size_t dropped = 0; // faces left with no width (area / half perimeter < 1/32 u)
-	std::size_t byLive[4] = {}; // dropped faces by the number of edges that had an opposite (0, 1, 2, 3 or more)
-	std::size_t through = 0; // neighbour pairs joined across a dropped collapsed strip
-	std::size_t orphanGap = 0; // of those, with an unpaired edge running the other way along the same line: a gap
-	std::size_t orphanOpen = 0; // edges beside a dropped face still without a partner after the weld
 	std::size_t paired = 0; // boundary edge pairs that became opposites (counted once per pair)
 };
 
-// One weld pass over a window's mesh (kenshi-k16.7.189, ksim 2026-11-25; reworked kenshi-ffmi.10): vertices within `grid` of each other in xz and `climb`
-// in y join transitively (a cluster sits at its rim vertex or lowest index); a face the merge would make reflex, flipped or pinched keeps its corners;
-// every vertex lying on another face's boundary edge (xz distance <= grid, y within `climb` at that point; not a `linked` rim edge, not an edge with an
-// opposite; once per face) splits that edge; boundary edges that then run over the same two vertices pair up as opposites, and so do those whose
-// ends are within `grid` of each other (declared, no vertex moved: a corner the shape check kept, two clusters the reach kept apart). No T-junction is left
-// between ground, zone-side and top faces, so Detour's shared-edge links hold. Generic: no building case. Faces keep their order (a face left with
-// fewer than three edges is dropped). `climb` is float noise, not a step: a step between levels is a link (linkTops), never a weld (it pulled a deck
-// corner 4 u down onto the ground when it was 5).
-WeldStats weldMesh(native::Mesh& m, double grid = 0.125, double climb = 0.5);
+// The pairing pass over a window's mesh (kenshi-k16.7.189; no weld since kenshi-k16.7.291: it moves no vertex; no face dropped since
+// kenshi-k16.7.306: a thin face on the lattice is a face). Vertices at one position are one; every vertex lying on another face's boundary edge
+// (xz distance <= `on`, the edge's height there within `on`; not a `linked` rim edge, not an edge with an opposite; once per face) splits that
+// edge; boundary edges that then run over the same two vertices pair up as opposites, and so do those whose ends are within `on` of each other
+// (declared). The generator makes its seams on shared vertices, so `on` is the cut's own tolerance, not a reach: what is left to split are the
+// points the door cut and the rim stitch put on a neighbour's edge. Generic: no building case. Faces keep their order (a face left with fewer
+// than three edges is dropped).
+WeldStats weldMesh(native::Mesh& m, double on = 1e-3, double onHeight = 1e-3);
+
+struct LatticeStats
+{
+	std::size_t moved = 0; // vertices whose xz was off the lattice
+	std::size_t joined = 0; // vertices that became a copy of another (one lattice point, heights within `meet`)
+	std::size_t inserted = 0; // corners led into an edge that passed through their lattice cell
+	std::size_t pinched = 0; // faces split where such a corner was their own (a neck thinner than a lattice step)
+	std::size_t dropped = 0; // faces (or the parts of a split one) left with no area
+	std::size_t flipped = 0; // ... or wound the other way (the small lobe of an outline that crossed itself; no other is expected)
+	std::size_t onTileLine = 0; // corners made where an edge crosses a tile line
+	std::size_t columned = 0; // corners moved onto the corner of the linked edge across (within `join`), before the rounding
+	std::size_t turned = 0; // rings an edge was led through a corner in because a ring turned over there (kenshi-k16.7.307)
+	std::size_t nearCorners = 0; // corners of unlinked faces within `join` of another's, made one column (kenshi-k16.7.307)
+	std::size_t shortEdges = 0; // edges under `join` long whose two ends were made one column (kenshi-k16.7.307)
+	std::size_t ledToLink = 0; // ends of a linked edge led into the edge across
+	std::size_t nearEdges = 0; // corners within `join` of an edge that passes outside their lattice cell: in its way too (kenshi-k16.7.310; an edge and a corner at any two heights, counted before the `layer` test)
+	std::size_t earsCut = 0; // corners a face gave up to the sliver triangle that lay over them
+	std::size_t crossed = 0; // corners made where a face's outline crossed itself on the lattice
+	std::size_t linkSnapped = 0; // doorway corners moved onto the other mesh's (LatticeLinks::snap)
+	std::size_t linkLed = 0; // corners made on a streaming-link edge where the other mesh has one
+	std::size_t pairedAcross = 0; // edge pairs made opposites over one xz run at two heights (a spike between them went)
+	double areaIn = 0, areaOut = 0; // xz area of the faces before and after
+};
+
+// The generator's lattice (kenshi-k16.7.300): every corner of the mesh on the tile's own xz grid (`cell`, the world's multiples of it), made here so
+// the tile converter rounds nothing. Rounding alone folds a face thinner than a step over its neighbour, so the mesh is snap-rounded: corners on one
+// lattice point within `meet` in height are one vertex; an edge that passes through the lattice cell of another corner (heights within `layer`
+// there) is led through it, in every face that holds the edge (within `meet` the corner itself, further apart a corner of the edge's own height
+// over it); a face that such a corner is its own is split there, and what has no area left goes. No edge then passes within half a step of a
+// corner it does not hold, so no face lies over another. Opposites stay where both edges stay; the parts of a split edge pair up by their corners.
+// Since kenshi-k16.7.306 (docs/reference/GROUND_NAVGEN.md "The converter changes nothing"): every edge over one run of the lattice is led through
+// the same corners, whichever face holds it; the outline is made simple by lattice point, so a spike between two corners of one point at two
+// heights goes and the edges across it pair up; an outline that crosses itself gets a corner at the crossing and splits into its lobes; a sliver
+// triangle that lies over a neighbour's corner takes that corner from it.
+// `tiles` (kenshi-k16.7.306): an edge that crosses a tile line gets a corner on it, at the lattice point nearest the crossing (the same point for
+// every face that holds the edge), so the tile converter cuts a face at its own corners and computes no crossing.
+struct TileLines
+{
+	double size = 0;	// the tile's side (u); 0: none
+	double x0 = 0, z0 = 0;	// a tile corner (the lines are x0 + i * size, z0 + j * size)
+};
+// `join` (kenshi-k16.7.306): the corners two linked (opposite) edges end on, within this of each other in xz, are one point of the plan at any
+// height, and an end of one within this of the other edge is a point of that edge (0.04 u: the crack surfgen closes, twice its weld).
+// Since kenshi-k16.7.310 any corner within `join` of an edge, between its ends and within `layer` in height, is a point of that edge.
+// `links` (kenshi-k16.7.306): the corners the other mesh has on the doorway (an interior against the zone's mesh: two meshes, each with its own
+// copy of the doorway's corners, up to 0.3 u apart, and its own run of the doorway edge). A corner of this mesh's streaming-link edges within
+// `snap` of one takes its place (the nearest; every copy of the corner on its xz with it); one of them within `on` of a streaming-link edge of
+// this mesh, between its ends and within `level` in height, becomes a corner of that edge. The zone's mesh is done first with the interiors'
+// corners and no snap, then each interior with the zone's: the two then end their doorway edges on the same lattice points, and the tile
+// converter's own link snap and split find nothing to do.
+struct LatticeLinks
+{
+	std::vector<std::array<double, 3>> corners;
+	double snap = 0;
+	double on = 0.4;
+	double level = 3.0;
+};
+// The corners of a mesh's streaming-link edges, but those of an edge along a tile line (a zone seam).
+std::vector<std::array<double, 3>> linkCorners(const native::Mesh& m, const TileLines& tiles);
+LatticeStats latticeMesh(native::Mesh& m, double cell, double meet = 0.101, double layer = 1.0, const TileLines& tiles = {}, double join = 0.04, const LatticeLinks* links = nullptr);
+
+// Edges whose opposite's opposite is not themselves, or whose oppositeFace is not the face holding the opposite edge: an invariant of a mesh the weld
+// returns (kenshi-k16.7.228), 0.
+std::size_t oppositeAsymmetry(const native::Mesh& m);
 
 // After weldMesh (kenshi-k16.7.247): on a ground face (a top keeps its outline: dropping there opened shared edges), a vertex that only one face holds, between two wall edges of that face, and within `tol` (xz) and `tolY` (height)
 // of the chord of its neighbours, is no corner: the original's border rule keeps none (building loops: collinear only). It leaves the face (the
 // face keeps three vertices at least; faces keep their order). A vertex another face holds stays (the weld put it there). Returns the vertices dropped.
-std::size_t dropCollinearWallVertices(native::Mesh& m, double tol = 0.01, double tolY = 0.05);
+// A vertex on a line of `tiles` stays: it is where the tile converter cuts the edge.
+std::size_t dropCollinearWallVertices(native::Mesh& m, double tol = 0.01, double tolY = 0.05, const TileLines& tiles = {});
 
 // What gatherCutters collected.
 struct CutterCounts

@@ -182,15 +182,6 @@ LiveGoal liveGoal(const state::Fighter& f, const flecs::entity& entity, const Co
 		out.name = taskName(out.task);
 		return out;
 	}
-	if (f.goal.kind == state::IndividualKind::RunAway)
-	{
-		out.task = kRunAway;
-		out.source = kSourceFlee;
-		out.target = f.goal.target;
-		at(f.goal.target);
-		out.name = taskName(out.task);
-		return out;
-	}
 	if (f.carrying != 0)
 	{
 		// A slave chain carries its person on its own goal (CAPTURE_NEW_SLAVES / CARRY_WOUNDED_SLAVES / the intruder take-out); anyone
@@ -206,7 +197,7 @@ LiveGoal liveGoal(const state::Fighter& f, const flecs::entity& entity, const Co
 	if (const state::Routine* routine = entity.get<state::Routine>(); routine != nullptr && routine->goal != 0)
 	{
 		out.task = routine->goal;
-		out.source = kSourceRoutine;
+		out.source = routine->goal == kRunAway ? kSourceFlee : kSourceRoutine; // SIMLINK row 17: 7 = fleeing
 		out.target = routine->chainTarget != 0 ? routine->chainTarget : routine->target.object;
 		if (routine->chainTarget != 0)
 			at(routine->chainTarget);
@@ -588,6 +579,10 @@ Simulation::CharStats Simulation::charStats(std::uint64_t id) const
 	if (const state::TownState* town = townStateAt(f.x, f.z); town != nullptr && town->owner.id != 0)
 		if (const state::FactionState* owner = flecs::entity(world_.ecs().c_ptr(), town->owner.id).get<state::FactionState>())
 			stats.localFaction = owner->templateSid;
+	// rwh.248 4.4: the AGE row (word and int(age x 100)); on the wire as CHAR_STATS row 33.
+	stats.age = static_cast<float>(f.age);
+	stats.ageWord = CombatData::ageWord(f.age);
+	stats.ageStage = CombatData::ageStage(f.age);
 	stats.engageBasis = f.engageBasis;
 	stats.engageSense = f.engageSense;
 	stats.engageCause = f.engageCause;

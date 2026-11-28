@@ -3,7 +3,7 @@
 // One ground window per zone (the zone's own box, as the bake's ground pass), every configuration over the zones taken (every S-th in x and z, or
 // all with --world). Per configuration: faces, vertices, wall ms; with --eval also the largest height error against the full-detail 18 u terrain
 // samples (the polygon as a best-fit plane, and as the fan of its corners) and the outline drift in xz against the unsimplified outline.
-// Configuration "prod" is the production Params; "SLOPY,SLOPXZ" turns Params::straighten on.
+// Configuration "prod" is the production Params (Params::straighten was retired, kenshi-k16.7.232).
 #include "knav/ground.hpp"
 #include "knav/native_tiles.hpp"
 #include "kworld/coords.hpp"
@@ -297,15 +297,11 @@ int main(int argc, char** argv)
 		}
 		else if (a == "--cfg" && i + 1 < argc)
 		{
-			// prod | SLOPY,SLOPXZ[,key=value...]  keys: trim (trimWidth), post (trimAfterSimplify 0|1), keep (keepRim 0|1)
+			// prod[,key=value...]  keys: trim (trimWidth), post (trimAfterSimplify 0|1), keep (keepRim 0|1)
 			const std::string v = argv[++i];
 			{
 				Config c;
 				c.name = v;
-				c.params.straighten = false;
-				c.params.straighten = v.rfind("prod", 0) != 0;
-				if (c.params.straighten)
-					std::sscanf(v.c_str(), "%lf,%lf", &c.params.slopY, &c.params.slopXZ);
 				for (std::size_t at = v.find(','); at != std::string::npos; at = v.find(',', at + 1))
 				{
 					const std::string kv = v.substr(at + 1);
@@ -353,7 +349,7 @@ int main(int argc, char** argv)
 			ground::Stats st;
 			Mesh m = ground::generate(grid, {}, {}, prm, &st);
 			if (g_dump[2] > 0)
-				std::fprintf(stderr, "stats %s: faces %zu comps %zu droppedComps %zu droppedFaces %zu removed %zu trimmed %zu post %zu\n", &prm == &refParams ? "ref" : prm.straighten ? "straight" : "prod",
+				std::fprintf(stderr, "stats %s: faces %zu comps %zu droppedComps %zu droppedFaces %zu removed %zu trimmed %zu post %zu\n", &prm == &refParams ? "ref" : "prod",
 					m.faces.size(), st.components, st.droppedComponents, st.droppedFaces, st.removed, st.trimmedTips, st.postTrimmedTips);
 			return m;
 		}

@@ -244,6 +244,12 @@ namespace simlink
 		// client does not know (print the number then).
 		uint8_t engageBasis = 0, engageSense = 0;
 		uint64_t engageCause = 0, engageTick = 0;
+		// The age (row 33, k16.17.13.25; 5 bytes AFTER row 34's 18, the very end of the record, read by the frame length: a record without them = no age,
+		// hasAge false). age = Fighter::age (an animal 0 .. 1.1, a human 1); ageStage = the sim's own word: 0 Pup, 1 Teen, 2 Adult, 3 Elder (never cut from age here).
+		bool hasAge = false;
+		float age = 0;
+		uint8_t ageStage = 0;
+		static const char* ageStageName(uint8_t stage) { return stage == 0 ? "Pup" : stage == 1 ? "Teen" : stage == 2 ? "Adult" : stage == 3 ? "Elder" : nullptr; }
 		static const char* engageBasisName(uint8_t basis);
 		static const char* engageSenseName(uint8_t sense);
 	};

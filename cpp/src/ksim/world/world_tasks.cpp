@@ -24,6 +24,7 @@
 #include "ksim/core/clock.hpp"
 #include "ksim/combat/combat.hpp"
 #include "ksim/ai/goalsel.hpp"
+#include "ksim/ai/goap.hpp"
 #include "ksim/combat/combat_data.hpp"
 #include "ksim/core/command.hpp"
 #include "ksim/nav/doors.hpp"
@@ -1350,8 +1351,6 @@ void Simulation::stepWorldTasks()
 	// ---- construction orders (task ds/construction): the player-order tasks 2 / 71 / 95 / 96 / 97 / 156 / 200 on a player building ----
 	if (!buildOrders_.empty())
 		stepConstructionOrders(walkToPoint);
-	if (!arrestOrders_.empty())
-		stepArrestOrders(walkToPoint);
 	if (!smashOrders_.empty())
 		stepSmashOrders(walkToPoint);
 	stepCrops();
@@ -1376,6 +1375,8 @@ void Simulation::stepWorldTasks()
 		const bool lootGoal = current->goal == routines::task::LootTheDead;
 		if (!captureGoal && !lootGoal && !selectorGoal(current->goal))
 			continue; // 112 is carry.cpp's own
+		if (arrestRaised(*current))
+			continue; // an arrest raise is an order, not a package row: no node window ends it
 		const flecs::entity squad = actor.target<state::MemberOf>();
 		// A resident's town routine is the town scorer's (the cage warden's own 167 an exception); the pull goals are not - the scorer
 		// hands a worker over to this pipeline when its work site's machine is full (dt24_emptymachine_source), and takes it back
@@ -3740,9 +3741,12 @@ void Simulation::stepWorldTasks()
 				carryIdleSince_.erase(memberId);
 			const state::Routine* wandering = member.get<state::Routine>();
 			const bool reselect = wandering != nullptr && wanderGoal(wandering->goal) && now >= wandering->nextScore && !commitLocked(*wandering, memberId, now);
-			if (!freeMember(*combat_, memberId, member, canPlace, graft, !grafted.empty(), reselect))
+			// k16.6.685: the carrier of a grafted captive (a chained slave with no cage to put it in) is offered its package rows like any
+			// member, so the squad's follow (141) keeps it with the caravan: the escort is the package's own goal, not a 43 override.
+			const bool escorts = !canPlace && held != nullptr && grafted.count(self->carrying) != 0;
+			if (!freeMember(*combat_, memberId, member, canPlace || escorts, graft, !grafted.empty(), reselect))
 			{
-				if (self->carrying != 0 && !canPlace && arrestOrders_.count(memberId) == 0 && freeMember(*combat_, memberId, member, true))
+				if (self->carrying != 0 && !canPlace && !arrestOrdered(memberId) && freeMember(*combat_, memberId, member, true))
 				{
 					const std::uint64_t since = carryIdleSince_.emplace(memberId, now).first->second;
 					if (held == nullptr || held->dead || static_cast<double>(ticksSince(now, since)) * kTickSeconds >= kCarryIdleSeconds)
@@ -3808,9 +3812,10 @@ void Simulation::stepWorldTasks()
 			{
 				if (!worldExecutable(row.task) || !goalsel::windowHolds(row.start, row.end, hour))
 					continue;
-				if (self->carrying != 0 && row.task != routines::task::FindBedAndPutIn && row.task != routines::task::FindCageAndPutDeadGuyIn
-					&& row.task != routines::task::DeadGuysInThePot)
-					continue; // a carrier offers only the placing goals (137 only for a corpse, below)
+				// rwh.345: the exe has no carrier list; a goal that needs free hands (IS_CARRYING_SOMETHING = 0) would plan a put-down
+				// first, the placers score 0 unless carrying, and the lift resolvers reject a carried target.
+				if (self->carrying != 0 && goap::needsFreeHands(row.task))
+					continue;
 				Resolved res;
 				switch (row.task)
 				{
@@ -4921,17 +4926,10 @@ void Simulation::syncBoardStates() const
 		states.occupiers.push_back({townId(town), factions});
 	std::sort(states.occupiers.begin(), states.occupiers.end(), [](const auto& a, const auto& b) { return a.town < b.town; });
 	ecs.set<state::BoardStates>(std::move(states));
-	if (!arrestOrders_.empty())
-	{
-		state::ArrestStates arrests;
-		for (const auto& [guard, order] : arrestOrders_)
-			arrests.entries.push_back({guard, order.victim, order.since, order.lift, order.started, order.snatched, order.gaveUp});
-		ecs.set<state::ArrestStates>(std::move(arrests));
-	}
 	const bool streaming = navigation_ != nullptr && navigation_->streaming() && !navigation_->resident(); // a resident mesh saves no zone list: every load is the whole world
 	const bool treesBuilt = los_ != nullptr && los_->loadedRegions() > 0; // line of sight enabled but with no tree built is the same as off: a load need not enable it
 	const bool inFlight = streaming || treesBuilt || travelKnown_ || (residentData_ != nullptr && !residentData_->queued.empty());
-	if (limbPlay_.empty() && alarms_.empty() && alarmDwell_.empty() && alarms_.last() == 0 && farOrders_.empty() && !inFlight)
+	if (limbPlay_.empty() && alarms_.empty() && alarmDwell_.empty() && alarms_.last() == 0 && farOrders_.empty() && runAway_.empty() && !inFlight)
 		return;
 	state::RunStates run;
 	// The region promotion's work in flight (v126): what a pass queued, the zones and trees the spread has done so far, the heading.
@@ -4965,6 +4963,8 @@ void Simulation::syncBoardStates() const
 	run.lastAlarm = alarms_.last();
 	for (const auto& [member, play] : limbPlay_)
 		run.plays.push_back({member, play.x, play.z, play.picks});
+	for (const auto& [member, r] : runAway_)
+		run.runAways.push_back({member, r.x, r.z, r.until});
 	alarms_.each([&](int town, const alarm::Alarm& a)
 	{
 		run.alarms.push_back({static_cast<std::uint32_t>(town), a.id, a.kind, a.owner, a.raiser, a.building, a.x, a.z, a.life});
@@ -4998,7 +4998,6 @@ void Simulation::dropBoardStates() const
 {
 	flecs::world& ecs = const_cast<flecs::world&>(world_.ecs());
 	ecs.remove<state::BoardStates>();
-	ecs.remove<state::ArrestStates>();
 	ecs.remove<state::RunStates>();
 }
 
@@ -5007,19 +5006,18 @@ void Simulation::restoreBoards()
 	boards_.clear();
 	squadsDirty_ = true;
 	*squadCaches_ = SquadCaches{};
-	arrestOrders_.clear();
-	if (const state::ArrestStates* arrests = world_.ecs().get<state::ArrestStates>())
-		for (const state::ArrestStates::Entry& e : arrests->entries)
-			arrestOrders_[e.guard] = {e.lift, e.victim, e.since, e.started, e.snatched, e.gaveUp};
 	limbPlay_.clear();
 	alarms_.clear();
 	alarmDwell_.clear();
 	farOrders_.clear();
+	runAway_.clear();
 	if (const state::RunStates* run = world_.ecs().get<state::RunStates>())
 	{
 		// run->cooldowns: an older save's 277 cooldown, which the exe does not have (rwh.203): dropped
 		for (const state::RunStates::Play& e : run->plays)
 			limbPlay_[e.member] = {e.x, e.z, e.picks};
+		for (const state::RunStates::RunAway& e : run->runAways)
+			runAway_[e.member] = {e.x, e.z, e.until};
 		for (const state::RunStates::Alarm& e : run->alarms)
 			alarms_.restore(static_cast<int>(e.town), {e.id, e.kind, e.owner, e.raiser, e.building, e.x, e.z, e.life});
 		alarms_.resume(run->lastAlarm);

@@ -5,6 +5,7 @@
 #include "knav/surfgen.hpp"
 #include "kworld/coords.hpp"
 
+#include <DetourNavMesh.h>
 #include <clipper2/clipper.h>
 
 #include <algorithm>
@@ -129,6 +130,35 @@ double msSince(std::chrono::steady_clock::time_point start)
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
+// The xz area of the top faces in a component, over opposite edges only, that holds no ground face and no `linked` edge (rim or interior seam).
+double unlinkedTops(const native::Mesh& m)
+{
+	std::vector<std::size_t> parent(m.faces.size());
+	for (std::size_t f = 0; f < parent.size(); ++f)
+		parent[f] = f;
+	const auto find = [&](std::size_t v) { while (parent[v] != v) v = parent[v] = parent[parent[v]]; return v; };
+	std::vector<std::uint8_t> open(m.faces.size(), 0), rootOpen(m.faces.size(), 0);
+	std::vector<double> area(m.faces.size(), 0.0);
+	for (std::size_t f = 0; f < m.faces.size(); ++f)
+	{
+		open[f] = !m.faces[f].top;
+		for (std::uint32_t k = m.faces[f].startEdge; k < m.faces[f].startEdge + m.faces[f].numEdges; ++k)
+		{
+			const native::Edge& e = m.edges[k];
+			open[f] |= e.linked;
+			if (e.oppositeFace >= 0)
+				parent[find(f)] = find(static_cast<std::size_t>(e.oppositeFace));
+			area[f] += (m.vertices[e.a][0] * m.vertices[e.b][2] - m.vertices[e.b][0] * m.vertices[e.a][2]) / 2;
+		}
+	}
+	for (std::size_t f = 0; f < m.faces.size(); ++f)
+		rootOpen[find(f)] |= open[f];
+	double sum = 0;
+	for (std::size_t f = 0; f < m.faces.size(); ++f)
+		sum += rootOpen[find(f)] ? 0.0 : std::fabs(area[f]);
+	return sum;
+}
+
 // A zone-side door face (data 4 / 5): its ring, height band and winding sign.
 struct DoorRing
 {
@@ -222,6 +252,8 @@ std::size_t cutDoorStrip(native::Mesh& world, const DoorRing& d)
 	const Rect64 clipBox = GetBounds(clip);
 	std::size_t keyed = 0;
 	const std::size_t count = world.faces.size();
+	// the points the cut makes, by lattice point: (height, vertex). One vertex for every piece that has the point, of this face or the next
+	std::map<std::pair<long long, long long>, std::vector<std::pair<double, std::uint32_t>>> cutPoints;
 	for (std::size_t f = 0; f < count; ++f)
 	{
 		const native::Face face = world.faces[f];
@@ -292,25 +324,56 @@ std::size_t cutDoorStrip(native::Mesh& world, const DoorRing& d)
 		{
 			if (twice < 0)
 				std::reverse(path.begin(), path.end()); // the face's own winding (clipper's is positive)
-			native::Face made = face;
-			made.startEdge = static_cast<std::uint32_t>(world.edges.size());
-			made.numEdges = static_cast<std::uint16_t>(path.size());
-			made.data = data;
-			made.door = key;
-			const std::uint32_t base = static_cast<std::uint32_t>(world.vertices.size());
-			std::vector<std::array<double, 3>> corners;
+			// A corner of the source face keeps its own vertex (the lattice is the cut's, not the mesh's: a corner written back from it sat up to
+			// 1 / 2S off its neighbours' and waited for a weld, kenshi-k16.7.291); a point the cut made is one vertex wherever it comes up again.
+			std::vector<std::uint32_t> ids;
 			for (const Point64& q : path)
 			{
 				const double x = q.x / S, z = q.y / S;
-				corners.push_back({ x, p0[1] + gx * (x - p0[0]) + gz * (z - p0[2]), z });
+				std::uint32_t id = UINT32_MAX;
+				for (std::size_t k = 0; k < sourceCorners.size() && id == UINT32_MAX; ++k)
+					if (std::hypot(x - sourceCorners[k][0], z - sourceCorners[k][2]) < 2.0 / S)
+						id = source[k].a;
+				if (id == UINT32_MAX)
+				{
+					const double y = p0[1] + gx * (x - p0[0]) + gz * (z - p0[2]);
+					// the same crossing can come out one lattice step apart from the two booleans (the strip and the rest): one point
+					for (long long dx = -1; dx <= 1 && id == UINT32_MAX; ++dx)
+						for (long long dz = -1; dz <= 1 && id == UINT32_MAX; ++dz)
+						{
+							const auto known = cutPoints.find({ q.x + dx, q.y + dz });
+							if (known == cutPoints.end())
+								continue;
+							for (const auto& [height, vertex] : known->second)
+								if (std::fabs(height - y) < 1e-3)
+									id = vertex;
+						}
+					if (id == UINT32_MAX)
+					{
+						id = static_cast<std::uint32_t>(world.vertices.size());
+						world.vertices.push_back({ x, y, z });
+						cutPoints[{ q.x, q.y }].push_back({ y, id });
+					}
+				}
+				if (ids.empty() || (ids.back() != id && ids.front() != id))
+					ids.push_back(id);
 			}
-			world.vertices.insert(world.vertices.end(), corners.begin(), corners.end());
-			for (std::size_t k = 0; k < path.size(); ++k)
+			if (ids.size() < 3)
+				return;
+			native::Face made = face;
+			made.startEdge = static_cast<std::uint32_t>(world.edges.size());
+			made.numEdges = static_cast<std::uint16_t>(ids.size());
+			made.data = data;
+			made.door = key;
+			std::vector<std::array<double, 3>> corners;
+			for (const std::uint32_t id : ids)
+				corners.push_back(world.vertices[id]);
+			for (std::size_t k = 0; k < ids.size(); ++k)
 			{
 				native::Edge edge;
-				edge.a = base + static_cast<std::uint32_t>(k);
-				edge.b = base + static_cast<std::uint32_t>((k + 1) % path.size());
-				if (const int sk = onSource(corners[k], corners[(k + 1) % path.size()]); sk >= 0)
+				edge.a = ids[k];
+				edge.b = ids[(k + 1) % ids.size()];
+				if (const int sk = onSource(corners[k], corners[(k + 1) % ids.size()]); sk >= 0)
 				{
 					const auto at = static_cast<std::size_t>(sk);
 					edge.flags = source[at].flags;
@@ -319,7 +382,7 @@ std::size_t cutDoorStrip(native::Mesh& world, const DoorRing& d)
 					const auto& c0 = sourceCorners[at];
 					const auto& c1 = sourceCorners[(at + 1) % sourceCorners.size()];
 					if (source[at].oppositeEdge >= 0 && relinked[at] == 0 && std::hypot(corners[k][0] - c0[0], corners[k][2] - c0[2]) < 2.0 / S
-						&& std::hypot(corners[(k + 1) % path.size()][0] - c1[0], corners[(k + 1) % path.size()][2] - c1[2]) < 2.0 / S)
+						&& std::hypot(corners[(k + 1) % ids.size()][0] - c1[0], corners[(k + 1) % ids.size()][2] - c1[2]) < 2.0 / S)
 					{
 						relinked[at] = 1;
 						edge.oppositeEdge = source[at].oppositeEdge;
@@ -338,6 +401,8 @@ std::size_t cutDoorStrip(native::Mesh& world, const DoorRing& d)
 			emit(path, d.data, d.key);
 		for (const Path64& path : rest)
 			emit(path, face.data, face.door);
+		if (first)
+			continue;	// no piece came out with an area: the face stays as it was
 		// a neighbour whose edge met only part of a source edge now has an open edge there (the weld splits and links it)
 		for (std::size_t k = 0; k < source.size(); ++k)
 			if (source[k].oppositeEdge >= 0 && relinked[k] == 0)
@@ -346,6 +411,13 @@ std::size_t cutDoorStrip(native::Mesh& world, const DoorRing& d)
 				neighbour.oppositeEdge = -1;
 				neighbour.oppositeFace = -1;
 			}
+		// the face's old edges belong to no face now; a neighbour that was linked to one points at its new edge, so the old edge must not point back (an
+		// opposite that is not mutual, kenshi-k16.7.228)
+		for (std::uint32_t k = face.startEdge; k < face.startEdge + face.numEdges; ++k)
+		{
+			world.edges[k].oppositeEdge = -1;
+			world.edges[k].oppositeFace = -1;
+		}
 		++keyed;
 	}
 	return keyed;
@@ -488,6 +560,13 @@ struct GroundWindows::Entry
 	ZoneGenReport gen; // generateBuildings' counts for it
 };
 
+void GroundWindows::invalidate(kworld::ZoneCell zone)
+{
+	for (int dz = -1; dz <= 1; ++dz)
+		for (int dx = -1; dx <= 1; ++dx)
+			entries.erase({ zone.x + dx, zone.z + dz });
+}
+
 std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap& terrain, const kworld::AreaGeometry& area,
 	const std::vector<std::array<double, 2>>& seeds, int threads, ZoneGenReport* report, GroundWindows* windows, kworld::ZoneCell zone)
 {
@@ -510,7 +589,8 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		generated = generateBuildings(area, &local, threads, &config);
 		local.msSurf = msSince(surfStart);
 	}
-	const ground::Params params;
+	ground::Params params;
+	params.topOverlapCensus = wantWelded;
 	const bool logWindows = std::getenv("KSIM_NAV_GEN_LOG") != nullptr;
 	const double wx0 = config.originX + config.window.x0 * config.tileSize, wx1 = config.originX + (config.window.x1 + 1) * config.tileSize;
 	const double wz0 = config.originZ + config.window.z0 * config.tileSize, wz1 = config.originZ + (config.window.z1 + 1) * config.tileSize;
@@ -556,10 +636,10 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 				worst = &dropped;
 		std::fprintf(stderr, "knav: ground window %.0f,%.0f: %zu cutters, %zu triangles (largest %zu: %s), %zu top shapes (%zu by surfgen), %zu top pieces, %zu faces"
 			" (%zu under 1 u2, %zu under 10 u2), area %.0f u2 (tops %.0f; %zu top faces pruned, %.0f u2, most %.0f: %s), %zu links;"
-			" ms grid %.0f, cut %.0f, trim %.0f, simplify %.0f, tops %.0f, link %.0f, merge %.0f, prune %.0f\n", x0, z0, cutters.size(), tris,
+			" ms grid %.0f, cut %.0f, trim %.0f, simplify %.0f (%zu corners put on seams), tops %.0f, link %.0f, merge %.0f, prune %.0f\n", x0, z0, cutters.size(), tris,
 			cutters.empty() ? 0 : cutters[biggest].tris.size() / 3, cutters.empty() ? "" : cutters[biggest].label.c_str(), stats->topShapes, stats->topSurfgen,
 			stats->topPieces, mesh.faces.size(), under1, under10, area, stats->topArea, stats->topDroppedFaces, stats->topDroppedArea, worst ? worst->second : 0.0,
-			worst ? worst->first.c_str() : "", stats->topLinks, stats->msGrid, stats->msCut, stats->msTrim, stats->msSimplify, stats->msTops, stats->msLink, stats->msMerge - stats->msLink, stats->msPrune);
+			worst ? worst->first.c_str() : "", stats->topLinks, stats->msGrid, stats->msCut, stats->msTrim, stats->msSimplify, stats->conformed, stats->msTops, stats->msLink, stats->msMerge - stats->msLink, stats->msPrune);
 		return mesh;
 	};
 	const auto groundStart = std::chrono::steady_clock::now();
@@ -588,6 +668,16 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	};
 	const std::shared_ptr<const kworld::AreaGeometry> ownArea(std::shared_ptr<void>(), &area); // not owned
 	std::vector<Job> jobs;
+	// another zone's own window, from its own gathered data and seeds, entered in `windows` (not built yet: the job does that)
+	const auto neighbourJob = [&](kworld::ZoneCell other, double x0, double z0, double x1, double z1) -> Job
+	{
+		auto entry = std::make_shared<GroundWindows::Entry>();
+		windows->entries[{ other.x, other.z }] = entry;
+		auto otherArea = std::make_shared<const kworld::AreaGeometry>(windows->gather(other));
+		const NavConfig otherConfig = configForWorldZones(other, other);
+		entry->generated = generateBuildings(*otherArea, &entry->gen, threads, &otherConfig);
+		return { entry, &entry->generated, zoneBakeSeeds(terrain, *otherArea, windows->seedsDef, other, config.waterLevel), otherArea, x0, z0, x1, z1 };
+	};
 	if (windows == nullptr)
 	{
 		own = std::make_shared<GroundWindows::Entry>();
@@ -596,7 +686,12 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 			if (inWorld(side))
 			{
 				side.entry = std::make_shared<GroundWindows::Entry>();
-				jobs.push_back({ side.entry, &generated, seeds, ownArea, side.x0, side.z0, side.x1, side.z1 }); // this zone's data stands for the neighbour's
+				// this zone's data stands for the neighbour's; its ground takes the plain 3 x 3 probes of its own window, so the world cull finds it seeded
+				std::vector<std::array<double, 2>> probes = seeds;
+				for (int j = 0; j < 3; ++j)
+					for (int i = 0; i < 3; ++i)
+						probes.push_back({ side.x0 + 1.0 + i * (width - 2.0) / 2.0, side.z0 + 1.0 + j * (depth - 2.0) / 2.0 });
+				jobs.push_back({ side.entry, &generated, std::move(probes), ownArea, side.x0, side.z0, side.x1, side.z1 });
 			}
 	} else {
 		if (own == nullptr)
@@ -617,13 +712,8 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 				side.entry = found->second;
 				continue;
 			}
-			side.entry = std::make_shared<GroundWindows::Entry>();
-			windows->entries[{ other.x, other.z }] = side.entry;
-			auto otherArea = std::make_shared<const kworld::AreaGeometry>(windows->gather(other));
-			const NavConfig otherConfig = configForWorldZones(other, other);
-			side.entry->generated = generateBuildings(*otherArea, &side.entry->gen, threads, &otherConfig);
-			jobs.push_back({ side.entry, &side.entry->generated, zoneBakeSeeds(terrain, *otherArea, windows->seedsDef, other, config.waterLevel), otherArea,
-				side.x0, side.z0, side.x1, side.z1 });
+			jobs.push_back(neighbourJob(other, side.x0, side.z0, side.x1, side.z1));
+			side.entry = jobs.back().entry;
 		}
 	}
 	std::atomic<int> next{ 0 };
@@ -643,34 +733,80 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		thread.join();
 	ground::Stats stats = own->stats;
 	native::Mesh world = own->mesh;
-	if (windows != nullptr)
-		windows->entries.erase({ zone.x, zone.z - 1 }); // every zone that needs it is baked by now (row-order scan)
 	for (Side& side : sides)
 		if (side.entry != nullptr && !side.entry->mesh.faces.empty())
 			local.stitched += ground::stitchRims(world, side.entry->mesh, side.axis, side.edge);
 	{
-		std::vector<ground::JoinedSide> joined;
-		for (std::size_t i = 0; i < sides.size(); ++i)
-			if (sides[i].entry != nullptr && !sides[i].entry->mesh.faces.empty())
-				joined.push_back({ &sides[i].entry->mesh, &sides[i].entry->stats.topFaceIndex, &sides[i].entry->stats.topTouching });
-		local.seamPruned = ground::pruneJoined(world, stats.topFaceIndex, joined, &stats.topTouching);
-		stats.topFaces -= local.seamPruned;
+		// The world cull (kenshi-k16.7.293): a component with no seed of its own stays only if it reaches seeded ground through the windows around
+		// it. With `windows` the flood reads any zone's own window (built here when no bake has yet); without, only the four stand-ins are known and
+		// what leads past them stays undecided (kept).
+		std::vector<std::shared_ptr<GroundWindows::Entry>> held;
+		const ground::CullFetch fetch = [&](int dx, int dz, ground::CullWindow& out) -> int
+		{
+			const double x0 = wx0 + dx * width, z0 = wz0 + dz * depth, x1 = wx1 + dx * width, z1 = wz1 + dz * depth;
+			if (x0 < kworld::kWorldMin || x1 > -kworld::kWorldMin || z0 < kworld::kWorldMin || z1 > -kworld::kWorldMin)
+				return 0;
+			std::shared_ptr<GroundWindows::Entry> entry;
+			for (const Side& side : sides)
+				if (side.dx == dx && side.dz == dz)
+					entry = side.entry;
+			if (entry == nullptr && windows == nullptr)
+				return 2;
+			if (entry == nullptr)
+			{
+				const kworld::ZoneCell other{ zone.x + dx, zone.z + dz };
+				const auto found = windows->entries.find({ other.x, other.z });
+				if (found != windows->entries.end())
+					entry = found->second;
+				else
+				{
+					Job job = neighbourJob(other, x0, z0, x1, z1);
+					job.entry->mesh = window(*job.generated, job.seeds, *job.area, x0, z0, x1, z1, &job.entry->stats);
+					entry = job.entry;
+				}
+			}
+			held.push_back(entry);
+			out = { &entry->mesh, &entry->stats.faceSeeded, &entry->stats.topTouching, x0, z0, x1, z1 };
+			return 1;
+		};
+		std::vector<std::uint8_t> seeded = stats.faceSeeded;
+		const std::vector<std::uint8_t> ownSeeded = seeded;
+		const ground::CullStats cull = ground::cullUnseeded(world, seeded, { &world, &ownSeeded, &stats.topTouching, wx0, wz0, wx1, wz1 }, fetch);
+		local.seamPruned = local.cullFaces = cull.faces;
+		local.cullWindows = cull.windows;
+		local.cullCapped = cull.capped;
+		local.cullTopArea = cull.topArea;
+		local.cullGroundArea = cull.groundArea;
+		local.cullKeptArea = cull.keptArea;
+		stats.topFaces = 0;
+		for (const native::Face& face : world.faces)
+			stats.topFaces += face.top;
 	}
+	local.topsUnlinkedAfterCull = unlinkedTops(world);
+	// a row-order scan: the window north-west of this one has served every zone that reads it (the cull of the next zone still reads the one north)
+	if (windows != nullptr)
+		windows->entries.erase({ zone.x - 1, zone.z - 1 });
 	const std::set<std::uint64_t> cutDoors = cutUnkeyedDoors(world, generated, area, local.doorsFromShapes);
 	if (wantWelded)
 		local.preWeldWorld = world;
+	// the generator's lattice (kenshi-k16.7.300): the corners on the tile grid before the pairing pass, so the tile converter rounds nothing
+	// and a corner wherever an edge crosses a tile line (kenshi-k16.7.306), so it cuts a face at its own corners
+	const ground::TileLines tileLines{ static_cast<double>(config.tileSize), config.originX, config.originZ };
+	// the doorways: the zone's mesh takes the interiors' doorway corners into its link edges; each interior then takes the zone's (below)
+	ground::LatticeLinks doorways;
+	for (const GeneratedBuilding& one : generated)
+		for (const std::array<double, 3>& corner : ground::linkCorners(one.interior, tileLines))
+			doorways.corners.push_back(corner);
+	local.lattice = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04, &doorways);
+	doorways.corners = ground::linkCorners(world, tileLines);
+	doorways.snap = 1.0;
 	const ground::WeldStats weld = ground::weldMesh(world);
-	local.collinearDropped = ground::dropCollinearWallVertices(world);
+	local.collinearDropped = ground::dropCollinearWallVertices(world, 0.01, 0.05, tileLines);
 	local.welded = weld.welded;
+	local.weldMoved = weld.moved;
 	local.weldSplit = weld.split;
 	local.weldCutRefused = weld.cutRefused;
 	local.weldPaired = weld.paired;
-	local.weldDropped = weld.dropped;
-	local.weldOrphanOpen = weld.orphanOpen;
-	local.weldOrphanGap = weld.orphanGap;
-	local.weldThrough = weld.through;
-	for (int i = 0; i < 4; ++i)
-		local.weldByLive[i] = weld.byLive[i];
 	for (const native::Face& face : world.faces)
 	{
 		// reflex corner: a turn against the winding of the whole face; self overlap: the fan triangles' areas add up to more than the face's
@@ -704,7 +840,8 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		local.weldedWorld = world;
 	local.groundFaces = world.faces.size();
 	local.topFaces = stats.topFaces;
-	local.topNonConvex = stats.topNonConvex;
+	if (wantWelded)
+		local.groundStats = stats;
 	local.topKept = stats.topKept;
 	local.msGround = msSince(groundStart);
 	const auto painted = paintDoors(world, generated, cutDoors);
@@ -713,27 +850,122 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	local.doorsUnkeyed = painted[2];
 	// one nativeTiles call over the world mesh and the interiors
 	const auto tileStart = std::chrono::steady_clock::now();
+	local.topsUnlinkedFinal = unlinkedTops(world);
+	if (wantWelded)
+		local.finalWorld = world;
 	std::vector<native::Mesh> meshes;
 	meshes.push_back(std::move(world));
 	for (GeneratedBuilding& one : generated)
 		if (!one.interior.faces.empty())
+		{
 			meshes.push_back(one.interior);
+			if (wantWelded)
+			{
+				local.preLatticeMeshes.resize(meshes.size());
+				local.preLatticeMeshes.back() = one.interior;
+			}
+			{
+				// an interior is on the lattice as the zone's mesh is (its own pass: the two are separate meshes, joined at the door by snapLinks)
+				const ground::LatticeStats made = ground::latticeMesh(meshes.back(), kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04, &doorways);
+				local.interiorLattice.moved += made.moved;
+				local.interiorLattice.joined += made.joined;
+				local.interiorLattice.inserted += made.inserted;
+				local.interiorLattice.pinched += made.pinched;
+				local.interiorLattice.dropped += made.dropped;
+				local.interiorLattice.flipped += made.flipped;
+				local.interiorLattice.onTileLine += made.onTileLine;
+				local.interiorLattice.pairedAcross += made.pairedAcross;
+				local.interiorLattice.columned += made.columned;
+				local.interiorLattice.shortEdges += made.shortEdges;
+				local.interiorLattice.nearCorners += made.nearCorners;
+				local.interiorLattice.turned += made.turned;
+				local.interiorLattice.crossed += made.crossed;
+				local.interiorLattice.earsCut += made.earsCut;
+				local.interiorLattice.linkSnapped += made.linkSnapped;
+				local.interiorLattice.linkLed += made.linkLed;
+				local.interiorLattice.ledToLink += made.ledToLink;
+				local.interiorLattice.nearEdges += made.nearEdges;
+				local.interiorLattice.areaIn += made.areaIn;
+				local.interiorLattice.areaOut += made.areaOut;
+			}
+			ZoneGenReport::InteriorArea made{ one.interior.info, (one.min[0] + one.max[0]) / 2, (one.min[1] + one.max[1]) / 2, 0.0 };
+			for (const native::Face& face : meshes.back().faces)
+			{
+				double twice = 0;
+				for (std::uint32_t k = 0; k < face.numEdges; ++k)
+				{
+					const native::Edge& e = meshes.back().edges[face.startEdge + k];
+					twice += meshes.back().vertices[e.a][0] * meshes.back().vertices[e.b][2] - meshes.back().vertices[e.b][0] * meshes.back().vertices[e.a][2];
+				}
+				made.area += std::fabs(twice) / 2;
+			}
+			local.interiors.push_back(std::move(made));
+		}
 	std::vector<TileCoord> coords;
 	for (int z = config.window.z0; z <= config.window.z1; ++z)
 		for (int x = config.window.x0; x <= config.window.x1; ++x)
 			coords.push_back({ x, z });
+	if (wantWelded)
+		local.finalMeshes = meshes;
 	NativeTileStats tileStats;
-	std::vector<BakedTile> tiles = nativeTiles(config, meshes, coords, nativeDoorKeys(area.buildings), &tileStats);
+	std::vector<BakedTile> tiles = nativeTiles(config, meshes, coords, nativeDoorKeys(area.buildings), &tileStats, kGeneratedTileCell);
+	if (!tiles.empty())
+	{
+		// The last cut, on the tiles as Detour links them (kenshi-k16.7.293): the ground generator joins a top to the ground wherever their edges meet
+		// the matcher's rule, but an edge links once and the weld drops thin faces, so a top can end with no link at all. A top polygon that no
+		// link joins to a ground or interior polygon, or to the zone's rim (the cull above decided what crosses it), is cut like NavMesh::prune cuts.
+		NavMesh linked = NavMesh::fromTiles(config, tiles);
+		const auto isTop = [&](int x, int z, int p)
+		{
+			const auto marks = tileStats.topPolys.find({ x, z });
+			const auto faces = tileStats.polyFace.find({ x, z });
+			return marks != tileStats.topPolys.end() && static_cast<std::size_t>(p) < marks->second.size() && marks->second[static_cast<std::size_t>(p)] != 0
+				&& !(faces != tileStats.polyFace.end() && static_cast<std::size_t>(p) < faces->second.size() && faces->second[static_cast<std::size_t>(p)] == 0xffffffffu);
+		};
+		local.cutPolys = linked.pruneFrom([&](int x, int z, int p) { return !isTop(x, z, p); }, true);
+		if (local.cutPolys > 0)
+			for (BakedTile& tile : tiles)
+			{
+				const BakedTile* cut = linked.tile(tile.x, tile.z);
+				const dtMeshTile* detour = linked.detour().getTileAt(tile.x, tile.z, 0);
+				for (int p = 0; cut != nullptr && p < detour->header->polyCount; ++p)
+				{
+					if (detour->polys[p].flags != 0)
+						continue;
+					double twice = 0;
+					for (int k = 0; k < detour->polys[p].vertCount; ++k)
+					{
+						const float* a = &detour->verts[detour->polys[p].verts[k] * 3];
+						const float* b = &detour->verts[detour->polys[p].verts[(k + 1) % detour->polys[p].vertCount] * 3];
+						twice += static_cast<double>(a[0]) * b[2] - static_cast<double>(b[0]) * a[2];
+					}
+					local.cutArea += std::fabs(twice) / 2;
+				}
+				if (cut != nullptr)
+					tile.data = cut->data;
+			}
+	}
 	local.tiles = tiles.size();
 	local.overfullTiles = tileStats.overfull;
 	local.maxPolys = tileStats.maxPolys;
 	local.openLinks = tileStats.openLinks;
 	local.openShared = tileStats.openShared;
+	local.openSharedEdges = std::move(tileStats.openSharedEdges);
 	local.tilePolys = tileStats.tilePolys;
 	local.topPolys = std::move(tileStats.topPolys);
 	local.polyFace = std::move(tileStats.polyFace);
+	local.polySource = std::move(tileStats.polySource);
 	local.nativeFanned = tileStats.fanned;
 	local.nativeRepaired = tileStats.repaired;
+	local.nativeOffGrid = tileStats.offGrid;
+	local.tileAreaIn = tileStats.areaIn;
+	local.partnerRule = tileStats.partnerRule;
+	local.linkSnapped = tileStats.linkSnapped;
+	local.linkSnapReach = tileStats.linkSnapReach;
+	local.linkSplits = tileStats.linkSplits;
+	local.tileAreaOut = tileStats.areaOut;
+	local.tileAreaDuplicate = tileStats.areaDuplicate;
+	local.nativeOwnCorners = tileStats.ownCorners;
 	local.nativeRepairStep = tileStats.repairStep;
 	local.fannedFaces = tileStats.fannedFaces;
 	local.msTiles = msSince(tileStart);

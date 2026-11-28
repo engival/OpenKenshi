@@ -1025,7 +1025,7 @@ void update_ui(double dt)
 			st.info.valid = true;
 			st.info.name = app.sim.decoder().str(ch.look.name);
 			st.info.faction = app.chars.nameOf(app.sim.decoder().str(ch.look.faction));
-			if (const simlink::CharStats* cs = app.sim.charStats(infoId)) { stats_info(*cs, st.info, app.sim.isPlayer(infoId)); }
+			if (const simlink::CharStats* cs = app.sim.charStats(infoId)) { stats_info(*cs, st.info, app.sim.isPlayer(infoId), app.sim.bodyScale(infoId)); }
 		}
 		// the stats window's character: the status panel's, unless the window is pinned (it then stays on the one it was opened on)
 		if (infoId && (!app.stats->shown() || !app.stats->pinned())) { app.statsChar = infoId; }

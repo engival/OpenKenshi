@@ -191,6 +191,7 @@ public:
 	static double effectiveStat(const state::Fighter& f, int stat, bool hunger = true) noexcept;
 	// The skill float of the wielded weapon's category (`CharStats+0xf8..0x118`).
 	static double weaponSkill(const state::Fighter& f) noexcept;
+	static double weaponSkillRaw(const state::Fighter& f) noexcept; // weaponSkill before the age factor
 	// `140884ee0` / `140885e40`: the attack value (unarmed: the martial-arts one).
 	static double attackValue(const state::Fighter& f) noexcept;
 	// Defence value used by blockChance for an armed defender (`+0x124`, int and weapon mods).
@@ -290,6 +291,10 @@ public:
 	static double aidSkill(const state::Fighter& medic, bool self) noexcept { return medic.skills.medic * (self ? 0.8 : 1.0); }
 	// Pool per second: lerp(min(skill, quality) / 100, 1, 15) x medic speed (robot kits: the robot medic speed).
 	double bandageRate(double skill, double kitQuality, bool robotKit) const noexcept;
+	// The kit-less bandage pass (rwh.223: the patient is the NPC medic's own faction's charge, no kit fetched): a flat 1.0 pool point per
+	// second per medic, no skill, no quality, no medic-speed factor, and no kit charge spent. The wound step on that path caps skill at 5.0.
+	double kitlessRate() const noexcept { return 1.0; }
+	static constexpr double kNoKitSkillCap = 5.0;
 	// Kit charges per second: lerp((100 - skill) / 100, drain 99, drain 1).
 	double kitDrain(double skill) const noexcept;
 	// One tick of the bandage step: fills the pools of the parts the kit can treat (organic parts for an organic kit,
@@ -325,6 +330,10 @@ public:
 		// read by the walk in the same step. Transient: rebuilt every step from saved positions.
 		double pushX = 0.0;
 		double pushZ = 0.0;
+		// Every depenetration move this member has taken (push of any kind), summed since creation: lets a test tell a push from any other movement.
+		// Transient diagnostics, not saved.
+		double pushTotalX = 0.0;
+		double pushTotalZ = 0.0;
 		// The contact set (kenshi-rwh.188): the neighbours this body overlapped (distance < R) on the last steps, with how many steps in a row.
 		// A neighbour pushes only once it has been in for kContactTicks steps. Transient (rebuilt from positions, empty after a load).
 		std::vector<std::pair<std::uint64_t, int>> contacts;
@@ -477,6 +486,14 @@ public:
 		double roll = 0.0;
 	};
 	std::vector<StealthKoNote> takeStealthKos() { return std::exchange(stealthKos_, {}); }
+	// 32 SELF_PRESERVATION planned 35 RUN_AWAY (its other provider, dt34) for `id` against `from`: the pick offers no fight, the Simulation
+	// starts the run (orderRunAwayGoal). Transient like attacks_.
+	struct FleeNote
+	{
+		std::uint64_t id = 0;
+		std::uint64_t from = 0;
+	};
+	std::vector<FleeNote> takeFlees() { return std::exchange(flees_, {}); }
 	state::Fighter* find(std::uint64_t id) noexcept;
 	const state::Fighter* find(std::uint64_t id) const noexcept;
 	const std::vector<Member>& members() const noexcept { return members_; }
@@ -664,6 +681,11 @@ public:
 	// `faction` or one of its allies. A captor's squad and its allies do not treat its captive as an enemy (the original's "is my
 	// captive", CRIME_NOTICE C27; that the enemy test uses it is OURS/UNSURE). The caller checks its personal hostile list first.
 	bool captiveOf(std::uint64_t captorFaction, std::uint64_t faction) const { return captorFaction != 0 && bonded(captorFaction, faction); }
+	// First aid on the kit-less path (rwh.223 section 1): an NPC medic treating its own faction's charge (a slave it holds) fetches no kit.
+	bool kitlessAid(const state::Fighter& medic, const state::Fighter& patient) const
+	{
+		return !medic.playerControlled && patient.slaveState == 1 && captiveOf(patient.captorFaction, medic.faction);
+	}
 
 	// The navmesh the fighters live on (SIMLINK.md section 12). With one, every
 	// move goes through the Walker (slides on edges, sets y), an off-mesh fighter is snapped back at
@@ -773,6 +795,7 @@ private:
 	std::vector<AttackNote> attacks_;
 	std::vector<SeverNote> severs_;
 	std::vector<StealthKoNote> stealthKos_;
+	std::vector<FleeNote> flees_;
 	std::vector<DeathNote> deaths_;
 	perception::Environment environment_;
 	std::unordered_set<std::uint64_t> bonded_;

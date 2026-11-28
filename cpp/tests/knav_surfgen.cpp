@@ -2,6 +2,7 @@
 // the Hub bar (Storm House 3384, zone 20,32) and the Desert Paradise Longhouse (record 4028, placed at the original's pose), each baked in its own
 // frame (Input::pose). Checked against our invariants and our own bakes, never against the original's mesh (user 2026-11-24: "surfgen_grade should
 // be considered a dangerous target. The point of switching to our own navmesh everywhere is to unify things.").
+// First a made-up joint (kenshi-k16.7.282): a ramp whose top edge runs under a slab's edge at an angle merges into it with no overlap.
 
 #include "kdata/gamedata.hpp"
 #include "knav/area.hpp"
@@ -12,7 +13,10 @@
 #include "kworld/heightmap.hpp"
 #include "test_util.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -62,6 +66,137 @@ std::size_t reachable(const knav::native::Mesh& mesh)
 	return count;
 }
 
+// An open walkable triangle mesh of quads (corners in order).
+kworld::WorldShape quads(const std::vector<std::array<P3, 4>>& qs)
+{
+	kworld::WorldShape s;
+	s.min = { 1e30f, 1e30f, 1e30f };
+	s.max = { -1e30f, -1e30f, -1e30f };
+	for (const auto& q : qs)
+	{
+		const std::uint32_t base = static_cast<std::uint32_t>(s.vertices.size() / 3);
+		for (const P3& v : q)
+			for (std::size_t k = 0; k < 3; ++k)
+			{
+				s.vertices.push_back(static_cast<float>(v[k]));
+				s.min[k] = std::min(s.min[k], static_cast<float>(v[k]));
+				s.max[k] = std::max(s.max[k], static_cast<float>(v[k]));
+			}
+		for (const std::uint32_t i : { 0u, 1u, 2u, 0u, 2u, 3u })
+			s.indices.push_back(base + i);
+	}
+	return s;
+}
+
+// The Rebirth watchtower's first landing (kenshi-ffmi.27, building frame of Storm House 09), made up: a flat slab (y 10, z <= 0) and a ramp whose top
+// edge is level with it and runs under the slab's edge at an angle (z -0.05 at x 30 to -1.2 at x 0), sloping down to z +20 at 20 degrees. The two
+// overlap in a wedge 0.05 -> 1.2 u wide where the ramp is 0 to 0.43 u below the slab. Merged (step 3): the slab keeps the wedge whole, the ramp's
+// top edge comes out on the slab's edge, no sliver under the slab and no slit in it; a seed on the ramp's foot reaches the slab.
+void wedgeJoint()
+{
+	const double tread = std::tan(20.0 * 3.14159265358979 / 180.0);
+	const auto ramp = [&](double x, double z) { return P3{ x, 10.0 - tread * (z - (-1.2 + 1.15 * x / 30.0)), z }; };
+	// the ramp first: the lower shape index, the side the old band ownership gave the strip to (the stair's, in the tower)
+	const std::vector<kworld::WorldShape> shapes{
+		quads({ { ramp(0, -1.2), ramp(0, 18.8), ramp(30, 19.95), ramp(30, -0.05) } }),
+		quads({ { P3{ 0, 10, -30 }, P3{ 0, 10, 0 }, P3{ 30, 10, 0 }, P3{ 30, 10, -30 } } }),
+	};
+	knav::surfgen::Input input;
+	for (const kworld::WorldShape& s : shapes)
+		input.shapes.push_back(&s);
+	input.seed = ramp(15, 18.0);
+	knav::surfgen::Report rep;
+	const knav::native::Mesh mesh = knav::surfgen::generate(input, {}, &rep);
+	double slab = 0, under = 0, rampArea = 0;
+	for (std::size_t f = 0; f < mesh.faces.size(); ++f)
+	{
+		const knav::native::Face& face = mesh.faces[f];
+		double a = 0, minZ = 1e30;
+		for (std::uint32_t k = 0; k < face.numEdges; ++k)
+		{
+			const P3 &p = mesh.vertices[mesh.edges[face.startEdge + k].a], &q = mesh.vertices[mesh.edges[face.startEdge + (k + 1) % face.numEdges].a];
+			a += 0.5 * (p[2] * q[0] - p[0] * q[2]);
+			minZ = std::min(minZ, p[2]);
+		}
+		if (rep.faceShape[f] == 1)
+			slab += std::fabs(a);
+		else
+		{
+			rampArea += std::fabs(a);
+			if (minZ < -0.01)
+				under += std::fabs(a);
+		}
+	}
+	std::cout << "wedge joint: " << mesh.faces.size() << " faces, slab " << slab << " u2, ramp " << rampArea << " u2 (under the slab " << under << "), overlap "
+		<< rep.overlapArea << ", matched " << rep.matchedEdges << ", components " << rep.components << ", dropped " << rep.droppedArea << " u2\n";
+	test::require(rep.overlapArea < 0.01, "wedge joint: the slab and the ramp do not overlap");
+	test::require(under == 0.0, "wedge joint: no ramp fragment under the slab");
+	test::require(std::fabs(slab - 900.0) < 0.05, "wedge joint: the slab is whole (no slit, it keeps the overlap): 900 u2");
+	test::require(std::fabs(rampArea - 581.25) < 0.5, "wedge joint: the ramp ends on the slab's edge: 581.25 u2 in xz (0.18 short: the lattice and the opening at its far corners)");
+	test::require(reachable(mesh) == mesh.faces.size() && rep.droppedArea == 0.0, "wedge joint: a seed on the ramp's foot reaches the slab over the shared edge");
+}
+
+// A closed box of the corners lo..hi (12 triangles, outward).
+kworld::WorldShape box(const P3& lo, const P3& hi, kworld::NavUse use)
+{
+	kworld::WorldShape s;
+	s.use = use;
+	s.closed = true;
+	s.min = { static_cast<float>(lo[0]), static_cast<float>(lo[1]), static_cast<float>(lo[2]) };
+	s.max = { static_cast<float>(hi[0]), static_cast<float>(hi[1]), static_cast<float>(hi[2]) };
+	for (int i = 0; i < 8; ++i)
+		for (std::size_t k = 0; k < 3; ++k)
+			s.vertices.push_back(static_cast<float>((i >> k & 1) != 0 ? hi[k] : lo[k]));
+	s.indices = { 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5 };
+	return s;
+}
+
+// A building placed tilted (kenshi-k16.7.299, the Squin watchtower's case, made up): the cut column and the slope test are world-vertical, not the
+// building's. A floor (y 0, x and z -20..20) with a block standing on it (x 10..20, y 0..30; a wall, a base block): level, the floor ends on the block's
+// face x 10. Rolled so that world up leans 0.1 toward +x in the building's frame, the 18 u column over the floor leans 1.8 u into the block: the floor
+// ends at x 8.2 (frame). A ramp of 58 degrees (limit 60) rising toward +x is 63.7 degrees off world up: gone; rising toward -x it is 52.3: stays.
+void tiltedPlacement()
+{
+	const double lean = 0.1, a = std::asin(lean);
+	const std::array<double, 4> rolled{ std::cos(a / 2), 0.0, 0.0, std::sin(a / 2) };
+	const auto bake = [&](const std::vector<kworld::WorldShape>& shapes, bool tilted)
+	{
+		knav::surfgen::Input input;
+		input.pose = knav::surfgen::Input::Pose{ { 3.0, 7.0, -5.0 }, tilted ? rolled : std::array<double, 4>{ 1.0, 0.0, 0.0, 0.0 } };
+		for (const kworld::WorldShape& s : shapes)
+			input.shapes.push_back(&s);
+		return knav::surfgen::generate(input, {});
+	};
+	// the building-frame x of a mesh's world corner: x' = (x - 3) cos a + (y - 7) sin a when rolled
+	const auto frameX = [&](const P3& v, bool tilted) { return tilted ? (v[0] - 3.0) * std::cos(a) + (v[1] - 7.0) * std::sin(a) : v[0] - 3.0; };
+	const std::vector<kworld::WorldShape> stairBeside{ quads({ { P3{ -20, 0, -20 }, P3{ -20, 0, 20 }, P3{ 20, 0, 20 }, P3{ 20, 0, -20 } } }),
+		box({ 10, 0, -20 }, { 20, 30, 20 }, kworld::NavUse::Obstacle) };
+	for (const bool tilted : { false, true })
+	{
+		const knav::native::Mesh mesh = bake(stairBeside, tilted);
+		double edge = -1e30;
+		for (const P3& v : mesh.vertices)
+			edge = std::max(edge, frameX(v, tilted));
+		std::cout << "tilted placement " << tilted << ": floor ends at frame x " << edge << "\n";
+		test::require(!mesh.faces.empty(), "tilted placement: a floor is there");
+		test::require(std::fabs(edge - (tilted ? 10.0 - 18.0 * lean : 10.0)) < 0.1, tilted ? "tilted placement: the floor ends 1.8 u short of the block's face (world-up column)" : "level placement: the floor ends on the block's face");
+	}
+	const std::vector<kworld::WorldShape> up{ quads({ { P3{ -10, 0, -10 }, P3{ -10, 0, 10 }, P3{ 0, 0, 10 }, P3{ 0, 0, -10 } } }),
+		quads({ { P3{ 0, 0, -10 }, P3{ 0, 0, 10 }, P3{ 10, 10 * std::tan(58.0 * 3.14159265358979 / 180.0), 10 }, P3{ 10, 10 * std::tan(58.0 * 3.14159265358979 / 180.0), -10 } } }) };
+	const std::vector<kworld::WorldShape> down{ quads({ { P3{ 10, 0, -10 }, P3{ 10, 0, 10 }, P3{ 20, 0, 10 }, P3{ 20, 0, -10 } } }),
+		quads({ { P3{ 0, 10 * std::tan(58.0 * 3.14159265358979 / 180.0), -10 }, P3{ 0, 10 * std::tan(58.0 * 3.14159265358979 / 180.0), 10 }, P3{ 10, 0, 10 }, P3{ 10, 0, -10 } } }) };
+	const auto highest = [&](const knav::native::Mesh& m)
+	{
+		double top = -1e30;
+		for (const P3& v : m.vertices)
+			top = std::max(top, v[1]);
+		return top;
+	};
+	test::require(highest(bake(up, false)) > 7.0 + 10.0, "ramp rising toward +x: walkable, level");
+	test::require(highest(bake(up, true)) < 7.0 + 5.0, "ramp rising toward +x: too steep in world up when rolled toward +x, only the flat stays");
+	test::require(highest(bake(down, true)) > 7.0 + 10.0, "ramp rising toward -x: rolled the same way, 52 degrees in world up, walkable");
+}
+
 struct Result
 {
 	knav::native::Mesh mesh;
@@ -96,7 +231,9 @@ void common(const char* name, const Result& r)
 {
 	std::cout << name << ": " << r.mesh.faces.size() << " faces, 3D area " << r.area << ", matched " << r.report.matchedEdges << ", dropped "
 		<< r.report.droppedFaces << " faces / " << r.report.droppedArea << " u2, overlap " << r.report.overlapArea << ", components " << r.report.components << ", reached "
-		<< r.report.reachedShare << (r.report.seedSuspect ? " (seed suspect)" : "") << std::endl;
+		<< r.report.reachedShare << (r.report.seedSuspect ? " (seed suspect)" : "") << "; partition: corners joined " << r.report.joinedCorners << ", led into an edge "
+		<< r.report.edgeCorners << ", not shared " << r.report.unsharedCorners << std::endl;
+	test::require(r.report.unsharedCorners == 0, "the surfaces are one partition: no corner within 1.5 lattice steps of an edge that does not hold it");
 	test::require(reachable(r.mesh) == r.mesh.faces.size(), "one component: every face reaches every other over matched edges");
 	test::require(r.report.overlapArea < 0.05, "no two faces overlap in xz at the same height (u2)");
 	test::require(r.report.steepFaces == 0, "no face steeper than 48 degrees");
@@ -110,6 +247,8 @@ int main()
 {
 	try
 	{
+		wedgeJoint();
+		tiltedPlacement();
 		const std::string dataDir = KENSHI_DATA;
 		const kworld::Heightmap terrain = kworld::Heightmap::open(dataDir + "/newland/land/fullmap.tif");
 		const kdata::GameData gd = kworld::loadMergedGameData(dataDir);

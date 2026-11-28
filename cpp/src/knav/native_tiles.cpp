@@ -17,7 +17,20 @@ namespace knav {
 
 namespace {
 
-constexpr double kCell = 0.125; // xz and y quantum of the tile vertices: a power of two, so tile borders stay exact
+// The xz quantum of the tile vertices: a power of two, so tile borders stay exact. 1/64 u is the finest a float holds over the whole world (its step
+// above 131072 u) and puts a 256 u tile at 16384 steps of Detour's 16-bit corner. At 1/8 u the rounding folded thin faces over their neighbours and
+// left one out (kenshi-k16.7.291: final fold area Heft 15.3 -> 3.5 u2, Hub 13.8 -> 2.4, zone 18,35 17.0 -> 6.8 and its left-out face 1 -> 0).
+// A shipped mesh keeps 1/8 u (kShippedTileCell): its zones' seams and doorway corners are each mesh's own copies and meet only on that coarser grid
+// (at 1/64 u the converted shipped world reached 22 % of what the original reaches from the Hub street). Set per call (nativeTiles runs on the
+// caller's thread and starts none).
+thread_local double kCell = kShippedTileCell;
+struct CellScope
+{
+	double before;
+	explicit CellScope(double cell) : before(kCell) { kCell = cell; }
+	~CellScope() { kCell = before; }
+};
+constexpr double kCellY = 0.125; // the height quantum: 1/64 u would hold only 1024 u of height in a tile
 constexpr double kCollapse = 0.25; // native edges shorter than this become one corner
 constexpr double kLinkSnap = 1.0; // doorway corners of an interior and its outside closer than this become one
 constexpr int kMaxCorners = 6; // Detour's DT_VERTS_PER_POLYGON
@@ -64,10 +77,9 @@ struct Outline
 
 // A corner that turns by more than kStraight (sine of the angle): one on a straight edge would make a zero-area ear, which
 // quantizes away and leaves its corner a T-junction in the neighbour's edge.
-bool convexCorner(const Point3& a, const Point3& b, const Point3& c)
+bool convexCorner(const Point3& a, const Point3& b, const Point3& c, double straight = 1e-3)
 {
-	constexpr double kStraight = 1e-3;
-	return cross(a, b, c) < -kStraight * std::hypot(b.x - a.x, b.z - a.z) * std::hypot(c.x - b.x, c.z - b.z);
+	return cross(a, b, c) < -straight * std::hypot(b.x - a.x, b.z - a.z) * std::hypot(c.x - b.x, c.z - b.z);
 }
 
 // Inside or on the border of triangle a, b, c and not one of its corners: a corner on the diagonal c-a would be cut off.
@@ -110,19 +122,26 @@ bool earClip(Outline outline, std::vector<Outline>& out)
 	{
 		const std::size_t n = outline.points.size();
 		std::size_t ear = n;
-		for (std::size_t i = 0; i < n && ear == n; ++i)
+		// A long needle (kenshi-k16.7.290: Heft's 300 u ramp edge, under 1 u wide, notched at every terrain cell) has area but no corner that turns
+		// by kStraight and is free: before giving the face up, any corner that turns at all is an ear (its thin triangle is better than a hole).
+		for (const double straight : { 1e-3, 0.0 })
 		{
-			const Point3& a = outline.points[(i + n - 1) % n];
-			const Point3& b = outline.points[i];
-			const Point3& c = outline.points[(i + 1) % n];
-			if (!convexCorner(a, b, c))
-				continue;
-			bool empty = true;
-			for (std::size_t k = 0; k < n && empty; ++k)
-				if (k != i && k != (i + n - 1) % n && k != (i + 1) % n)
-					empty = !blocksEar(outline.points[k], a, b, c);
-			if (empty)
-				ear = i;
+			if (ear != n || (straight == 0.0 && noWidth(outline)))
+				break;
+			for (std::size_t i = 0; i < n && ear == n; ++i)
+			{
+				const Point3& a = outline.points[(i + n - 1) % n];
+				const Point3& b = outline.points[i];
+				const Point3& c = outline.points[(i + 1) % n];
+				if (!convexCorner(a, b, c, straight))
+					continue;
+				bool empty = true;
+				for (std::size_t k = 0; k < n && empty; ++k)
+					if (k != i && k != (i + n - 1) % n && k != (i + 1) % n)
+						empty = !blocksEar(outline.points[k], a, b, c);
+				if (empty)
+					ear = i;
+			}
 		}
 		if (ear == n)
 		{
@@ -339,6 +358,258 @@ Outline clipSide(const Outline& in, int axis, double value, bool keepAbove)
 	return out;
 }
 
+// ---- A generated mesh (kenshi-k16.7.306). Its corners are on the kCell lattice (ground::latticeMesh), and so is every point where one of its
+// edges crosses a tile line, so a face is cut to the tile at its own corners and triangulated there: nothing is rounded, no corner is joined
+// to another, no triangle has no area. The lattice is a power of two and the world under 2^18 u, so the sums and products below are exact in
+// doubles.
+
+// Strictly inside segment a-b, or on one of its ends (xz).
+bool onSegment(const Point3& a, const Point3& b, const Point3& p)
+{
+	return cross(a, b, p) == 0.0 && (p.x - a.x) * (p.x - b.x) + (p.z - a.z) * (p.z - b.z) <= 0.0;
+}
+
+// A loop the ear clip can take: Detour's winding, with area, no edge of no length, no spike, and no two edges that meet but at a shared corner.
+bool properLoop(const Outline& o)
+{
+	const std::size_t n = o.points.size();
+	if (n < 3 || outlineArea(o) >= 0.0)
+		return false;
+	for (std::size_t i = 0; i < n; ++i)
+	{
+		const Point3& a = o.points[i];
+		const Point3& b = o.points[(i + 1) % n];
+		const Point3& c = o.points[(i + 2) % n];
+		if ((a.x == b.x && a.z == b.z) || (cross(a, b, c) == 0.0 && (a.x - b.x) * (c.x - b.x) + (a.z - b.z) * (c.z - b.z) > 0.0))
+			return false;
+		for (std::size_t j = i + 2; j < n; ++j)
+		{
+			if (i == 0 && j == n - 1)
+				continue;
+			const Point3& d = o.points[j];
+			const Point3& e = o.points[(j + 1) % n];
+			const double o1 = cross(a, b, d), o2 = cross(a, b, e), o3 = cross(d, e, a), o4 = cross(d, e, b);
+			if (((o1 > 0.0 && o2 < 0.0) || (o1 < 0.0 && o2 > 0.0)) && ((o3 > 0.0 && o4 < 0.0) || (o3 < 0.0 && o4 > 0.0)))
+				return false;
+			if (onSegment(a, b, d) || onSegment(a, b, e) || onSegment(d, e, a) || onSegment(d, e, b))
+				return false;
+		}
+	}
+	return true;
+}
+
+// A loop that touches itself at a corner, as one loop per lobe; a lobe with no area goes.
+void splitPinches(Outline outline, std::vector<Outline>& loops)
+{
+	std::vector<Outline> work;
+	work.push_back(std::move(outline));
+	while (!work.empty())
+	{
+		Outline o = std::move(work.back());
+		work.pop_back();
+		const std::size_t n = o.points.size();
+		bool split = false;
+		for (std::size_t i = 0; i < n && !split; ++i)
+			for (std::size_t j = i + 1; j < n && !split; ++j)
+				if (o.points[i].x == o.points[j].x && o.points[i].z == o.points[j].z)
+				{
+					Outline inner, outer;
+					for (std::size_t k = 0; k < n; ++k)
+					{
+						Outline& to = k >= i && k < j ? inner : outer;
+						to.points.push_back(o.points[k]);
+						to.kinds.push_back(o.kinds[k]);
+					}
+					work.push_back(std::move(inner));
+					work.push_back(std::move(outer));
+					split = true;
+				}
+		if (!split && n >= 3 && outlineArea(o) != 0.0)
+			loops.push_back(std::move(o));
+	}
+}
+
+// Ear clipping of a proper loop into triangles with area: an ear turns the loop's way and holds no other corner, inside or on its border.
+// Among the ears the one with the widest narrowest corner goes first (a fan of needles is no better mesh than it has to be). False when no ear
+// is left (the loop was not proper).
+bool earClipExact(Outline outline, std::vector<Outline>& out)
+{
+	const auto narrowest = [](const Point3& a, const Point3& b, const Point3& c)
+	{
+		// twice the area over the longest edge squared: the triangle's shape, 0 for a needle
+		const double longest = std::max({ (b.x - a.x) * (b.x - a.x) + (b.z - a.z) * (b.z - a.z), (c.x - b.x) * (c.x - b.x) + (c.z - b.z) * (c.z - b.z),
+			(a.x - c.x) * (a.x - c.x) + (a.z - c.z) * (a.z - c.z) });
+		return -cross(a, b, c) / longest;
+	};
+	while (outline.points.size() > 3)
+	{
+		const std::size_t n = outline.points.size();
+		std::size_t ear = n;
+		double best = 0.0;
+		for (std::size_t i = 0; i < n; ++i)
+		{
+			const Point3& a = outline.points[(i + n - 1) % n];
+			const Point3& b = outline.points[i];
+			const Point3& c = outline.points[(i + 1) % n];
+			if (cross(a, b, c) >= 0.0)
+				continue;
+			const double shape = narrowest(a, b, c);
+			if (ear != n && shape <= best)
+				continue;
+			bool empty = true;
+			for (std::size_t k = 0; k < n && empty; ++k)
+				if (k != i && k != (i + n - 1) % n && k != (i + 1) % n)
+					empty = !blocksEar(outline.points[k], a, b, c);
+			if (empty)
+			{
+				ear = i;
+				best = shape;
+			}
+		}
+		if (ear == n)
+			return false;
+		const std::size_t prev = (ear + n - 1) % n;
+		const std::size_t next = (ear + 1) % n;
+		out.push_back({ { outline.points[prev], outline.points[ear], outline.points[next] },
+			{ outline.kinds[prev], outline.kinds[ear], EdgeKind::Diagonal } });
+		outline.kinds[prev] = EdgeKind::Diagonal;
+		outline.points.erase(outline.points.begin() + static_cast<std::ptrdiff_t>(ear));
+		outline.kinds.erase(outline.kinds.begin() + static_cast<std::ptrdiff_t>(ear));
+	}
+	if (cross(outline.points[0], outline.points[1], outline.points[2]) >= 0.0)
+		return false;
+	out.push_back(std::move(outline));
+	return true;
+}
+
+// A face's own ear clip, made once for the tiles it reaches (outlineHeight; a zone-wide face of a flat zone reaches hundreds).
+struct FaceSurface
+{
+	bool made = false;
+	std::vector<Outline> triangles;
+};
+using FaceSurfaces = std::map<std::pair<std::uint32_t, std::uint32_t>, FaceSurface>; // by mesh, face
+
+// The face's height at a point of it (xz): along the outline edge it lies on, else in the triangle of the face's own ear clip that holds it.
+double outlineHeight(const Outline& outline, double x, double z, FaceSurface& surface)
+{
+	const Point3 p{ x, 0.0, z };
+	const std::size_t n = outline.points.size();
+	for (std::size_t i = 0; i < n; ++i)
+	{
+		const Point3& a = outline.points[i];
+		const Point3& b = outline.points[(i + 1) % n];
+		if (!onSegment(a, b, p))
+			continue;
+		const double len2 = (b.x - a.x) * (b.x - a.x) + (b.z - a.z) * (b.z - a.z);
+		return len2 > 0.0 ? a.y + (b.y - a.y) * ((x - a.x) * (b.x - a.x) + (z - a.z) * (b.z - a.z)) / len2 : a.y;
+	}
+	if (!surface.made)
+	{
+		std::vector<Outline> loops;
+		splitPinches(outline, loops);
+		for (const Outline& loop : loops)
+			earClipExact(loop, surface.triangles);
+		surface.made = true;
+	}
+	for (const Outline& t : surface.triangles)
+	{
+		const Point3& a = t.points[0];
+		const Point3& b = t.points[1];
+		const Point3& c = t.points[2];
+		const double whole = cross(a, b, c), wa = cross(p, b, c), wb = cross(a, p, c), wc = cross(a, b, p);
+		if (whole < 0.0 && wa <= 0.0 && wb <= 0.0 && wc <= 0.0)
+			return (a.y * wa + b.y * wb + c.y * wc) / whole;
+	}
+	// not in the face (an outline that was not simple): the nearest corner's
+	std::size_t nearest = 0;
+	for (std::size_t i = 1; i < n; ++i)
+		if (std::hypot(outline.points[i].x - x, outline.points[i].z - z) < std::hypot(outline.points[nearest].x - x, outline.points[nearest].z - z))
+			nearest = i;
+	return outline.points[nearest].y;
+}
+
+// The part of a face's outline inside the tile square, as proper loops. A face that lies inside the tile and is simple is its own loop; any
+// other is cut by an integer intersection with the square (Clipper2, in lattice steps from the tile's corner: exact, since the lattice pass put a
+// corner on every tile line the outline crosses). A corner of the result is a corner of the outline, or a corner of the square inside the face;
+// an edge of the result along an outline edge keeps that edge's kind, any other is the square's (Border). `repaired`: the outline was not simple
+// (the intersection resolved it). False: a hole, or a loop that is still not proper (the face is left out of the tile).
+bool tileLoops(const Outline& outline, double x0, double z0, double x1, double z1, std::vector<Outline>& loops, bool& repaired, FaceSurface& surface)
+{
+	bool inside = true;
+	for (const Point3& p : outline.points)
+		inside = inside && p.x >= x0 && p.x <= x1 && p.z >= z0 && p.z <= z1;
+	if (inside)
+	{
+		splitPinches(outline, loops);
+		if (std::all_of(loops.begin(), loops.end(), properLoop))
+			return true;
+		loops.clear();
+		repaired = true;
+	}
+	// in quarter steps: Clipper2 drops a triangle with two corners a unit apart (its IsVerySmallTriangle), and a face one lattice step wide is a face
+	constexpr double kSub = 4.0;
+	Clipper2Lib::Path64 path;
+	for (const Point3& p : outline.points)
+		path.push_back(Clipper2Lib::Point64(static_cast<std::int64_t>(std::llround((p.x - x0) / kCell * kSub)), static_cast<std::int64_t>(std::llround((p.z - z0) / kCell * kSub))));
+	const std::int64_t side = std::llround((x1 - x0) / kCell * kSub);
+	const std::int64_t none = 0;
+	const Clipper2Lib::Path64 square{ Clipper2Lib::Point64(none, none), Clipper2Lib::Point64(side, none), Clipper2Lib::Point64(side, side), Clipper2Lib::Point64(none, side) };
+	const Clipper2Lib::Paths64 solved = Clipper2Lib::Intersect({ path }, { square }, Clipper2Lib::FillRule::NonZero);
+	const std::size_t n = outline.points.size();
+	for (const Clipper2Lib::Path64& r : solved)
+	{
+		if (!Clipper2Lib::IsPositive(r))
+			return false; // a hole
+		Outline cut;
+		for (auto it = r.rbegin(); it != r.rend(); ++it) // Detour's winding is the negative one
+		{
+			Point3 p{ x0 + std::round(static_cast<double>(it->x) / kSub) * kCell, 0.0, z0 + std::round(static_cast<double>(it->y) / kSub) * kCell };
+			const auto own = std::find_if(outline.points.begin(), outline.points.end(), [&p](const Point3& q) { return q.x == p.x && q.z == p.z; });
+			p.y = own != outline.points.end() ? own->y : outlineHeight(outline, p.x, p.z, surface);
+			cut.points.push_back(p);
+		}
+		// the outline's corners that lie inside an edge of the cut (the intersection need not keep one on a straight run); then each edge's kind
+		Outline loop;
+		for (std::size_t i = 0; i < cut.points.size(); ++i)
+		{
+			const Point3& a = cut.points[i];
+			const Point3& b = cut.points[(i + 1) % cut.points.size()];
+			std::vector<std::pair<double, std::size_t>> between;
+			for (std::size_t k = 0; k < n; ++k)
+			{
+				const Point3& q = outline.points[k];
+				if (onSegment(a, b, q) && !(q.x == a.x && q.z == a.z) && !(q.x == b.x && q.z == b.z))
+					between.push_back({ (q.x - a.x) * (b.x - a.x) + (q.z - a.z) * (b.z - a.z), k });
+			}
+			std::sort(between.begin(), between.end());
+			loop.points.push_back(a);
+			for (const auto& [along, k] : between)
+				if (!(loop.points.back().x == outline.points[k].x && loop.points.back().z == outline.points[k].z))
+					loop.points.push_back(outline.points[k]);
+		}
+		for (std::size_t i = 0; i < loop.points.size(); ++i)
+		{
+			const Point3& a = loop.points[i];
+			const Point3& b = loop.points[(i + 1) % loop.points.size()];
+			EdgeTag kind(EdgeKind::Border);
+			for (std::size_t k = 0; k < n; ++k)
+			{
+				const Point3& u = outline.points[k];
+				const Point3& w = outline.points[(k + 1) % n];
+				if (onSegment(u, w, a) && onSegment(u, w, b) && (b.x - a.x) * (w.x - u.x) + (b.z - a.z) * (w.z - u.z) > 0.0)
+					kind = outline.kinds[k];
+			}
+			loop.kinds.push_back(kind);
+		}
+		const std::size_t before = loops.size();
+		splitPinches(std::move(loop), loops);
+		if (!std::all_of(loops.begin() + static_cast<std::ptrdiff_t>(before), loops.end(), properLoop))
+			return false;
+	}
+	return true;
+}
+
 struct Piece
 {
 	std::vector<int> corners; // tile vertex ids, negative winding
@@ -362,7 +633,7 @@ struct TileBuilder
 
 	int vertex(const Point3& p)
 	{
-		const QuantVertex q{ static_cast<int>(std::lround((p.x - x0) / kCell)), static_cast<int>(std::lround((p.y - floor) / kCell)),
+		const QuantVertex q{ static_cast<int>(std::lround((p.x - x0) / kCell)), static_cast<int>(std::lround((p.y - floor) / kCellY)),
 			static_cast<int>(std::lround((p.z - z0) / kCell)) };
 		const std::uint64_t key = static_cast<std::uint64_t>(q.x) << 42 | static_cast<std::uint64_t>(q.y) << 21 | static_cast<std::uint64_t>(q.z);
 		const auto [it, added] = ids.try_emplace(key, static_cast<int>(verts.size()));
@@ -513,9 +784,12 @@ struct TilePoly
 
 // A mesh's vertex positions with the two ends of every opposite-edge pair moved onto one vertex (the original's opposite
 // edges hold their own copies of a corner, which can sit across a 1/8 u quantum from each other), and the ends of every edge
-// shorter than kCollapse too: a sliver face would quantize to nothing and leave its two neighbours a crack apart. Only
+// shorter than kCollapse too: a sliver face would quantize to nothing and leave its two neighbours a crack apart. The result
+// is rounded to the kCell grid here, so the outlines, ear clipping and clipping all work on the coordinates the tile keeps (a
+// corner rounded after triangulating moved up to 1/16 u and flipped thin ears over their neighbours). Only
 // corners closer than kCollapse join: some opposite edges run the same way as their partner (a folded pair of faces).
-std::vector<std::array<double, 3>> weldedVertices(const native::Mesh& mesh)
+// `offGrid` counts the edge ends whose xz the rounding moves (a generated mesh: 0, it is made on the grid).
+std::vector<std::array<double, 3>> weldedVertices(const native::Mesh& mesh, std::vector<std::array<double, 3>>* own = nullptr, std::size_t* offGrid = nullptr)
 {
 	std::vector<std::uint32_t> parent(mesh.vertices.size());
 	for (std::size_t v = 0; v < parent.size(); ++v)
@@ -541,21 +815,43 @@ std::vector<std::array<double, 3>> weldedVertices(const native::Mesh& mesh)
 		if (a != b)
 			parent[std::max(a, b)] = std::min(a, b);
 	};
-	for (const native::Edge& edge : mesh.edges)
+	// Both joins are for a shipped mesh only. A generated mesh comes on the tile grid already (ground::latticeMesh, kenshi-k16.7.300): its short
+	// edges are real, two lattice points apart or more, and joining their ends folded the faces round them (zone 52,52: 37 of 42 u2); its
+	// opposite edges share their corners or are a real step apart (kenshi-k16.7.306), and no corner of it is moved here.
+	if (kCell >= kShippedTileCell)
 	{
-		if (edge.oppositeEdge < 0 || static_cast<std::size_t>(edge.oppositeEdge) >= mesh.edges.size())
-			continue;
-		const native::Edge& opposite = mesh.edges[static_cast<std::size_t>(edge.oppositeEdge)];
-		join(edge.a, opposite.b);
-		join(edge.b, opposite.a);
+		for (const native::Edge& edge : mesh.edges)
+		{
+			if (edge.oppositeEdge < 0 || static_cast<std::size_t>(edge.oppositeEdge) >= mesh.edges.size())
+				continue;
+			const native::Edge& opposite = mesh.edges[static_cast<std::size_t>(edge.oppositeEdge)];
+			join(edge.a, opposite.b);
+			join(edge.b, opposite.a);
+		}
+		for (const native::Edge& edge : mesh.edges)
+			join(edge.a, edge.b);
 	}
-	for (const native::Edge& edge : mesh.edges)
-	{
-		join(edge.a, edge.b);
-	}
+	if (offGrid != nullptr)
+		for (const native::Edge& edge : mesh.edges)
+		{
+			const std::array<double, 3>& v = mesh.vertices[edge.a];
+			*offGrid += std::fabs(std::round(v[0] / kCell) * kCell - v[0]) > 1e-9 || std::fabs(std::round(v[2] / kCell) * kCell - v[2]) > 1e-9;
+		}
 	std::vector<std::array<double, 3>> out(mesh.vertices.size());
 	for (std::size_t v = 0; v < out.size(); ++v)
+	{
 		out[v] = mesh.vertices[root(static_cast<std::uint32_t>(v))];
+		out[v][0] = std::round(out[v][0] / kCell) * kCell;
+		out[v][1] = std::round(out[v][1] / kCellY) * kCellY;
+		out[v][2] = std::round(out[v][2] / kCell) * kCell;
+	}
+	if (own != nullptr)
+	{
+		// every vertex where it is, on the grid: what a face falls back to when the joins above make its outline cross itself (buildTile)
+		*own = mesh.vertices;
+		for (std::array<double, 3>& v : *own)
+			v = { std::round(v[0] / kCell) * kCell, std::round(v[1] / kCellY) * kCellY, std::round(v[2] / kCell) * kCell };
+	}
 	return out;
 }
 
@@ -563,7 +859,7 @@ std::vector<std::array<double, 3>> weldedVertices(const native::Mesh& mesh)
 // (the first seen within kLinkSnap): each mesh holds its own copy of the doorway's corners, up to 0.3 u apart (the Hub bar's
 // front door), and only corners on one tile vertex join. Zone seams are left alone: they lie on tile borders, where
 // Detour's portals join them.
-void snapLinks(const std::vector<native::Mesh>& meshes, std::vector<std::vector<std::array<double, 3>>>& vertices)
+void snapLinks(const std::vector<native::Mesh>& meshes, std::vector<std::vector<std::array<double, 3>>>& vertices, std::pair<std::size_t, double>* moved = nullptr)
 {
 	const auto cellOf = [](double v) { return static_cast<long long>(std::floor(v / kLinkSnap)); };
 	const auto cellKey = [](long long x, long long y, long long z)
@@ -577,6 +873,13 @@ void snapLinks(const std::vector<native::Mesh>& meshes, std::vector<std::vector<
 	};
 	std::unordered_map<std::uint64_t, std::vector<Corner>> grid;
 	for (std::size_t m = 0; m < meshes.size(); ++m)
+	{
+		// A corner moved takes the other copies of it with it (the same point in xz, within kCollapse in height): the faces on the other side of a
+		// non-linked edge hold their own vertex there, and left behind they would lie across the moved face (18,35: a link edge's corner moved 0.48 u
+		// over a 0.4 u wide, 70 u long sliver; kenshi-k16.7.305).
+		std::map<std::pair<long long, long long>, std::vector<std::uint32_t>> copies;
+		for (std::size_t v = 0; v < vertices[m].size(); ++v)
+			copies[{ std::llround(vertices[m][v][0] / kCell), std::llround(vertices[m][v][2] / kCell) }].push_back(static_cast<std::uint32_t>(v));
 		for (const native::Edge& edge : meshes[m].edges)
 		{
 			if (!edge.linked)
@@ -585,24 +888,37 @@ void snapLinks(const std::vector<native::Mesh>& meshes, std::vector<std::vector<
 			{
 				std::array<double, 3>& at = vertices[m][v];
 				const long long cx = cellOf(at[0]), cy = cellOf(at[1]), cz = cellOf(at[2]);
+				// the nearest (kenshi-k16.7.306; it was the first seen: a doorway corner lying exactly on its twin went 0.45 u onto the corner beside it,
+				// and the interior lay over its zone side along a 60 u edge, 12.9 u2 at the Hub)
 				const Corner* match = nullptr;
-				for (long long dx = -1; dx <= 1 && !match; ++dx)
-					for (long long dy = -1; dy <= 1 && !match; ++dy)
-						for (long long dz = -1; dz <= 1 && !match; ++dz)
+				double nearest = kLinkSnap;
+				for (long long dx = -1; dx <= 1; ++dx)
+					for (long long dy = -1; dy <= 1; ++dy)
+						for (long long dz = -1; dz <= 1; ++dz)
 							if (const auto it = grid.find(cellKey(cx + dx, cy + dy, cz + dz)); it != grid.end())
 								for (const Corner& corner : it->second)
-									if (corner.mesh != m && (meshes[m].interior() || meshes[corner.mesh].interior())
-										&& std::hypot(corner.at[0] - at[0], corner.at[1] - at[1], corner.at[2] - at[2]) < kLinkSnap)
+									if (const double apart = std::hypot(corner.at[0] - at[0], corner.at[1] - at[1], corner.at[2] - at[2]);
+										corner.mesh != m && (meshes[m].interior() || meshes[corner.mesh].interior()) && apart < nearest)
 									{
 										match = &corner;
-										break;
+										nearest = apart;
 									}
 				if (match)
-					at = match->at;
-				else
+				{
+					if (moved != nullptr && (match->at[0] != at[0] || match->at[2] != at[2]))
+					{
+						++moved->first;
+						moved->second = std::max(moved->second, std::hypot(match->at[0] - at[0], match->at[2] - at[2]));
+					}
+					const std::array<double, 3> from = at;
+					for (const std::uint32_t copy : copies[{ std::llround(from[0] / kCell), std::llround(from[2] / kCell) }])
+						if (std::fabs(vertices[m][copy][1] - from[1]) < kCollapse)
+							vertices[m][copy] = match->at;
+				} else
 					grid[cellKey(cx, cy, cz)].push_back({ m, at });
 			}
 		}
+	}
 }
 
 // Streaming-link edges of an interior and of the mesh it opens onto run along the same line but not always over the same span
@@ -744,7 +1060,7 @@ struct FaceRef
 };
 
 std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native::Mesh>& meshes,
-	const std::vector<std::vector<std::array<double, 3>>>& vertices, const LinkSplits& splits, const std::vector<FaceRef>& faces, int tx, int tz, const NativeDoorKeys& doorKeys, NativeTileStats& stats)
+	const std::vector<std::vector<std::array<double, 3>>>& vertices, const std::vector<std::vector<std::array<double, 3>>>& own, const LinkSplits& splits, const std::vector<FaceRef>& faces, int tx, int tz, const NativeDoorKeys& doorKeys, NativeTileStats& stats, FaceSurfaces& surfaces)
 {
 	const double x0 = c.originX + tx * static_cast<double>(c.tileSize);
 	const double z0 = c.originZ + tz * static_cast<double>(c.tileSize);
@@ -769,9 +1085,46 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 		std::vector<Outline> triangles;
 		std::vector<Outline> loops;
 		const Outline outline = faceOutline(mesh, faces[f].mesh, vertices[faces[f].mesh], face, splits);
+		if (kCell < kShippedTileCell)
+		{
+			// a generated mesh: cut to the tile at its own corners, then triangulated (nothing to clip or round after)
+			bool repaired = false;
+			bool placed = tileLoops(outline, x0, z0, x1, z1, loops, repaired, surfaces[{ faces[f].mesh, faces[f].face }]);
+			for (const Outline& loop : loops)
+				placed = placed && earClipExact(loop, triangles);
+			stats.repaired += repaired;
+			if (!placed)
+			{
+				triangles.clear();
+				++stats.fanned;
+				if (faces[f].mesh == 0)
+					stats.fannedFaces.push_back(faces[f].face);
+			}
+			Clipped entry{ f, std::move(triangles) };
+			for (const Outline& triangle : entry.outlines)
+				for (const Point3& p : triangle.points)
+				{
+					floor = std::min(floor, p.y);
+					top = std::max(top, p.y);
+				}
+			if (!entry.outlines.empty())
+				clipped.push_back(std::move(entry));
+			continue;
+		}
 		bool placed = simplify(outline, loops);
 		for (const Outline& loop : loops)
 			placed = placed && earClip(loop, triangles);
+		if (!placed)
+		{
+			// The joins of weldedVertices pulled a corner across the face (a needle 26 u long and 0.6 u wide at the Hub, its tip moved 0.05 u onto a
+			// neighbour's corner: kenshi-k16.7.297): the face keeps its own corners, rounded to the grid, when its outline is simple on those.
+			triangles.clear();
+			loops.clear();
+			placed = simplify(faceOutline(mesh, faces[f].mesh, own[faces[f].mesh], face, splits), loops);
+			for (const Outline& loop : loops)
+				placed = placed && earClip(loop, triangles);
+			stats.ownCorners += placed;
+		}
 		if (!placed)
 		{
 			// a union of the outline on a 1/64 u grid resolves crossings and pinches; a hole it cannot
@@ -815,7 +1168,7 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 	TileBuilder tile;
 	tile.x0 = x0;
 	tile.z0 = z0;
-	tile.floor = std::floor(floor / kCell) * kCell;
+	tile.floor = std::floor(floor / kCellY) * kCellY;
 	std::vector<TilePoly> polys;
 	for (const Clipped& entry : clipped)
 	{
@@ -838,7 +1191,7 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 			{
 				const QuantVertex& v = tile.verts[static_cast<std::size_t>(id)];
 				centre[0] += x0 + v.x * kCell;
-				centre[1] += tile.floor + v.y * kCell;
+				centre[1] += tile.floor + v.y * kCellY;
 				centre[2] += z0 + v.z * kCell;
 			}
 			for (double& axis : centre)
@@ -876,6 +1229,8 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 				continue;
 			}
 			TilePoly& kept = unique[at->second];
+			for (std::size_t i = 1; i + 1 < poly.piece.corners.size(); ++i)
+				stats.areaDuplicate += -0.5 * kCell * kCell * static_cast<double>(tile.cross(poly.piece.corners[0], poly.piece.corners[i], poly.piece.corners[i + 1]));
 			if (poly.area == Area::DoorOpen && kept.area != Area::DoorOpen)
 			{
 				kept.area = poly.area;
@@ -910,9 +1265,10 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 		}
 	};
 	fillOwners();
-	const auto overlap = [&](int a, int b, int c, int d)
+	const bool generated = kCell < kShippedTileCell;
+	const auto overlap = [&](int a, int b, int c, int d, double reach = 2.0)
 	{
-		// Length of c-d's projection onto a-b within a-b, in quanta; none when c-d runs more than 2 u off the line.
+		// Length of c-d's projection onto a-b within a-b, in quanta; none when c-d runs more than `reach` (2 u) off the line.
 		const QuantVertex& va = tile.verts[static_cast<std::size_t>(a)];
 		const QuantVertex& vb = tile.verts[static_cast<std::size_t>(b)];
 		const double ux = vb.x - va.x, uz = vb.z - va.z;
@@ -925,14 +1281,22 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 			const QuantVertex& q = tile.verts[static_cast<std::size_t>(v)];
 			const double along = ((q.x - va.x) * ux + (q.z - va.z) * uz) / length;
 			const double off = std::abs((q.z - va.z) * ux - (q.x - va.x) * uz) / length;
-			if (off * kCell > 2.0)
+			if (off * kCell > reach)
 				return 0.0;
 			(v == c ? t0 : t1) = along;
 		}
 		return std::max(0.0, std::min(length, std::max(t0, t1)) - std::max(0.0, std::min(t0, t1)));
 	};
-	const auto partnerOf = [&](std::size_t p, int a, int b, const EdgeTag& tag) -> int
+	// `rule` (optional): which of the rules found the partner (1 the reversed edge, 2 the opposite's own piece, 3 through a missing face, 4 the same
+	// edge the same way round, 5 the last resort)
+	const auto partnerOf = [&](std::size_t p, int a, int b, const EdgeTag& tag, int* rule = nullptr) -> int
 	{
+		const auto by = [rule](int which, int partner)
+		{
+			if (rule != nullptr)
+				*rule = partner >= 0 ? which : 0;
+			return partner;
+		};
 		if (tag.kind == EdgeKind::Wall)
 			return -1;
 		if (const auto it = edgeOwners.find(edgeKey(static_cast<std::uint32_t>(b), static_cast<std::uint32_t>(a))); it != edgeOwners.end())
@@ -943,7 +1307,7 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 			for (std::size_t k = 0; k < other.corners.size(); ++k)
 				wallThere |= other.corners[k] == b && other.corners[(k + 1) % other.corners.size()] == a && other.kinds[k].kind == EdgeKind::Wall;
 			if (!wallThere)
-				return static_cast<int>(it->second.front());
+				return by(1, static_cast<int>(it->second.front()));
 		}
 		if (tag.kind == EdgeKind::Shared)
 		{
@@ -955,14 +1319,24 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 				if (const auto it = nativeOwners.find(edgeKey(tag.mesh, static_cast<std::uint32_t>(edge.oppositeEdge))); it != nativeOwners.end())
 					for (const auto& [other, k] : it->second)
 					{
+						// a generated mesh's opposite is the generator's own link (the edge matcher's, up to its 2 u apart before the lattice): no reach to
+						// test, the two edges are each other's by name (kenshi-k16.7.306: a pair 2.0003 u apart on the lattice found no partner)
 						const auto& corners = polys[other].piece.corners;
-						const double shared = overlap(a, b, corners[k], corners[(k + 1) % corners.size()]);
-						if (other != p && shared > most)
+						const double shared = overlap(a, b, corners[k], corners[(k + 1) % corners.size()], generated ? 1e9 : 2.0);
+						// (by name also where the two do not run along each other at all: the generator links two edges a few hundredths long a unit
+						// apart, each a whole edge, and neither projects onto the other; kenshi-k16.7.307)
+						if (other != p && (shared > most || (generated && best < 0)))
 						{
 							most = shared;
 							best = static_cast<int>(other);
 						}
 					}
+				if (best >= 0)
+					return by(2, best);
+				// A generated mesh has no face that leaves no polygon, no folded pair and no edge to guess a partner for (kenshi-k16.7.306): a shared
+				// edge with no piece of its opposite in the tile is open, and counted.
+				if (generated)
+					return by(0, -1);
 				if (best < 0)
 				{
 					// The opposite face is not in this tile: it collapsed on the 1/8 u grid (a sliver thinner than a quantum). Look through it:
@@ -1002,13 +1376,16 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 					}
 				}
 				if (best >= 0)
-					return best;
+					return by(3, best);
 			}
 		}
-		if (tag.kind != EdgeKind::Wall)
+		// only a streaming link (an interior's doorway against the mesh it opens onto: two meshes, no opposite by name) is matched by its run
+		if (generated && tag.kind != EdgeKind::Linked)
+			return by(0, -1);
+		if (tag.kind != EdgeKind::Wall && !generated)
 			for (const std::uint32_t other : edgeOwners[edgeKey(static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b))])
 				if (other != p)
-					return static_cast<int>(other);
+					return by(4, static_cast<int>(other));
 		if (tag.kind != EdgeKind::Wall)
 		{
 			// Last: whatever polygon of the tile has an edge running the other way along this one (the face across was collapsed or
@@ -1026,7 +1403,7 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 					const QuantVertex& vd = tile.verts[static_cast<std::size_t>(corners[(k + 1) % corners.size()])];
 					if ((vb.x - va.x) * (vd.x - vc.x) + (vb.z - va.z) * (vd.z - vc.z) >= 0)
 						continue;
-					if (std::abs((vc.y + vd.y) - (va.y + vb.y)) * 0.5 * kCell > 5.0)
+					if (std::abs((vc.y + vd.y) - (va.y + vb.y)) * 0.5 * kCellY > 5.0)
 						continue;
 					const double shared = overlap(a, b, corners[k], corners[(k + 1) % corners.size()]);
 					if (shared > most)
@@ -1036,9 +1413,9 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 					}
 				}
 			}
-			return best;
+			return by(5, best);
 		}
-		return -1;
+		return by(0, -1);
 	};
 	const int side = static_cast<int>(std::lround(c.tileSize / kCell));
 	const auto portal = [&](const QuantVertex& a, const QuantVertex& b) -> int
@@ -1120,6 +1497,7 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 		{
 			marks.push_back(poly.top);
 			src.push_back(poly.srcMesh == 0 ? poly.srcFace : 0xffffffffu); // the world mesh is mesh 0
+			stats.polySource[{ tx, tz }].push_back({ poly.srcMesh, poly.srcFace });
 		}
 	}
 	if (polys.size() > static_cast<std::size_t>(kMaxPolysPerTile) || tile.verts.size() >= 0xffff)
@@ -1128,6 +1506,9 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 		return std::nullopt;
 	}
 	stats.polys += polys.size();
+	for (const TilePoly& poly : polys)
+		for (std::size_t i = 1; i + 1 < poly.piece.corners.size(); ++i)
+			stats.areaOut += -0.5 * kCell * kCell * static_cast<double>(tile.cross(poly.piece.corners[0], poly.piece.corners[i], poly.piece.corners[i + 1]));
 
 	std::vector<unsigned short> verts;
 	for (const QuantVertex& v : tile.verts)
@@ -1151,21 +1532,38 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 			const int b = corners[(k + 1) % n];
 			row[k] = static_cast<unsigned short>(a);
 			const EdgeKind kind = poly.piece.kinds[k].kind;
-			if (const int partner = partnerOf(p, a, b, poly.piece.kinds[k]); partner >= 0)
+			int rule = 0;
+			const int dir = portal(tile.verts[static_cast<std::size_t>(a)], tile.verts[static_cast<std::size_t>(b)]);
+			// A generated mesh (kenshi-k16.7.306): an edge on the tile's side is a portal, whatever lies near it inside the tile. Its polygons lie on one
+			// side of that line, so none of them is its neighbour across it; the partner search found one all the same for a strip under 2 u wide (the
+			// far edge of the strip's other triangle runs back along it), and the strip lost its way into the next tile.
+			const bool onSide = dir >= 0 && kCell < kShippedTileCell && kind != EdgeKind::Wall;
+			if (const int partner = onSide ? -1 : partnerOf(p, a, b, poly.piece.kinds[k], &rule); partner >= 0)
 			{
 				++stats.partnered;
+				++stats.partnerRule[rule];
 				row[kMaxCorners + k] = static_cast<unsigned short>(partner);
 				continue;
 			}
 			if (kind == EdgeKind::Wall)
 				continue;
-			const int dir = portal(tile.verts[static_cast<std::size_t>(a)], tile.verts[static_cast<std::size_t>(b)]);
 			if (dir >= 0)
 				row[kMaxCorners + k] = static_cast<unsigned short>(0x8000 | dir);
 			else if (kind == EdgeKind::Linked)
 				++stats.openLinks;
 			else if (kind == EdgeKind::Shared)
+			{
 				++stats.openShared;
+				const EdgeTag& tag = poly.piece.kinds[k];
+				const native::Edge& edge = meshes[tag.mesh].edges[static_cast<std::size_t>(tag.edge)];
+				const auto world = [&](int id)
+				{
+					const QuantVertex& v = tile.verts[static_cast<std::size_t>(id)];
+					return std::array<double, 3>{ x0 + v.x * kCell, tile.floor + v.y * kCellY, z0 + v.z * kCell };
+				};
+				stats.openSharedEdges.push_back({ tx, tz, world(a), world(b), tag.mesh, poly.srcFace, edge.oppositeFace,
+					edge.oppositeEdge < 0 ? 0 : nativeOwners.count(edgeKey(tag.mesh, static_cast<std::uint32_t>(edge.oppositeEdge))) ? 2 : 1 });
+			}
 		}
 		areas.push_back(static_cast<unsigned char>(poly.area));
 		flags.push_back(areaFlag(poly.area));
@@ -1178,7 +1576,7 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 		for (const int id : corners)
 		{
 			const QuantVertex& v = tile.verts[static_cast<std::size_t>(id)];
-			detailVerts.insert(detailVerts.end(), { static_cast<float>(x0 + v.x * kCell), static_cast<float>(tile.floor + v.y * kCell),
+			detailVerts.insert(detailVerts.end(), { static_cast<float>(x0 + v.x * kCell), static_cast<float>(tile.floor + v.y * kCellY),
 				static_cast<float>(z0 + v.z * kCell) });
 		}
 		for (const auto& triangle : poly.piece.triangles)
@@ -1224,7 +1622,7 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 	params.walkableRadius = c.agentRadius;
 	params.walkableClimb = c.agentClimb;
 	params.cs = static_cast<float>(kCell);
-	params.ch = static_cast<float>(kCell);
+	params.ch = static_cast<float>(kCellY);
 	params.buildBvTree = true;
 	unsigned char* data = nullptr;
 	int size = 0;
@@ -1319,12 +1717,14 @@ NativeDoorKeys nativeDoorKeys(const std::vector<kworld::AreaBuilding>& buildings
 }
 
 std::vector<BakedTile> nativeTiles(const NavConfig& config, const std::vector<native::Mesh>& meshes,
-	const std::vector<TileCoord>& coords, const NativeDoorKeys& doorKeys, NativeTileStats* stats)
+	const std::vector<TileCoord>& coords, const NativeDoorKeys& doorKeys, NativeTileStats* stats, double cell)
 {
+	const CellScope scope(cell);
 	std::map<TileCoord, std::vector<FaceRef>> buckets;
 	for (const TileCoord& coord : coords)
 		buckets[coord];
 	const double size = config.tileSize;
+	double areaIn = 0.0;
 	for (std::size_t m = 0; m < meshes.size(); ++m)
 	{
 		const native::Mesh& mesh = meshes[m];
@@ -1348,19 +1748,42 @@ std::vector<BakedTile> nativeTiles(const NavConfig& config, const std::vector<na
 			for (int tz = tz0; tz <= tz1; ++tz)
 				for (int tx = tx0; tx <= tx1; ++tx)
 					if (const auto it = buckets.find({ tx, tz }); it != buckets.end())
+					{
 						it->second.push_back({ static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(f) });
+						// the face's area inside the tile, on the corners it came with (taken from the tile's corner: no cancellation at world coordinates)
+						const double x0 = config.originX + tx * size, z0 = config.originZ + tz * size;
+						Outline given;
+						for (std::uint32_t k = 0; k < face.numEdges; ++k)
+						{
+							const auto& v = mesh.vertices[mesh.edges[face.startEdge + k].a];
+							given.points.push_back({ v[0] - x0, v[1], v[2] - z0 });
+							given.kinds.push_back(EdgeKind::Wall);
+						}
+						areaIn += std::fabs(outlineArea(clipSide(clipSide(clipSide(clipSide(given, 0, 0.0, true), 0, size, false), 1, 0.0, true), 1, size, false))) / 2.0;
+					}
 		}
 	}
 
-	std::vector<std::vector<std::array<double, 3>>> vertices;
+	std::vector<std::vector<std::array<double, 3>>> vertices, own;
+	std::size_t offGrid = 0;
 	for (const native::Mesh& mesh : meshes)
-		vertices.push_back(weldedVertices(mesh));
-	snapLinks(meshes, vertices);
+	{
+		vertices.push_back(weldedVertices(mesh, &own.emplace_back(), &offGrid));
+	}
+	std::pair<std::size_t, double> linkMoved{ 0, 0.0 };
+	snapLinks(meshes, vertices, &linkMoved);
 	const LinkSplits splits = splitLinkedEdges(meshes, vertices);
 	NativeTileStats local;
+	local.offGrid = offGrid;
+	local.areaIn = areaIn;
+	local.linkSnapped = linkMoved.first;
+	local.linkSnapReach = linkMoved.second;
+	for (const auto& [key, list] : splits)
+		local.linkSplits += list.size();
 	std::vector<BakedTile> tiles;
+	FaceSurfaces surfaces;
 	for (const TileCoord& coord : coords)
-		if (auto tile = buildTile(config, meshes, vertices, splits, buckets[coord], coord.x, coord.z, doorKeys, local))
+		if (auto tile = buildTile(config, meshes, vertices, own, splits, buckets[coord], coord.x, coord.z, doorKeys, local, surfaces))
 			tiles.push_back(std::move(*tile));
 	if (stats)
 		*stats = local;

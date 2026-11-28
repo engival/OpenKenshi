@@ -68,6 +68,8 @@ public:
 	uint64_t pickBody(const double origin[3], const double dir[3], double* tOut, const std::function<bool(uint64_t)>& skip, const std::function<int(uint64_t, std::vector<Characters::PickCapsule>&)>& capsules) const;
 	bool isPlayer(uint64_t id) const;
 	bool placed(uint64_t id, double pos[3], float hull[3]) const;
+	// The CHAR_APPEARANCE body key `scale` (animals only; SIMLINK "Body keys"): true when the character carries it (an animal), `scale` its value.
+	bool bodyScale(uint64_t id, float* scale = nullptr) const;
 	// The catch-up's own world velocity this frame (u/s, x z; the slot's catchV: the correction the legs walk besides the wire's), the log gait dump's (kenshi-h2v.1.9.1). False: no such drawn character.
 	bool catchVelocity(uint64_t id, double out[2]) const { const auto s = slots_.find(id); if (s == slots_.end()) { return false; } out[0] = s->second.catchV[0]; out[1] = s->second.catchV[1]; return true; }
 	// where the sim puts id this frame (the interpolated wire position, with no display offset; kenshi-k16.2.73 trails); false: not drawn

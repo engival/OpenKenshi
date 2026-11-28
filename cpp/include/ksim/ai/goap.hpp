@@ -36,6 +36,7 @@ inline constexpr std::uint16_t kRangedAttack = 262;
 inline constexpr std::uint16_t kRangedAttackFocused = 263;
 inline constexpr std::uint16_t kEquipCrossbow = 264;
 inline constexpr std::uint16_t kRangedAttackFocusedUnprovoked = 266;
+inline constexpr std::uint16_t kRunAway = 35; // RUN_AWAY (Task_Runaway): the other provider of 32's goal (dt34); run as an order-named Routine
 inline constexpr std::uint16_t kAttackAttackersOf = 13; // ATTACK_ATTACKERS_OF (the only provider of 143's and 15's goal states)
 // The Task_Blank combat nodes and the field-medic rows (dt24_plantasks sections 4-5, dt24_smalltasks section 6, item20_static).
 inline constexpr std::uint16_t kChooseEnemyAndAttack = 9;
@@ -59,6 +60,38 @@ inline constexpr bool isLiftTask(std::uint16_t task) noexcept
 {
 	return task == kLiftPerson || task == kLiftObjectHealFirst || task == kLiftPersonSnatching || task == kLiftPersonPlayerOrder
 		|| task == kLiftPersonSnatchingInTown || task == kKidnapOrder;
+}
+// The per-task variants of the Task_LiftSomething lift (kenshi-k16.6.682; one executor, the rows differ by the task id the package data names):
+// needsDown     240: the start needs isTargetDown (rwh.124 4.1), refused while the victim stands and retried, no end timer (rwh.124 5)
+// refusesCarried 240 / 213: a body another member carries is refused (rwh.104 2.4); 213 takes it off the carrier once first (snatchOnce)
+// startNotice   246 Task_Kidnapping: the start fails on a downed / dead target and notices the lifter from it (rwh.76)
+// captive       246 writes the captive flag at the attach (rwh.162)
+// endsWhenWoke  the chain ends when a standing body is not down (168 of a downed body); 240's wait is not that
+struct LiftRule
+{
+	bool needsDown = false;
+	bool refusesCarried = false;
+	bool snatchOnce = false;
+	bool startNotice = false;
+	bool captive = false;
+	bool endsWhenWoke = true;
+};
+inline constexpr LiftRule liftRule(std::uint16_t task) noexcept
+{
+	LiftRule rule;
+	if (task == kLiftPersonSnatchingInTown)
+	{
+		rule.needsDown = true;
+		rule.refusesCarried = true;
+		rule.endsWhenWoke = false;
+	} else if (task == kLiftPersonSnatching) {
+		rule.refusesCarried = true;
+		rule.snatchOnce = true;
+	} else if (task == kKidnapOrder) {
+		rule.startNotice = true;
+		rule.captive = true;
+	}
+	return rule;
 }
 inline constexpr std::uint16_t kSendDialogue = 161; // SEND_DIALOGUE_SIGNAL_WITHOUT_MOVING (Task_TalktoPlayer): the shoo goal 283's step
 inline constexpr std::uint16_t kFirstAidOrder = 25; // FIRST_AID_ORDER -> Task_FirstAid (task CG)
@@ -198,6 +231,7 @@ enum class Sym : std::uint8_t
 	TurretFound, // OURS (UNSURE): the town finder (149 / 222) has a turret for the character. No combat world offers it: 146 / 234 are reached from the town goals
 	StealthKoOrdered, // OURS (UNSURE): a stealth KO was ordered on the plan's hand (Fighter::stealthKo). 228's precondition: the row has no finder and no AI_TASK, so no combat world offers it
 	HoldsCrossbow, // OURS (UNSURE): the weapon hand is a crossbow with bolts. The exe remaps the attack order to 262 / 263 / 266 by the hand type (CURSORS_LIVE C4), not by a symbol
+	IsAggressionTowardsMe, // 39 isAggressionTowardsMe (dt34 section 1): 32's goal state; 13 and 35 provide it = 0. Ours: the hand targets me
 	Count,
 };
 
@@ -243,6 +277,9 @@ struct TaskRow
 const TaskRow* rowOf(std::uint16_t task) noexcept;
 // Whether the task row has the precondition hasWeaponEquipped = 0 (a peaceful goal): the planner puts 7 UNEQUIP_WEAPON in front of it.
 bool needsUnarmed(std::uint16_t task) noexcept;
+// Whether the task row has the precondition IS_CARRYING_SOMETHING = 0 (rwh.345: the exe's only carry rule, per goal): a carrier
+// that picks it plans 69 PUT_DOWN_OBJECT first, which the world selector does not run, so it does not offer it.
+bool needsFreeHands(std::uint16_t task) noexcept;
 const std::vector<TaskRow>& rows() noexcept;
 
 // The live world: the evaluators (AI vtable[0], dt18 section 4). `x, z` is the plan position (the goal's; a node inherits it).

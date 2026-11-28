@@ -81,7 +81,13 @@ double limbFactor(const state::Fighter& f, std::int32_t limb) noexcept
 // CharStats
 // ---------------------------------------------------------------------------
 
+// x age: a baby's weapon skill is 0 (rwh.248 4.1: CharStatsAnimal vf3; a human's age is 1).
 double CombatRules::weaponSkill(const state::Fighter& f) noexcept
+{
+	return f.age * weaponSkillRaw(f);
+}
+
+double CombatRules::weaponSkillRaw(const state::Fighter& f) noexcept
 {
 	const state::FighterSkills& s = f.skills;
 	switch (effectiveWeaponType(f))
@@ -237,6 +243,10 @@ double CombatRules::effectiveStat(const state::Fighter& f, int stat, bool hunger
 	double r = std::clamp(floor + (1.0 - floor) * x, 0.0, 1.0);
 	if (collapsedArm && (!f.rightArmOk || !f.leftArmOk))
 		r *= 0.66; // one dead arm or two: 0.66, not 0.66^2
+	// rwh.248 4.1: the age is the stats' efficacy factor (CharStats+0x34) of strength, attack and unarmed skill: a baby deals no damage.
+	// A human's is 1.
+	if (stat == kStatStrength || stat == kStatAttack || stat == kStatMartialArts)
+		r *= f.age;
 	return r;
 }
 
@@ -387,7 +397,7 @@ AttackPass CombatRules::attackPass(const state::Fighter& f, double d, double hal
 	if (animal && pass > 0)
 		return out;
 	const std::int32_t wtype = pass == 0 ? effectiveWeaponType(f) : 5;
-	const double skill = pass == 0 ? weaponSkill(f) : f.skills.unarmed;
+	const double skill = pass == 0 ? weaponSkill(f) : f.skills.unarmed * f.age;
 	const bool prone = f.down;
 	const bool previousIsBlock = previous >= 0
 		&& data_->techniques[static_cast<std::size_t>(previous)].isBlock;

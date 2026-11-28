@@ -2556,6 +2556,43 @@ void chorus(const Data& w)
 	}
 }
 
+// The Q3 cooldown (kenshi-k16.9.27): a Picked I_SEE_* event (3, 4, 0x1b, 0x42, 0x43) cools its speaker for 1.0 s against the I_SEE_*
+// events (dropped, not queued); other events are not cooled. Driven through the simulation's step(); the cooldown is checked before
+// Busy, so a speaker still in the conversation reports Cooldown inside the second and Busy / Picked after it.
+void cooldown(const Data& w)
+{
+	for (int event = 0; event < 0x50; ++event)
+	{
+		const bool want = event == ev::ISeeNeutralSquad || event == 4 || event == ev::ISeeAnimalSquad || event == ev::ISeeEnemyPlayer
+			|| event == ev::ISeeAllyPlayer;
+		check(DialogueSystem::cooled(event) == want, "event " + str(event) + (want ? " is" : " is not") + " an I_SEE cooldown event");
+	}
+	Rig rig(w, 7);
+	rig.sim->dialogue()->force(w.gateGuard, w.book->dialogueIndex("1534095-__Fixes.mod"));
+	rig.playerFaction();
+	const std::uint64_t guard = rig.add(w.gateGuard, w.holy, cr::kClassMilitary, 100.0, 100.0, 3.14159265, false);
+	const std::uint64_t player = rig.add("", w.nameless, 9, 104.0, 100.0, -1.5707963, true);
+	const std::uint64_t gurgler = rig.add(w.gurgler, w.bandits, cr::kClassBandit, 600.0, 100.0, 0.0, false);
+	rig.f(player).carrying = gurgler; // the target carries King Gurgler: line 1534096 passes (the probe above)
+	rig.f(gurgler).carriedBy = player;
+	rig.settle();
+	rig.push(ev::ISeeNeutralSquad, guard, player);
+	rig.tick();
+	check(rig.picked(ev::ISeeNeutralSquad, guard) != nullptr, "the first I_SEE event starts a conversation");
+	const auto last = [&](int event) { return rig.picks(event, guard).back().result; };
+	rig.tick(10); // 0.5 s
+	rig.push(ev::ISeeNeutralSquad, guard, player);
+	rig.push(ev::ShooFromMyBuilding, guard, player);
+	rig.tick();
+	check(last(ev::ISeeNeutralSquad) == DialoguePick::Result::Cooldown, "an I_SEE event 0.5 s after the started conversation is dropped as Cooldown");
+	check(last(ev::ShooFromMyBuilding) == DialoguePick::Result::Busy, "another event is not cooled (the conversation still runs: Busy)");
+	rig.tick(12); // 1.1 s
+	rig.push(ev::ISeeNeutralSquad, guard, player);
+	rig.tick();
+	// The conversation is still running, so Busy shadows the pick here (DIALOGUE.md 2.2); what matters is that the cooldown is over.
+	check(last(ev::ISeeNeutralSquad) == DialoguePick::Result::Busy, "an I_SEE event 1.1 s after it is past the cooldown (Busy, not Cooldown)");
+}
+
 // ---- 4. determinism ----
 
 std::string signature(const DialogueBook& book, const std::vector<DialoguePick>& picks)
@@ -2669,6 +2706,7 @@ int main(int argc, char** argv)
 	sliceConditions(w);
 	individualGoals(w, MeshNavigator::load(argv[1]));
 	chorus(w);
+	cooldown(w);
 	determinism(w);
 	std::printf("ksim_dialogue_events: ok\n");
 	return 0;

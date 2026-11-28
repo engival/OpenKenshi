@@ -547,14 +547,14 @@ void Simulation::adoptScheduler()
 std::size_t Simulation::worldRuntimeEntries() const
 {
 	return worldTaskBlocks_.size() + carryIdleSince_.size() + eatenBites_.size() + eatenQueue_.size() + eatenUntil_.size() + tortureStrip_.size()
-		+ lockOrders_.size() + buildOrders_.size() + arrestOrders_.size() + smashOrders_.size() + cropOrders_.size() + standingRun_.size()
+		+ lockOrders_.size() + buildOrders_.size() + smashOrders_.size() + cropOrders_.size() + standingRun_.size()
 		+ limbPlay_.size() + alarmDwell_.size() + announced_.size() + fightPairs_.size() + memberScores_.size()
-		+ occupiers_.size() + raidLeaders_.size() + talkSeqs_.size() + buyback_.size() + selfAidSince_.size() + (dialogue_ != nullptr ? dialogue_->worldEntries() : 0);
+		+ occupiers_.size() + raidLeaders_.size() + talkSeqs_.size() + buyback_.size() + (dialogue_ != nullptr ? dialogue_->worldEntries() : 0);
 }
 
 bool Simulation::holdsOrder(std::uint64_t id) const
 {
-	return lockOrders_.count(id) != 0 || buildOrders_.count(id) != 0 || arrestOrders_.count(id) != 0 || smashOrders_.count(id) != 0
+	return lockOrders_.count(id) != 0 || buildOrders_.count(id) != 0 || arrestOrdered(id) || smashOrders_.count(id) != 0
 		|| cropOrders_.count(id) != 0 || standingRun_.count(id) != 0;
 }
 

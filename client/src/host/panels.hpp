@@ -29,7 +29,7 @@ ui::BuildingWindowState machine_state();
 ui::CreatorState creator_state();
 ui::GearState gear_state(uint64_t owner);
 ui::ItemWindowsActions item_actions();
-void stats_info(const simlink::CharStats& cs, ui::HudInfo& info, bool playerFaction);
+void stats_info(const simlink::CharStats& cs, ui::HudInfo& info, bool playerFaction, bool animal = false);
 void stats_window(uint64_t id, ui::StatsState& s);
 void gear_orders_clear();
 void gear_orders_frame();

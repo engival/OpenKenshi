@@ -4,7 +4,9 @@
 // the walkable buildings with an interior mask, one nativeTiles call. No Recast and no shipped tile; a building the generator throws on is
 // reported (ZoneGenReport::failedIds), never baked another way.
 
+#include "knav/ground.hpp"
 #include "knav/native.hpp"
+#include "knav/native_tiles.hpp"
 #include "knav/navmesh.hpp"
 #include "knav/seeds.hpp"
 #include "kworld/collision_area.hpp"
@@ -38,7 +40,9 @@ struct ZoneGenReport
 	// bakeZone (the cutover: ground + surfgen, no Recast)
 	std::size_t groundFaces = 0, topFaces = 0; // the zone window's faces, and the walkable tops among them
 	std::size_t reflexFaces = 0, selfOverlapFaces = 0; // the welded mesh's faces with a reflex corner (turn against the face's winding over 0.01 u^2), and those whose vertex-0 fan overlaps itself (concave faces: a count of non-convex faces, not of folds)
-	std::size_t welded = 0, weldSplit = 0, weldPaired = 0, weldDropped = 0, weldOrphanOpen = 0, weldOrphanGap = 0, seamPruned = 0, weldThrough = 0, weldByLive[4] = {}; // ground::weldMesh over the window
+	std::size_t weldMoved = 0; // vertices ground::weldMesh moved to another position (0: the seams are made on shared vertices)
+	ground::LatticeStats lattice, interiorLattice; // ground::latticeMesh over the window's mesh / summed over the interiors (kenshi-k16.7.300)
+	std::size_t welded = 0, weldSplit = 0, weldPaired = 0, seamPruned = 0; // ground::weldMesh: copies of one position made one / vertices put into a boundary edge / edge pairs made opposites; tops the seam prune dropped
 	std::size_t collinearDropped = 0; // ground::dropCollinearWallVertices after the weld
 	std::size_t stitched = 0; // rim vertices inserted by stitchRims over the four neighbour windows
 	std::size_t doorFaces = 0, doorFacesPainted = 0; // zone-side door faces (data 4 / 5) and ground faces painted from them
@@ -48,19 +52,46 @@ struct ZoneGenReport
 	int maxPolys = 0; // most polygons in one tile
 	std::size_t openLinks = 0, openShared = 0; // NativeTileStats: streaming-link / shared edges that found no partner polygon
 	std::map<std::pair<int, int>, std::vector<std::uint32_t>> polyFace; // see NativeTileStats::polyFace
+	std::vector<NativeTileStats::OpenEdge> openSharedEdges; // see NativeTileStats::openSharedEdges
+	std::map<std::pair<int, int>, std::vector<std::array<std::uint32_t, 2>>> polySource; // see NativeTileStats::polySource
+	// with wantWelded: every mesh nativeTiles was given (0 the zone's, then the interiors), and the same before the lattice pass (0: preWeldWorld's copy is not repeated, left empty)
+	std::vector<native::Mesh> finalMeshes, preLatticeMeshes;
 	std::vector<std::uint32_t> fannedFaces;
 	std::size_t weldCutRefused = 0;
 	std::size_t nativeRepaired = 0;
+	std::size_t nativeOffGrid = 0; // edge ends the tile converter had to round in xz (the invariant: 0, the meshes are made on its grid)
+	double tileAreaIn = 0, tileAreaOut = 0, tileAreaDuplicate = 0; // xz area of the faces nativeTiles was given, inside the zone's tiles / of its polygons / of the coincident copies it left out
+	std::array<std::size_t, 6> partnerRule{}; // NativeTileStats::partnerRule
+	std::size_t linkSnapped = 0, linkSplits = 0; // NativeTileStats: doorway corners the link snap moved, points link edges are split at
+	double linkSnapReach = 0;
+	std::size_t nativeOwnCorners = 0; // faces nativeTiles placed on their own corners (the vertex joins made their outline cross itself)
 	double nativeRepairStep = 0.0; // see NativeTileStats::repairStep
 	std::size_t nativeFanned = 0; // faces nativeTiles could not ear-clip
 	std::map<std::pair<int, int>, std::vector<std::uint8_t>> topPolys; // see NativeTileStats::topPolys
-	std::size_t topNonConvex = 0; // see ground::Stats::topNonConvex
+	ground::Stats groundStats; // the zone window's ground::Stats (with wantWelded: the tops' overlap census too)
 	bool wantWelded = false; // input: keep weldedWorld (a copy of the whole zone mesh; the fold census asks for it)
 	native::Mesh preWeldWorld; // the same before weldMesh (after stitchRims and pruneJoined)
 	native::Mesh weldedWorld; // the world mesh after weldMesh, before nativeTiles (the fold census)
+	native::Mesh finalWorld; // the world mesh nativeTiles was given (weldedWorld after the collapsed faces were dropped): polyFace indexes this one (kenshi-k16.7.229)
 	std::vector<std::array<int, 3>> tilePolys; // {x, z, polygons} per tile reached, over the cap or not
 	std::map<std::string, double> topKept; // kept top area (xz u2) per source label (a building id, "foliage", "feature @ x, z")
 	double msGround = 0, msSurf = 0, msTiles = 0;
+	// the generated interiors as nativeTiles got them: building id, the xz centre of the building's box, walkable area (xz u2); the area table (kenshi-k16.7.293)
+	struct InteriorArea
+	{
+		std::string id;
+		double x = 0, z = 0, area = 0;
+	};
+	std::vector<InteriorArea> interiors;
+	// the world cull (ground::cullUnseeded): faces dropped from the zone's mesh, their xz area by kind, the windows it read, components kept undecided at the window cap
+	std::size_t cullFaces = 0, cullWindows = 0, cullCapped = 0;
+	double cullTopArea = 0, cullGroundArea = 0;
+	double cullKeptArea = 0; // faces with no seed in the zone's own window that a neighbour's seed reaches (the original, pruning per zone, has none of these)
+	std::size_t cutPolys = 0; // top polygons of the finished tiles that no link joins to a ground or interior polygon or to the zone's rim: flags 0 (NavMesh::pruneFrom)
+	double cutArea = 0; // their xz area
+	// trace (kenshi-k16.7.293): xz area of the top faces in a component (opposite edges only) with no ground face and no seam or rim edge, on the mesh
+	// right after the cull and on the mesh nativeTiles is given; cutArea beyond the latter was lost in the tile build
+	double topsUnlinkedAfterCull = 0, topsUnlinkedFinal = 0;
 };
 
 // The buildings of `area` the generator takes, generated (a throwing building is counted in `report` and left out). With `config`, only
@@ -80,12 +111,17 @@ struct GroundWindows
 	std::function<kworld::AreaGeometry(kworld::ZoneCell)> gather;
 	std::vector<Point> seedsDef;
 	std::map<std::pair<int, int>, std::shared_ptr<Entry>> entries;
+	// A building was placed, removed or changed in `zone`: the windows that can hold any of it (the zone's and the eight around it, as far as a
+	// gather sees a building) are dropped, so the next bake of the zone builds them again from the data as it is now (kenshi-k16.7.293).
+	void invalidate(kworld::ZoneCell zone);
 };
 
 // The cutover bake of a zone (config = configForWorldZones(zone, zone)): every tile of its window from knav::ground (terrain, every
 // building's shapes as cutters, walkable tops of no-mask buildings, foliage and features) and knav::surfgen (masked buildings: interior
 // meshes, zone sides joined as tops, door faces painted), the window stitched to its four neighbours' rims, and one nativeTiles call.
 // `seeds`: the prune's xz points (zoneSeeds + buildingSeeds). No Recast, no shipped tile, no fallback: what could not be built is in `report`.
+// The world cull (ground::cullUnseeded) runs per zone: a component with no seed in the zone stays only if it reaches seeded ground over the
+// seams; with `windows` it reads whatever zone windows the component leads through, without only the four neighbours (built from this zone's data).
 std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap& terrain, const kworld::AreaGeometry& area,
 	const std::vector<std::array<double, 2>>& seeds, int threads, ZoneGenReport* report = nullptr,
 	GroundWindows* windows = nullptr, kworld::ZoneCell zone = {});

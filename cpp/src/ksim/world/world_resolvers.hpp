@@ -1672,7 +1672,7 @@ struct MedicPick
 // a fight (140436610), not carried by my enemy, the injury category matches a kit, not the member's recently blocked target, and (a
 // non-player medic) the record is not a mere memory (dt16 gate 6's seen/heard half). Pass 2 "heals strangers" (mask 0x420a / 0x14)
 // needs the character's data flag (*(char+0x240)+0xf8), which our data does not carry: the caller passes `healsStrangers`.
-// OURS/UNSURE: a medic with no kit at all is not scored (the exe would pick it and fail at the action), the medical-state and
+// OURS/UNSURE: a medic with no kit at all scores nothing but its own faction's charge (the exe would pick it and fail at the action), the medical-state and
 // permission gates ((t+0x279 & 7), 140644170) are not modelled, and the claim penalty is applied but the claim itself is the
 // selector's (it registers a chosen target).
 template <typename Lookup, typename Claimed, typename Blocked, typename Kit, typename SameTown>
@@ -1680,14 +1680,13 @@ MedicPick medic58(std::uint64_t selfId, const state::Fighter& self, const sensor
 	Blocked&& blocked, Kit&& kit, SameTown&& sameTown, bool healsStrangers, std::span<const std::uint64_t> owned = {})
 {
 	const Kits kits = kitsOf(selfId, self, kit);
-	if (!kits.any())
-		return {};
 	const bool both = bothCategories(self);
-	const auto injury = [&](const state::Fighter& body) { return treatableInjury(body, kits, both); };
+	// No kit, no aid on the kit path; the kit-less path (my faction's slave, an NPC medic: rwh.223 section 1, Simulation::treatBodies) needs none.
+	const auto injury = [&](const state::Fighter& body, bool kitless) { return kitless || kits.any() ? treatableInjury(body, kits, both) : 0.0; };
 
 	MedicPick best;
 	// dt24 step 4: the self case is scored too (its distance term is the curve at 0 = 1).
-	const double selfScore = injury(self);
+	const double selfScore = injury(self, false);
 	if (selfScore > 0.0)
 		best = {selfId, selfScore};
 
@@ -1716,7 +1715,7 @@ MedicPick medic58(std::uint64_t selfId, const state::Fighter& self, const sensor
 				if (carrier != nullptr && sensor::enemy(ctx, self, *carrier))
 					return; // dt16 gate 4
 			}
-			const double need = injury(*body);
+			const double need = injury(*body, mySlave && !self.playerControlled);
 			if (need <= 0.0)
 				return;
 			const double dx = body->x - self.x;

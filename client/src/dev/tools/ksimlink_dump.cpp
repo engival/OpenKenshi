@@ -159,6 +159,7 @@ static int selftest()
 		w.put((uint32_t)0);	// localFaction
 		w.put((uint8_t)1); w.put((uint32_t)0x6); w.put((uint8_t)1); w.put(12.0f);	// bountyTags: n (= row 14's), {crimes, claim, hoursLeft}
 		w.put((uint8_t)2); w.put((uint8_t)1); w.put((uint64_t)8); w.put((uint64_t)4242);	// row 34: engageBasis, engageSense, engageCause, engageTick
+		w.put(0.3125f); w.put((uint8_t)0);	// row 33: age, ageStage (5 bytes after row 34's 18)
 	};
 	stats(7, true);
 	stats(9, false);
@@ -264,6 +265,8 @@ static int selftest()
 		&& stats7->second.bountyTags.size() == 1 && stats7->second.bountyTags[0].crimes == 6 && stats7->second.bountyTags[0].hoursLeft == 12.0f, "char stats tag tail");
 	check(stats7 != d.charStats.end() && stats7->second.engageBasis == 2 && stats7->second.engageSense == 1 && stats7->second.engageCause == 8
 		&& stats7->second.engageTick == 4242 && stats9 != d.charStats.end() && stats9->second.engageBasis == 0 && stats9->second.engageTick == 0, "char stats row 34");
+	check(stats7 != d.charStats.end() && stats7->second.hasAge && stats7->second.age == 0.3125f && stats7->second.ageStage == 0
+		&& std::string(CharStats::ageStageName(stats7->second.ageStage)) == "Pup" && stats9 != d.charStats.end() && !stats9->second.hasAge, "char stats row 33");
 	check(stats9 != d.charStats.end() && !stats9->second.hasAi && stats9->second.goalEnum == CharStats::kNoTaskValue, "char stats without the tail");
 	const auto nt = d.navTiles.find({ 1, 2, 0 });
 	check(d.nav.valid && d.nav.meshId == 5 && d.nav.detourVersion == 7 && d.nav.tileWidth == 64.0f && d.nav.maxPolys == 2048, "nav params");

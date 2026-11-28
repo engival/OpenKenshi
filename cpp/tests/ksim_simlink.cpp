@@ -2627,6 +2627,7 @@ int main()
 				float muscle = 0.0f;
 				std::uint32_t version = 0;
 				int muscleKeys = 0;
+				float lastKey = -1.0f; // the last body key's value
 				float skinny = -1.0f; // the second body key; -1 = absent
 			};
 			const auto send = [&]()
@@ -2652,7 +2653,9 @@ int main()
 						for (std::uint8_t i = 0; i < count; ++i, o += 8)
 						{
 							// a non-custom human's body list is "muscle" then "skinny", an animal's "muscle" alone (key = a strid, value = f32)
-							std::memcpy(got.muscleKeys == 0 ? &got.muscle : &got.skinny, p + o + 4, 4);
+							if (got.muscleKeys < 2)
+								std::memcpy(got.muscleKeys == 0 ? &got.muscle : &got.skinny, p + o + 4, 4); // the second key: skinny (human) or age (animal)
+							std::memcpy(&got.lastKey, p + o + 4, 4);
 							++got.muscleKeys;
 						}
 						const std::uint8_t items = p[o++];
@@ -2678,7 +2681,24 @@ int main()
 			npc.animal = true;
 			npc.hunger = 1.7;
 			Wire dog = send();
-			test::require(dog.seen && dog.muscleKeys == 1 && dog.skinny < 0.0f, "skinny: an animal never sends skinny");
+			test::require(dog.seen && dog.muscleKeys == 3 && dog.skinny == 1.0f && dog.lastKey == 1.0f, "age: an animal sends muscle, age, scale (here 1 / 1), never skinny");
+			// k16.17.13.25: a pup's age and scale ride in the body list; the version bumps on 0.01 of scale or a stage change, not per tick.
+			npc.scaleMin = 0.4;
+			npc.scaleMax = 1.0;
+			npc.age = 0.25;
+			Wire pup = send();
+			test::require(pup.seen && pup.muscleKeys == 3 && std::fabs(pup.skinny - 0.25f) < 1e-6f && std::fabs(pup.lastKey - 0.55f) < 1e-6f,
+				"age: a pup at 0.25 sends age 0.25 and scale 0.4 + 0.6 x 0.25 = 0.55");
+			npc.age = 0.2501;
+			test::require(!send().seen, "age: a growth tick under 0.01 of scale does not resend");
+			npc.age = 0.3;
+			Wire grown = send();
+			test::require(grown.seen && grown.version > pup.version && std::fabs(grown.lastKey - 0.58f) < 1e-6f, "age: 0.01 of scale resends");
+			npc.age = 0.5; // Teen: the stage changes
+			test::require(send().seen, "age: a new stage resends");
+			npc.scaleMin = 1.0;
+			npc.scaleMax = 1.0;
+			npc.age = 1.0;
 			npc.animal = false;
 			npc.hunger = 3.0;
 			send();

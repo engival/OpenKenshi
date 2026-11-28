@@ -612,7 +612,8 @@ Characters::Spec SimView::specOf(uint64_t id, const Characters& chars, bool low)
 	// Operating a producer (CHAR_STATS goal 87 OPERATE_MACHINERY, targetId = the producer, SIMLINK row 16): its functionality's `special tool` ITEM is
 	// held in the right hand (the stonemine / farming clips have `has weapon R`). The weapon's sheathing comes from the wire alone
 	// (kFlagDrawn is clear while operating, kenshi-k16.6.680); no client override.
-	if (const auto cs = dec_.charStats.find(id); cs != dec_.charStats.end() && cs->second.hasAi && cs->second.goalEnum == 87 && !specialTools_.empty())
+	if (const auto cs = dec_.charStats.find(id); cs != dec_.charStats.end() && cs->second.hasAi && cs->second.goalEnum == 87 && !specialTools_.empty()
+		&& c.cur.action && chars.actionNeedsHeld(dec_.str(c.cur.action)))	// kenshi-t14h: only while the operate clip is on the wire, so the tool leaves with the clip
 	{
 		const auto th = dec_.things.find(cs->second.targetId);
 		const auto tool = th != dec_.things.end() && th->second.kind == simlink::Interactable::kProducer ? specialTools_.find(dec_.str(th->second.record)) : specialTools_.end();
@@ -626,7 +627,12 @@ Characters::Spec SimView::specOf(uint64_t id, const Characters& chars, bool low)
 	// The body key "muscle" (CHAR_APPEARANCE, kenshi-k16.6.568): the original's unclamped bulk m = (S * 0.01 - 0.2) / 0.79, sent for every character; a stat-1 body is
 	// -0.2405 (never clamped here, charload.cpp muscle note). A wire without it (an old server) is loud, never a silent 0 (kenshi-5j7p).
 	bool haveMuscle = false;
-	for (const auto& [key, val] : a.body) { if (dec_.str(key) == "muscle") { s.muscle = val; haveMuscle = true; break; } }
+	for (const auto& [key, val] : a.body)
+	{
+		const std::string k = dec_.str(key);
+		if (k == "muscle") { s.muscle = val; haveMuscle = true; }
+		else if (k == "scale" && val > 0.01f) { s.scale = val; }	// animals only (SIMLINK "Body keys"): the final body size, no race base size on top
+	}
 	if (!haveMuscle && warnedNoMuscle_.insert(id).second) { fprintf(stderr, "kclient: ERROR: character %llu's CHAR_APPEARANCE has no body key \"muscle\" (old server?): Spec::muscle stays 0, the body is drawn at the wrong size\n", (unsigned long long)id); }
 	return s;
 }
@@ -812,6 +818,7 @@ void SimView::sync(Characters& chars, const std::function<double(double, double)
 			std::string err;
 			sl.low = isLowWire(c);
 			const Characters::Spec s = specOf(id, chars, sl.low);
+			for (float& h : sl.hull) { h *= s.scale; }	// an animal's body scale carries the pick box and the floaters' height (UNSURE: the original's hull is the race's)
 			sl.severed = s.severed;
 			// a race body still decoding (the squad is not held by the readiness check above): no error, the character is added on a later frame
 			bool notReady = false;
@@ -1438,7 +1445,21 @@ void SimView::sync(Characters& chars, const std::function<double(double, double)
 		s.legs[1] = b.legs[1];
 		// a new action (name or start tick) starts at its age. The wire's action going back to 0 ends ours, looped or not: a swing the sim cut mid-way
 		// (the wire has no action but the clip plays on) left the character in a full-body swing while the body kept moving — the 2026-11-06 glide.
-		if (b.action && (b.action != sl.action || b.actionStart != sl.actionStart))
+		// kenshi-t14h: the gate. An action whose ANIMATION record wants a held item (`has weapon R`: the operate clips, stonemine / farming ...) does not start
+		// until what it needs is known and drawn: the wire's CHAR_STATS (the job and its producer, which name the special tool) has arrived, and the tool's mesh
+		// is on the hands. Until then the character keeps its previous pose. A job with no special tool (stats in, tool empty) plays at once.
+		bool hold = false;
+		if (b.action && (b.action != sl.action || b.actionStart != sl.actionStart) && chars.actionNeedsHeld(dec_.str(b.action)))
+		{
+			const auto cs = dec_.charStats.find(id);
+			// CHAR_STATS flows only for own characters and the focus (SIMLINK): a stranger has no entry and none is coming, so its action plays at once. A character stats
+			// are expected for (player flag or the focus) holds until the entry and its AI tail are in. No AI tail (an old server): nothing more will come.
+			const bool expected = (b.flags & kPlayer) || id == focusSent_;
+			const bool known = !expected || (cs != dec_.charStats.end() && (!cs->second.hasAi || cs->second.goalEnum != simlink::CharStats::kNoTaskValue));
+			const std::string want = specOf(id, chars).tool;
+			hold = !known || (!want.empty() && !chars.toolShown((size_t)sl.index, want)) || chars.live((size_t)sl.index).tool != want;
+		}
+		if (b.action && !hold && (b.action != sl.action || b.actionStart != sl.actionStart))
 		{
 			sl.action = b.action;
 			sl.actionStart = b.actionStart;
@@ -1453,6 +1474,18 @@ void SimView::sync(Characters& chars, const std::function<double(double, double)
 			sl.loop = false;
 			chars.endAction((size_t)sl.index);	// its target goes to 0: it blends out at the layer rate
 		}
+#ifdef KCLIENT_DEV_TOOLS
+		if (static const bool toolLog = std::getenv("KTOOLLOG") != nullptr; toolLog)	// kenshi-t14h: per frame, the operate clip against the tool (carrier = the wire's, shown = drawn)
+		{
+			const auto cs = dec_.charStats.find(id);
+			const Characters::Spec carrier = specOf(id, chars);
+			if (b.action || sl.action || !chars.live((size_t)sl.index).tool.empty() || (cs != dec_.charStats.end() && cs->second.hasAi && cs->second.goalEnum == 87))
+			{
+				fprintf(stdout, "toollog: id %llu tick %.1f action %s slaction %d goal %d carrier.tool '%s' spec.tool '%s' shown %d\n", (unsigned long long)id, tick_, b.action ? dec_.str(b.action).c_str() : "-", sl.action ? 1 : 0,
+					cs != dec_.charStats.end() && cs->second.hasAi ? (int)cs->second.goalEnum : -1, carrier.tool.c_str(), chars.live((size_t)sl.index).tool.c_str(), chars.toolShown((size_t)sl.index, carrier.tool) ? 1 : 0);
+			}
+		}
+#endif
 		// anim.action_root (fix 2): the action's age on the wire's own clock, the phase source the drawn clip root replays at (Characters::actionPath)
 		s.actionTime = b.action ? (float)std::max(0.0, (tick_ - (double)b.actionStart) / kTickRate) : 0.0f;
 		s.actionSpeed = b.actionSpeed;
@@ -2074,6 +2107,14 @@ bool SimView::nudge(uint64_t id, double dx, double dz)
 	it->second.off[0] += dx;	// display slop: the drawn's offset from the sim grows, so it eases back (slop) or the chase corrects it (slop off)
 	it->second.off[1] += dz;
 	return true;
+}
+
+bool SimView::bodyScale(uint64_t id, float* scale) const
+{
+	const auto it = dec_.chars.find(id);
+	if (it == dec_.chars.end()) { return false; }
+	for (const auto& [key, val] : it->second.look.body) { if (dec_.str(key) == "scale") { if (scale) { *scale = val; } return true; } }
+	return false;
 }
 
 bool SimView::placed(uint64_t id, double pos[3], float hull[3]) const

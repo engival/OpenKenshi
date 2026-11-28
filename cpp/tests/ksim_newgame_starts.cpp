@@ -72,7 +72,7 @@ struct Known
 	const char* item;
 };
 const Known kKnown[] = {
-	{"The Cannibal Hunters", "motion", "kenshi-k16.17.13.8 (members drift unordered)"},
+	{"", "", ""},
 };
 
 const Known* known(const std::string& start, const std::string& check)
@@ -243,6 +243,11 @@ struct Watch
 	std::uint32_t routeVersion0 = 0;
 	std::uint32_t replans = 0;
 	std::uint32_t lastRouteVersion = 0;
+	double nonPush = 0.0; // the path length moved by anything but a depenetration push
+	double maxOther = 0.0;
+	std::uint64_t maxOtherTick = 0;
+	double lastPushX = 0.0;
+	double lastPushZ = 0.0;
 	double maxStep = 0.0; // the biggest one-tick displacement (a jump, not a walk)
 	std::string first; // the first tick it left its spot by >5 u
 	std::string goal; // what the first walk was (route source)
@@ -653,6 +658,14 @@ try
 			w.routeVersion0 = w.lastRouteVersion = f->routeVersion;
 			w.name = f->name;
 			w.animal = f->animal;
+			for (const CombatArena::Member& m : sim.combat()->members())
+			{
+				if (m.id == id)
+				{
+					w.lastPushX = m.pushTotalX;
+					w.lastPushZ = m.pushTotalZ;
+				}
+			}
 		}
 		const std::uint64_t ticks = static_cast<std::uint64_t>(minutes * 60.0 / kTickSeconds);
 		const double pi = 3.14159265358979323846;
@@ -664,6 +677,26 @@ try
 				const state::Fighter* f = sim.combat()->find(id);
 				if (f == nullptr || f->dead)
 					continue;
+				double pushTotalX = 0.0;
+				double pushTotalZ = 0.0;
+				for (const CombatArena::Member& m : sim.combat()->members())
+				{
+					if (m.id == id)
+					{
+						pushTotalX = m.pushTotalX;
+						pushTotalZ = m.pushTotalZ;
+					}
+				}
+				// What moved it this tick besides the depenetration push (rwh.259: the exe pushes a standing body like any other, so a push is not a bug).
+				const double other = std::hypot(f->x - w.lastX - (pushTotalX - w.lastPushX), f->z - w.lastZ - (pushTotalZ - w.lastPushZ));
+				w.nonPush += other;
+				if (other > w.maxOther)
+				{
+					w.maxOther = other;
+					w.maxOtherTick = t;
+				}
+				w.lastPushX = pushTotalX;
+				w.lastPushZ = pushTotalZ;
 				double dy = f->yaw - w.lastYaw;
 				while (dy > pi)
 					dy -= 2.0 * pi;
@@ -695,10 +728,11 @@ try
 		for (auto& [id, w] : watch)
 		{
 			const std::string who = "\"" + w.name + "\"" + (w.animal ? " (animal)" : "");
+			std::cout << "  drift " << who << ": " << w.maxAway << " u, non-push " << w.nonPush << " u (biggest " << w.maxOther << " at tick " << w.maxOtherTick << "), biggest step " << w.maxStep << " u\n";
 			if (w.turned >= 2.0 * pi && w.maxAway < 30.0)
 				problems["motion"].push_back(who + " spins: turned " + std::to_string(static_cast<int>(w.turned * 180.0 / pi)) + " deg, stayed within " + std::to_string(static_cast<int>(w.maxAway)) + " u");
-			if (w.maxAway >= 30.0 || w.walkingSeconds > 0.0)
-				problems["motion"].push_back(who + " moves unordered: " + std::to_string(static_cast<int>(w.maxAway)) + " u away, walking " + std::to_string(static_cast<int>(w.walkingSeconds)) + " s, " + w.goal + "; " + w.first + ", biggest one-tick step " + std::to_string(w.maxStep) + " u");
+			if (w.nonPush >= 10.0 || w.maxStep > 15.0 * kTickSeconds * 1.01 || w.walkingSeconds > 0.0 || w.maxAway > 100.0) // k16.17.13.8: no step above walk speed x dt; movement other than a push under 10 u; the push drift is reported, backstop 100 u (a runaway, not depenetration)
+				problems["motion"].push_back(who + " moves unordered: " + std::to_string(static_cast<int>(w.maxAway)) + " u away (non-push " + std::to_string(static_cast<int>(w.nonPush)) + " u), walking " + std::to_string(static_cast<int>(w.walkingSeconds)) + " s, " + w.goal + "; " + w.first + ", biggest one-tick step " + std::to_string(w.maxStep) + " u");
 			if (w.stalledSeconds >= 10.0)
 				problems["motion"].push_back(who + " stalls on a route (" + std::to_string(static_cast<int>(w.stalledSeconds)) + " s)");
 			if (w.replans >= 5)
@@ -716,13 +750,14 @@ try
 			}
 			if (static_cast<std::int64_t>(animals) < low || static_cast<std::int64_t>(animals) > high)
 				problems["animals"].push_back(std::to_string(animals) + " animals, the template lists " + std::to_string(low) + ".." + std::to_string(high));
+			constexpr double kGrowthMargin = 0.05; // a Bonedog (lifespan 40 days) gains 0.025 a game day; the start run lasts under a day
 			// age = rand * `animal age random` - 0.1 + v2 * 0.01, clamped >= 0 (Guy with a dog: 0, the Wandering Trader's bull: 0.4-0.5)
 			for (const kdata::RefEntry* e : animalEntries)
 			{
 				const kdata::Record* target = gd.find(e->targetID);
 				const double base = e->v2 * 0.01 - 0.1;
 				const double lowAge = std::max(0.0, base);
-				const double highAge = std::max(0.0, base + animalAgeRandom);
+				const double highAge = std::max(0.0, base + animalAgeRandom) + kGrowthMargin; // the pup has grown since the spawn (rwh.248)
 				for (const auto& [name, age] : animalAges)
 				{
 					if (target == nullptr || name != target->name)

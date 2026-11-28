@@ -27,9 +27,6 @@ namespace ksim {
 
 namespace {
 
-// OURS: how long a lift order other than 240 waits for its target to be liftable before it is dropped. The 240 arrest lift has no timer
-// (kenshi-rwh.124 section 5: considerJobQueue reads no age; the order ends by its task, utility <= 0, clearOrders or the world).
-constexpr double kArrestWaitSeconds = 120.0;
 // OURS (UNSURE): how long a smash order tries to reach the building.
 constexpr double kSmashReach = 40.0;
 constexpr double kSmashGiveUpSeconds = 60.0;
@@ -48,30 +45,49 @@ flecs::entity playerBuildingEntity(const flecs::world& ecs, std::uint64_t id)
 
 }
 
+bool Simulation::arrestRaised(const state::Routine& r) noexcept
+{
+	return r.arrest && r.goal == routines::task::FindCageAndPutIn;
+}
+
+std::size_t Simulation::arrestOrderCount() const
+{
+	std::size_t n = 0;
+	for (const CombatArena::Member& m : combat_->members())
+		n += arrestOrdered(m.id);
+	return n;
+}
+
+bool Simulation::arrestOrdered(std::uint64_t guard) const
+{
+	const state::Routine* r = combat_ != nullptr ? fighterEntity(guard).get<state::Routine>() : nullptr;
+	return r != nullptr && r->chainTarget != 0 && arrestRaised(*r);
+}
+
+// The DA 29 / 30 / 40 / 10 and 204 arrest: the original pushes the orders [lift, 112] straight into the job queue (kenshi-rwh.342: no goal id).
+// UNSURE: ours raises goal 112 with the lift ahead of it, the plan [67, lift, 67, 108] the runner (carry.cpp) executes. It takes the member over:
+// the scorer yields while the Routine holds it (routine_scorer.cpp), so the guard is not walked away from its target.
 bool Simulation::orderArrest(std::uint64_t guard, std::uint64_t victim, std::uint16_t lift)
 {
 	if (combat_ == nullptr || guard == victim || combat_->find(guard) == nullptr || combat_->find(victim) == nullptr)
 		return false;
-	ArrestOrder order;
-	order.lift = lift;
-	order.victim = victim;
-	order.since = clockTick();
-	arrestOrders_[guard] = order;
-	// The order takes the member over: a resident's routine goal (a patrol walk, a post) is dropped here, and the scorer yields to the
-	// order until it ends (routine_scorer.cpp), so the guard is not walked away from its target.
 	const flecs::entity actor = fighterEntity(guard);
-	if (const state::Routine* routine = actor.get<state::Routine>())
-	{
-		state::Routine r = *routine;
-		r.goal = 0;
-		r.target = {};
-		r.chainElapsed = -1.0;
-		r.plan.clear();
-		r.step = 0;
-		actor.set<state::Routine>(std::move(r));
-		combat_->find(guard)->clearRoute();
-		mirrorFighter(guard);
-	}
+	const state::Routine* held = actor.get<state::Routine>();
+	state::Routine r = held != nullptr ? *held : state::Routine{};
+	r.goal = routines::task::FindCageAndPutIn;
+	r.since = clockTick();
+	r.holdUntil = 0;
+	r.target = {};
+	r.chainTarget = victim;
+	r.chainElapsed = -1.0;
+	r.plan = {goap::kRunning, lift, goap::kRunning, goap::kPutInCage};
+	r.step = 0;
+	r.arrest = true;
+	r.lift = {};
+	r.nextScore = 0;
+	actor.set<state::Routine>(std::move(r));
+	combat_->find(guard)->clearRoute();
+	mirrorFighter(guard);
 	return true;
 }
 
@@ -187,150 +203,35 @@ void Simulation::imprison(std::uint64_t carrierId, std::uint64_t bodyId, const r
 	logTask(line.str());
 }
 
-void Simulation::stepArrestOrders(const std::function<bool(std::uint64_t, double, double)>& walk)
+const routines::SiteEntry* Simulation::arrestCage(std::uint64_t guard) const
 {
-	for (auto it = arrestOrders_.begin(); it != arrestOrders_.end();)
+	const state::Fighter* f = combat_->find(guard);
+	if (residentData_ == nullptr || f == nullptr)
+		return nullptr;
+	const state::Allegiance* mine = fighterEntity(guard).get<state::Allegiance>();
+	const routines::SiteEntry* cage = nullptr;
+	double best = 0.0;
+	for (const std::uint64_t key : residentData_->sites.keys())
 	{
-		const std::uint64_t id = it->first;
-		ArrestOrder& order = it->second;
-		state::Fighter* f = combat_->find(id);
-		state::Fighter* victim = combat_->find(order.victim);
-		const double waited = static_cast<double>(ticksSince(clockTick(), order.since)) * kTickSeconds;
-		const bool guardDown = f == nullptr || f->dead || f->unconscious || f->down;
-		if (!guardDown && victim != nullptr && order.lift == goap::kKidnapOrder)
+		const routines::BuildingSites* building = residentData_->sites.find(key);
+		if (building != nullptr && !building->ownerFaction.empty()
+			&& (mine == nullptr || (building->ownerFaction != mine->factionSid
+				&& crime::legalFaction(gameData_.get(), building->ownerFaction) != crime::legalFaction(gameData_.get(), mine->factionSid))))
+			continue; // a cage of the guard's faction, or one whose owner answers to the same legal faction
+		for (const routines::SiteEntry* entry : residentData_->sites.sitesOf(key, routines::SiteKind::Cage))
 		{
-			// Task_Kidnapping's start (vf1 14034ffa0) fails for a target already down or dead, and the tick after a failed start (vf2 1403552d0)
-			// runs once more: both force-notice the arrester from the target (rwh.76; aware 1). OURS (UNSURE): the start roll 140885600 for a
-			// conscious target is not decoded, so a conscious target is not failed here; it waits to be downed as every arrest does.
-			if (order.gaveUp)
+			bool taken = routineBook_.holder(entry->site) != nullptr;
+			for (const CombatArena::Member& m : combat_->members())
+				taken = taken || (m.fighter.cageBuilding == entry->site.object && m.fighter.cageSlot == entry->site.slot);
+			const double d = std::hypot(entry->x - f->x, entry->z - f->z);
+			if (!taken && (cage == nullptr || d < best))
 			{
-				perception::notice(*victim, id);
-				it = arrestOrders_.erase(it);
-				continue;
-			}
-			if (!order.started)
-			{
-				order.started = true;
-				if (victim->unconscious || victim->dead)
-				{
-					perception::notice(*victim, id);
-					order.gaveUp = true;
-					++it;
-					continue;
-				}
+				cage = entry;
+				best = d;
 			}
 		}
-		if (guardDown || victim == nullptr || victim->dead || victim->cageBuilding != 0)
-		{
-			if (f != nullptr && f->carrying == order.victim && !victim->cageBuilding)
-				dropCarried(id);
-			it = arrestOrders_.erase(it);
-			continue;
-		}
-		flecs::entity actor = fighterEntity(id);
-		bool lifted = false; // the snatch's lift starts in the same tick, ahead of the dropped carrier's own retry
-		if (f->carrying != order.victim)
-		{
-			if (victim->carriedBy != 0 && victim->carriedBy != id)
-			{
-				if (order.lift == goap::kLiftPersonSnatching && !order.snatched)
-				{
-					// 213 snatches the person from whoever carries it, once: the carrier's own order lifts the dropped body again (its retry is on the
-					// squad interval) and a second snatch every time it wins the lift would trade the body for ever (kenshi-k16.6.143). The body free after the drop,
-					// the guard's own lift starts below in this tick. The snatch loser (carried again, order.snatched) ends at once: end 2 of
-					// rwh.124 section 5 (the finder no longer resolves a carried body, utility <= 0); it used to wait kArrestWaitSeconds (k16.6.187).
-					dropCarried(victim->carriedBy);
-					order.snatched = true;
-					lifted = true;
-				} else if (order.lift == goap::kLiftPersonSnatching || order.lift == goap::kLiftPersonSnatchingInTown
-					|| waited > kArrestWaitSeconds)
-				{
-					// 240 refuses a carried target (Task_LiftSomething::vf1 14034f990, rwh.104 2.4): the arrest started on a body the slaver already holds
-					// ends at once (the slaver's chain goes on); only DA 30's 213 takes it off the carrier. The other lifts keep the wait (OURS).
-					it = arrestOrders_.erase(it);
-					continue;
-				}
-			}
-			// 240's lift needs isTargetDown (rwh.124 4.1: KO'd, dead, in a bed / cage, ragdolled or crouched), refused at assignment while the
-			// victim stands: the order stays queued and is retried, no attack step (rwh.125: the guard's own package re-downs it). The other lifts keep
-			// the KO'd / dead test.
-			const bool liftable = order.lift == goap::kLiftPersonSnatchingInTown ? isTargetDown(*victim) : victim->unconscious || victim->dead;
-			if (!liftable || victim->carriedBy != 0)
-			{
-				if (order.lift != goap::kLiftPersonSnatchingInTown && waited > kArrestWaitSeconds)
-				{
-					it = arrestOrders_.erase(it);
-					continue;
-				}
-			} else if (!actor.has<state::InteractTask>() && !actor.has<state::CarryStep>() && (lifted || clockTick() % kSquadIntervalTicks == 0)) {
-				f->clearRoute();
-				beginInteract(id, order.victim, static_cast<std::uint8_t>(InteractAction::Carry), 0, {}, true,
-					order.lift == goap::kLiftPersonSnatchingInTown ? kInteractFlagArrestLift : 0);
-			}
-			++it;
-			continue;
-		}
-		if (const state::CarryStep* step = actor.get<state::CarryStep>(); step != nullptr && step->phase != 1)
-		{
-			++it; // still lifting (or putting down)
-			continue;
-		}
-		// Carrying: the nearest free cage the guard's faction may use.
-		const routines::SiteEntry* cage = nullptr;
-		if (residentData_ != nullptr)
-		{
-			const state::Allegiance* mine = actor.get<state::Allegiance>();
-			double best = 0.0;
-			for (const std::uint64_t key : residentData_->sites.keys())
-			{
-				const routines::BuildingSites* building = residentData_->sites.find(key);
-				if (building != nullptr && !building->ownerFaction.empty()
-					&& (mine == nullptr || (building->ownerFaction != mine->factionSid
-						&& crime::legalFaction(gameData_.get(), building->ownerFaction) != crime::legalFaction(gameData_.get(), mine->factionSid))))
-					continue; // a cage of the guard's faction, or one whose owner answers to the same legal faction
-				for (const routines::SiteEntry* entry : residentData_->sites.sitesOf(key, routines::SiteKind::Cage))
-				{
-					bool taken = routineBook_.holder(entry->site) != nullptr;
-					for (const CombatArena::Member& m : combat_->members())
-						taken = taken || (m.fighter.cageBuilding == entry->site.object && m.fighter.cageSlot == entry->site.slot);
-					const double d = std::hypot(entry->x - f->x, entry->z - f->z);
-					if (!taken && (cage == nullptr || d < best))
-					{
-						cage = entry;
-						best = d;
-					}
-				}
-			}
-		}
-		if (clockTick() % 200 == 0)
-		{
-			std::ostringstream line;
-			line << "arrest member " << id << " body " << order.victim << " cage " << (cage != nullptr ? cage->site.object : 0) << " at "
-				<< (cage != nullptr ? std::hypot(f->x - cage->x, f->z - cage->z) : -1.0) << " u walking " << f->walking();
-			logTask(line.str());
-		}
-		if (cage == nullptr)
-		{
-			if (waited > kArrestWaitSeconds)
-			{
-				dropCarried(id);
-				it = arrestOrders_.erase(it);
-			} else {
-				++it; // no free cage this second: it waits (never a terminal state)
-			}
-			continue;
-		}
-		const double reach = gameData_ != nullptr ? functionalityReach(*gameData_, cage->record, routines::kFunctionCage, !f->walking()) : 4.0;
-		if (std::hypot(f->x - cage->x, f->z - cage->z) > reach)
-		{
-			if (!f->walking() && clockTick() % kSquadIntervalTicks == 0)
-				walk(id, cage->x, cage->z);
-			++it;
-			continue;
-		}
-		imprison(id, order.victim, *cage);
-		it = arrestOrders_.erase(it);
 	}
+	return cage;
 }
 
 void Simulation::stepSmashOrders(const std::function<bool(std::uint64_t, double, double)>& walk)
@@ -405,7 +306,7 @@ void Simulation::stepPrisonRelease()
 	{
 		const state::Fighter& npc = members[i].fighter;
 		if (npc.npcClass != crime::kClassLaw || npc.playerControlled || npc.dead || npc.unconscious || npc.down || npc.carriedBy != 0
-			|| npc.cageBuilding != 0 || lockOrders_.count(members[i].id) != 0 || arrestOrders_.count(members[i].id) != 0
+			|| npc.cageBuilding != 0 || lockOrders_.count(members[i].id) != 0 || arrestOrdered(members[i].id)
 			|| ecsMutable().entity(combatEntities_[i]).has<state::Routine>())
 			continue;
 		if (const std::uint64_t prisoner = prisonerToFree211(members[i].id); prisoner != 0)

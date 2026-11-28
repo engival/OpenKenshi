@@ -884,7 +884,7 @@ void Characters::pose(Char& c, float dt)
 			for (const auto& [bone, f] : c.boneScale) { if (bone == b) { t.scale = { t.scale.x * f.x, t.scale.y * f.y, t.scale.z * f.z }; } }
 			if (p < 0)
 			{
-				t.pos = l.pos;
+				t.pos = { l.pos.x * size.y, l.pos.y * size.y, l.pos.z * size.y };	// the root's size is the body scale (Spec::scale; 1 for a human)
 				t.rot = l.rot;
 			}
 			else
@@ -1574,7 +1574,7 @@ void Characters::contactsOf(Char& c, Layer& l) const
 			const kworld::SkelVec3& size = c.size[(size_t)b];
 			m.scale = { local.scale.x * size.x, local.scale.y * size.y, local.scale.z * size.z };
 			const int p = sk.bones[(size_t)b].parent;
-			if (p < 0) { m.pos = local.pos; m.rot = local.rot; continue; }
+			if (p < 0) { m.pos = { local.pos.x * size.y, local.pos.y * size.y, local.pos.z * size.y }; m.rot = local.rot; continue; }
 			const kworld::SkelVec3& ps = c.posSize[(size_t)b];
 			const float sy = model[(size_t)p].scale.y;
 			const kworld::SkelVec3 o = kworld::rotate(model[(size_t)p].rot, { local.pos.x * ps.x * sy, local.pos.y * ps.y * sy, local.pos.z * ps.z * sy });
