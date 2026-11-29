@@ -107,6 +107,7 @@ add_library(kutil
 	src/kutil/platform/${KUTIL_PLATFORM}/crashlog.cpp
 	src/kutil/platform/${KUTIL_PLATFORM}/mapped_file.cpp
 	src/kutil/platform/${KUTIL_PLATFORM}/socket.cpp
+	src/kutil/platform/${KUTIL_PLATFORM}/thread_priority.cpp
 )
 target_include_directories(kutil PUBLIC include)
 if(WIN32)
@@ -1911,6 +1912,18 @@ kdata_warnings(knav_diag_check)
 add_executable(knav_fold_census tools/knav_fold_census.cpp)
 target_link_libraries(knav_fold_census PRIVATE knav)
 kdata_warnings(knav_fold_census)
+
+# kenshi-k16.7.329: the whole-world navmesh check's reader (cache tree + shipped navtiles, one row per zone; tools/navcheck.sh)
+add_executable(knav_navcheck tools/knav_navcheck.cpp)
+target_link_libraries(knav_navcheck PRIVATE knav kworld)
+target_compile_definitions(knav_navcheck PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_navcheck)
+add_executable(knav_navroutes tools/knav_navroutes.cpp)
+target_link_libraries(knav_navroutes PRIVATE knav kworld)
+kdata_warnings(knav_navroutes)
+add_executable(knav_navcheck_trees tests/knav_navcheck_trees.cpp)
+target_link_libraries(knav_navcheck_trees PRIVATE knav)
+kdata_warnings(knav_navcheck_trees)
 
 add_executable(knav_hkt_dump tools/knav_hkt_dump.cpp)
 target_link_libraries(knav_hkt_dump PRIVATE knav)
@@ -4610,6 +4623,13 @@ else()
 	list(APPEND KSIM_PLATFORM_ABSENT_TESTS ksim_test_cap_check ksim_test_cap_selftest) # their validity rows stay valid with the cap off (Windows CI, kenshi-k16.6.829)
 endif()
 
+# kenshi-k16.7.329: the whole-world navmesh check (knav_navcheck, tools/navcheck.sh, tools/navcheck_report.py) on two hand-made cache trees:
+# the reader's figures, the ratchet, a world row, an absolute row and its exception, a zone baked before and gone now. Data-free.
+if(NOT WIN32 AND Python3_FOUND)
+	add_test(NAME ksim_navcheck_trees COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../tools/navcheck_selftest.sh ${CMAKE_CURRENT_BINARY_DIR})
+	set_property(TEST ksim_navcheck_trees PROPERTY FIXTURES_REQUIRED worker_guard)
+endif()
+
 # Validity labels (kenshi-k16.15.26): golden / pin / infra (+ unverified, wrong) per test, generated from cpp/tests/validity/*.tsv, the one home
 # of the classification; a test with no rows is 'unclassified'. Appended, so `slow` below and any other label stay. docs/RUNBOOK.md "Test labels".
 
@@ -4702,4 +4722,36 @@ if(KSIM_STARTUP_BENCH AND KSIM_DEV)
 	target_link_libraries(ksim_startup_bench PRIVATE ksim)
 	target_compile_definitions(ksim_startup_bench PRIVATE KENSHI_DATA="${KENSHI_DATA}" KSIM_AI_TABLE="${KSIM_AI_TABLE}")
 	kdata_warnings(ksim_startup_bench)
+endif()
+
+# kenshi-k16.7.336 verification probes (dev-only, run by hand; not registered as tests)
+if(KSIM_DEV)
+	add_executable(ksim_verify_barman tests/ksim_verify_barman.cpp)
+	target_link_libraries(ksim_verify_barman PRIVATE ksim)
+	target_compile_definitions(ksim_verify_barman PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+	kdata_warnings(ksim_verify_barman)
+endif()
+if(KSIM_DEV)
+	add_executable(ksim_verify_routes tests/ksim_verify_routes.cpp)
+	target_link_libraries(ksim_verify_routes PRIVATE ksim)
+	target_compile_definitions(ksim_verify_routes PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+	kdata_warnings(ksim_verify_routes)
+endif()
+if(KSIM_DEV)
+	add_executable(knav_route_ship tools/knav_route_ship.cpp)
+	target_link_libraries(knav_route_ship PRIVATE ksim)
+	target_compile_definitions(knav_route_ship PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+	kdata_warnings(knav_route_ship)
+endif()
+if(KSIM_DEV)
+	add_executable(ksim_verify_walk tests/ksim_verify_walk.cpp)
+	target_link_libraries(ksim_verify_walk PRIVATE ksim)
+	target_compile_definitions(ksim_verify_walk PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+	kdata_warnings(ksim_verify_walk)
+endif()
+if(KSIM_DEV)
+	add_executable(ksim_verify_interiors tests/ksim_verify_interiors.cpp)
+	target_link_libraries(ksim_verify_interiors PRIVATE ksim)
+	target_compile_definitions(ksim_verify_interiors PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+	kdata_warnings(ksim_verify_interiors)
 endif()

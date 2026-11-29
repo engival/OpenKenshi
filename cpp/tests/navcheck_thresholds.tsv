@@ -1,0 +1,47 @@
+# Thresholds of the whole-world navmesh check (tools/navcheck_report.py; kenshi-k16.7.329). Owned by ksim: tabs; # lines are comments.
+# kind	metric	scope	limit	note
+#   ratchet: no zone worse than the baseline tree (the previous recipe's) in `metric` by more than abs + rel * baseline value. Worse = larger for
+#            slivers straight fold_* open_edges tile_open steps comps island_area cut_area int_off int_cut use_none use_island use_off area_dev, smaller for every
+#            other column (int_sealed, use_sealed: what a shut door cuts off must stay cut off). It compares
+#            two bakes of one zone: a zone the baseline did not bake has none. A zone baked in the baseline and not now is worse without any row.
+#            scope `world`: the same on the sum over the zones baked in both trees (area_ratio / area_dev: of the summed areas of the zones with a reference).
+#   abs:     the zone's value of `metric` within min= / max= (area_ratio: ours / shipped walkable area; none for a zone whose shipped hash is STALE).
+#            scope: * or "x,z x,z"; `world`: the sum over every baked zone.
+#   except:  the zones (scope) that the abs rows of `metric` skip, the item in the note.
+#   routes_bad (world scope only): the named routes (cpp/tests/navcheck_routes.tsv, knav_navroutes) that break their expectation: an expect-route row that does not
+#            reach its goal, a shut-door row that does. A ratchet row also fails a route that passed on the baseline and fails now (world row text `route NAME`).
+# Metrics: the columns of report.tsv (docs/formats/NAVMESH_CACHE.md "Whole-world navmesh check"), plus area_dev = abs(area_ratio - 1).
+# Seeded 2026-11-29 from the w103 run: the tolerances are first guesses for ksim to set; the area exceptions are the 20 zones that stood outside 0.9-1.1
+# on w103 (all but 37,15 over: 1.10-1.74), none of them looked at yet.
+ratchet	fold_pairs	*	abs=0	
+ratchet	fold_area	*	abs=1,rel=0.05	
+ratchet	open_edges	*	abs=2,rel=0.05	0.1 u edges, see the doc: the count moves with any re-cut
+ratchet	tile_open	*	abs=0	
+ratchet	steps	*	abs=2,rel=0.02	
+ratchet	slivers	*	abs=5,rel=0.05	
+ratchet	straight	*	abs=5,rel=0.05	
+ratchet	island_area	*	abs=1000,rel=0.05	
+ratchet	cut_area	*	abs=1000,rel=0.05	
+ratchet	int_off	*	abs=0	
+ratchet	area_dev	*	abs=0.003	
+ratchet	area_dev	world	abs=0.0005	
+ratchet	fold_area	world	rel=0.02	
+ratchet	slivers	world	rel=0.01	
+ratchet	straight	world	rel=0.01	
+ratchet	sl_ground	*	abs=5,rel=0.05	ground class only (kenshi-k16.7.348): the gain of the ground-simplify chain shows here, not in the all-class rows
+ratchet	st_ground	*	abs=5,rel=0.05	
+ratchet	sl_ground	world	rel=0.01	
+ratchet	st_ground	world	rel=0.01	
+ratchet	open_edges	world	rel=0.01	
+ratchet	int_off	world	abs=0	
+ratchet	int_cut	*	abs=0	routes: an interior with floor of ours not wholly joined to its zone's ground
+ratchet	use_off	*	abs=0	routes: an interactable out of reach that shipped reaches
+ratchet	int_sealed	*	abs=0	routes: an interior only its keyed doors join to the ground (fewer = a way round a shut door)
+ratchet	use_sealed	world	rel=0.01	routes: interactables a shut door cuts off
+ratchet	use_none	world	rel=0.01	
+ratchet	use_island	world	rel=0.01	
+abs	area_ratio	*	min=0.9,max=1.1	
+except	area_ratio	37,15 25,16 26,30 53,33 20,37 11,44 11,49 38,50 15,51 37,51 14,52 40,52 40,53 43,54 43,56 54,57 39,58 53,60 54,60 55,60		seen on w103; item to assign
+abs	fold_pairs	46,16 20,33 18,35 52,52 21,41 55,54	max=0	knav_cutover zones: fold 0
+ratchet	routes_bad	world	abs=0	named routes: none may pass on the baseline and fail now (kenshi-k16.7.340)
+abs	routes_bad	world	max=13	named routes: the 13 that fail on w106 (Hub interiors from a guessed street point, Storm House ramp, two Metal Arch decks, 6c0815 stops short); lower it as they are fixed

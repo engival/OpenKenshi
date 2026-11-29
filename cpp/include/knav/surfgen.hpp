@@ -76,6 +76,9 @@ struct Input
 	// An explicit pruning seed (a point on the floor, in the shapes' frame), overriding the lowest walkable piece: what the faces reach from it over
 	// links, either side, is the walkable area. For tests and debugging.
 	std::optional<std::array<double, 3>> seed;
+	// A ruin's interior job (rwh.360): the one seed is a ray down from the building's origin (0, 0 in its own frame); every region within 4 u of
+	// where it lands stays. Set by the pose branch when the building has a destroyed boundary; no landing: the older rule.
+	bool rayFromOrigin = false;
 	Side side = Side::Interior;
 	// The building's pose: world = origin + rotation (w, x, y, z) * local. Set: `shapes` and `mask` are in the building's own frame
 	// (kworld::AreaBuilding::localShapes / localMask), the seed is in the world, and the mesh comes out in the world. Bake buildings in their own

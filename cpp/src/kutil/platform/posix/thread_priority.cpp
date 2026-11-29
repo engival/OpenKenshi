@@ -1,6 +1,7 @@
-#pragma once
-// setThreadPriority / threadPriorityValue / usableCpus, POSIX (see kutil/thread_priority.hpp). One header for Linux and macOS: they
+// setThreadPriority / threadPriorityValue / usableCpus, POSIX (see kutil/thread_priority.hpp; compiled here so the OS headers stay out of its users, kenshi-k16.24.17). One header for Linux and macOS: they
 // differ in two spots (the thread id for setpriority, the affinity mask), both behind #ifdef __APPLE__ / __linux__.
+#include "kutil/thread_priority.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -16,13 +17,13 @@
 #include <pthread/qos.h>
 #endif
 
-namespace kutil::platform {
+namespace kutil {
 
 #ifdef __linux__
-inline id_t threadId() { return static_cast<id_t>(::syscall(SYS_gettid)); }
+static id_t threadId() { return static_cast<id_t>(::syscall(SYS_gettid)); }
 #endif
 
-inline bool setThreadPriority(ThreadPriority priority, std::string* error)
+bool setThreadPriority(ThreadPriority priority, std::string* error)
 {
 #ifdef __APPLE__
 	const qos_class_t qos = priority == ThreadPriority::Lowest ? QOS_CLASS_BACKGROUND
@@ -46,7 +47,7 @@ inline bool setThreadPriority(ThreadPriority priority, std::string* error)
 #endif
 }
 
-inline int threadPriorityValue()
+int threadPriorityValue()
 {
 #ifdef __APPLE__
 	return ::getpriority(PRIO_PROCESS, 0);
@@ -56,7 +57,7 @@ inline int threadPriorityValue()
 #endif
 }
 
-inline unsigned usableCpus()
+unsigned usableCpus()
 {
 #ifdef __linux__
 	cpu_set_t set;
@@ -67,4 +68,4 @@ inline unsigned usableCpus()
 	return std::max(1u, std::thread::hardware_concurrency());
 }
 
-} // namespace kutil::platform
+} // namespace kutil

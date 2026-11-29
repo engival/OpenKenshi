@@ -99,7 +99,7 @@ void LineOfSight::ensure(std::int32_t region)
 		}
 	}
 	// The foliage whose collision a ray can hit: the rocks and trunks of the zone cells the region overlaps (the scatter is the
-	// exe's, kworld::generateFoliage; the instance's world transform is addFoliage's placeModel). The `navmesh cutter` discs (use
+	// exe's, kworld::generateFoliage; the instance's world transform is addFoliage's placeModel). The `navmesh cutter` boxes (use
 	// Projected, a unit high) are the bake's, not a hull.
 	std::vector<kworld::WorldShape> foliageShapes;
 	if (foliage_ == nullptr)

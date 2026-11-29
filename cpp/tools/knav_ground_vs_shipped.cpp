@@ -1,7 +1,7 @@
 // knav_ground_vs_shipped: dev tool (kenshi-k16.7.231). The ground window of a zone (terrain + cutters + tops, as the bake's ground pass) against the
 // shipped navtile's world mesh: faces, vertices, wall edges, the share of our wall within 1 u (xz) of the shipped wall and the reverse, and the
 // ground pass's time. Samples within 2 u of the zone box are left out (the window edge is no wall of the original's).
-//   knav_ground_vs_shipped [--base] [--depth=U] [--nocorridor] I,J ...       --base: the rules before kenshi-k16.7.231 (10 u2 / 1 u, no loop guards, height-error order)
+//   knav_ground_vs_shipped [--base] [--depth=U] [--concave=U2] [--nocorridor] I,J ...       --base: the rules before kenshi-k16.7.231 (10 u2 / 1 u, no loop guards, height-error order)
 #include "knav/ground.hpp"
 #include "knav/area.hpp"
 #include "knav/native.hpp"
@@ -390,7 +390,7 @@ int main(int argc, char** argv)
 		bool base = false, noCorridor = false, noMaterial = false;
 		int buildings = 0;
 		bool weld = false, bake = false, features = false;
-		double depth = -1;
+		double depth = -1, concave = -1;
 		std::vector<std::pair<int, int>> zones;
 		for (int i = 1; i < argc; ++i)
 		{
@@ -399,6 +399,8 @@ int main(int argc, char** argv)
 				base = true;
 			else if (!std::strncmp(argv[i], "--depth=", 8))
 				depth = std::atof(argv[i] + 8);
+			else if (!std::strncmp(argv[i], "--concave=", 10))
+				concave = std::atof(argv[i] + 10);
 			else if (!std::strncmp(argv[i], "--buildings=", 12))
 				buildings = std::atoi(argv[i] + 12);
 			else if (!std::strcmp(argv[i], "--weld"))
@@ -417,6 +419,8 @@ int main(int argc, char** argv)
 		ground::Params prm;
 		if (depth >= 0)
 			prm.borderDepth = depth;
+		if (concave >= 0)
+			prm.concaveArea = concave;
 		if (noCorridor)
 			prm.corridorMin = 0;
 		if (noMaterial)

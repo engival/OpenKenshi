@@ -26,10 +26,13 @@ int main()
 		(void)before;
 #ifndef _WIN32
 		check(lowered == 19, "lowest reads back as nice 19");
+#ifdef __linux__
+		// Linux only: macOS threads do not inherit the nice value (GitHub CI, kenshi-k16.24.17); the bake threads lower themselves
 		int inherited = -1;
 		std::thread child([&] { inherited = kutil::threadPriorityValue(); });
 		child.join();
 		check(inherited == 19, "a thread started by a lowered one inherits it");
+#endif
 		std::string refusal;
 		if (kutil::setThreadPriority(kutil::ThreadPriority::Raised, &refusal))
 			check(kutil::threadPriorityValue() < 0, "a granted raise reads back below 0");

@@ -9,9 +9,43 @@
 #include "kworld/zones.hpp"
 
 #include <algorithm>
+#include <deque>
+#include <optional>
+#include <unordered_map>
+#include <memory>
 #include <string>
 
 namespace kworld {
+
+namespace {
+void addCoverage(CollisionCoverage& to, const CollisionCoverage& from)
+{
+	static_assert(sizeof(CollisionCoverage) == 25 * sizeof(std::size_t), "CollisionCoverage gained a field: add it here");
+	to.placements += from.placements;
+	to.placementsWithCollision += from.placementsWithCollision;
+	to.placementsRenderOnly += from.placementsRenderOnly;
+	to.placementsNoGeometry += from.placementsNoGeometry;
+	to.placementsMissingTarget += from.placementsMissingTarget;
+	to.parts += from.parts;
+	to.partsWithCollision += from.partsWithCollision;
+	to.partsRenderOnly += from.partsRenderOnly;
+	to.partsNoGeometry += from.partsNoGeometry;
+	to.partsFlagged += from.partsFlagged;
+	to.partsRuinRemoved += from.partsRuinRemoved;
+	to.partsFileUnreadable += from.partsFileUnreadable;
+	for (std::size_t i = 0; i < to.pathModes.size(); ++i)
+		to.pathModes[i] += from.pathModes[i];
+	to.gatewayPlacements += from.gatewayPlacements;
+	to.doors += from.doors;
+	to.doorsWithoutCollision += from.doorsWithoutCollision;
+	to.foliageInstances += from.foliageInstances;
+	to.foliageWithCollision += from.foliageWithCollision;
+	to.foliageWalkable += from.foliageWalkable;
+	to.foliageCutters += from.foliageCutters;
+	to.furniture += from.furniture;
+	to.furnitureWithCollision += from.furnitureWithCollision;
+}
+} // namespace
 
 std::vector<WorldShape> AreaGeometry::flatShapes() const
 {
@@ -39,6 +73,69 @@ struct AreaGatherer::State
 	Features features;
 	Towns towns;
 	InteriorLayouts layouts;
+	// generateFoliage per cell, newest last: a gather of one zone generates its 3 x 3 cells, so a sweep over zones generates every cell nine times
+	// (the 4096-zone resident load: 76 % of the gather time, kenshi-k16.7.331). The scatter is a pure function of the cell, so a bounded cache is safe.
+	std::deque<std::pair<int, std::shared_ptr<const std::vector<FoliageInstance>>>> foliageCache;
+	static constexpr std::size_t kFoliageCacheCells = 160;
+
+	std::shared_ptr<const std::vector<FoliageInstance>> foliageOf(ZoneCell cell)
+	{
+		const int key = cell.z * kZoneCellsPerAxis + cell.x;
+		for (const auto& [at, trees] : foliageCache)
+			if (at == key)
+				return trees;
+		auto trees = std::make_shared<const std::vector<FoliageInstance>>(generateFoliage(cell, terrain, biomes, gameData, features, towns));
+		foliageCache.emplace_back(key, trees);
+		if (foliageCache.size() > kFoliageCacheCells)
+			foliageCache.pop_front();
+		return trees;
+	}
+
+	struct BuiltBuilding
+	{
+		std::optional<AreaBuilding> building; // none when the placement has no nav (no collision, or ignored)
+		CollisionCoverage coverage; // what building it added to a gather's coverage
+	};
+	std::unordered_map<std::size_t, BuiltBuilding> buildingCache; // by index in `placed`
+	static constexpr std::size_t kBuildingCacheMax = 4000;
+
+	BuiltBuilding buildBuilding(const PlacedInstance& placed)
+	{
+		BuiltBuilding out;
+		CollisionCoverage& coverage = out.coverage;
+		std::vector<WorldShape> shapes;
+		const auto nav = library.addBuilding(placed, shapes, coverage);
+		// The furniture belongs to the building: its shapes go and come with it (a runtime removal, a destroyed building).
+		if (const InteriorLayout* layout = nav ? layouts.of(placed) : nullptr)
+			library.addFurniture(placed, *layout, shapes, coverage);
+		if (nav)
+		{
+			std::shared_ptr<const std::vector<WorldShape>> maskShapes, localShapes, localMask;
+			if (nav->pathMode == PathMode::Walkable && !nav->interiorTerrain && !shapes.empty())
+			{
+				std::vector<WorldShape> mask;
+				if (library.addInteriorMask(placed, mask) && !mask.empty())
+				{
+					maskShapes = std::make_shared<const std::vector<WorldShape>>(std::move(mask));
+					PlacedInstance local = placed;
+					local.x = local.y = local.z = 0.0;
+					local.qw = 1.0;
+					local.qx = local.qy = local.qz = 0.0;
+					CollisionCoverage unused;
+					std::vector<WorldShape> ls, lm;
+					library.addBuilding(local, ls, unused);
+					if (const InteriorLayout* layout = layouts.of(placed))
+						library.addFurniture(local, *layout, ls, unused);
+					library.addInteriorMask(local, lm);
+					localShapes = std::make_shared<const std::vector<WorldShape>>(std::move(ls));
+					localMask = std::make_shared<const std::vector<WorldShape>>(std::move(lm));
+				}
+			}
+			out.building = AreaBuilding{ placementId(placed), placed, *nav,
+				std::make_shared<const std::vector<WorldShape>>(std::move(shapes)), std::move(maskShapes), std::move(localShapes), std::move(localMask) };
+		}
+		return out;
+	}
 
 	State(std::string_view dataDir, const Heightmap& heightmap, const kdata::GameData* shared)
 		: root(dataDir), terrain(heightmap),
@@ -70,6 +167,13 @@ AreaSources AreaGatherer::sources() const
 	return { s.gameData, s.layouts, s.terrain, s.biomes, s.features, s.towns };
 }
 
+void AreaGatherer::dropCaches()
+{
+	state_->foliageCache.clear();
+	state_->buildingCache.clear();
+	state_->library.dropModels();
+}
+
 void AreaGatherer::addPlacement(const PlacedInstance& placed)
 {
 	state_->placed.push_back(placed);
@@ -79,50 +183,30 @@ AreaGeometry AreaGatherer::gather(ZoneCell min, ZoneCell max)
 {
 	State& s = *state_;
 	AreaGeometry area;
-	for (const PlacedInstance& placed : s.placed)
+	for (std::size_t index = 0; index < s.placed.size(); ++index)
 	{
+		const PlacedInstance& placed = s.placed[index];
 		const ZoneCell cell = placed.positionCell;
 		if (cell.x >= min.x - 1 && cell.x <= max.x + 1 && cell.z >= min.z - 1 && cell.z <= max.z + 1)
 		{
-			std::vector<WorldShape> shapes;
-			const auto nav = s.library.addBuilding(placed, shapes, area.coverage);
-			// The furniture belongs to the building: its shapes go and come with it (a runtime removal, a destroyed building).
-			if (const InteriorLayout* layout = nav ? s.layouts.of(placed) : nullptr)
-				s.library.addFurniture(placed, *layout, shapes, area.coverage);
-			if (nav)
+			// A building is a pure function of its placement, and a zone's gather takes the 3 x 3 cells round it: a sweep builds each nine times.
+			auto cached = s.buildingCache.find(index);
+			if (cached == s.buildingCache.end())
 			{
-				std::shared_ptr<const std::vector<WorldShape>> maskShapes, localShapes, localMask;
-				if (nav->pathMode == PathMode::Walkable && !nav->interiorTerrain && !shapes.empty())
-				{
-					std::vector<WorldShape> mask;
-					if (s.library.addInteriorMask(placed, mask) && !mask.empty())
-					{
-						maskShapes = std::make_shared<const std::vector<WorldShape>>(std::move(mask));
-						PlacedInstance local = placed;
-						local.x = local.y = local.z = 0.0;
-						local.qw = 1.0;
-						local.qx = local.qy = local.qz = 0.0;
-						CollisionCoverage unused;
-						std::vector<WorldShape> ls, lm;
-						s.library.addBuilding(local, ls, unused);
-						if (const InteriorLayout* layout = s.layouts.of(placed))
-							s.library.addFurniture(local, *layout, ls, unused);
-						s.library.addInteriorMask(local, lm);
-						localShapes = std::make_shared<const std::vector<WorldShape>>(std::move(ls));
-						localMask = std::make_shared<const std::vector<WorldShape>>(std::move(lm));
-					}
-				}
-				area.buildings.push_back({ placementId(placed), placed, *nav,
-					std::make_shared<const std::vector<WorldShape>>(std::move(shapes)), std::move(maskShapes), std::move(localShapes), std::move(localMask) });
+				if (s.buildingCache.size() >= State::kBuildingCacheMax)
+					s.buildingCache.clear();
+				cached = s.buildingCache.emplace(index, s.buildBuilding(placed)).first;
 			}
+			addCoverage(area.coverage, cached->second.coverage);
+			if (cached->second.building)
+				area.buildings.push_back(*cached->second.building);
 		}
 	}
 
 	std::vector<WorldShape> foliage;
 	for (int z = std::max(min.z - 1, 0); z <= std::min(max.z + 1, kZoneCellsPerAxis - 1); ++z)
 		for (int x = std::max(min.x - 1, 0); x <= std::min(max.x + 1, kZoneCellsPerAxis - 1); ++x)
-			for (const FoliageInstance& tree :
-				generateFoliage({ x, z }, s.terrain, s.biomes, s.gameData, s.features, s.towns))
+			for (const FoliageInstance& tree : *s.foliageOf({ x, z }))
 				s.library.addFoliage(tree, foliage, area.coverage);
 	std::vector<WorldShape> featureShapes;
 	for (const FeaturePlacement& feature : s.features.placements())

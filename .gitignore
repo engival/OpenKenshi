@@ -30,3 +30,4 @@ __pycache__/
 
 # recorded at test time by ksim_simlink_sample (build dir), never committed: game-data strings (kenshi-379.14.9)
 docs/formats/simlink_sample.bin
+/navcheck_out/

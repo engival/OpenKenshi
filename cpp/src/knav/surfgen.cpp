@@ -1322,6 +1322,9 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			if (tilted)
 				in.seed = shear(*in.seed);
 		}
+		for (const kworld::WorldShape* w : input.shapes)
+			if (w != nullptr && w->boundary)
+				in.rayFromOrigin = true; // a ruin: its interior job seeds from a ray down from the building origin (rwh.360)
 		native::Mesh mesh = generate(in, sheared, report);
 		for (P3& v : mesh.vertices)
 			v = toWorld(v);
@@ -2157,10 +2160,54 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 	// to sink into the ground. So it's literally the lowest walkable piece that counts"; a centre or origin point has no floor under it in the
 	// Deadlands warehouse). An explicit seed overrides (tests).
 	std::vector<std::size_t> seedFaces;
-	if (ruin && !input.seed)
+	// A ruin's interior job (rwh.360, rwh.350): setDestroyed destroys every LocationNode, so the one seed is the downward ray from the building origin;
+	// Havok keeps every region within 4 u of where it lands. No list of seed rooms, no ring logic.
+	bool rayLanded = false;
+	if (input.rayFromOrigin && !input.seed)
 	{
-		// a ruin: one seed, in the largest room of its interior (the zone side floods from it too, over the seam to the ramp and the door). The walls
-		// cut the floor into rooms and the seed decides which is kept; the exe's is a node or the centre (rwh.290), not known per building here.
+		const P2 q{ 0.0, 0.0 };
+		const auto distanceTo = [&](std::size_t f)
+		{
+			const Poly xz = faceXz(faces[f]);
+			bool inside = true;
+			double distance = 1e30;
+			for (std::size_t k = 0; k < xz.size(); ++k)
+			{
+				const P2 &a = xz[k], &b = xz[(k + 1) % xz.size()];
+				inside = inside && cross2(a, b, q) >= 0.0;
+				const double length2 = (b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]);
+				const double t = length2 > 0.0 ? std::clamp(((q[0] - a[0]) * (b[0] - a[0]) + (q[1] - a[1]) * (b[1] - a[1])) / length2, 0.0, 1.0) : 0.0;
+				distance = std::min(distance, std::hypot(q[0] - a[0] - t * (b[0] - a[0]), q[1] - a[1] - t * (b[1] - a[1])));
+			}
+			return inside ? 0.0 : distance;
+		};
+		// the ray starts at the origin and goes down: the highest floor under it (a floor within 1 u above counts, the origin sits on the slab)
+		std::size_t landing = SIZE_MAX;
+		double landingY = -1e30;
+		for (std::size_t f = 0; f < faces.size(); ++f)
+		{
+			if (tinyIsland[f] || distanceTo(f) > 0.0)
+				continue;
+			const double y = faces[f].plane.at(q[0], q[1]);
+			if (y <= 1.0 && y > landingY)
+			{
+				landingY = y;
+				landing = f;
+			}
+		}
+		if (landing != SIZE_MAX)
+		{
+			rayLanded = true;
+			for (std::size_t f = 0; f < faces.size(); ++f)
+				if (!tinyIsland[f] && distanceTo(f) <= 4.0 && std::abs(faces[f].plane.at(q[0], q[1]) - landingY) <= 4.0)
+					seedFaces.push_back(f);
+		}
+	}
+	if (rayLanded)
+	{
+		// seeded above
+	} else if (ruin && !input.seed) {
+		// a closed ring and no landing (nothing under the origin): the largest room of its interior, as before
 		std::size_t room = SIZE_MAX;
 		for (std::size_t c = 0; c < componentArea.size(); ++c)
 			if (room == SIZE_MAX || componentArea[c][0] > componentArea[room][0])

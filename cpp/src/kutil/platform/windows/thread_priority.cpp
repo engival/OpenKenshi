@@ -1,16 +1,20 @@
-#pragma once
-// setThreadPriority / threadPriorityValue / usableCpus, Windows (see kutil/thread_priority.hpp).
+// setThreadPriority / threadPriorityValue / usableCpus, Windows (see kutil/thread_priority.hpp; compiled here so the OS headers stay out of its users, kenshi-k16.24.17).
+#include "kutil/thread_priority.hpp"
+
 #include <algorithm>
 #include <string>
 #include <thread>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 
-namespace kutil::platform {
+namespace kutil {
 
-inline bool setThreadPriority(ThreadPriority priority, std::string* error)
+bool setThreadPriority(ThreadPriority priority, std::string* error)
 {
 	const HANDLE thread = ::GetCurrentThread();
 	bool ok = true;
@@ -27,12 +31,12 @@ inline bool setThreadPriority(ThreadPriority priority, std::string* error)
 	return ok;
 }
 
-inline int threadPriorityValue()
+int threadPriorityValue()
 {
 	return ::GetThreadPriority(::GetCurrentThread());
 }
 
-inline unsigned usableCpus()
+unsigned usableCpus()
 {
 	DWORD_PTR process = 0, system = 0;
 	if (::GetProcessAffinityMask(::GetCurrentProcess(), &process, &system) && process != 0)
@@ -45,4 +49,4 @@ inline unsigned usableCpus()
 	return std::max(1u, std::thread::hardware_concurrency());
 }
 
-} // namespace kutil::platform
+} // namespace kutil

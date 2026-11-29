@@ -1,0 +1,45 @@
+# Named routes of the whole-world navmesh check (kenshi-k16.7.340; tools/navcheck.sh runs them with knav_navroutes on the tree's runtime mesh).
+# name	doors	expect	start x y z	goal x y z	body radius	note
+#   doors: open (the tree as baked) | shut (every keyed door locked: a locked door refuses a plan). expect: route (reaches the goal: ends on it within 6 u, no approach
+#   point) | none (must not: a shut door's room, a way round the door is the failure). Goal y `-`: the ground nearest in xz at any height. Radius 4 = the Wanderer's body.
+#   Zones: the box of start and goal grown by one zone, the tree's zone files merged. A route whose zone has no file in the tree FAILs (check "no zone file").
+#   Coordinates: asks = the tests that carry the asks' places (knav_outpost_floor2, ksim_route_longhouse, knav_storm_house, ksim_storm_door, ksim_gate_heft_hole);
+#   bridges = the Metal Arch Bridge deck ends of knav_ground_features' three sites (shape bounds, 30 u in); Hub interiors = ksim_verify_interiors on 20,32 (dev log
+#   interiors_20_32): the street start is its door-step guess B (xz), at the door's height, the goal the floor-0 goal. Interiors that fail from B today stay
+#   in the list; the ratchet row of navcheck_thresholds.tsv holds the count of the failing rows.
+heft_longhouse_f0	open	route	68338.93	1174.30	-71117.49	68330.125	1174.30	-71207.391	4	ask: the user's Heft Longhouse route (ksim_route_longhouse)
+outpost_s4_f0_to_f2	open	route	67772.7	1203.4	-71427.9	67724.0	1246.29	-71480.0	4	ask: Outpost s-IV floor 0 to floor 2 (knav_outpost_floor2)
+outpost_s4_f2_to_f0	open	route	67724.0	1246.29	-71480.0	67772.7	1203.4	-71427.9	4	ask: the same, down
+storm_house_ramp	open	route	-51085.0	1530.0	3145.0	-51192.0	1577.0	3192.0	4	ask: Hub Storm House 3384 from outside by the east ramp (knav_storm_house)
+hub_barman	open	route	-50642.5	1089.0	-1095.3	-50600.0	-	-1190.0	4	ask: the barman's bar from outside the Storm door (ksim_storm_door, ksim_barman_node)
+gate_heft_south	open	route	66496.56	970.0	-53185.93	66254.188	-	-52593.66	4	ask: through the south gate of Heft (ksim_gate_heft_hole)
+squin_stair_foot	open	route	-61660.0	324.0	16300.0	-61643.56	324.99	16332.44	4	Border Zone 18,35 stair foot, 0.8 k E of Squin: a street point to the foot's ground vertex (reviews/2026-11-29-ground-simplify/REPORT.md)
+metal_arch_53_32184	open	route	318.2	1204.1	-32910.9	-191.6	1201.8	-31450.0	4	Metal Arch Bridge: rim ground to rim ground over the deck (knav_ground_features site)
+metal_arch_54433_95121	open	route	-54124.4	1617.7	-95828.7	-54721.3	1583.3	-94403.7	4	Metal Arch Bridge: rim ground to rim ground over the deck
+metal_arch_12399_29427	open	route	11704.9	1200.6	-29998.9	13108.6	1234.8	-28874.1	4	Metal Arch Bridge (the 345 u deck): rim ground to rim ground
+hub_80815	open	route	-51589.0	1613.7	2205.0	-51638.4	1615.5	2140.7	4	Hub 20,32 interior 80815, street point B
+hub_100815	open	route	-50801.0	1551.3	3215.0	-50777.4	1552.4	3209.5	4	Hub 20,32 interior 100815, street point B
+hub_120815	open	route	-50975.0	1580.4	3587.0	-51029.8	1580.5	3647.3	4	Hub 20,32 interior 120815, street point B
+hub_190815	open	route	-51111.0	1572.1	3168.0	-51131.3	1572.8	3183.1	4	Hub 20,32 interior 190815, street point B
+hub_660815	open	route	-51342.0	1617.0	2560.0	-51404.7	1609.3	2335.2	4	Hub 20,32 interior 660815, street point B
+hub_6c0815	open	route	-51916.0	1758.7	4196.0	-51962.9	1758.9	4294.5	4	Hub 20,32 interior 6c0815, street point B
+hub_1f0815	open	route	-50978.0	1625.6	3925.0	-50999.9	1626.3	3986.8	4	Hub 20,32 interior 1f0815, street point B
+hub_a0815	open	route	-50828.0	1575.5	3569.0	-50781.0	1576.2	3560.3	4	Hub 20,32 interior a0815, street point B
+hub_c0815	open	route	-51323.0	1589.5	3358.0	-51341.1	1590.4	3332.6	4	Hub 20,32 interior c0815, street point B
+hub_160815	open	route	-51029.0	1551.1	3413.0	-51116.5	1550.7	3421.2	4	Hub 20,32 interior 160815, street point B
+hub_1c0815	open	route	-51388.0	1614.1	3125.0	-51461.4	1615.2	3108.1	4	Hub 20,32 interior 1c0815, street point B
+hub_430815	open	route	-52019.0	1761.3	4426.0	-52018.6	1763.3	4580.0	4	Hub 20,32 interior 430815, street point B
+hub_5d0815	open	route	-51671.0	1716.5	4067.0	-51617.4	1715.8	4121.4	4	Hub 20,32 interior 5d0815, street point B
+hub_630815	open	route	-51348.0	1584.0	2832.0	-51378.8	1584.4	2821.1	4	Hub 20,32 interior 630815, street point B
+hub_690815	open	route	-51572.0	1674.5	3910.0	-51605.5	1673.3	3876.9	4	Hub 20,32 interior 690815, street point B
+hub_6f0815	open	route	-51862.0	1758.2	4417.0	-51786.6	1757.0	4437.1	4	Hub 20,32 interior 6f0815, street point B
+hub_720815	open	route	-51387.0	1586.0	2978.0	-51427.1	1587.0	2967.9	4	Hub 20,32 interior 720815, street point B
+hub_850815	open	route	-51421.0	1624.7	3474.0	-51532.0	1622.3	3595.2	4	Hub 20,32 interior 850815, street point B
+hub_408e0815	open	route	-51389.0	1629.4	3639.0	-51448.2	1629.1	3749.5	4	Hub 20,32 interior 408e0815, street point B
+hub_e0815	open	route	-51239.0	1587.3	3587.0	-51288.9	1588.3	3555.2	4	Hub 20,32 interior e0815, street point B
+hub_600815	open	route	-51259.0	1582.7	2667.0	-51155.5	1579.6	2642.5	4	Hub 20,32 interior 600815, street point B
+hub_600815_shut	shut	none	-51259.0	1582.7	2667.0	-51155.5	1579.6	2642.5	4	Hub interior only a keyed door joins (int_sealed): must fail with the doors shut
+longhouse_door_open	open	route	68521.9	1369.1	-70771.5	68500.0	1383.0	-70750.0	4	Heft Longhouse: from outside to the room behind its door, doors open (the shut row's twin)
+longhouse_door_shut	shut	none	68521.9	1369.1	-70771.5	68500.0	1383.0	-70750.0	4	Heft Longhouse: from outside to the room behind its door (knav_longhouse_door), door shut
+storm_bar_open	open	route	-50642.5	1089.0	-1095.3	-50600.0	-	-1190.0	4	Hub Storm door: the bar behind it, doors open (the shut row's twin)
+storm_bar_shut	shut	none	-50642.5	1089.0	-1095.3	-50600.0	-	-1190.0	4	Hub Storm door (ksim_storm_door): the bar behind it with every door shut

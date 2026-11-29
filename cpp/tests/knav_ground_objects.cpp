@@ -178,7 +178,7 @@ int main()
 			{ "wall / fence (an isolated wall-walk reaches no ground)", "Defensive Wall III Short", -97261, 46611, true, false, 30, 400 },
 			{ "wall gate (masked: surfgen's tops)", "Defensive Gate III", -79465, 114501, true, false, 30 },
 			{ "wall ramp", "Defensive Wall Ramp IV", -83399, -38971, true, true, 200, 400 },
-			{ "ore node (no parts)", "Iron Resource", -100815, -29562, false, false, 15 },
+			{ "ore node (no parts)", "Iron Resource", -100815, -29562, false, false, 12 },	// 12 u: at 15 the window reaches the corner of a tree's carve box (kenshi-k16.7.334)
 			{ "mine / quarry machine", "Quarry Mine B", -48381, -57820, true, false, 100, 400 },
 			{ "windmill", "Wind Generator", -83250, -37395, true, false, 30 },
 			{ "generator", "Generator II", -80511, 114759, true, false, 15 },
@@ -197,7 +197,7 @@ int main()
 			{ "foliage with collision (Obstacle)", "ResourceRock-IRON01", -12833, -144021, true, false, 15 },
 			{ "foliage walkable collision, level with the ground (no cutter: walked across in the original, kenshi-ffmi.14)", "TreeFall01", -77686, -83856, false, false, 15 },
 			{ "foliage walkable collision over the climb (the shipped mesh lies on its top)", "TreeFall03", -75884, -88229, true, true, 15 },
-			{ "foliage cutter disc only (Projected: the footprint of its walls cuts the ground)", "FOLIAGE_Boulder01", -71596, 616, true, false, 8 },
+			{ "foliage cutter box only (Projected: the footprint of its walls cuts the ground)", "FOLIAGE_Boulder01", -71596, 616, true, false, 8 },
 			{ "foliage neither (grass)", "PhantomGrass001", 82019, -51239, false, false, 15 },
 			{ "feature: bridge", "Metal Arch Bridge", -54433, -95121, true, true, 600, 900 },
 			{ "feature: bridge", "Metal Arch Bridge", 12399, -29427, true, true, 600, 900 },

@@ -89,6 +89,9 @@ public:
 	// A placement the zone files do not carry (a save's own building, a player construction): later gathers of its zone see it.
 	void addPlacement(const PlacedInstance& placed);
 
+	// Forgets the per-cell foliage scatter a sweep of gathers kept (a gather regenerates what it needs): after a world-wide pass.
+	void dropCaches();
+
 	// What the gatherer loaded; the references live as long as it does (terrain is the caller's).
 	AreaSources sources() const;
 

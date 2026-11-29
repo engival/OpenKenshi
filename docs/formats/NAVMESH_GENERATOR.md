@@ -475,7 +475,7 @@ Tests added with the implementation need `cpp/tests/validity/` rows (class, sour
 User 2026-11-25: "Placing every object on that new navmesh (needs a bit of design, but it should be a simple merge, not a recast); That's rocks,
 iron mines, machines, bedrolls, features, outhouses, windmills, whatever..." Input: the object census (kenshi-k16.7.187,
 `docs/reviews/2026-11-25-object-census/README.md`, figures below are from it). An **object** is any placed thing with collision that is not a
-masked building: zone placements without an interior mask, collided foliage (rocks, ore rocks, fallen trees), cutter discs and map features.
+masked building: zone placements without an interior mask, collided foliage (rocks, ore rocks, fallen trees), cutter boxes and map features.
 Masked buildings stay sections 0-6 (interior + zone side), joined to the ground by kenshi-k16.7.188; an object uses the same machinery as a
 building with no mask ("with no mask: keep everything", section 0), so there is one rule set, not a second generator.
 
@@ -484,7 +484,7 @@ building with no mask ("with no mask: keep everything", section 0), so there is 
 | use | from | the ground | its own faces |
 |---|---|---|---|
 | none (IGNORE) | path mode 0, `is node`, seat furniture, ore zone placements (no parts) | untouched | none |
-| Projected | path mode 1, cutter discs (`navmesh cutter` radius) | cut at every height under its xz cover | none |
+| Projected | path mode 1, cutter boxes (`navmesh cutter` radius: the original's axis-aligned carve box; a 12-sided disc until kenshi-k16.7.334) | cut at every height under its xz cover | none |
 | Obstacle | path mode 2, `is unwalkable roof` parts, collided foliage | cut by the span rule: (ground + 0.1, ground + 18] | none |
 | Walkable | path mode 3, `walkable` foliage, **map features that are bridges** (O2: other features are Obstacle) | cut by the span rule | up-facing faces, as below |
 

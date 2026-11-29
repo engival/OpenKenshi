@@ -1100,28 +1100,31 @@ bool CollisionLibrary::addFoliage(const FoliageInstance& instance, std::vector<W
 		}
 		return true;
 	}
-	// No collision: a disc of `navmesh cutter` radius, scaled by the instance.
+	// No collision: the original carves a box of +-(`navmesh cutter` radius x the instance's scale) on the world's x and z, whatever the instance's
+	// turn (kinspect navbake_static C29 / C30; the shipped ground's small holes are these squares: 137 of the 214 of 10 to 1000 u2 in zone 25,32,
+	// kenshi-k16.7.334). A 12-sided disc until then: three times the corners on every tree, none of which the simplifier may take.
 	const double radius = mesh->floatOr("navmesh cutter", 0.0f) * instance.scale;
 	if (radius <= 0.0)
 		return false;
-	constexpr int kSides = 12;
-	CollisionShape disc;
-	disc.closed = true;
+	constexpr int kSides = 4;
+	constexpr double kCornerX[kSides] = { 1, -1, -1, 1 }, kCornerZ[kSides] = { 1, 1, -1, -1 };
+	CollisionShape box;
+	box.closed = true;
 	for (const double y : { 0.0, 1.0 })
 		for (int k = 0; k < kSides; ++k)
 		{
-			disc.vertices.push_back(static_cast<float>(radius * std::cos(2 * kPi * k / kSides)));
-			disc.vertices.push_back(static_cast<float>(y));
-			disc.vertices.push_back(static_cast<float>(radius * std::sin(2 * kPi * k / kSides)));
+			box.vertices.push_back(static_cast<float>(radius * kCornerX[k]));
+			box.vertices.push_back(static_cast<float>(y));
+			box.vertices.push_back(static_cast<float>(radius * kCornerZ[k]));
 		}
 	for (std::uint32_t k = 0; k < kSides; ++k)
 	{
 		const std::uint32_t next = (k + 1) % kSides;
 		for (const std::uint32_t index : { k, k + kSides, next + kSides, k, next + kSides, next })
-			disc.indices.push_back(index);
+			box.indices.push_back(index);
 	}
 	CollisionModel cutter;
-	cutter.shapes.push_back(std::move(disc));
+	cutter.shapes.push_back(std::move(box));
 	++coverage.foliageCutters;
 	placeModel(cutter, pos, { 1.0, 0.0, 0.0, 0.0 }, 1.0, NavUse::Projected, true, out);
 	return true;

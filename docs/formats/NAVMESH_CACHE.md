@@ -1109,6 +1109,35 @@ zone's rebake (Hub ~0.8 s) run on the tick, in `syncNavCoverage`, the first time
 - **Report (first build):** cold whole-world time on the pool and on one thread (estimate 13-16 min single), disk of a fully cached
   world, RSS of the pool, tick wall-time p99 / max on the gate_heft far walk before and after (kenshi-k16.6.699 measures before).
 
+### Whole-world resident load: memory and start time (kenshi-k16.7.331, 2026-11-29, recipe 106 keys unchanged)
+
+`--nav-resident world` loads 4096 zones, 1,297,131 tiles, 21.6 M polys, 4.13 GB of tile bytes, region by region
+(`MeshNavigator::makeResident`). Measured on the complete shared cache, all 4096 zones read from it, no bake:
+
+| | before (k16.7.331 off) | after |
+|---|---|---|
+| RSS after load | see the close report | 5.36 GB (peak 5.81 GB) |
+| load | ~282 s (bead, recipe 63) | 169 s, then connected sets 2.2 s |
+
+Where the bytes were (quarter-world box, 1030 zones, 910 MB of tiles: before 3607 MB RSS, after 1807 MB):
+base server 719 MB; `NavMesh::tiles_` 910; Detour's `dtAlloc` copy 910 (`DT_TILE_FREE_DATA`); the same tiles held again in
+the background-bake region cache `bgRegions_` (`bgJoined` keeps every region that has a resident zone, in a resident load all of
+them) ~910; gather and hash caches ~175; Detour tile table 141 (`maxTiles` 2^21 x `dtMeshTile`); tile logs 22; allocator free-held 40-410.
+Cuts: (1) `NavMesh::shareTileData`: Detour borrows the tile's own bytes, one copy not two (resident mesh only; the tile bytes in `tiles_`
+carry the repaired detail edges and link bytes Detour wrote); (2) `makeResident` retires idle `bgRegions_` entries after each region;
+(3) the gatherer and hash caches are dropped and `malloc_trim` runs after the load. What stays: the base (719 MB: data, models, heightmap), the
+Detour table (fixed by `maxTiles`), glibc arena fragmentation from the bake pool's threads.
+
+Start time: the zone key (`zoneCacheKey`) was ~90 % of the load. Its `AreaGatherer::gather(zone, zone)` is serial under `dataMutex_` and
+generated each foliage cell nine times (once per neighbouring zone) and rebuilt each placed building nine times: 76 % and 23 % of the gather.
+`AreaGatherer` now keeps a bounded foliage cache (160 cells) and a bounded per-placement building cache (4000 placements, coverage delta
+stored with it); the gathered geometry and so every key is identical. Quarter world: gather 56.2 s -> 12.8 s, load 64.0 s -> 30.3 s.
+Remaining per zone: `areaDigest` ~3 ms, `hashSource_->zone()` ~5-9 ms, the cache read 0.6 ms.
+
+Locking (k16.7.331 round 2): the gatherer's caches (foliage, buildings) are one unshared state guarded by `dataMutex_`. `standBuildings` was the one
+caller outside it (`addPlacement`, `gather`); it now takes `dataMutex_` for each. `sources()` is read once at construction; `hashSource_` is used only under `dataMutex_`.
+Uncached whole-world starts (empty private cache, 15 min each): base, and the branch twice at once, did not crash; the earlier tick-0 SIGSEGV in `addFoliage` did not reproduce.
+
 ### Bake threads and priority (kenshi-k16.24.1 rework, 2026-11-28)
 
 One budget of bake threads for the pool's zone jobs and `bakeZone`'s own threads: `--bake-threads N|auto` (auto = half the usable CPUs,
@@ -1411,3 +1440,81 @@ Root: CMake cache variable `KNAV_BAKE_CACHE` (compiled in, empty = off), overrid
   until under the cap; it takes each entry's lock non-blockingly and skips unmarked dirs younger than an hour.
 
 - **Gate baseline with both the swim-floor rule (k16.7.96) and the agreement rule (k16.7.128)**, re-recorded with `--write-baseline` on the merged tree. World, 221 zones: cover **96.552%**, surplus **4.354%**, 38,597 pairs, **under 316, over 244**. Against k16.7.96 alone (96.553%, 4.414%, 38,333 pairs, under 298, over 681): cover unchanged, surplus -0.06, under +18, over -437. Against this branch before the merge (89.345%, 11.353%, 36,754 pairs, under 292, over 238): the swim rule lifts cover and cuts surplus, under +24, over +6. The under rise is the kept shipped tiles' coarser ground against the sea spots the swim rule now scores.
+
+## Whole-world navmesh check (kenshi-k16.7.329, user 2026-11-29: "the comprehensive check should be automated")
+
+One automated check of a baked cache tree against the shipped navtiles, every zone, run on every recipe bump. It reads the tree and never bakes
+(`knav_area_table` bakes; its bake-internal figures stay a dev tool). Pieces: `knav_navcheck TREE [X0 Z0 X1 Z1]` (cpp/tools/knav_navcheck.cpp) writes one row per
+zone; `tools/navcheck_report.py` turns rows into the report and the verdict; `tools/navcheck.sh TREE [BASELINE_TREE]` runs both (4 bands at nice 10, about a minute for the world);
+`tools/ci_navcheck.sh` is the CI step (below). Thresholds: `cpp/tests/navcheck_thresholds.tsv`, owned by ksim. Test: `ksim_navcheck_trees` (`tools/navcheck_selftest.sh`: the whole chain on
+two hand-made trees from `knav_navcheck_trees`, data-free).
+
+**Where the report lives:** on the dev box, in the CI root's `navcheck/w<recipe>_<worldKey>/` (`tools/ci_navcheck.sh` holds the path; by hand `NAVCHECK_OUT`, default `navcheck_out/` in the
+checkout): `rows.tsv` (the reader's rows), `report.tsv` (one row per zone: the columns below, `area_ratio`, the baseline's main figures, and `worse`: why the zone fails), `interiors.tsv`
+(every shipped interior's cover), `summary.md` (counts, totals, worst 20 per metric, the world totals and the area moves against the baseline tree), `verdict.txt`, and
+`bead_title.txt` / `bead_body.md`: the bead for ksim, titled `NAVCHECK w<recipe>: PASS` or `FAIL (n zones worse)`. `ci_navcheck.sh` files it as the CI actor through CI's gateway key, as
+the CI result beads are; without the key the two files are the `bd create` title and body.
+
+**What it covers, per zone (ours = the cache file, shipped = the navtile):**
+- walkable area ours / shipped (`ours`, `ship`, `area_ratio`; outdoor and interiors summed, as the shipped zone's total; `ship_out` / `ship_int` apart). The sea zones (21,41 / 62,41 class)
+  are in this ratio. `ours_sea` / `ship_sea` (polygons with every corner on the sea plane) and our `ours_shallow` / `ours_swim` tags are for the record: the shipped tile has no depth split,
+  and a shore polygon with one corner off the plane is not "on the plane", so the two sides differ by how the shore is cut (w103: 0.94 over the world with the total at 1.003);
+- fold pairs and their area (as `knav_fold_census`: overlap above 0.01 u2 within 0.3 u of height, in one tile), interiors included (55,54 class);
+- open shared edges (`open_edges`): boundary edges whose reverse, on the same 1/64 u lattice points and heights within 0.3 u, is a boundary edge too; and tile-line edges Detour left
+  unlinked though the neighbour tile is in the zone (`tile_open`). From the cache these are the mesh-side counterpart of the bake's `NativeTileStats::openShared`, not the same count:
+  on w103 every `open_edges` pair looked at (zone 52,52) is an edge 0.1-0.2 u long and every `tile_open` edge a 0.01 u stub on the tile line, where the bake reports 0;
+- sliver polygons (`slivers`: under 0.5 u2 or a corner under 1 degree) and near-straight boundary vertices (`straight`: both edges walls, the corner within 0.05 u of its
+  neighbours' chord; a vertex a wall could do without), with the shipped mesh's own counts by the same rule beside them (`ship_slivers`, `ship_straight`) (coordinator, user 2026-11-29:
+  both seen at a Squin stair foot);
+- the same two counts by class (kenshi-k16.7.348): `sl_ground` `sl_top` `sl_int` and `st_ground` `st_top` `st_int`, with `ship_` copies. Shipped: ground = face data -1 (terrain material: ground, features, foliage), top = any other data
+  of a zone mesh (1 / 4: building faces and doors), int = an interior's mesh. Ours: the bake tags each Detour polygon with poly flag `kTopFlag` (1<<9, from an object top) or `kInteriorFlag` (1<<10, from an interior mesh);
+  neither = ground, a door polygon (its paint rewrites the flags) counts as a top. A tree baked before the tags reads all ground. Needs a recipe bump (tile bytes change; no save bump). The ratchet rows on `sl_ground` / `st_ground`
+  are the measure of the ground-simplify chain; counts are of Detour polygons after the tile cut, not the generator's faces (the review kenshi-k16.7.334 table counts those).
+- riser steps: links whose two edges lie apart in xz (`steps` of `links`, `knav_fold_census --gaps`);
+- components over the links and the area outside the largest (`comps`, `island_area`) beside the shipped outdoor meshes' (`ship_comps`, `ship_island`), and the area of the polygons the
+  bake cut (`cut_area`: flags 0, the world cull and the prunes). A zone is read alone, so a piece that joins the rest through a neighbour zone counts as an island on both sides;
+- interiors: per shipped interior, the area of our polygons over its faces at their height (clipped to the faces, within 2.5 u of a face's height span) against its own area
+  (`interiors.tsv`; per zone `int_ref` checked, `int_off` under 90 % covered, `int_worst`). Checked: 50 u2 or more and the interior's own stored hash not STALE (an interior in a STALE zone
+  is still a reference when its own hash holds). It measures cover of the shipped floor, not floor of ours where shipped has none (the zone's `area_ratio` sees that). Hub: 17 of 21 at
+  0.93 or more, the same four short as the area table's (kenshi-k16.7.294);
+- flags: shipped zone hash STALE (the original rebakes it on load: no reference, no area row), zone `unbaked`, `noship`, `fail` (the file does not load);
+- routes (user 2026-11-29: "can every cage in a slave shop be reached? every interactable? the top floors?"; doors open, and a doors-shut pass that must fail). Per zone file, by components
+  over the Detour links, no path search; "the ground" is the zone's largest component:
+  - interiors: of our area over a shipped interior's faces, the share on the ground's component (`interiors.tsv` `reach`; `int_cut`: an interior under 0.95, an upper floor or a whole
+    building no link joins), and the same with every keyed door's polygons taken as walls (`shut`; `int_sealed`: joined with the doors open, cut off with them shut: a drop is a way round a door);
+  - interactables: every placed BUILDING with a `functionality` record (containers, cages, beds, stools, machines; the zone's placements and their interior / exterior layouts' furniture,
+    `kworld::navInteriorChildren`), reach = that record's `use range` in xz (the original's pre-task gate, kinspect dt22 / MINE_SELL MQ13) and 20 u in height (ours). The walk ends at the mesh
+    point nearest the object, so the nearest polygon in reach decides: `ok` on the ground's component, `island`, or `none` in reach (`use_none`, `use_island`; `uses.tsv` lists each with
+    its record, place and the shipped mesh's answer by the same rule). `use_off`: ours not ok where shipped is: the figure that fails. Shipped's own misses (`ship_use_off`: the original's
+    hard-to-reach boxes, the fallen towers) are counted and never fail. `use_sealed`: reached with the doors open, cut off with every keyed door shut (gates included);
+  - limits: a zone is read alone (an object within its range of the zone edge is `use_edge`, not judged; a building joined only through a neighbour zone reads as cut); a shipped interior is
+    taken as joined to its zone (its streaming links are not followed); furniture of a layout the game does not spawn (a ruin's) is not told apart; named place-to-place routes are
+    the next block (kenshi-k16.7.340);
+  - w103 / w106: 277 of 908 interiors with floor of ours are not joined to their zone's ground (Hub 20,32: 16 of 21; Detour's own findPath from each to the ground beside it ends Closed);
+    30,615 interactables checked, 9,078 out of reach (5,777 no mesh in range, 3,301 on an island), of which shipped reaches 6,801 and misses 2,277; shipped misses 2,625 in all;
+- off-mesh use nodes (`offmesh`: Detour off-mesh connection polygons; kenshi-k16.7.316): 0 and shown as n/a until that lands.
+
+**Named routes** (kenshi-k16.7.340, user 2026-11-29): `knav_navroutes TREE LIST` (cpp/tools/knav_navroutes.cpp) plans each route of `cpp/tests/navcheck_routes.tsv` with `knav::planRoute` (the
+sim's planner, clearance 4, the sim's 32768-node pool) on the tree's own runtime mesh: the zone files of the box around start and goal, one zone wider, merged by `NavMesh::load(paths, keep)`, so
+a route crosses zone seams as the sim's does. Doors `open` = as baked; `shut` = every keyed door of the loaded mesh Locked (`applyDoors`). A row `expect route` passes when the route is found,
+ends on its goal (within 6 u in xz and in height, no approach point); `expect none` passes when it does not: a way round a shut door is the failure. A shut `none` that ends `out of search nodes` is
+a refusal the pool cannot tell from a dry search, so each shut row has an open twin that must pass. `tools/navcheck.sh` runs it (list `NAVCHECK_ROUTES`, binary `NAVCHECK_ROUTES_BIN`; none = no route
+rows) for the tree and the baseline; the report gets `routes.tsv` (one row per route: found, length vs straight, polygon points, where it ends or stops, why it failed) and a table in
+`summary.md`; world metric `routes_bad` carries the thresholds (`abs` max, `ratchet`: a route that passed on the baseline and fails now is a world row worse by name). First list (w106 tree: 36
+rows, 13 fail): the places of the returned asks (Heft Longhouse floor 0, Outpost s-IV floor 0 and 2, Storm House ramp, the Hub barman, gate_heft south), the Squin stair foot (18,35), the three
+Metal Arch Bridge sites rim to rim, the 21 Hub 20,32 interiors from a street point (the door-step guess of `ksim_verify_interiors`; the list's rows that fail today are the ones that
+probe found), shut-door rows (Hub 600815, Heft Longhouse, the Hub bar). Test: `ksim_navcheck_trees` (a cross-zone, a one-zone, a wall and a report row on hand-made trees).
+
+**What it cannot see** (the user's basic look, kenshi-9gbh, is for these): whether a walker gets through (doors, stairs, risers, narrow gaps: the route tests and live play); whether the
+mesh lines up with what the client draws (collision against render), and floating or sunk faces where the shipped mesh is off too; places where shipped is stale or wrong, so "equal to
+shipped" is not "right" (970 of 3995 baked zones are STALE on w103, most towns among them: there only the fold, edge, sliver, island and interior figures say anything); buildings placed
+at runtime and anything a save changes; AI behaviour on the mesh. From the cache alone it also cannot tell object tops from ground (the bake's `topPolys` is not stored; a split by height
+over the terrain was tried and measures nothing, the simplified ground lies several u off the heightmap), and it sees no seam between two zones' files, only inside one zone.
+
+**Thresholds** (`cpp/tests/navcheck_thresholds.tsv`; the header lists the row kinds): `ratchet` rows: no zone worse than the baseline tree (the previous recipe's) in a metric by more than
+`abs + rel * baseline` (a zone the baseline did not bake has no ratchet; a zone baked in the baseline and not now is worse), per zone or on the `world` sum; `abs` rows: a limit on a metric
+per zone, `*` or `world`; `except` rows: zones an `abs` row skips, each with its item.
+
+**Trigger (proposed, not live until ksim installs it):** `tools/ci_navcheck.sh` is started detached by `tools/ci_full_ctest.lua` after every finished run. It does nothing unless
+`kNativeCacheRecipe` of the CI checkout differs from the last recipe checked; then it copies the bake and reader binaries aside, bakes the shared tree through `tools/wheavy.sh`, runs
+`tools/navcheck.sh` against the highest lower recipe's tree of the same world key, and files the bead. It prunes no old tree.

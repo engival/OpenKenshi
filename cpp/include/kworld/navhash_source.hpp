@@ -99,6 +99,9 @@ public:
 
 	NavHashSource(std::string dataDir, const AreaSources& sources);
 
+	// Forgets the per-zone placements and hashes (a pass over the whole world holds some 300 MB per thousand zones, kenshi-k16.7.331); a
+	// later call reads them again. Pointers from placement() are invalid after it.
+	void dropCaches() { zones_.clear(); }
 	// One zone's hash (cached per zone).
 	ZoneHashes zone(ZoneCell cell);
 	// One interior's hash, by the saved uid the tile's Info string carries (the low 24 bits are retried, NAVHASH.md).

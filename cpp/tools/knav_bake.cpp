@@ -41,7 +41,7 @@ bool gDump = false;
 
 void dumpFaces(const char* label, const knav::native::Mesh& mesh)
 {
-	std::cout << label << ": " << mesh.faces.size() << " faces\n";
+	std::cout << std::fixed << std::setprecision(4) << label << ": " << mesh.faces.size() << " faces\n";
 	for (std::size_t f = 0; f < mesh.faces.size(); ++f)
 	{
 		const knav::native::Face& face = mesh.faces[f];

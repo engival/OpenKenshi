@@ -1221,10 +1221,8 @@ void zone(const std::string& dataDir, const kworld::Heightmap& terrain, const ch
 		std::cout << "  fold area " << name << " (u2): before the weld " << preArea << " (" << preFolds.pairs[0] + preFolds.pairs[1] + preFolds.pairs[2] << " pairs; top/top " << preFolds.area[2] << "), final " << foldArea << " (" << fold.pairs << " pairs)\n";
 		// the final fold area is reported against the base, never a ceiling (user 2026-11-28; review k16.7.289 item T). Base = ksim a2d51922 (recipe 90).
 		const std::string foldZone = name;
-		// Fold 0 (kenshi-k16.7.310): no fold pair at all in the zone's tiles, between two meshes either. But the Hub's zone: its interiors reach past
-		// their buildings over the zone's ground (kenshi-k16.7.294).
-		const kworld::ZoneCell hubCell = kworld::zoneCellOf(-51181.133, 2638.970);
-		gate((cell.x == hubCell.x && cell.z == hubCell.z) || fold.pairs == 0, std::string(name) + ": the final mesh does not fold (no fold pair in its tiles)");
+		// Fold 0 (kenshi-k16.7.310), the Hub's zone too since the ruin work (kenshi-k16.7.294, re-measured kenshi-k16.7.315): no fold pair in the zone's tiles, between two meshes either.
+		gate(fold.pairs == 0, std::string(name) + ": the final mesh does not fold (no fold pair in its tiles)");
 		std::cout << "  final fold area " << name << ": " << foldArea << " u2 (base " << (foldZone == "Hub bar" ? "0" : foldZone == "Heft" ? "106.4" : foldZone == "Hub" ? "198.2" : foldZone == "Hub east" ? "79.9" : foldZone == "Heft with a stood TwoStorey" ? "318.8" : "not measured") << "; reported, not gated)\n";
 		if (!stood)
 		{

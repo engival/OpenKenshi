@@ -188,12 +188,20 @@ bool normalizeTileLayout(std::vector<unsigned char>& data)
 	return true;
 }
 
-// Detour owns the copy (DT_TILE_FREE_DATA).
-void addToDetour(dtNavMesh& mesh, const BakedTile& tile)
+// Detour owns the copy (DT_TILE_FREE_DATA), or, with `share`, borrows the tile's own bytes (the tile outlives its Detour entry: replaceTiles removes
+// it from Detour before it drops the BakedTile, and the vector's buffer does not move when the BakedTile does).
+void addToDetour(dtNavMesh& mesh, BakedTile& tile, bool share)
 {
 	if (const auto* header = reinterpret_cast<const dtMeshHeader*>(tile.data.data()); header->polyCount > kMaxPolysPerTile)
 		throw kworld::Error("navmesh tile " + std::to_string(header->x) + " " + std::to_string(header->y) + " has "
 			+ std::to_string(header->polyCount) + " polygons, more than the poly id allows");
+	if (share)
+	{
+		repairDetailEdges(tile.data.data(), tile.data.size());
+		if (dtStatusFailed(mesh.addTile(tile.data.data(), static_cast<int>(tile.data.size()), 0, 0, nullptr)))
+			throw kworld::Error("dtNavMesh::addTile failed");
+		return;
+	}
 	auto* data = static_cast<unsigned char*>(dtAlloc(tile.data.size(), DT_ALLOC_PERM));
 	std::memcpy(data, tile.data.data(), tile.data.size());
 	repairDetailEdges(data, tile.data.size());
@@ -231,8 +239,8 @@ NavMesh NavMesh::fromTiles(const NavConfig& config, std::vector<BakedTile> tiles
 	if (dtStatusFailed(nav.mesh_->init(&params)))
 		throw kworld::Error("dtNavMesh::init failed");
 
-	for (const BakedTile& tile : nav.tiles_)
-		addToDetour(*nav.mesh_, tile);
+	for (BakedTile& tile : nav.tiles_)
+		addToDetour(*nav.mesh_, tile, false);
 	nav.countPolys();
 	nav.indexDoors();
 	return nav;
@@ -268,8 +276,8 @@ NavMesh NavMesh::fromParams(const DetourParams& params, std::vector<BakedTile> t
 	p.maxPolys = static_cast<int>(params.maxPolys);
 	if (dtStatusFailed(nav.mesh_->init(&p)))
 		throw kworld::Error("dtNavMesh::init failed");
-	for (const BakedTile& tile : nav.tiles_)
-		addToDetour(*nav.mesh_, tile);
+	for (BakedTile& tile : nav.tiles_)
+		addToDetour(*nav.mesh_, tile, false);
 	nav.countPolys();
 	nav.indexDoors();
 	return nav;
@@ -284,6 +292,26 @@ bool NavMesh::setPolyFlags(int tileX, int tileZ, int layer, int poly, std::uint1
 	mesh_->setPolyFlags(ref, flags);
 	mesh_->setPolyArea(ref, area);
 	return true;
+}
+
+NavMesh::MemoryStats NavMesh::memoryStats() const
+{
+	MemoryStats out;
+	out.tiles = tiles_.size();
+	const int maxTiles = mesh_->getMaxTiles();
+	out.detourTileTable = static_cast<std::size_t>(maxTiles) * sizeof(dtMeshTile) + static_cast<std::size_t>(maxTiles) * sizeof(dtMeshTile*);
+	for (const BakedTile& tile : tiles_)
+	{
+		out.bakedBytes += tile.data.capacity();
+		out.doorBytes += tile.doors.capacity() * sizeof(DoorPoly);
+		const dtMeshTile* loaded = std::as_const(*mesh_).getTileAt(tile.x, tile.z, 0);
+		if (loaded != nullptr)
+			out.detourBytes += static_cast<std::size_t>(loaded->dataSize);
+	}
+	out.tileLogs = tileLogs_.size() * (sizeof(std::pair<const std::pair<int, int>, TileLog>) + 32);
+	out.doorPolys = doorOfRef_.size();
+	out.doorBytes += doorOfRef_.size() * (sizeof(dtPolyRef) + sizeof(DoorKey) + 32) + doorRefs_.size() * 64 + doorOfRef_.size() * sizeof(dtPolyRef);
+	return out;
 }
 
 void NavMesh::indexDoors()
@@ -523,7 +551,7 @@ void NavMesh::replaceTiles(const std::vector<TileCoord>& removed, std::vector<Ba
 	}
 	for (BakedTile& tile : added)
 	{
-		addToDetour(*mesh_, tile);
+		addToDetour(*mesh_, tile, shareTileData_);
 		tiles_.push_back(std::move(tile));
 	}
 	std::sort(tiles_.begin(), tiles_.end(), [](const BakedTile& a, const BakedTile& b)
@@ -846,6 +874,10 @@ constexpr float kHeuristicScale = 0.999f; // Detour's H_SCALE
 // OutOfNodes, never a silent shorter walk.
 constexpr int kClearanceNodes = 2400;
 constexpr int kClearanceProbeScale = 4;
+// A probe that reached the goal and the clearance components that join the two ends mean the search will arrive: only its length is open. Then the
+// budget is this, not the fail-fast one (k16.8.56: the Great Desert south of Heft, a 4.4 km way round a canyon that the shipped mesh also walks, took
+// ~4,800 of our polygons at radius 4 and was refused at 2,400; the shipped route's lengths match ours within 2 %).
+constexpr int kClearanceReachableNodes = 16384;
 // Routes with TravelFilter::straighten whose ends are closer than kRefineRange xz (k16.6.16): the clearance search places its nodes on the way
 // (clearanceCorridor `onTheWay`), and a probe corridor that fits is also checked for a detour when its pulled-tight path is
 // over kRefineRatio times the distance (the corner push adds more after). A long walk keeps Detour's node placement and the
@@ -2773,11 +2805,13 @@ PathResult NavQuery::planPathFrom(const Point& from, const Point& to, const Poin
 			const std::uint64_t clearBegan = measure::now();
 			(roundabout ? measure::counters.probeFitsRoundabout : measure::counters.clearanceNoFit).fetch_add(1, std::memory_order_relaxed);
 #endif
+			// the probe's corridor reached the goal, so the goal is reachable at radius 0 and (the components check above) not walled off at this one
+			const int budgetFloor = polys[0] == startRef && polys[static_cast<std::size_t>(polyCount - 1)] == endRef ? kClearanceReachableNodes : kClearanceNodes;
 			bool outOfNodes = false;
 			std::vector<dtPolyRef>& clear = sc.clear;
 			clear.clear();
 			clearanceCorridor(*query_, clearance, startRef, endRef, start, end, filter, travel,
-				std::min(maxNodes_, std::max(kClearanceNodes, kClearanceProbeScale * probed)), clear, outOfNodes, shortWay,
+				std::min(maxNodes_, std::max(budgetFloor, kClearanceProbeScale * probed)), clear, outOfNodes, shortWay,
 				result.clearanceNodes, exemptFirst, 0.0f);
 #if defined(KSIM_PROFILE) && KSIM_PROFILE
 			++measure::call.clearRuns;
@@ -2791,7 +2825,7 @@ PathResult NavQuery::planPathFrom(const Point& from, const Point& to, const Poin
 			{
 				int again = 0;
 				clearanceCorridor(*query_, clearance, startRef, endRef, start, end, filter, travel,
-					std::min(maxNodes_, std::max(kClearanceNodes, kClearanceProbeScale * probed)), clear, outOfNodes, shortWay,
+					std::min(maxNodes_, std::max(budgetFloor, kClearanceProbeScale * probed)), clear, outOfNodes, shortWay,
 					again, exemptFirst, 2.0f * travel.radius);
 				result.clearanceNodes += again;
 #if defined(KSIM_PROFILE) && KSIM_PROFILE

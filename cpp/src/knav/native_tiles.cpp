@@ -1608,7 +1608,8 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 			}
 		}
 		areas.push_back(static_cast<unsigned char>(poly.area));
-		flags.push_back(areaFlag(poly.area));
+		const bool doorArea = poly.area == Area::DoorOpen || poly.area == Area::DoorClosed;
+		flags.push_back(static_cast<unsigned short>(areaFlag(poly.area) | (doorArea ? 0u : poly.srcMesh != 0 ? kInteriorFlag : poly.top ? kTopFlag : 0u)));
 		if (poly.area == Area::DoorOpen && poly.door != 0)
 			out.doors.push_back({ static_cast<std::uint16_t>(p), poly.door });
 

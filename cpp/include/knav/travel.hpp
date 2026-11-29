@@ -31,6 +31,9 @@ inline constexpr int kAreaCount = 6;
 // Polygon flag above the area bits: set = the door is locked (a wall for every traveller). The original has no class, faction or
 // owner test on a door (findings/rwh199_nav_validity_static.md section 2): only the door's own state refuses.
 inline constexpr unsigned kDoorLockedFlag = 1u << 8;
+// Provenance bits (kenshi-k16.7.348; no query reads them): the polygon came from an object top / from an interior mesh. Neither = ground. A door polygon
+// carries neither: the door paint rewrites the flags.
+inline constexpr unsigned kTopFlag = 1u << 9, kInteriorFlag = 1u << 10;
 
 // The polygon flag of an area (one bit each); a filter includes the flags it allows.
 constexpr std::uint16_t areaFlag(Area area) noexcept

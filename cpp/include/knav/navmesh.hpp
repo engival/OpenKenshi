@@ -190,6 +190,9 @@ public:
 	// Swaps in rebuilt tiles: `removed` leave the mesh, `added` replace or join
 	// it. Not safe against concurrent queries; call at a tick boundary.
 	void replaceTiles(const std::vector<TileCoord>& removed, std::vector<BakedTile> added);
+	// Tiles added from here on (replaceTiles) are handed to Detour as they are: one copy of their bytes, not two (the whole-world mesh holds
+	// 4 GB of them, kenshi-k16.7.331). BakedTile::data then carries Detour's links and door paint; tileBlob() and the door paint do not mind.
+	void shareTileData(bool on) noexcept { shareTileData_ = on; }
 
 	const NavConfig& config() const noexcept { return config_; }
 	const std::vector<BakedTile>& tiles() const noexcept { return tiles_; }
@@ -238,6 +241,18 @@ public:
 	// The dtNavMeshParams this mesh was initialised with and Detour's tile format version (the navmesh tile stream,
 	// SIMLINK.md section 12: a client builds its own dtNavMesh the same way).
 	DetourParams detourParams() const;
+	// Where this mesh's memory goes (kenshi-k16.7.331): payload bytes and counts, with sizeof-based estimates of the containers.
+	struct MemoryStats
+	{
+		std::size_t tiles = 0;
+		std::size_t bakedBytes = 0; // the tiles' own data vectors (capacity)
+		std::size_t detourBytes = 0; // Detour's tile data (size), the copy dtNavMesh owns
+		std::size_t detourTileTable = 0; // maxTiles x dtMeshTile + the position lookup
+		std::size_t tileLogs = 0; // tileLogs_ map nodes
+		std::size_t doorPolys = 0; // door polygons indexed (doorRefs_ + doorOfRef_ entries)
+		std::size_t doorBytes = 0; // BakedTile::doors capacity + the door maps (estimate)
+	};
+	MemoryStats memoryStats() const;
 	// The doors with polygons in this mesh, ascending by key.
 	std::vector<DoorKey> doorKeys() const;
 	// A door's polygons (tile and index; the point is unset), in (tile z, x, poly) order.
@@ -290,6 +305,7 @@ private:
 	std::unordered_map<dtPolyRef, DoorKey> doorOfRef_;
 	std::map<std::pair<int, int>, TileLog> tileLogs_;
 	std::size_t polyCount_ = 0;
+	bool shareTileData_ = false;
 	std::uint64_t revision_ = nextRevision();
 	std::uint64_t geometryRevision_ = nextRevision();
 	static std::uint64_t nextRevision() noexcept;

@@ -171,7 +171,7 @@ struct CollisionCoverage
 	std::size_t foliageInstances = 0;
 	std::size_t foliageWithCollision = 0;
 	std::size_t foliageWalkable = 0; // FOLIAGE_MESH `walkable` collisions
-	std::size_t foliageCutters = 0; // `navmesh cutter` discs (no collision)
+	std::size_t foliageCutters = 0; // `navmesh cutter` boxes (no collision)
 	std::size_t furniture = 0; // interior layout pieces placed
 	std::size_t furnitureWithCollision = 0; // ... that added shapes
 };
@@ -209,7 +209,7 @@ public:
 	bool addInteriorMask(const PlacedInstance& placed, std::vector<WorldShape>& out);
 
 	// Appends the collision of one foliage instance, if its FOLIAGE_MESH
-	// names a collision file (walkable only if `walkable`), else a disc of
+	// names a collision file (walkable only if `walkable`), else a box of
 	// `navmesh cutter` radius times the instance scale. Returns whether it added shapes.
 	bool addFoliage(const FoliageInstance& instance, std::vector<WorldShape>& out,
 		CollisionCoverage& coverage);
@@ -222,6 +222,8 @@ public:
 	// axis), 0 when it has no readable collision. Lets a window gather a feature whose bound spans into it from a farther cell
 	// (kenshi-k16.7.197).
 	double featureReach(const FeaturePlacement& placement);
+	// Forgets the parsed models (pointers from model() are invalid after it; the next use parses again).
+	void dropModels() { models_.clear(); }
 
 private:
 	// nullptr when the record names no file, the file is absent or bad.
