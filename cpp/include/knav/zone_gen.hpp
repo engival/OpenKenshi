@@ -50,7 +50,7 @@ struct ZoneGenReport
 	std::size_t doorsUnkeyed = 0; // doors that keyed no face at all (no centre inside, none within 3 u, no strip cut)
 	std::size_t tiles = 0, overfullTiles = 0; // tiles built / left out over the polygon cap
 	int maxPolys = 0; // most polygons in one tile
-	std::size_t openLinks = 0, openShared = 0; // NativeTileStats: streaming-link / shared edges that found no partner polygon
+	std::size_t openLinks = 0, openShared = 0, stepsAcrossLine = 0; // NativeTileStats: streaming-link / shared edges that found no partner polygon
 	std::map<std::pair<int, int>, std::vector<std::uint32_t>> polyFace; // see NativeTileStats::polyFace
 	std::vector<NativeTileStats::OpenEdge> openSharedEdges; // see NativeTileStats::openSharedEdges
 	std::map<std::pair<int, int>, std::vector<std::array<std::uint32_t, 2>>> polySource; // see NativeTileStats::polySource
@@ -125,5 +125,9 @@ struct GroundWindows
 std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap& terrain, const kworld::AreaGeometry& area,
 	const std::vector<std::array<double, 2>>& seeds, int threads, ZoneGenReport* report = nullptr,
 	GroundWindows* windows = nullptr, kworld::ZoneCell zone = {});
+
+// Run first on every thread bakeZone starts itself (a Windows thread does not inherit its creator's priority; the host passes the bake
+// priority here, knav calls no OS API). nullptr = none. Set before baking starts.
+void setWorkerThreadInit(void (*init)());
 
 } // namespace knav

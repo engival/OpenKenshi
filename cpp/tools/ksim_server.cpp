@@ -25,6 +25,7 @@ void onSignal(int)
 int main(int argc, char** argv)
 {
 	ksim::ServerConfig options;
+	options.navBakeBackground = true; // the binary bakes off the tick; --nav-bake blocking turns it back
 	if (const int code = ksim::parseServerArgs(argc, argv, options); code >= 0)
 		return code;
 	knav::setSlicedComponents(true); // no whole-mesh label build on the tick thread (kenshi-k16.6.699)

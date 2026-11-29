@@ -68,6 +68,7 @@
 
 #include <array>
 #include <cstddef>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
@@ -1987,6 +1988,7 @@ private:
 	// The doors and containers of the zones the mesh holds and has not furnished yet get their entities (never twice: spawnMeshDoors skips a key
 	// that has one). `furnishedZones_` is reset by a load, whose entities come from the save.
 	void furnishNavCoverage();
+	void queueWorldBake(const std::vector<kworld::ZoneCell>& areaZones);
 	// Before the combat step (residents.cpp): a fighter whose entity was destroyed (its squad was removed) leaves the arena and the
 	// reservation book. Free when no resident is promoted.
 	void dropGoneFighters();
@@ -2479,6 +2481,8 @@ private:
 	double travelX_ = 0.0, travelZ_ = 0.0; // the first player area's centre at the last stepPlayerAreas pass, and the unit heading since (prefetch); derived
 	double headX_ = 0.0, headZ_ = 0.0;
 	bool travelKnown_ = false;
+	std::uint64_t navWorldSig_ = 0; // the interest the whole-world bake queue was last ordered by (never saved)
+	std::chrono::steady_clock::time_point navPruneAt_{}; // the last disk-cache prune queued
 	bool navPrefetch_ = true; // setNavPrefetch; never saved
 	// What a v126 save held of the region promotion's work in flight (RunStates), read by reload and used by the first resident pass, syncNavCoverage and
 	// syncLineOfSight that follow; empty = nothing saved: those load everything wanted at once.

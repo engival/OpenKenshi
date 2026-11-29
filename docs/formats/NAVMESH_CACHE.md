@@ -1041,7 +1041,7 @@ RUNBOOK "Navmesh that follows the players"). Without the option nothing changes 
   distance -1 is logged once per episode: TOWN_LIFE_SLICE 5.14 "Second NEW_GAME and off-mesh fights"). No thread pool: the load is synchronous (a bake thread is designed below, "Bake thread", kenshi-k16.24).
 - Related: SIMLINK.md section 12 (tile stream), ARCHITECTURE.md "Pathfinding", RUNBOOK.md "Navmesh that follows the players".
 
-## Bake thread (kenshi-k16.24, design 2026-11-22; not built)
+## Bake thread (kenshi-k16.24, design 2026-11-22; stage 1 built, kenshi-k16.24.1)
 
 User 2026-11-22: "A dedicated thread. The *entire* map gets queued on load (sorted by locations of interest, ie: where players are).
 And then cached to disk by hash (as discussed). So future loads are just a quick load." Today a region conversion (~1.8 s) and a stale
@@ -1069,8 +1069,55 @@ zone's rebake (Hub ~0.8 s) run on the tick, in `syncNavCoverage`, the first time
   the same in both.
 - **Disk.** The fully baked world is estimated at 4-6 GB ("Patch cache", world-wide estimate). The prune keeps the most recently
   used zones under a size cap (server option, default 8 GB) and never the resident ones; a pruned zone is just a cold job again.
+- **Stage 1 as built (kenshi-k16.24.1).** `NativeCacheOptions::bakeMode` (`NavBakeMode::Blocking` default; `ksim_server` defaults to Background,
+  `--nav-bake blocking|background`), `bakeThreads` (0 = min(4, cores / 2), nice 19). One pool job per zone: convert its region (once, under
+  the region's lock), the stale check, mark ready. `setCoverage(wanted, offTick)`: in Background every zone goes through the pool; the per-tick
+  spread (`syncNavCoverage`) passes `offTick` and only takes ready zones (queued ahead of the prefetch, the wait logged: "wanted, not ready" /
+  "joined after N ms in the bake queue"); loads, teleports, NEW_GAME and the open wait for their zones on the pool (stage 3 lifts that). The swap
+  copies the region's tiles under its lock at the tick. Thread-safety: the gatherer and hash source (not thread safe, caches inside) sit behind
+  `dataMutex_`; `cacheStats_`, `staleStats_`, `staleReports_` behind `statsMutex_`; the log callback is wrapped by a lock; `seedsDef_` is read at open;
+  the region tiles are guarded per region and the stale check's drop + take is one step under it; the heightmap, game data and shipped tiles are
+  read only; Recast/Detour allocators are global and thread-safe, `knav` has no other statics (a `call_once` and a `thread_local`); cache entries
+  are temp + rename. Not changed: a zone stale-checked after a neighbour's interior tile landed in its square sees it only if the neighbour's job
+  ran first (the order dependence Blocking has too). Far walk (`ksim_nav_bake_pool`, Hub east 8 zones, cold cache, coverage step per 50 ms tick,
+  dev box): Blocking p50 0.009 / p99 499 / max 832 ms; Background p50 0.016 / p99 7.9 / max 8.1 ms (the swap, `replaceTiles`); same mesh hash.
+- **Stage 2 as built (kenshi-k16.24.2).** `MeshNavigator::queueWorld(order)` queues every zone of the order on the pool below the coverage tiers
+  (pool priorities: wanted 2^30, prefetch 2^29, world 2^28 - rank); a second call re-ranks the zones still queued (a running job is never
+  cancelled) and is taken at most once a second. `worldInterestOrder` is the order: player areas, the zones of far orders (goal zone, then the line
+  from the nearest player centre), the next ring, the rest by distance to the nearest player centre. `Simulation::queueWorldBake` (navcoverage.cpp)
+  calls it from `syncNavCoverage` in Background mode when the area or far-order zones change (a signature, not a per-tick sort); plain move goals
+  inside the resident window are not added (the coverage already wants them). A region that only the world pass asked for drops its converted tiles and
+  its zones' bookkeeping when its last job ends (the cache holds the result), so the pass does not pile up regions; a coverage that wants such a zone
+  queues a cache-hit job again. Disk prune: `NativeCacheOptions::maxBytes` (`ksim_server --nav-cache-gb G`, default 8, 0 = none);
+  `MeshNavigator::pruneEntries` deletes the zone entries by oldest mtime until the tree fits, never those of resident zones; a cache read refreshes an
+  entry's mtime if it is older than 10 minutes; the sim queues a prune job (lowest pool priority) every 10 minutes with the resident zones of that moment.
+  Warm pass: a world-only job whose zone entry is on disk (private or shared tree, key in the file name) finishes by that key check alone: no region
+  conversion, no read (`WorldProgress::converted` / `cacheSkipped`). The key check (a 3 x 3 gather, about 70 ms per zone in the test: 0.41 s for 6 zones, one job at a time) runs with no `bgMutex_` held, so the tick never waits behind it; the result is re-checked under the lock. Test `ksim_bake_queue` (order, prune,
+  pool order and re-sort, warm pass converts no region; not named `ksim_nav_*`, so the nav fence does not disable it). Measurement tool `ksim_bake_world CACHEDIR --threads N`
+  (cold, then again for warm: time, zones, disk, peak RSS). Numbers below.
+- **Stage 2 numbers** (kenshi-k16.24.12, dev box 16 cores, `tools/wheavy.sh`, private cache, `KENSHI_NAV_CACHE_SHARED` unset, `--at 20 32`, `--threads 8` = pool 4 jobs x 2).
+  First set at ksim 2f1bb119b (ksim's runs, kenshi-k16.24.2): cold 8 threads 4294 s (71.6 min), warm 160 s, cold `--threads 1` 25,294 s (5.9x the 8-thread run), 1-thread peak RSS 1615 MB.
+  Second set at ksim 4afe6dd91 + this change (cold 3857 s, warm 141 s; dev box load differs a little between runs):
+  | run | open | world pass | zones done | cache | peak RSS |
+  |---|---|---|---|---|---|
+  | cold, 8 threads | 5.4 s | 3857 s (64 min) | 4096 / 4096 | 4096 files, 4,350,647,288 B (4.05 GiB) | 2732 MB |
+  | warm, same dir, 8 threads | 0.55 s | 140.7 s (34 ms a zone) | 4096 / 4096 | unchanged | 1078 MB |
+  Done count (k16.24.12): `worldProgress` counts a world-queued zone that is Ready in `bgZones_` as done (a zone of a region the open keeps resident never retires, so it was missing: 4080 / 4096 cold, 4095 / 4096 warm). Test `ksim_bake_queue` (kept region case).
+  **Warm pass is the gather** (kenshi-k16.24.11): `zoneCacheKey` summed over threads 140.1 s for 4096 keys, of which the 3 x 3 `gatherer_->gather` + `areaDigest` is 129.4 s = **92 %** (cold run's checks, with the post-bake ones: 96 %). Hashes and the heightmap stat are the other 8 %. The whole key check sits under `dataMutex_`, so the pass is serial: 140.1 s of key time is the 140.7 s wall time, whatever `--threads` says. A gather cache or a per-zone digest shared between neighbours (each placement is gathered 9 times) is where the time is.
+  **25-zone window** (5 x 5 round `--at`, warm cache, `ksim_bake_world --window`: zones join one at a time through `setCoverage`; dev-fenced counters and tool only): resident tile bytes 43,686,300 B for 25 zones (the `NavMesh` copy of the baked tiles; Detour holds a second copy), mean 1.69 MB a zone, max 2.93 MB; read (cache entry) mean 1.18 ms, p95 2.97 ms; `replaceTiles` mean 3.69 ms, p95 5.94 ms per zone. Process RSS 602 MB after open (one zone resident) -> 681 MB with 25 resident (+79 MB, about 3.3 MB a zone with Detour's copy). Both costs are well under a 50 ms tick on the tick thread.
+  Reading: the cold whole map is about an hour on 8 threads, 4 GiB on disk (inside the 8 GB default cap); a warm start finishes the map in 2.3 min with RSS about 1 GB; the resident window is cheap. k16.24.4 (the swap) is not a cost problem at these numbers.
 - **Report (first build):** cold whole-world time on the pool and on one thread (estimate 13-16 min single), disk of a fully cached
   world, RSS of the pool, tick wall-time p99 / max on the gate_heft far walk before and after (kenshi-k16.6.699 measures before).
+
+### Bake threads and priority (kenshi-k16.24.1 rework, 2026-11-28)
+
+One budget of bake threads for the pool's zone jobs and `bakeZone`'s own threads: `--bake-threads N|auto` (auto = half the usable CPUs,
+`kutil::usableCpus`, the affinity mask). Pool = budget / 2 jobs x (budget / jobs) inner threads. `--bake-priority lowest|normal`
+(default lowest) sets the pool threads through `kutil/thread_priority.hpp` (the platform split: nice 19 on Linux, QOS_CLASS_BACKGROUND
+on macOS, THREAD_PRIORITY_LOWEST + background mode on Windows); on Linux a thread started from a pool thread inherits the nice value,
+so `bakeZone`'s threads follow. Windows threads do not inherit: `knav::setWorkerThreadInit` takes a hook that `bakeZone` runs first on every thread it starts (the navigator passes one that applies the bake priority; knav calls no OS API). The source hash covers kutil only through `mapped_file` (what kworld includes): an edit to the other kutil files keeps the cache tree name. `--sim-priority
+normal|raise` asks for a raise of the tick thread (Linux nice -5: needs `setcap cap_sys_nice+ep` on the binary or an RLIMIT_NICE grant); a
+refusal is logged once and the tick runs normally. We ship no setcap.
 
 ## Island test (`ksim_nav_islands`, kenshi-k16.7.40; classified k16.7.43, 2026-11-15)
 

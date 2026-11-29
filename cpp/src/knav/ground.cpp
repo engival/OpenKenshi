@@ -4977,6 +4977,11 @@ Cutter zoneSideCutter(const native::Mesh& m, const std::string& label)
 	return c;
 }
 
+// The sea: the exe's one water plane at y = 100 (docs/reference/WATER.md), and the original's ground over a basin is that plane: the shipped meshes are one flat
+// y = 100.0 over every lake and sea (zone 21,41: 6.0 M u2 of 16.7 M, terrain 93-96 under it), and its ground height for a placement and for a nav seed is
+// max(100, terrain) (kinspect findings/rwh275_placement_ground_height.md, navseed_static.md). The grid is clamped to it (kenshi-k16.7.313; GROUND_NAVGEN.md TQ1).
+constexpr double kSeaLevel = 100.0;
+
 Grid makeGrid(const kworld::Heightmap& terrain, double x0, double z0, double x1, double z1, int stride)
 {
 	// the original's zone height grid: fullmap.tif every `stride` samples (2: 129 x 129 per zone, 36 u; docs/reference/FOLIAGE_EXE.md)
@@ -4995,7 +5000,7 @@ Grid makeGrid(const kworld::Heightmap& terrain, double x0, double z0, double x1,
 	g.y.resize(static_cast<std::size_t>(g.nx) * g.nz);
 	for (int j = 0; j < g.nz; ++j)
 		for (int i = 0; i < g.nx; ++i)
-			g.y[static_cast<std::size_t>(j) * g.nx + i] = terrain.sampleHeight((c0 + i) * k, (r0 + j) * k);
+			g.y[static_cast<std::size_t>(j) * g.nx + i] = std::max(kSeaLevel, static_cast<double>(terrain.sampleHeight((c0 + i) * k, (r0 + j) * k)));
 	return g;
 }
 

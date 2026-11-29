@@ -1012,8 +1012,40 @@ bool earClip(c2::Path64 p, c2::Paths64& tris)
 // along its outline (a region's outline may cross itself by a step: the booleans round), a path with no hole is ear-clipped, and a region with holes
 // is split on a vertical line through its first hole and each side done on its own. That result is used when it is nearer the region's area than
 // Clipper2's, else Clipper2's stays, as it was before the check.
-bool triangles(const c2::Paths64& paths, c2::Paths64& tris, int depth = 0)
+bool triangles(const c2::Paths64& pinched, c2::Paths64& tris, int depth = 0)
 {
+	// A path that visits one corner twice (two lobes touching at a point; the booleans leave them) is cut there into one loop per lobe: Clipper2's
+	// triangulation and the ear clip both cover such a path wrongly (kenshi-k16.7.327: the Rebirth tower's floor, two lobes pinched at one corner,
+	// came back as triangles over 205 u2 more than the region, and its faces lay over each other).
+	c2::Paths64 paths;
+	for (const c2::Path64& whole : pinched)
+	{
+		std::vector<c2::Point64> sorted(whole.begin(), whole.end());
+		std::sort(sorted.begin(), sorted.end(), [](const c2::Point64& a, const c2::Point64& b) { return keyOf(a) < keyOf(b); });
+		if (std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end())
+		{
+			paths.push_back(whole);
+			continue;
+		}
+		std::vector<c2::Path64> open{ whole };
+		while (!open.empty())
+		{
+			c2::Path64 p = std::move(open.back());
+			open.pop_back();
+			bool cut = false;
+			for (std::size_t i = 0; i < p.size() && !cut; ++i)
+				for (std::size_t j = i + 1; j < p.size() && !cut; ++j)
+					if (p[i] == p[j])
+					{
+						open.emplace_back(p.begin() + static_cast<std::ptrdiff_t>(i), p.begin() + static_cast<std::ptrdiff_t>(j)); // the lobe between the two visits
+						p.erase(p.begin() + static_cast<std::ptrdiff_t>(i), p.begin() + static_cast<std::ptrdiff_t>(j));
+						open.push_back(std::move(p));
+						cut = true;
+					}
+			if (!cut && p.size() >= 3)
+				paths.push_back(std::move(p));
+		}
+	}
 	const std::int64_t want = twiceArea(paths);
 	double outline = 0;
 	for (const c2::Path64& p : paths)
@@ -1719,6 +1751,42 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 				if (!volume.empty())
 					doors.push_back({ d, std::move(volume) });
 			}
+	// A ruin's destroyed boundary: its walls' plan bands, unioned, close a ring; the interior is the floor inside it (the exe's interior job floods
+	// from a seed inside the outline; the floor beyond the walls is the zone's). No closed ring (a fence with a gap): no clip, an ordinary building.
+	c2::Paths64 boundaryArea;
+	{
+		c2::Paths64 bands;
+		for (const kworld::WorldShape* b : input.shapes)
+			if (b != nullptr && b->boundary)
+				for (std::size_t t = 0; t + 2 < b->indices.size(); t += 3)
+				{
+					Poly tri;
+					for (std::size_t k = 0; k < 3; ++k)
+					{
+						const std::size_t v = static_cast<std::size_t>(b->indices[t + k]) * 3;
+						tri.push_back({ b->vertices[v], b->vertices[v + 2] });
+					}
+					if (area(tri) < 0.0)
+						std::reverse(tri.begin(), tri.end());
+					bands.push_back(grid.path(tri));
+				}
+		if (!bands.empty())
+		{
+			c2::PolyTree64 tree;
+			c2::Clipper64 clipper;
+			clipper.AddSubject(bands);
+			clipper.Execute(c2::ClipType::Union, c2::FillRule::NonZero, tree);
+			for (const auto& outer : tree)
+			{
+				if (outer->Count() > 0) // the ring and what it closes (no hole: an outline with a gap, no clip)
+					boundaryArea.push_back(outer->Polygon());
+			}
+		}
+	}
+	if (hullPlanes.empty())
+		boundaryArea.clear();
+	const bool ruin = !boundaryArea.empty();
+	const bool ruinInterior = ruin && input.side == Side::Interior; // floods from its own seed over its own floor
 	std::vector<Part> parts;
 	for (std::size_t si = 0; si < surfaces.size(); ++si)
 	{
@@ -1732,6 +1800,9 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			const Poly h = section(area0, S.plane, hullPlanes);
 			inside = h.size() >= 3 ? tidy(c2::Intersect(S.region, { grid.path(h) }, c2::FillRule::NonZero)) : c2::Paths64{};
 			outside = c2::Difference(S.region, inside, c2::FillRule::NonZero);
+			// a ruin's floor in the hull beyond its walls is in neither mesh: no zone face may meet the ring, off the hull's planes
+			if (!boundaryArea.empty())
+				inside = tidy(c2::Intersect(inside, boundaryArea, c2::FillRule::NonZero));
 		}
 		for (auto& [paths, side] : { std::pair{ inside, Side::Interior }, std::pair{ outside, Side::Zone } })
 		{
@@ -2068,6 +2139,8 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			for (const FaceEdge& e : faces[cur].ring)
 				for (const std::map<int, int>* links : { &partner, &seam })
 				{
+					if (ruinInterior && links == &seam)
+						continue; // a ruin's interior floods over its own floor, never round through the zone side
 					const auto it = links->find(e.uid);
 					if (it == links->end())
 						continue;
@@ -2084,8 +2157,21 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 	// to sink into the ground. So it's literally the lowest walkable piece that counts"; a centre or origin point has no floor under it in the
 	// Deadlands warehouse). An explicit seed overrides (tests).
 	std::vector<std::size_t> seedFaces;
-	if (input.seed)
+	if (ruin && !input.seed)
 	{
+		// a ruin: one seed, in the largest room of its interior (the zone side floods from it too, over the seam to the ramp and the door). The walls
+		// cut the floor into rooms and the seed decides which is kept; the exe's is a node or the centre (rwh.290), not known per building here.
+		std::size_t room = SIZE_MAX;
+		for (std::size_t c = 0; c < componentArea.size(); ++c)
+			if (room == SIZE_MAX || componentArea[c][0] > componentArea[room][0])
+				room = c;
+		for (std::size_t f = 0; f < faces.size() && room != SIZE_MAX; ++f)
+			if (component[f] == room && faces[f].side == Side::Interior)
+			{
+				seedFaces.push_back(f);
+				break;
+			}
+	} else if (input.seed) {
 		// the lowest face (either side) containing the seed in xz; none contains it (a table stands there): the nearest
 		double bestDistance = 1e30, bestY = 1e30;
 		std::size_t best = SIZE_MAX;

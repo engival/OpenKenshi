@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -1060,7 +1062,7 @@ struct FaceRef
 };
 
 std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native::Mesh>& meshes,
-	const std::vector<std::vector<std::array<double, 3>>>& vertices, const std::vector<std::vector<std::array<double, 3>>>& own, const LinkSplits& splits, const std::vector<FaceRef>& faces, int tx, int tz, const NativeDoorKeys& doorKeys, NativeTileStats& stats, FaceSurfaces& surfaces)
+	const std::vector<std::vector<std::array<double, 3>>>& vertices, const std::vector<std::vector<std::array<double, 3>>>& own, const LinkSplits& splits, const std::vector<FaceRef>& faces, int tx, int tz, const NativeDoorKeys& doorKeys, NativeTileStats& stats, FaceSurfaces& surfaces, const WaterFloor& floorAt)
 {
 	const double x0 = c.originX + tx * static_cast<double>(c.tileSize);
 	const double z0 = c.originZ + tz * static_cast<double>(c.tileSize);
@@ -1205,7 +1207,9 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 					++stats.unkeyedDoors;
 			} else {
 				// The bake's water rule, on the polygon's mean height.
-				const double depth = c.waterLevel - centre[1];
+				// On the sea plane the depth is that of the ground under it (the original's water faces are one flat plane, faceData 3).
+				const bool onPlane = floorAt && std::fabs(centre[1] - c.waterLevel) < 0.25;
+				const double depth = c.waterLevel - (onPlane ? floorAt(centre[0], centre[2]) : centre[1]);
 				poly.area = depth >= c.swimDepth ? Area::Swim : depth >= c.wadeDepth ? Area::Shallow : Area::Land;
 			}
 			poly.piece = std::move(piece);
@@ -1553,9 +1557,47 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 				++stats.openLinks;
 			else if (kind == EdgeKind::Shared)
 			{
-				++stats.openShared;
 				const EdgeTag& tag = poly.piece.kinds[k];
 				const native::Edge& edge = meshes[tag.mesh].edges[static_cast<std::size_t>(tag.edge)];
+				if (generated && edge.oppositeEdge >= 0)
+				{
+					// A step link whose far edge lies in another tile (kenshi-k16.7.313): the original's edge matcher links two edges up to 2 u apart
+					// and its mesh has no tile lines; here the line can run between the two, each tile holding one end. A tile joins polygons of its
+					// own and across a side only by a portal at the same place, so this edge stays what it is in the tile, a border (a wall to a path),
+					// and is counted apart from the shared edges that lost their partner inside the tile.
+					const native::Edge& far = meshes[tag.mesh].edges[static_cast<std::size_t>(edge.oppositeEdge)];
+					const auto& vs = vertices[tag.mesh];
+					// the far edge's tile is its face's side of the line: an edge ON the line (a ground face cut at it) belongs to the tile its face lies in
+					const native::Face& farFace = meshes[tag.mesh].faces[static_cast<std::size_t>(edge.oppositeFace)];
+					double midX = (vs[far.a][0] + vs[far.b][0]) * 0.5, midZ = (vs[far.a][2] + vs[far.b][2]) * 0.5, cenX = 0, cenZ = 0;
+					for (std::uint32_t k = farFace.startEdge; k < farFace.startEdge + farFace.numEdges; ++k)
+					{
+						cenX += vs[meshes[tag.mesh].edges[k].a][0] / farFace.numEdges;
+						cenZ += vs[meshes[tag.mesh].edges[k].a][2] / farFace.numEdges;
+					}
+					if (const double len = std::hypot(cenX - midX, cenZ - midZ); len > 0)
+					{
+						midX += 1e-3 * (cenX - midX) / len;
+						midZ += 1e-3 * (cenZ - midZ) / len;
+					}
+					const int fx = static_cast<int>(std::floor((midX - c.originX) / c.tileSize));
+					const int fz = static_cast<int>(std::floor((midZ - c.originZ) / c.tileSize));
+					if (fx != tx || fz != tz)
+					{
+						if (std::getenv("KNAV_STEP_LOG") != nullptr)
+						{
+							// dev: one line per step link across a tile line: tile, the two faces' kinds, the heights at the two edges' midpoints, the tile the far edge lies in
+							const auto& ms = meshes[tag.mesh];
+							const auto& nearFace = ms.faces[static_cast<std::size_t>(poly.srcFace)];
+							std::fprintf(stderr, "STEP tile %d,%d far-tile %d,%d near %s far %s dy %.3f near-mid %.2f,%.2f len %.2f\n", tx, tz, fx, fz, nearFace.top ? "top" : "ground",
+								farFace.top ? "top" : "ground", (vs[far.a][1] + vs[far.b][1]) * 0.5 - (vs[edge.a][1] + vs[edge.b][1]) * 0.5,
+								(vs[edge.a][0] + vs[edge.b][0]) * 0.5, (vs[edge.a][2] + vs[edge.b][2]) * 0.5, std::hypot(vs[edge.a][0] - vs[edge.b][0], vs[edge.a][2] - vs[edge.b][2]));
+						}
+						++stats.stepsAcrossLine;
+						continue;
+					}
+				}
+				++stats.openShared;
 				const auto world = [&](int id)
 				{
 					const QuantVertex& v = tile.verts[static_cast<std::size_t>(id)];
@@ -1717,7 +1759,7 @@ NativeDoorKeys nativeDoorKeys(const std::vector<kworld::AreaBuilding>& buildings
 }
 
 std::vector<BakedTile> nativeTiles(const NavConfig& config, const std::vector<native::Mesh>& meshes,
-	const std::vector<TileCoord>& coords, const NativeDoorKeys& doorKeys, NativeTileStats* stats, double cell)
+	const std::vector<TileCoord>& coords, const NativeDoorKeys& doorKeys, NativeTileStats* stats, double cell, const WaterFloor& floorAt)
 {
 	const CellScope scope(cell);
 	std::map<TileCoord, std::vector<FaceRef>> buckets;
@@ -1783,7 +1825,7 @@ std::vector<BakedTile> nativeTiles(const NavConfig& config, const std::vector<na
 	std::vector<BakedTile> tiles;
 	FaceSurfaces surfaces;
 	for (const TileCoord& coord : coords)
-		if (auto tile = buildTile(config, meshes, vertices, own, splits, buckets[coord], coord.x, coord.z, doorKeys, local, surfaces))
+		if (auto tile = buildTile(config, meshes, vertices, own, splits, buckets[coord], coord.x, coord.z, doorKeys, local, surfaces, floorAt))
 			tiles.push_back(std::move(*tile));
 	if (stats)
 		*stats = local;

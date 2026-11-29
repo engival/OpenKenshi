@@ -191,7 +191,9 @@ int main()
 			{ "town prop pm0 (IGNORE)", "Shade Cover", -12548, -90272, false, false, 6 },
 			{ "town prop pm1", "Barrel A", -80108, 114776, true, false, 6 },
 			{ "town prop pm2", "Market Stall A", -82816, -37762, true, false, 15 },
-			{ "town prop pm3", "Swamp Walkboard", -62079, 33594, true, true, 20 },
+			// on the sea plane (kenshi-k16.7.313): the swamp's ground is the flat y = 100 as in the shipped mesh, the board lies level with it, so the ground
+			// loses 103 of 441 points, not 248, and no linked top is left at the site (pin: before the clamp 13 linked tops)
+			{ "town prop pm3", "Swamp Walkboard", -62079, 33594, true, false, 20 },
 			{ "foliage with collision (Obstacle)", "ResourceRock-IRON01", -12833, -144021, true, false, 15 },
 			{ "foliage walkable collision, level with the ground (no cutter: walked across in the original, kenshi-ffmi.14)", "TreeFall01", -77686, -83856, false, false, 15 },
 			{ "foliage walkable collision over the climb (the shipped mesh lies on its top)", "TreeFall03", -75884, -88229, true, true, 15 },

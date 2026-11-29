@@ -124,6 +124,9 @@ struct WorldShape
 	// A separately placed furnishing (barrel, counter, bed, crate, table, rack: a layout item, or a building record with `is interior furniture`), never a building's shell (walls, floors, stairs). Only these get the bake's hard
 	// body clearance (kenshi-k16.7.89).
 	bool furniture = false;
+	// A ruin's `destroyed boundary` mesh (kenshi-k16.7.294): an outline of walls through the floor. A cutter like any obstacle, and the surface
+	// generator keeps a ruin's interior floor inside the outline it closes.
+	bool boundary = false;
 };
 
 // The BUILDING fields that decide how a placement affects the navmesh.

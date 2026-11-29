@@ -114,6 +114,7 @@
 #include "ksim/save/scenario_run.hpp"
 #include "ksim/ai/server_ai.hpp"
 #include "ksim/server_main.hpp"
+#include "kutil/thread_priority.hpp"
 #include "ksim/net/simlink_scenario.hpp"
 #include "ksim/core/simulation.hpp"
 
@@ -261,7 +262,7 @@ std::vector<std::uint8_t> orderFrame(std::uint32_t seq, const std::string& line,
 int usage(std::ostream& err)
 {
 	err << "OpenKenshi server\nusage: OpenKenshi-server --listen HOST:PORT [--data DIR] [--sim-data DIR] [--scenario duel|duel_katana|duel_armour|squad|newgame [--start SID] [--stealth N]] [--seed N] [--no-world] [--follow-heading-fix [on|off]] [--fix-extra-attack-slots on|off] [--no-runaway-skills on|off]"
-		" [--run-without-clients] [--bake DIR [--regions RX0 RZ0 RX1 RZ1]] [--navmesh FILE | --navworld DIR] [--no-nav-cache] [--no-ai] [--ai-routes] [--debug-view] [--trace-member ID]... [--token-speeds on|off] [--squad-limit N]"
+		" [--run-without-clients] [--bake DIR [--regions RX0 RZ0 RX1 RZ1]] [--navmesh FILE | --navworld DIR] [--no-nav-cache] [--nav-bake background|blocking] [--bake-threads N|auto] [--nav-cache-gb G] [--bake-priority lowest|normal] [--sim-priority normal|raise] [--no-ai] [--ai-routes] [--debug-view] [--trace-member ID]... [--token-speeds on|off] [--squad-limit N]"
 		" [--dismemberment 0|1|2] [--dialogue 0|1] [--log-world-squads N] [--place-squad TEMPLATE X Z]... [--force-dialogue CHARACTER DIALOGUE] [--own-container ID]... [--money N] [--give-item ITEM [COUNT]]... [--record FILE] [--order-log FILE] [--mods FILE] [--save-dir DIR] [--crash-dir DIR] [--import-save SAVEDIR [--import-report PATH]] [--paused]"
 		" [--scenario-file PATH] [--scenarios DIR] [--combat-retarget-hold SECONDS] [--turret-manning on|off] [--offscreen-medical on|off] [--offscreen-fights on|off] [--campaign-victory-ai on|off] [--npc-raids on|off] [--dialogue-pause hold|freeze]\n"
 		"       OpenKenshi-server --dump-snapshot FILE [--dump-bin FILE] [--dump-ticks N] [--dump-script FILE]"
@@ -459,6 +460,40 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 				options.traceMembers.push_back(std::stoull(argv[++i]));
 			else if (arg == "--no-nav-cache")
 				options.navCache = false;
+			else if (arg == "--nav-bake" && hasValue)
+			{
+				const std::string value = argv[++i];
+				if (value != "background" && value != "blocking")
+					throw std::runtime_error("--nav-bake takes background or blocking");
+				options.navBakeBackground = value == "background";
+			}
+			else if (arg == "--bake-threads" && hasValue)
+			{
+				const std::string value = argv[++i];
+				options.bakeThreads = value == "auto" ? 0 : std::stoi(value);
+				if (options.bakeThreads < 0)
+					throw std::runtime_error("--bake-threads takes a count or auto");
+			}
+			else if (arg == "--nav-cache-gb" && hasValue)
+			{
+				options.navCacheGb = std::stod(argv[++i]);
+				if (options.navCacheGb < 0)
+					throw std::runtime_error("--nav-cache-gb takes a size in GB (0 = no cap)");
+			}
+			else if (arg == "--bake-priority" && hasValue)
+			{
+				const std::string value = argv[++i];
+				if (value != "lowest" && value != "normal")
+					throw std::runtime_error("--bake-priority takes lowest or normal");
+				options.bakeLowPriority = value == "lowest";
+			}
+			else if (arg == "--sim-priority" && hasValue)
+			{
+				const std::string value = argv[++i];
+				if (value != "normal" && value != "raise")
+					throw std::runtime_error("--sim-priority takes normal or raise");
+				options.simRaise = value == "raise";
+			}
 			else if (arg == "--log-world-squads" && hasValue)
 			{
 				options.logWorldSquads = std::stoull(argv[++i]);
@@ -564,6 +599,14 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 {
 	std::ostream& err = options.log != nullptr ? *options.log : std::cerr;
 	std::ostream& out = options.out != nullptr ? *options.out : std::cout;
+	if (options.simRaise)
+	{
+		std::string refusal;
+		if (kutil::setThreadPriority(kutil::ThreadPriority::Raised, &refusal))
+			err << "ksim_server: sim thread priority raised (reads back " << kutil::threadPriorityValue() << ")\n";
+		else
+			err << "ksim_server: --sim-priority raise refused (" << refusal << "); the tick runs at normal priority (Linux: setcap cap_sys_nice+ep on the binary, or an RLIMIT_NICE grant)\n";
+	}
 	try
 	{
 		using Wall = std::chrono::steady_clock;
@@ -745,9 +788,14 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 				hubZones.push_back({simlink::kHubZoneX + dx, simlink::kHubZoneZ + dz});
 		}
 		const bool native = options.navworld.empty() && options.navmesh.empty();
+		NativeCacheOptions cacheOptions{ {}, options.navCache, context.dataHash };
+		cacheOptions.bakeMode = options.navBakeBackground ? NavBakeMode::Background : NavBakeMode::Blocking;
+		cacheOptions.bakeThreads = options.bakeThreads;
+		cacheOptions.maxBytes = static_cast<std::uint64_t>(options.navCacheGb * (1ull << 30));
+		cacheOptions.bakePriority = options.bakeLowPriority ? kutil::ThreadPriority::Lowest : kutil::ThreadPriority::Normal;
 		const std::shared_ptr<MeshNavigator> mesh = (native ? MeshNavigator::openNative(dataDir, hubZones,
 			[&err](const std::string& line) { err << "ksim_server: " << line << "\n"; }, context.gameData.get(),
-			NativeCacheOptions{ {}, options.navCache, context.dataHash })
+			cacheOptions)
 			: !options.navworld.empty() ? MeshNavigator::openWorld(options.navworld, hubZones, dataDir)
 			: MeshNavigator::load(options.navmesh, dataDir));
 		// The whole world's navmesh is resident before tick 0 (kenshi-k16.7.204): no ground streaming, no prefetch. Missing zones bake, as in a cold cache.

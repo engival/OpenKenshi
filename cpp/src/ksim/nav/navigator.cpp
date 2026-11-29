@@ -1,5 +1,8 @@
 #include "ksim/dev/test_phases.hpp"
 #include "ksim/nav/navigator.hpp"
+#include "kutil/thread_priority.hpp"
+
+#include <atomic>
 
 #include "knav_bake_srchash.h"
 
@@ -19,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -31,11 +35,16 @@
 #include <optional>
 #include <set>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#endif
 #if defined(KSIM_PROFILE) && KSIM_PROFILE
 #include "knav/route_measure.hpp"
 #endif
@@ -807,7 +816,7 @@ double msSince(std::chrono::steady_clock::time_point start)
 
 // The entry layout's recipe version: bump with any change to the conversion, the bake recipe or its tuning, or an entry's
 // layout. The .knav cache version and the Detour version are checked by NavMesh itself.
-constexpr std::uint32_t kNativeCacheRecipe = 101; // 101: Gen::fixSeams drops a seam vertex under no top corner when straight on the border; latticeMesh leads an edge through every corner within the 0.04 u join, self-crossing outlines split from the 2nd round; Gen::finish's seed test takes the plane from the fan normal (a probe inside a rock seeded ground) (fold 0 in 18,35 / 52,52, kenshi-k16.7.310, review k16.7.289 item B part 6); 100: the simplifier's concave cap never covers other ground (capOverGround); latticeMesh: an edge / two corners under the 0.04 u join are one column, same-xz corners follow, a turned ring is closed, a tile-line crossing a step from a tile corner goes onto it; nativeTiles pairs a generated edge with its opposite by name (open shared 0, kenshi-k16.7.307, review k16.7.289 item B part 5); 99: the converter changes nothing on a generated mesh: ground::latticeMesh takes the tile lines, the doorway corners and columns (join 0.04 u), nativeTiles exact path (cut at its own corners, exact ear clip, partners by name), weldMesh drops no face, collapsedFaces / dropFaces deleted, snapLinks takes the nearest corner; walkLeg's level rule follows the surface (kenshi-k16.7.306, review k16.7.289 item B part 4); 98: nativeTiles' snapLinks moves every copy of a corner with the one it snaps (same xz on the grid, within the collapse in y), so an interior face's edge no longer lies over its neighbour's sliver (18,35 fold 28.8 -> 2.86 u2, kenshi-k16.7.305); 97: surfgen's surfaces one partition (weld mitre 20, conformParts: shared corners exact), the zone mesh and each interior snap-rounded to the generator's 1/64 u lattice before weldMesh, nativeTiles' short-edge collapse off for generated meshes (kenshi-k16.7.300, review k16.7.289 item B part 3); 96: a tilted placement bakes in world up: the building frame sheared so world up is its y axis (cut column and slope test world-vertical, as Havok), a lean over ~30 degrees baked in world axes; region-link tolerance 4 lattice steps (kenshi-k16.7.299, ffmi.30); 95: surfgen tidies every region after its last overlap merge (untidied paths ran Clipper2's Delaunay to 27 GB at zone 55,53, kenshi-k16.7.302); 94: simplify after the join: generate() = build, tops, cut, trim, simplify, merge, links, prune, seam vertices fixed, the ground-first pass and the second removal-only pass removed; surfgen reruns its overlap merge after the per-surface weld; stitchRims leaves no zero-length edge; nativeTiles keeps a face's own corners where weldedVertices' joins cross it (kenshi-k16.7.297, user 2026-11-28); 93: ground simplified alone, then the tops' pieces and the shapes cut into it on shared fixed vertices (a removal-only second simplifier pass after the cut, seam vertices fixed); linkTops by the original's predicate (rwh.346); weldMesh's cluster weld removed; nativeTiles' grid 1/64 u for generated meshes (kenshi-k16.7.291, review k16.7.289 item B part 1); 92:tops by one rule: one surfgen call per cluster of walkable shapes (buildings, features, foliage alike), every shape within 18 u above an obstacle, owner-blind; the 4-sample test, uniqueTops and the per-owner top cuts removed; a top buried under more than 18 u of a solid is dropped (ours, GROUND_NAVGEN D7); surfgen's checked triangulation with an ear-clip fallback, nativeTiles' last-resort ear clip and needle rule (kenshi-k16.7.290, review k16.7.289 item A); 91:the world cull: no rim keep; a component with no seed in its zone stays only if it reaches seeded ground over the zone seams (ground::cullUnseeded, replacing pruneJoined), and the finished tiles' top polygons that no link joins to ground, an interior or the rim are cut (NavMesh::pruneFrom) (kenshi-k16.7.293, review k16.7.289 item C); 90:surfgen step 3 merges what two surfaces still overlap in plan within 1 u (mergeHeight): per connected piece the higher keeps it all, a tie within the weld goes to the lower index, replacing the lower-index ownership of a 0.1 u band (the Rebirth watchtower landing slit and sliver, kenshi-k16.7.282 / ffmi.27); 89: the faces nativeTiles would leave no polygon for (thin after the 0.25 u merge and 1/8 u round) are dropped after the weld, their neighbours joined across within 0.5 u / climb 5; a door cut leaves no stale opposite on the replaced face's old edges (open shared edges Heft 162 -> 16, Hub 80 -> 23; kenshi-k16.7.228); 88: nativeTiles rounds the welded vertices to the 1/8 u grid before it builds outlines, ear-clips and clips (folds at Hub 441 -> 147; kenshi-k16.7.266, review k16.7.264 R1); 87: a top keeps the full span rule (the band cut is the ground's only); a seed or window-rim edge inside a foliage / feature solid keeps no ground island (zone 52,52 sunk rocks, kenshi-k16.7.262); 86: the original's 0.1 u input weld on the cutter soup before the top cut (rwh.341, kenshi-k16.7.257 step a); 85: foliage and feature cutters cut the ground only in the rwh293 band, no solid from hit parity or pairs (kenshi-k16.7.261 / ffmi.24.2); 84: every terrain cell splits on the fixed diagonal (i,j)-(i+1,j+1) as the original, not the smaller height step (Squin west wall shelf, kenshi-k16.7.260 / ffmi.24.1); 83: a map feature's tops by the original's rule: every feature triangle under 40 deg is a candidate, the seed prune keeps what links (5 u step / 2 u separation); the deck heuristic removed (kenshi-k16.7.252, oracle rwh.338); 82: a building's own other shapes cut its top as the original: per source triangle, whole, 4 rays (centroid + corners at 0.51) from 0.01 u below to 18 u up, all must hit; face merges capped at 255 edges (kenshi-k16.7.251, oracle rwh.337); 81: a building's own other shape cuts its top only where its bite is at least 1 u wide (thin planks left micro holes in the wall tops, kenshi-k16.7.248); 80: after the weld, a ground face's wall vertex held by that face alone and collinear with its neighbours is dropped (tops keep theirs) (kenshi-k16.7.247); 79: the border rule by material as the original: a building-owned loop keeps every corner but collinear ones, a terrain loop near the window rim takes 10 u2 / 1 u, building tops drop collinear points (kenshi-k16.7.244); 78: the ground's convex border removals use the original's measured 100 u2 / 15 u, smallest cap area first, with its 0.75 loop-shrink and 4/6 u corridor guards (kenshi-k16.7.231); 77: the ground simplifier refuses a convex corner cut more than 1.5 u from its chord (the Rebel Base bar's stoop was cut from 14 u to 8, kenshi-k16.7.239); 76: nativeTiles keeps a zero-area quantization sliver only where an edge has no partner without it (the rest are dropped: folds halve, kenshi-k16.7.236); 75: a building's zone-side floor faces are cut by the solids of every other building, foliage and feature (a tall wall piece of another building left a walkable lane under its body at Shark, kenshi-k16.7.234); 74: every door ring is cut out of the floor faces it crosses before the weld and the strip keyed (a door with no zone-side face cuts its shape's hull), so a locked door covers its whole opening (kenshi-k16.7.218); 73: a door whose volume holds no face centre keys the walkable face nearest its middle (within 3 u, in its height band), so a thin door between big floor faces still blocks (kenshi-k16.7.218); 72: the weld refuses a merge that makes a face cross itself and a T-junction cut that would, and a repaired corner takes the height along the original edges it lies on; no self-crossing face after the weld (kenshi-k16.7.207); 71: nativeTiles repairs a face still not simple by a NonZero union on a 1/64 u grid (corners take the nearest original corner's height), so no face is left out (kenshi-k16.7.207); 70: the ear clip and the outline repair judge "no area" by the weld's thin rule, not a fixed epsilon, so a big face's collinear remainder no longer leaves it out (kenshi-k16.7.207); 69: nativeTiles never fans a non-simple face: spikes dropped, pinches split, a face still not simple left out (kenshi-k16.7.207); 68: one top surface per covered area: a top piece at the same height as an earlier one keeps only what that one leaves (Params::uniqueTops, kenshi-k16.7.207); 67: the ground polygon merge refuses a union that repeats a corner (a ring round a hole), and the straighten fixes, still off (kenshi-k16.7.221); 66: a building fails only with no walkable face on either side, so outdoor-only and door-unpainted buildings keep their floors (kenshi-k16.7.216); 65: a zone's neighbour rims come from the neighbour's own ground window (GroundWindows, kenshi-k16.7.215); 64: cutByCutter keeps whole what a cut takes nothing from, linkTops links the matching stretch of an overlap, prunes follow every touching pair (kenshi-k16.7.212); 63: walkable foliage within the climb of the terrain cuts nothing (TreeFall01; kenshi-ffmi.14); 62: object tops built by surfgen, linkTops clips to the free part, the spike trim after the simplifier, weldMesh rework (kenshi-ffmi.7 / ffmi.10); 61: nativeTiles pairs an edge still open after the exact / opposite-face / look-through rules with the tile polygon edge running the other way along it (most overlap, mean height within the climb) (kenshi-k16.7.189 step j); 60: weldMesh joins the live neighbours of a collapsed thin strip to each other, the seam prune (ground::pruneJoined, the window + 4 neighbours) after stitchRims (kenshi-k16.7.189 steps h-i); 59: the weld pass before nativeTiles (vertex weld, T-junction splits, thin faces dropped), zone-side seam edges linked to the interior streaming link, sorted tiles (kenshi-k16.7.189 steps b-e); 58: Detour with DT_POLYREF64, up to 8192 polygons a tile, no tile left out of the mesh (kenshi-k16.7.189 step a); 57: the navmesh cutover: every zone from knav::bakeZone (ground + surfgen + stitchRims + door paint), no shipped navtiles, Recast gone (kenshi-k16.7.189 partial); 56: building parts by the original's roll (MSVCR100 rand seeded from placement x/z; every building's collision may change; kenshi-k16.6.583); 55: the surfgen rewrite (exact integer regions on Clipper2, the building-frame bake from AreaBuilding::localShapes / localMask placed by Input::pose, the flood from the lowest walkable piece; kenshi-k16.7.182, helper kenshi-ffmi.4); 54: k16.7.145 as merged into ksim (F1-F5 rework: corner heights from tile->verts, zone-window filter, seam and door guards, coincident-polygon merge in nativeTiles); 53 was the branch's working number through several meshes, its caches are stale; 53: the assembly joins its seams (cut Recast faces and generated faces meet as a step), keeps the Recast detail triangles and links a tile's open borders (kenshi-k16.7.145 rework); 52: the surface generator runtime switch: walkable buildings with an interior mask come from knav::surfgen + the tile assembly, Recast bakes without them, tiles they touch are never kept from the shipped navtiles (kenshi-k16.7.145; 50 and 51 are e9s9.18 and k16.6.583 in flight); 50: k16.7.127 stair vertex heights on the polygon surface (kenshi-e9s9.18); 49: one clearance convention, no wall band, exact prop cut-outs, door area with the 8 u mat, steep-polygon report (kenshi-k16.7.129; 47 is k16.7.142, 48 may be k16.7.161); 47: the interior-mask volume is ONE convex hull of every mask point (box corners and convex-mesh vertices), applied to the upper floors' and stairs' shapes of masks with 3+ boxes or a convex-mesh shape, not the boxes' intersection; masks of 1-2 boxes keep the intersection (kenshi-k16.7.142) (k16.7.142, coded as 43, renumbered at the chain merge); 46: renumbered from 44 for the merge (k16.7.128); 44: a kept shipped tile must join its neighbours (bridge rule) and interior link edges are split at the world link's ends (k16.7.128; renumbered at merge); 43: a stale unit's tiles keep the shipped mesh where our rebake agrees with it (agreement sidecars, kenshi-k16.7.128; renumbered at merge); 42: 40 and the forest-only shipped zones together (a zone whose only stale cause is the forest word keeps its shipped tile, no patch entry, kenshi-k16.7.74; 41 is k16.7.87's); 40: the furniture ring keeps a 4-cell (8 u, the human body at r 4) lane in a doorway gap, not 2 cells (kenshi-k16.7.106); 35: the furniture ring never narrows a gap between two blockers below a 2-cell lane (kenshi-k16.7.102); 30: 24 and 25 together (k16.7.71's bake with k16.7.95's clearance; 25 alone was 7.95 without 24's rules, and its caches are not this bake; 27 has stale caches on dev from an earlier branch, 29 is left free); 25: the furniture body clearance 0.75 u, off the cell-centre tie of 1.0 (kenshi-k16.7.95); 26 and 28 are taken by k16.7.74 and k16.7.87 in flight; 24: (1) a closed walkable furniture hull (2 cells or more) keeps its top faces and loses its side sheets, so the centre-based fill is its one rule and a gap between two hulls keeps its width (obstacle hulls and building slabs keep their sheets); (2) a wall-band (Edge) piece whose contour simplifies away is relabelled Land and the regions and contours are built again, so the band does not drop out of the mesh (Heft Noble House, Farm Shop, kenshi-k16.7.71; 22 and 23 are taken by k16.7.74 and k16.7.94 in flight; 21: furniture body ring (footprint + clearance + margin nulled, stairs and use-node paths spared) and the slide height fallback (kenshi-k16.7.89); 20: a detail vertex more than the climb off a level polygon's corners takes the nearest corner height, so a slab edge band over a stair well has no skirt down to the stair (Hub bar stair, kenshi-k16.8.41); 12-19: unused (stale ring-branch caches on dev); 11: the zone key folds the gathered geometry digest and the heightmap file stamp (kenshi-k16.7.67); 10: k16.7.50 made bakes deterministic (Recast read unwritten heap bytes in rcBuildContours); caches baked before it are rebuilt, no mesh rule change; 9: the zone is pruned with its own seeds (zone probes or seeds.def, building origins, door outside points), keeping every set that touches the zone's outer border (kenshi-k16.6.270); 8: a foliage shell wider than 750 u cuts only its own triangle heights, not the whole shell height (kenshi-k16.7.59); 7: a ramp strip of an open walkable building sheet (faces 40-55 degrees joining flat walkable faces at both ends) is walkable, so a wall-walk's 47 degree ramp is (kenshi-k16.7.58); 6: unused (k16.7.59 before its merge); 5: the door mat gives back a stair slope more under the door, the stair joins the doorway (kenshi-k16.6.229); 4: walkable surfaces at their exact collision height, not the voxel top (kenshi-k16.7.36); 3: terrain inside an interior volume is carved, interior terrain 0 (kenshi-k16.7.18); 2: a rock shell cuts per triangle (kenshi-k16.19.4)
+constexpr std::uint32_t kNativeCacheRecipe = 106; // 106: kenshi-k16.7.322 (recipe 104) reverted: it cut the Metal Arch Bridge deck off the ground at one rim and left a 45.9 deg face at 52.52 (CI c5a6d043, kenshi-iqhf); it re-lands with the fix as kenshi-k16.7.330. 105 (kept): surfgen triangles() cuts a path that visits one corner twice into one loop per lobe (kenshi-k16.7.327); 103: ground::makeGrid clamps the height grid to the sea plane (y = 100, max(100, terrain) as the original); nativeTiles tags Shallow / Swim on the plane from the terrain depth under the polygon centre (WaterFloor); a step link whose opposite lies in another tile is a border there, counted apart (21,41 open shared 6 -> 0, sea zones 0.84 -> 1.00 of shipped, kenshi-k16.7.313); 102: a ruin's destroyed-boundary trimesh is a cutter (WorldShape::boundary); where its wall bands close a ring the interior is the hull floor inside it, the floor beyond the walls in neither mesh; the ruin's seed is its largest interior room, the interior flood never crosses the seam (rwh.350; Hub interiors within 10 % of shipped 2 -> 17 of 21, kenshi-k16.7.294); 101: Gen::fixSeams drops a seam vertex under no top corner when straight on the border; latticeMesh leads an edge through every corner within the 0.04 u join, self-crossing outlines split from the 2nd round; Gen::finish's seed test takes the plane from the fan normal (a probe inside a rock seeded ground) (fold 0 in 18,35 / 52,52, kenshi-k16.7.310, review k16.7.289 item B part 6); 100: the simplifier's concave cap never covers other ground (capOverGround); latticeMesh: an edge / two corners under the 0.04 u join are one column, same-xz corners follow, a turned ring is closed, a tile-line crossing a step from a tile corner goes onto it; nativeTiles pairs a generated edge with its opposite by name (open shared 0, kenshi-k16.7.307, review k16.7.289 item B part 5); 99: the converter changes nothing on a generated mesh: ground::latticeMesh takes the tile lines, the doorway corners and columns (join 0.04 u), nativeTiles exact path (cut at its own corners, exact ear clip, partners by name), weldMesh drops no face, collapsedFaces / dropFaces deleted, snapLinks takes the nearest corner; walkLeg's level rule follows the surface (kenshi-k16.7.306, review k16.7.289 item B part 4); 98: nativeTiles' snapLinks moves every copy of a corner with the one it snaps (same xz on the grid, within the collapse in y), so an interior face's edge no longer lies over its neighbour's sliver (18,35 fold 28.8 -> 2.86 u2, kenshi-k16.7.305); 97: surfgen's surfaces one partition (weld mitre 20, conformParts: shared corners exact), the zone mesh and each interior snap-rounded to the generator's 1/64 u lattice before weldMesh, nativeTiles' short-edge collapse off for generated meshes (kenshi-k16.7.300, review k16.7.289 item B part 3); 96: a tilted placement bakes in world up: the building frame sheared so world up is its y axis (cut column and slope test world-vertical, as Havok), a lean over ~30 degrees baked in world axes; region-link tolerance 4 lattice steps (kenshi-k16.7.299, ffmi.30); 95: surfgen tidies every region after its last overlap merge (untidied paths ran Clipper2's Delaunay to 27 GB at zone 55,53, kenshi-k16.7.302); 94: simplify after the join: generate() = build, tops, cut, trim, simplify, merge, links, prune, seam vertices fixed, the ground-first pass and the second removal-only pass removed; surfgen reruns its overlap merge after the per-surface weld; stitchRims leaves no zero-length edge; nativeTiles keeps a face's own corners where weldedVertices' joins cross it (kenshi-k16.7.297, user 2026-11-28); 93: ground simplified alone, then the tops' pieces and the shapes cut into it on shared fixed vertices (a removal-only second simplifier pass after the cut, seam vertices fixed); linkTops by the original's predicate (rwh.346); weldMesh's cluster weld removed; nativeTiles' grid 1/64 u for generated meshes (kenshi-k16.7.291, review k16.7.289 item B part 1); 92:tops by one rule: one surfgen call per cluster of walkable shapes (buildings, features, foliage alike), every shape within 18 u above an obstacle, owner-blind; the 4-sample test, uniqueTops and the per-owner top cuts removed; a top buried under more than 18 u of a solid is dropped (ours, GROUND_NAVGEN D7); surfgen's checked triangulation with an ear-clip fallback, nativeTiles' last-resort ear clip and needle rule (kenshi-k16.7.290, review k16.7.289 item A); 91:the world cull: no rim keep; a component with no seed in its zone stays only if it reaches seeded ground over the zone seams (ground::cullUnseeded, replacing pruneJoined), and the finished tiles' top polygons that no link joins to ground, an interior or the rim are cut (NavMesh::pruneFrom) (kenshi-k16.7.293, review k16.7.289 item C); 90:surfgen step 3 merges what two surfaces still overlap in plan within 1 u (mergeHeight): per connected piece the higher keeps it all, a tie within the weld goes to the lower index, replacing the lower-index ownership of a 0.1 u band (the Rebirth watchtower landing slit and sliver, kenshi-k16.7.282 / ffmi.27); 89: the faces nativeTiles would leave no polygon for (thin after the 0.25 u merge and 1/8 u round) are dropped after the weld, their neighbours joined across within 0.5 u / climb 5; a door cut leaves no stale opposite on the replaced face's old edges (open shared edges Heft 162 -> 16, Hub 80 -> 23; kenshi-k16.7.228); 88: nativeTiles rounds the welded vertices to the 1/8 u grid before it builds outlines, ear-clips and clips (folds at Hub 441 -> 147; kenshi-k16.7.266, review k16.7.264 R1); 87: a top keeps the full span rule (the band cut is the ground's only); a seed or window-rim edge inside a foliage / feature solid keeps no ground island (zone 52,52 sunk rocks, kenshi-k16.7.262); 86: the original's 0.1 u input weld on the cutter soup before the top cut (rwh.341, kenshi-k16.7.257 step a); 85: foliage and feature cutters cut the ground only in the rwh293 band, no solid from hit parity or pairs (kenshi-k16.7.261 / ffmi.24.2); 84: every terrain cell splits on the fixed diagonal (i,j)-(i+1,j+1) as the original, not the smaller height step (Squin west wall shelf, kenshi-k16.7.260 / ffmi.24.1); 83: a map feature's tops by the original's rule: every feature triangle under 40 deg is a candidate, the seed prune keeps what links (5 u step / 2 u separation); the deck heuristic removed (kenshi-k16.7.252, oracle rwh.338); 82: a building's own other shapes cut its top as the original: per source triangle, whole, 4 rays (centroid + corners at 0.51) from 0.01 u below to 18 u up, all must hit; face merges capped at 255 edges (kenshi-k16.7.251, oracle rwh.337); 81: a building's own other shape cuts its top only where its bite is at least 1 u wide (thin planks left micro holes in the wall tops, kenshi-k16.7.248); 80: after the weld, a ground face's wall vertex held by that face alone and collinear with its neighbours is dropped (tops keep theirs) (kenshi-k16.7.247); 79: the border rule by material as the original: a building-owned loop keeps every corner but collinear ones, a terrain loop near the window rim takes 10 u2 / 1 u, building tops drop collinear points (kenshi-k16.7.244); 78: the ground's convex border removals use the original's measured 100 u2 / 15 u, smallest cap area first, with its 0.75 loop-shrink and 4/6 u corridor guards (kenshi-k16.7.231); 77: the ground simplifier refuses a convex corner cut more than 1.5 u from its chord (the Rebel Base bar's stoop was cut from 14 u to 8, kenshi-k16.7.239); 76: nativeTiles keeps a zero-area quantization sliver only where an edge has no partner without it (the rest are dropped: folds halve, kenshi-k16.7.236); 75: a building's zone-side floor faces are cut by the solids of every other building, foliage and feature (a tall wall piece of another building left a walkable lane under its body at Shark, kenshi-k16.7.234); 74: every door ring is cut out of the floor faces it crosses before the weld and the strip keyed (a door with no zone-side face cuts its shape's hull), so a locked door covers its whole opening (kenshi-k16.7.218); 73: a door whose volume holds no face centre keys the walkable face nearest its middle (within 3 u, in its height band), so a thin door between big floor faces still blocks (kenshi-k16.7.218); 72: the weld refuses a merge that makes a face cross itself and a T-junction cut that would, and a repaired corner takes the height along the original edges it lies on; no self-crossing face after the weld (kenshi-k16.7.207); 71: nativeTiles repairs a face still not simple by a NonZero union on a 1/64 u grid (corners take the nearest original corner's height), so no face is left out (kenshi-k16.7.207); 70: the ear clip and the outline repair judge "no area" by the weld's thin rule, not a fixed epsilon, so a big face's collinear remainder no longer leaves it out (kenshi-k16.7.207); 69: nativeTiles never fans a non-simple face: spikes dropped, pinches split, a face still not simple left out (kenshi-k16.7.207); 68: one top surface per covered area: a top piece at the same height as an earlier one keeps only what that one leaves (Params::uniqueTops, kenshi-k16.7.207); 67: the ground polygon merge refuses a union that repeats a corner (a ring round a hole), and the straighten fixes, still off (kenshi-k16.7.221); 66: a building fails only with no walkable face on either side, so outdoor-only and door-unpainted buildings keep their floors (kenshi-k16.7.216); 65: a zone's neighbour rims come from the neighbour's own ground window (GroundWindows, kenshi-k16.7.215); 64: cutByCutter keeps whole what a cut takes nothing from, linkTops links the matching stretch of an overlap, prunes follow every touching pair (kenshi-k16.7.212); 63: walkable foliage within the climb of the terrain cuts nothing (TreeFall01; kenshi-ffmi.14); 62: object tops built by surfgen, linkTops clips to the free part, the spike trim after the simplifier, weldMesh rework (kenshi-ffmi.7 / ffmi.10); 61: nativeTiles pairs an edge still open after the exact / opposite-face / look-through rules with the tile polygon edge running the other way along it (most overlap, mean height within the climb) (kenshi-k16.7.189 step j); 60: weldMesh joins the live neighbours of a collapsed thin strip to each other, the seam prune (ground::pruneJoined, the window + 4 neighbours) after stitchRims (kenshi-k16.7.189 steps h-i); 59: the weld pass before nativeTiles (vertex weld, T-junction splits, thin faces dropped), zone-side seam edges linked to the interior streaming link, sorted tiles (kenshi-k16.7.189 steps b-e); 58: Detour with DT_POLYREF64, up to 8192 polygons a tile, no tile left out of the mesh (kenshi-k16.7.189 step a); 57: the navmesh cutover: every zone from knav::bakeZone (ground + surfgen + stitchRims + door paint), no shipped navtiles, Recast gone (kenshi-k16.7.189 partial); 56: building parts by the original's roll (MSVCR100 rand seeded from placement x/z; every building's collision may change; kenshi-k16.6.583); 55: the surfgen rewrite (exact integer regions on Clipper2, the building-frame bake from AreaBuilding::localShapes / localMask placed by Input::pose, the flood from the lowest walkable piece; kenshi-k16.7.182, helper kenshi-ffmi.4); 54: k16.7.145 as merged into ksim (F1-F5 rework: corner heights from tile->verts, zone-window filter, seam and door guards, coincident-polygon merge in nativeTiles); 53 was the branch's working number through several meshes, its caches are stale; 53: the assembly joins its seams (cut Recast faces and generated faces meet as a step), keeps the Recast detail triangles and links a tile's open borders (kenshi-k16.7.145 rework); 52: the surface generator runtime switch: walkable buildings with an interior mask come from knav::surfgen + the tile assembly, Recast bakes without them, tiles they touch are never kept from the shipped navtiles (kenshi-k16.7.145; 50 and 51 are e9s9.18 and k16.6.583 in flight); 50: k16.7.127 stair vertex heights on the polygon surface (kenshi-e9s9.18); 49: one clearance convention, no wall band, exact prop cut-outs, door area with the 8 u mat, steep-polygon report (kenshi-k16.7.129; 47 is k16.7.142, 48 may be k16.7.161); 47: the interior-mask volume is ONE convex hull of every mask point (box corners and convex-mesh vertices), applied to the upper floors' and stairs' shapes of masks with 3+ boxes or a convex-mesh shape, not the boxes' intersection; masks of 1-2 boxes keep the intersection (kenshi-k16.7.142) (k16.7.142, coded as 43, renumbered at the chain merge); 46: renumbered from 44 for the merge (k16.7.128); 44: a kept shipped tile must join its neighbours (bridge rule) and interior link edges are split at the world link's ends (k16.7.128; renumbered at merge); 43: a stale unit's tiles keep the shipped mesh where our rebake agrees with it (agreement sidecars, kenshi-k16.7.128; renumbered at merge); 42: 40 and the forest-only shipped zones together (a zone whose only stale cause is the forest word keeps its shipped tile, no patch entry, kenshi-k16.7.74; 41 is k16.7.87's); 40: the furniture ring keeps a 4-cell (8 u, the human body at r 4) lane in a doorway gap, not 2 cells (kenshi-k16.7.106); 35: the furniture ring never narrows a gap between two blockers below a 2-cell lane (kenshi-k16.7.102); 30: 24 and 25 together (k16.7.71's bake with k16.7.95's clearance; 25 alone was 7.95 without 24's rules, and its caches are not this bake; 27 has stale caches on dev from an earlier branch, 29 is left free); 25: the furniture body clearance 0.75 u, off the cell-centre tie of 1.0 (kenshi-k16.7.95); 26 and 28 are taken by k16.7.74 and k16.7.87 in flight; 24: (1) a closed walkable furniture hull (2 cells or more) keeps its top faces and loses its side sheets, so the centre-based fill is its one rule and a gap between two hulls keeps its width (obstacle hulls and building slabs keep their sheets); (2) a wall-band (Edge) piece whose contour simplifies away is relabelled Land and the regions and contours are built again, so the band does not drop out of the mesh (Heft Noble House, Farm Shop, kenshi-k16.7.71; 22 and 23 are taken by k16.7.74 and k16.7.94 in flight; 21: furniture body ring (footprint + clearance + margin nulled, stairs and use-node paths spared) and the slide height fallback (kenshi-k16.7.89); 20: a detail vertex more than the climb off a level polygon's corners takes the nearest corner height, so a slab edge band over a stair well has no skirt down to the stair (Hub bar stair, kenshi-k16.8.41); 12-19: unused (stale ring-branch caches on dev); 11: the zone key folds the gathered geometry digest and the heightmap file stamp (kenshi-k16.7.67); 10: k16.7.50 made bakes deterministic (Recast read unwritten heap bytes in rcBuildContours); caches baked before it are rebuilt, no mesh rule change; 9: the zone is pruned with its own seeds (zone probes or seeds.def, building origins, door outside points), keeping every set that touches the zone's outer border (kenshi-k16.6.270); 8: a foliage shell wider than 750 u cuts only its own triangle heights, not the whole shell height (kenshi-k16.7.59); 7: a ramp strip of an open walkable building sheet (faces 40-55 degrees joining flat walkable faces at both ends) is walkable, so a wall-walk's 47 degree ramp is (kenshi-k16.7.58); 6: unused (k16.7.59 before its merge); 5: the door mat gives back a stair slope more under the door, the stair joins the doorway (kenshi-k16.6.229); 4: walkable surfaces at their exact collision height, not the voxel top (kenshi-k16.7.36); 3: terrain inside an interior volume is carved, interior terrain 0 (kenshi-k16.7.18); 2: a rock shell cuts per triangle (kenshi-k16.19.4)
 
 std::uint64_t cacheMix(std::uint64_t hash, const void* data, std::size_t size)
 {
@@ -892,6 +901,120 @@ std::shared_ptr<MeshNavigator> MeshNavigator::openWorld(const std::string& dir, 
 	return navigator;
 }
 
+std::atomic<kutil::ThreadPriority> bakeThreadPriority{ kutil::ThreadPriority::Lowest };
+// bakeZone's own threads start here: a Windows thread does not inherit its creator's priority (Linux does; the call is then a no-op).
+void lowerBakeThread()
+{
+	kutil::setThreadPriority(bakeThreadPriority);
+}
+
+// The nav bake pool (docs/formats/NAVMESH_CACHE.md "Bake thread"): threads at the lowest priority running queued jobs, the highest
+// priority first, the oldest first within one. A job is keyed (a zone index): a second submit of a queued key only raises its priority.
+class BakePool
+{
+public:
+	BakePool(int threads, kutil::ThreadPriority priority) : priority_(priority)
+	{
+		for (int i = 0; i < std::max(threads, 1); ++i)
+			threads_.emplace_back([this] { run(); });
+	}
+	~BakePool()
+	{
+		{
+			const std::lock_guard<std::mutex> lock(mutex_);
+			stop_ = true;
+			queue_.clear();
+		}
+		wake_.notify_all();
+		for (std::thread& thread : threads_)
+			thread.join();
+	}
+	void submit(int key, int priority, std::function<void()> job)
+	{
+		{
+			const std::lock_guard<std::mutex> lock(mutex_);
+			for (Job& queued : queue_)
+			{
+				if (queued.key == key)
+				{
+					queued.priority = std::max(queued.priority, priority);
+					return;
+				}
+			}
+			queue_.push_back({key, priority, seq_++, std::move(job)});
+		}
+		wake_.notify_one();
+	}
+	// Sets the priority of every queued job below `below` that `ranks` names (a re-sort never touches a running job or a higher tier).
+	void reprioritize(const std::map<int, int>& ranks, int below)
+	{
+		const std::lock_guard<std::mutex> lock(mutex_);
+		for (Job& queued : queue_)
+		{
+			const auto found = ranks.find(queued.key);
+			if (found != ranks.end() && queued.priority < below)
+				queued.priority = found->second;
+		}
+	}
+	std::size_t backlog() const
+	{
+		const std::lock_guard<std::mutex> lock(mutex_);
+		return queue_.size() + running_;
+	}
+	void waitIdle()
+	{
+		std::unique_lock<std::mutex> lock(mutex_);
+		idle_.wait(lock, [this] { return queue_.empty() && running_ == 0; });
+	}
+
+private:
+	const kutil::ThreadPriority priority_;
+	struct Job
+	{
+		int key;
+		int priority;
+		std::uint64_t seq;
+		std::function<void()> fn;
+	};
+	void run()
+	{
+		kutil::setThreadPriority(priority_); // the sim's tick is never behind a bake; a thread started from here (bakeZone's) inherits it on Linux
+		for (;;)
+		{
+			Job job;
+			{
+				std::unique_lock<std::mutex> lock(mutex_);
+				wake_.wait(lock, [this] { return stop_ || !queue_.empty(); });
+				if (stop_)
+					return;
+				auto best = queue_.begin();
+				for (auto it = queue_.begin(); it != queue_.end(); ++it)
+				{
+					if (it->priority > best->priority || (it->priority == best->priority && it->seq < best->seq))
+						best = it;
+				}
+				job = std::move(*best);
+				queue_.erase(best);
+				++running_;
+			}
+			job.fn();
+			{
+				const std::lock_guard<std::mutex> lock(mutex_);
+				--running_;
+			}
+			idle_.notify_all();
+		}
+	}
+
+	mutable std::mutex mutex_;
+	std::condition_variable wake_, idle_;
+	std::vector<Job> queue_;
+	std::size_t running_ = 0;
+	std::uint64_t seq_ = 0;
+	bool stop_ = false;
+	std::vector<std::thread> threads_; // last: started after the rest is built
+};
+
 std::shared_ptr<MeshNavigator> MeshNavigator::openNative(const std::string& dataDir, const std::vector<kworld::ZoneCell>& initial,
 	std::function<void(const std::string&)> log, const kdata::GameData* gameData, NativeCacheOptions cache)
 {
@@ -911,9 +1034,29 @@ std::shared_ptr<MeshNavigator> MeshNavigator::openNative(const std::string& data
 	navigator->log_ = std::move(log);
 	if (!navigator->log_) // the fallbacks are never silent
 		navigator->log_ = [](const std::string& line) { std::cerr << "knav: " << line << '\n'; };
+	// The pool's jobs log from their threads: one lock for every line, the tick's included.
+	navigator->log_ = [inner = std::move(navigator->log_), lock = std::make_shared<std::mutex>()](const std::string& line)
+	{
+		const std::lock_guard<std::mutex> guard(*lock);
+		inner(line);
+	};
 	navigator->openNativeCache(cache);
 	navigator->openNativeData();
-	navigator->setCoverage(initial);
+	if (cache.bakeMode != NavBakeMode::Background && cache.bakeThreads > 0)
+		navigator->innerBakeThreads_ = cache.bakeThreads;
+	if (cache.bakeMode == NavBakeMode::Background)
+	{
+		navigator->background_ = true;
+		bakeThreadPriority = cache.bakePriority;
+		knav::setWorkerThreadInit(lowerBakeThread);
+		// One budget of bake threads (cache.bakeThreads, auto = half the usable CPUs) shared by the pool and bakeZone's own threads.
+		const int budget = cache.bakeThreads > 0 ? cache.bakeThreads : std::max(1, static_cast<int>(kutil::usableCpus()) / 2);
+		navigator->bakeThreads_ = std::max(1, budget / 2);
+		navigator->innerBakeThreads_ = std::max(1, budget / navigator->bakeThreads_);
+		navigator->log_("nav bake: " + std::to_string(navigator->bakeThreads_) + " zone jobs x " + std::to_string(navigator->innerBakeThreads_)
+				+ " threads (budget " + std::to_string(budget) + (cache.bakeThreads > 0 ? ", set" : ", auto") + ")");
+	}
+	navigator->setCoverage(initial); // the open waits for its zones whatever the mode (on the pool, in Background)
 	navigator->logNativeCache();
 	return navigator;
 }
@@ -930,10 +1073,12 @@ void MeshNavigator::openNativeData()
 	else
 		gatherer_ = std::make_unique<kworld::AreaGatherer>(dataDir_, *terrain_);
 	hashSource_ = std::make_unique<kworld::NavHashSource>(dataDir_, gatherer_->sources());
+	seedsDef_ = knav::readSeedsDef(nativeDir_); // read once here: the bake jobs only read it
 }
 
 const MeshNavigator::NativeTileReport* MeshNavigator::nativeReport(kworld::ZoneCell zone) const
 {
+	const std::lock_guard<std::mutex> lock(statsMutex_);
 	const auto found = staleReports_.find(kworld::zoneIndexOf(zone));
 	return found == staleReports_.end() ? nullptr : &found->second;
 }
@@ -963,30 +1108,43 @@ std::vector<knav::BakedTile> MeshNavigator::bakeNativeZoneFresh(kworld::ZoneCell
 	const knav::measure::LoadScope loadScope(knav::measure::kLoadBake);
 #endif
 	const auto start = std::chrono::steady_clock::now();
-	const kworld::AreaGeometry area = gatherer_->gather(zone, zone);
+	kworld::AreaGeometry area;
+	std::vector<knav::Point> seedsDef;
+	{
+		const std::lock_guard<std::mutex> lock(dataMutex_); // the gatherer caches inside: one gather at a time; seeds.def is read once
+		area = gatherer_->gather(zone, zone);
+		if (seedsDef_.empty())
+			seedsDef_ = knav::readSeedsDef(nativeDir_);
+		seedsDef = seedsDef_;
+	}
 	const knav::NavConfig config = knav::configForWorldZones(zone, zone);
 	// The bake's seeds for this one zone: a pure function of the zone (zone probes or seeds.def, building origins).
-	if (seedsDef_.empty())
-		seedsDef_ = knav::readSeedsDef(nativeDir_);
-	const std::vector<std::array<double, 2>> seeds = knav::zoneBakeSeeds(*terrain_, area, seedsDef_, zone, config.waterLevel);
+	const std::vector<std::array<double, 2>> seeds = knav::zoneBakeSeeds(*terrain_, area, seedsDef, zone, config.waterLevel);
 	knav::ZoneGenReport report;
 	std::vector<knav::BakedTile> tiles;
 	if (cacheOptions_.shareGroundWindows)
 	{
-		const std::lock_guard<std::mutex> lock(windowsMutex_);
+		const std::lock_guard<std::mutex> lock(windowsMutex_); // the shared windows are one cache: this offline path bakes one zone at a time
 		if (!groundWindows_.gather)
 		{
-			groundWindows_.gather = [this](kworld::ZoneCell cell) { return gatherer_->gather(cell, cell); };
+			groundWindows_.gather = [this](kworld::ZoneCell cell)
+			{
+				const std::lock_guard<std::mutex> dataLock(dataMutex_);
+				return gatherer_->gather(cell, cell);
+			};
 			groundWindows_.seedsDef = seedsDef_;
 		}
 		if (groundWindows_.entries.size() > 8 * knav::kRegionZones + 8)
 			groundWindows_.entries.clear(); // a region is done: its last rows are not needed again
-		tiles = knav::bakeZone(config, *terrain_, area, seeds, kNativeBakeThreads, &report, &groundWindows_, zone);
+		tiles = knav::bakeZone(config, *terrain_, area, seeds, innerBakeThreads_, &report, &groundWindows_, zone);
 	} else
-		tiles = knav::bakeZone(config, *terrain_, area, seeds, kNativeBakeThreads, &report);
-	staleStats_.buildingsGenerated += report.buildings;
-	staleStats_.buildingsFailed += report.buildingsFailed;
-	staleStats_.tilesAssembled += report.tiles;
+		tiles = knav::bakeZone(config, *terrain_, area, seeds, innerBakeThreads_, &report);
+	{
+		const std::lock_guard<std::mutex> statsLock(statsMutex_);
+		staleStats_.buildingsGenerated += report.buildings;
+		staleStats_.buildingsFailed += report.buildingsFailed;
+		staleStats_.tilesAssembled += report.tiles;
+	}
 	if (log_)
 	{
 		std::string failed;
@@ -996,10 +1154,10 @@ std::vector<knav::BakedTile> MeshNavigator::bakeNativeZoneFresh(kworld::ZoneCell
 			+ std::to_string(report.buildingsFailed) + " failed" + failed + "; ground " + std::to_string(report.groundFaces) + " faces ("
 			+ std::to_string(report.topFaces) + " tops, " + std::to_string(report.stitched) + " rim vertices stitched), doors " + std::to_string(report.doorFacesPainted)
 			+ " painted of " + std::to_string(report.doorFaces) + ", " + std::to_string(report.tiles) + " tiles, max " + std::to_string(report.maxPolys) + " polygons, "
-			+ std::to_string(report.overfullTiles) + " over the cap (surfaces " + std::to_string(static_cast<long>(report.msSurf)) + " ms, ground "
+			+ std::to_string(report.overfullTiles) + " over the cap, open shared " + std::to_string(report.openShared) + " (+ " + std::to_string(report.stepsAcrossLine) + " step links across a tile line) (surfaces " + std::to_string(static_cast<long>(report.msSurf)) + " ms, ground "
 			+ std::to_string(static_cast<long>(report.msGround)) + " ms, tiles " + std::to_string(static_cast<long>(report.msTiles)) + " ms)");
 	}
-	staleStats_.bakeMs += msSince(start);
+	{ const std::lock_guard<std::mutex> statsLock(statsMutex_); staleStats_.bakeMs += msSince(start); }
 	return tiles;
 }
 
@@ -1122,6 +1280,7 @@ std::uint32_t MeshNavigator::nativeCacheRecipe() { return kNativeCacheRecipe; }
 std::vector<knav::BakedTile> MeshNavigator::convertNativeRegion(int rx, int rz) const
 {
 	const kworld::ZoneCell min{rx * knav::kRegionZones, rz * knav::kRegionZones};
+	const std::lock_guard<std::mutex> lock(statsMutex_);
 	for (int z = min.z; z < min.z + knav::kRegionZones; ++z)
 		for (int x = min.x; x < min.x + knav::kRegionZones; ++x)
 			staleReports_.erase(kworld::zoneIndexOf({ x, z })); // the region starts empty: its zones are generated (applyStaleCheck)
@@ -1261,12 +1420,12 @@ std::uint64_t MeshNavigator::regionCacheKey(int rx, int rz) const
 				if (got <= 0)
 					break;
 				hash = cacheMix(hash, block.data(), static_cast<std::size_t>(got));
-				cacheStats_.keyBytes += static_cast<std::size_t>(got);
+				{ const std::lock_guard<std::mutex> statsLock(statsMutex_); cacheStats_.keyBytes += static_cast<std::size_t>(got); }
 			}
-			++cacheStats_.keyFiles;
+			{ const std::lock_guard<std::mutex> statsLock(statsMutex_); ++cacheStats_.keyFiles; }
 		}
 	}
-	cacheStats_.keySeconds += secondsSince(start);
+	{ const std::lock_guard<std::mutex> statsLock(statsMutex_); cacheStats_.keySeconds += secondsSince(start); }
 	return hash;
 }
 
@@ -1277,6 +1436,10 @@ std::uint64_t MeshNavigator::zoneCacheKey(kworld::ZoneCell zone, const std::vect
 {
 	if (hashSource_ == nullptr)
 		return 0;
+	const std::lock_guard<std::mutex> data(dataMutex_);
+#if KSIM_DEV
+	const auto keyStart = std::chrono::steady_clock::now();
+#endif
 	std::uint64_t hash = 14695981039346656037ull;
 	hash = cacheMix(hash, static_cast<std::uint64_t>(kNativeCacheRecipe));
 	const kworld::NavHashSource::ZoneHashes hashes = hashSource_->zone(zone);
@@ -1293,13 +1456,27 @@ std::uint64_t MeshNavigator::zoneCacheKey(kworld::ZoneCell zone, const std::vect
 	}
 	// What the bake reads beyond the placements' integer positions: the gathered geometry (collision meshes, rotation, scale,
 	// furniture, foliage; the 3 x 3 zones the bake gathers) and the heightmap file (size and mtime).
+#if KSIM_DEV
+	const auto gatherStart = std::chrono::steady_clock::now();
+#endif
 	hash = cacheMix(hash, kworld::areaDigest(gatherer_->gather(zone, zone)));
+#if KSIM_DEV
+	const auto gatherEnd = std::chrono::steady_clock::now();
+#endif
 	std::error_code error;
 	const std::string& heightmap = terrain_->path();
 	const std::uint64_t size = std::filesystem::file_size(heightmap, error);
 	const auto stamp = std::filesystem::last_write_time(heightmap, error).time_since_epoch().count();
 	hash = cacheMix(hash, size);
 	hash = cacheMix(hash, static_cast<std::uint64_t>(stamp));
+#if KSIM_DEV
+	{
+		const std::lock_guard<std::mutex> statsLock(statsMutex_);
+		cacheStats_.zoneKeySeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - keyStart).count();
+		cacheStats_.zoneGatherSeconds += std::chrono::duration<double>(gatherEnd - gatherStart).count();
+		++cacheStats_.zoneKeys;
+	}
+#endif
 	return hash;
 }
 
@@ -1332,15 +1509,28 @@ std::optional<std::vector<knav::BakedTile>> MeshNavigator::readCacheEntry(const 
 		for (const knav::BakedTile& tile : tiles)
 			if (!keep.contains(tile.x, tile.z))
 				throw kworld::Error("a tile lies outside its window");
-		++cacheStats_.readFiles;
-		if (shared)
-			++cacheStats_.sharedHits;
-		cacheStats_.readBytes += static_cast<std::size_t>(std::filesystem::file_size(readPath, error));
-		cacheStats_.readSeconds += secondsSince(start);
+		{
+			const std::lock_guard<std::mutex> statsLock(statsMutex_);
+			++cacheStats_.readFiles;
+			if (shared)
+				++cacheStats_.sharedHits;
+			cacheStats_.readBytes += static_cast<std::size_t>(std::filesystem::file_size(readPath, error));
+			cacheStats_.readSeconds += secondsSince(start);
+		}
+		if (!shared) // the prune's recency: an entry read within the last ten minutes is not touched again
+		{
+			std::error_code stamp;
+			const auto now = std::filesystem::file_time_type::clock::now();
+			if (now - std::filesystem::last_write_time(path, stamp) > std::chrono::minutes(10))
+				std::filesystem::last_write_time(path, now, stamp);
+		}
 		return tiles;
 	} catch (const std::exception& e) {
-		++cacheStats_.loadFailures;
-		cacheStats_.readSeconds += secondsSince(start);
+		{
+			const std::lock_guard<std::mutex> statsLock(statsMutex_);
+			++cacheStats_.loadFailures;
+			cacheStats_.readSeconds += secondsSince(start);
+		}
 		log_("nav cache: unusable entry " + readPath + " (" + e.what() + "); " + (shared ? "ignoring (shared, read-only) and rebuilding" : "deleting and rebuilding"));
 		if (!shared)
 			std::filesystem::remove(path, error);
@@ -1368,8 +1558,8 @@ bool MeshNavigator::writeCacheEntry(const std::string& path, const knav::NavConf
 			log_("nav cache: cannot write " + path + " (" + error.message() + ")");
 			return false;
 		}
-		++cacheStats_.filesWritten;
-		cacheStats_.bytesWritten += static_cast<std::size_t>(bytes);
+		{ const std::lock_guard<std::mutex> statsLock(statsMutex_); ++cacheStats_.filesWritten; }
+		{ const std::lock_guard<std::mutex> statsLock(statsMutex_); cacheStats_.bytesWritten += static_cast<std::size_t>(bytes); }
 		return true;
 	} catch (const std::exception& e) {
 		std::error_code error;
@@ -1382,11 +1572,14 @@ bool MeshNavigator::writeCacheEntry(const std::string& path, const knav::NavConf
 // A zone's tiles from our own generators (knav::bakeZone: knav::ground + knav::surfgen; kenshi-k16.7.189): from the disk cache
 // (docs/formats/NAVMESH_CACHE.md "Patch cache") or baked and written, replacing whatever the region holds for the zone. The shipped
 // navtiles are not read. The decision is recorded (NativeTileReport) once per zone (a second call is a no-op).
-bool MeshNavigator::applyStaleCheck(std::vector<knav::BakedTile>& tiles, kworld::ZoneCell zone) const
+bool MeshNavigator::applyStaleCheck(std::vector<knav::BakedTile>& tiles, kworld::ZoneCell zone, std::mutex* tilesLock) const
 {
 	const int key = kworld::zoneIndexOf(zone);
-	if (staleReports_.count(key) != 0)
-		return false;
+	{
+		const std::lock_guard<std::mutex> lock(statsMutex_);
+		if (staleReports_.count(key) != 0)
+			return false;
+	}
 #if KSIM_PROFILE
 	const knav::measure::LoadScope loadScope(knav::measure::kLoadStale);
 #endif
@@ -1400,11 +1593,13 @@ bool MeshNavigator::applyStaleCheck(std::vector<knav::BakedTile>& tiles, kworld:
 	{
 		if (std::optional<std::vector<knav::BakedTile>> cached = readCacheEntry(path, config, own))
 		{
-			++cacheStats_.zoneHits;
+			{ const std::lock_guard<std::mutex> statsLock(statsMutex_); ++cacheStats_.zoneHits; }
 			bake = std::move(*cached);
 			loaded = true;
-		} else
+		} else {
+			const std::lock_guard<std::mutex> statsLock(statsMutex_);
 			++cacheStats_.zoneMisses;
+		}
 	}
 	if (!loaded)
 	{
@@ -1412,8 +1607,14 @@ bool MeshNavigator::applyStaleCheck(std::vector<knav::BakedTile>& tiles, kworld:
 		bake = bakeNativeZone(zone);
 		if (!path.empty())
 			writeCacheEntry(path, config, bake);
+		const std::lock_guard<std::mutex> statsLock(statsMutex_);
 		cacheStats_.convertSeconds += secondsSince(bakeStart);
 	}
+	// The zone's tiles leave the region and our bake's take their place, in one step under the region's lock (a reader of a
+	// neighbouring zone never sees the gap); the bake itself was made before it, outside the lock.
+	std::unique_lock<std::mutex> tilesGuard;
+	if (tilesLock != nullptr)
+		tilesGuard = std::unique_lock<std::mutex>(*tilesLock);
 	std::erase_if(tiles, [&](const knav::BakedTile& tile) { return own.contains(tile.x, tile.z); });
 	NativeTileReport report;
 	report.zone = zone;
@@ -1424,12 +1625,450 @@ bool MeshNavigator::applyStaleCheck(std::vector<knav::BakedTile>& tiles, kworld:
 		report.rebaked.push_back({ tile.x, tile.z });
 		tiles.push_back(std::move(tile));
 	}
+	tilesGuard = {};
+	const std::lock_guard<std::mutex> statsLock(statsMutex_);
 	++staleStats_.zonesScanned;
 	++(loaded ? staleStats_.zonesCached : staleStats_.zonesRebaked);
 	staleStats_.tilesRebaked += report.rebaked.size();
 	staleStats_.checkMs += msSince(start);
 	staleReports_[key] = std::move(report);
 	return true;
+}
+
+// ---- the bake pool (Background) ----
+
+struct MeshNavigator::BgRegion
+{
+	std::mutex mutex; // tiles (a job's stale check and the tick's copy)
+	bool converted = false;
+	std::vector<knav::BakedTile> tiles;
+	int active = 0; // jobs queued or running for its zones (under bgMutex_)
+	bool worldOnly = true; // only the world pass has asked for its zones (under bgMutex_): it goes when its jobs are done
+};
+
+namespace
+{
+int regionKeyOfZone(kworld::ZoneCell zone)
+{
+	return zone.z / knav::kRegionZones * (kworld::kZoneCellsPerAxis / knav::kRegionZones) + zone.x / knav::kRegionZones;
+}
+// Pool priorities: a coverage's wanted zone, a prefetch, then the world pass (kPrioWorld - rank).
+constexpr int kPrioUrgent = 1 << 30;
+constexpr int kPrioPrefetch = 1 << 29;
+constexpr int kPrioWorld = 1 << 28;
+constexpr std::size_t kWorldOrderKept = 8192;
+constexpr int kPrunePoolKey = -1;
+} // namespace
+
+// Queues the zone's job (once: a zone that is queued, running or ready only has its priority raised). `priority`: kPrioUrgent a coverage
+// wants it, kPrioPrefetch a prefetch, kPrioWorld - rank the world pass (`world`: it does not count as a request for the zone).
+void MeshNavigator::bgSubmit(kworld::ZoneCell zone, int priority, bool world) const
+{
+	const int index = kworld::zoneIndexOf(zone);
+	const std::lock_guard<std::mutex> lock(bgMutex_);
+	if (pool_ == nullptr)
+		pool_ = std::make_unique<BakePool>(bakeThreads_, cacheOptions_.bakePriority);
+	const auto found = bgZones_.find(index);
+	if (found != bgZones_.end() && !world)
+	{
+		found->second.touched = std::chrono::steady_clock::now();
+		found->second.world = false;
+		bgRegions_[regionKeyOfZone(zone)]->worldOnly = false;
+	}
+	if (found != bgZones_.end() && found->second.state != BgZone::State::Queued)
+		return; // running, ready or failed
+	if (found == bgZones_.end())
+	{
+		BgZone& entry = bgZones_[index];
+		entry.priority = priority;
+		entry.world = world;
+		if (!world)
+			entry.wanted = entry.touched = std::chrono::steady_clock::now();
+		std::shared_ptr<BgRegion>& region = bgRegions_[regionKeyOfZone(zone)];
+		if (region == nullptr)
+			region = std::make_shared<BgRegion>();
+		if (!world)
+			region->worldOnly = false;
+		++region->active;
+	}
+	pool_->submit(index, priority, [this, zone] { bgJob(zone); });
+}
+
+// A pool job: the zone's region is converted (once per region), the stale check runs on it and the zone is ready. Nothing here
+// touches the mesh, the door book or the sim.
+void MeshNavigator::bgJob(kworld::ZoneCell zone) const
+{
+	const int index = kworld::zoneIndexOf(zone);
+	std::shared_ptr<BgRegion> region;
+	bool worldJob = false;
+	bool worldOnly = false;
+	{
+		const std::lock_guard<std::mutex> lock(bgMutex_);
+		const auto found = bgZones_.find(index);
+		if (found == bgZones_.end() || found->second.state != BgZone::State::Queued)
+			return; // a duplicate of a job that already ran
+		worldOnly = found->second.world;
+	}
+	// The key check runs with no bgMutex_ held: zoneCacheKey takes dataMutex_ and may gather (the tick thread takes bgMutex_ every tick).
+	const bool cached = worldOnly && zoneCached(zone);
+	{
+		const std::lock_guard<std::mutex> lock(bgMutex_);
+		const auto found = bgZones_.find(index);
+		if (found == bgZones_.end() || found->second.state != BgZone::State::Queued)
+			return;
+		region = bgRegions_[regionKeyOfZone(zone)];
+		if (cached && found->second.world) // still nobody but the world pass (a coverage that asked meanwhile gets the normal job)
+		{
+			// Warm: its entry is on disk (a key check, no region conversion, no read). The bookkeeping goes; a coverage that wants the
+			// zone later queues its own job.
+			worldDone_.insert(index);
+			++worldSkipped_;
+			bgZones_.erase(found);
+			if (--region->active == 0 && region->worldOnly)
+				bgRetireRegion(regionKeyOfZone(zone));
+			bgDone_.notify_all();
+			return;
+		}
+		worldJob = found->second.world;
+		found->second.state = BgZone::State::Running;
+	}
+	BgZone::State result = BgZone::State::Ready;
+	try
+	{
+		{
+			const std::lock_guard<std::mutex> lock(region->mutex);
+			if (!region->converted)
+			{
+				region->tiles = convertNativeRegion(zone.x / knav::kRegionZones, zone.z / knav::kRegionZones);
+				region->converted = true;
+				worldConverted_ += worldJob ? 1 : 0;
+			}
+		}
+		applyStaleCheck(region->tiles, zone, &region->mutex);
+	} catch (const std::exception& e) {
+		log_("native zone " + std::to_string(zone.x) + "," + std::to_string(zone.z) + ": the bake failed: " + e.what());
+		result = BgZone::State::Failed;
+	}
+	{
+		const std::lock_guard<std::mutex> lock(bgMutex_);
+		bgZones_[index].state = result;
+		--region->active;
+		if (worldQueued_.count(index) != 0)
+		{
+			if (worldOrder_.size() >= kWorldOrderKept)
+				worldOrder_.erase(worldOrder_.begin());
+			worldOrder_.push_back(index);
+			worldFailed_ += result == BgZone::State::Failed ? 1 : 0;
+		}
+		if (region->active == 0 && region->worldOnly)
+			bgRetireRegion(regionKeyOfZone(zone)); // nobody asked for it but the world pass: the cache holds it now
+	}
+	bgDone_.notify_all();
+}
+
+bool MeshNavigator::zoneReady(kworld::ZoneCell zone) const
+{
+	const std::lock_guard<std::mutex> lock(bgMutex_);
+	const auto found = bgZones_.find(kworld::zoneIndexOf(zone));
+	return found != bgZones_.end() && found->second.state == BgZone::State::Ready;
+}
+
+// The coverage wants a zone that is not ready: logs the wait once. False when its bake failed (it never will be ready).
+bool MeshNavigator::bgNoteWait(kworld::ZoneCell zone) const
+{
+	const std::lock_guard<std::mutex> lock(bgMutex_);
+	BgZone& entry = bgZones_[kworld::zoneIndexOf(zone)];
+	if (entry.state == BgZone::State::Failed)
+		return false;
+	entry.waitedFor = true;
+	if (!entry.logged && log_)
+	{
+		entry.logged = true;
+		log_("native zone " + std::to_string(zone.x) + "," + std::to_string(zone.z) + " wanted, not ready: queued first (bake backlog "
+			+ std::to_string(pool_ != nullptr ? pool_->backlog() : 0) + ")");
+	}
+	return true;
+}
+
+void MeshNavigator::bgWait(kworld::ZoneCell zone) const
+{
+	std::unique_lock<std::mutex> lock(bgMutex_);
+	const int index = kworld::zoneIndexOf(zone);
+	bgDone_.wait(lock, [&] { const BgZone::State state = bgZones_[index].state; return state == BgZone::State::Ready || state == BgZone::State::Failed; });
+	if (bgZones_[index].state == BgZone::State::Failed)
+		throw kworld::Error("native zone " + std::to_string(zone.x) + "," + std::to_string(zone.z) + ": the bake failed");
+}
+
+// The region's tiles as they stand now (the stale checks of its ready zones applied), copied under its lock.
+std::vector<knav::BakedTile> MeshNavigator::bgRegionTiles(int regionKey) const
+{
+	std::shared_ptr<BgRegion> region;
+	{
+		const std::lock_guard<std::mutex> lock(bgMutex_);
+		region = bgRegions_.at(regionKey);
+	}
+	const std::lock_guard<std::mutex> lock(region->mutex);
+	return region->tiles;
+}
+
+// After a coverage change: the waits that ended are logged, and the regions nobody needs go (with their ready zones, which come
+// back as a cache hit): those with a resident zone or a job stay, and the two most recently used besides.
+void MeshNavigator::bgJoined(const std::vector<kworld::ZoneCell>& joined) const
+{
+	const auto now = std::chrono::steady_clock::now();
+	std::vector<std::string> lines;
+	std::set<int> keep;
+	{
+		const std::lock_guard<std::mutex> lock(bgMutex_);
+		for (const kworld::ZoneCell zone : joined)
+		{
+			BgZone& entry = bgZones_[kworld::zoneIndexOf(zone)];
+			if (!entry.waitedFor)
+				continue;
+			entry.waitedFor = false;
+			lines.push_back("native zone " + std::to_string(zone.x) + "," + std::to_string(zone.z) + " joined after "
+				+ std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now - entry.wanted).count()) + " ms in the bake queue");
+		}
+		for (const int index : zones_)
+			keep.insert(regionKeyOfZone(kworld::zoneCellOfIndex(index)));
+		for (const auto& [key, region] : bgRegions_) // a job in flight keeps its region
+			if (region->active > 0)
+				keep.insert(key);
+		for (const auto& [index, entry] : bgZones_) // so does a zone asked for lately (a prefetch that is ready, waiting for its turn)
+			if (now - entry.touched < std::chrono::seconds(60))
+				keep.insert(regionKeyOfZone(kworld::zoneCellOfIndex(index)));
+		int extra = 0;
+		for (const int key : bgRecent_)
+			if (keep.count(key) == 0 && extra++ < 2)
+				keep.insert(key);
+		for (auto it = bgRegions_.begin(); it != bgRegions_.end();)
+			it = keep.count(it->first) != 0 ? std::next(it) : bgRegions_.erase(it);
+		for (auto it = bgZones_.begin(); it != bgZones_.end();)
+		{
+			if (bgRegions_.count(regionKeyOfZone(kworld::zoneCellOfIndex(it->first))) != 0)
+			{
+				++it;
+				continue;
+			}
+			if (worldQueued_.count(it->first) != 0)
+				worldDone_.insert(it->first);
+			it = bgZones_.erase(it);
+		}
+		bgRecent_.erase(std::remove_if(bgRecent_.begin(), bgRecent_.end(),
+			[&](int key) { return bgRegions_.count(key) == 0; }), bgRecent_.end());
+	}
+	for (const std::string& line : lines)
+		log_(line);
+}
+
+// A region whose jobs are all done and that only the world pass asked for: its converted tiles and its zones' bookkeeping go (bgMutex_
+// held). A coverage that wants one of its zones later queues a cache-hit job again.
+void MeshNavigator::bgRetireRegion(int regionKey) const
+{
+	for (auto it = bgZones_.begin(); it != bgZones_.end();)
+	{
+		if (regionKeyOfZone(kworld::zoneCellOfIndex(it->first)) != regionKey)
+		{
+			++it;
+			continue;
+		}
+		if (worldQueued_.count(it->first) != 0)
+			worldDone_.insert(it->first);
+		it = bgZones_.erase(it);
+	}
+	bgRegions_.erase(regionKey);
+}
+
+// The zone's cache entry exists in the private or the shared tree (the file name carries the key: a key check, no read).
+bool MeshNavigator::zoneCached(kworld::ZoneCell zone) const
+{
+	if (cacheTree_.empty())
+		return false;
+	const std::string path = cacheEntryPath("zone", zone.x, zone.z, zoneCacheKey(zone, {}));
+	std::error_code error;
+	return std::filesystem::is_regular_file(path, error)
+		|| (!sharedTree_.empty() && std::filesystem::is_regular_file(sharedTree_ + path.substr(cacheTree_.size()), error));
+}
+
+bool MeshNavigator::queueWorld(const std::vector<kworld::ZoneCell>& ordered) const
+{
+	if (!nativeSource_ || !background_ || resident_)
+		return false;
+	const auto now = std::chrono::steady_clock::now();
+	{
+		const std::lock_guard<std::mutex> lock(bgMutex_);
+		if (worldSorted_ != std::chrono::steady_clock::time_point{} && now - worldSorted_ < std::chrono::seconds(1))
+			return false;
+		worldSorted_ = now;
+	}
+	std::map<int, int> ranks;
+	int rank = 0;
+	for (const kworld::ZoneCell zone : ordered)
+	{
+		const int index = kworld::zoneIndexOf(zone);
+		if (!validZone(zone))
+			continue;
+		{
+			const std::lock_guard<std::mutex> lock(bgMutex_);
+			worldQueued_.insert(index);
+			if (worldDone_.count(index) != 0)
+				continue;
+		}
+		ranks[index] = kPrioWorld - rank++;
+		bgSubmit(zone, ranks[index], true);
+	}
+	const std::lock_guard<std::mutex> lock(bgMutex_);
+	if (pool_ != nullptr)
+		pool_->reprioritize(ranks, kPrioPrefetch);
+	return true;
+}
+
+std::vector<int> MeshNavigator::worldFinished() const
+{
+	const std::lock_guard<std::mutex> lock(bgMutex_);
+	return worldOrder_;
+}
+
+MeshNavigator::WorldProgress MeshNavigator::worldProgress() const
+{
+	const std::lock_guard<std::mutex> lock(bgMutex_);
+	std::size_t done = 0;
+	for (const int index : worldQueued_)
+	{
+		const auto found = bgZones_.find(index); // a zone in a region kept resident stays here Ready: it is done too
+		done += worldDone_.count(index) != 0 || (found != bgZones_.end() && found->second.state == BgZone::State::Ready);
+	}
+	return { worldQueued_.size(), done, worldFailed_, worldConverted_, worldSkipped_ };
+}
+
+std::vector<kworld::ZoneCell> MeshNavigator::worldInterestOrder(const std::vector<kworld::ZoneCell>& area, const std::vector<kworld::ZoneCell>& goals,
+	const std::vector<std::pair<double, double>>& centres)
+{
+	std::vector<kworld::ZoneCell> order;
+	std::set<int> seen;
+	const auto add = [&](kworld::ZoneCell zone)
+	{
+		if (zone.x >= 0 && zone.z >= 0 && zone.x < kworld::kZoneCellsPerAxis && zone.z < kworld::kZoneCellsPerAxis && seen.insert(kworld::zoneIndexOf(zone)).second)
+			order.push_back(zone);
+	};
+	for (const kworld::ZoneCell zone : area)
+		add(zone);
+	for (const kworld::ZoneCell zone : goals)
+		add(zone);
+	const std::vector<kworld::ZoneCell> inner = order;
+	std::vector<std::pair<double, kworld::ZoneCell>> ring; // the next ring: the neighbours of what is queued so far, nearest the centres first
+	std::set<int> ringSeen;
+	for (const kworld::ZoneCell zone : inner)
+		for (int dz = -1; dz <= 1; ++dz)
+			for (int dx = -1; dx <= 1; ++dx)
+				if (const kworld::ZoneCell next{zone.x + dx, zone.z + dz}; next.x >= 0 && next.z >= 0 && next.x < kworld::kZoneCellsPerAxis
+					&& next.z < kworld::kZoneCellsPerAxis && seen.count(kworld::zoneIndexOf(next)) == 0 && ringSeen.insert(kworld::zoneIndexOf(next)).second)
+					ring.emplace_back(0.0, next);
+	std::vector<std::pair<double, kworld::ZoneCell>> rest;
+	const auto distance = [&](kworld::ZoneCell zone)
+	{
+		const double zx = kworld::kWorldMin + (zone.x + 0.5) * kworld::kZoneSize;
+		const double zz = kworld::kWorldMin + (zone.z + 0.5) * kworld::kZoneSize;
+		double nearest = centres.empty() ? static_cast<double>(kworld::zoneIndexOf(zone)) : 1e30;
+		for (const auto& [x, z] : centres)
+			nearest = std::min(nearest, std::hypot(x - zx, z - zz));
+		return nearest;
+	};
+	for (auto& entry : ring)
+		entry.first = distance(entry.second);
+	std::stable_sort(ring.begin(), ring.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+	for (const auto& entry : ring)
+		add(entry.second);
+	for (int z = 0; z < kworld::kZoneCellsPerAxis; ++z)
+		for (int x = 0; x < kworld::kZoneCellsPerAxis; ++x)
+			if (seen.count(kworld::zoneIndexOf({x, z})) == 0)
+				rest.emplace_back(distance({x, z}), kworld::ZoneCell{x, z});
+	std::stable_sort(rest.begin(), rest.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+	for (const auto& entry : rest)
+		add(entry.second);
+	return order;
+}
+
+// The tree's entries are zone_<x>_<z>_<key>.knav; the oldest by mtime go first until the tree fits.
+std::uint64_t MeshNavigator::pruneEntries(const std::string& tree, std::uint64_t maxBytes, const std::set<int>& residentZones,
+	const std::function<void(const std::string&)>& log, std::uint64_t* treeBytes)
+{
+	namespace fs = std::filesystem;
+	struct Entry { fs::file_time_type stamp; std::uint64_t size; fs::path path; bool keep; };
+	std::vector<Entry> entries;
+	std::uint64_t total = 0;
+	std::error_code error;
+	for (fs::directory_iterator it(tree, error), end; !error && it != end; it.increment(error))
+	{
+		const std::string name = it->path().filename().string();
+		if (!it->is_regular_file(error) || name.rfind("zone_", 0) != 0 || name.size() < 6 || name.compare(name.size() - 5, 5, ".knav") != 0)
+			continue;
+		int x = 0, z = 0;
+		const bool keep = std::sscanf(name.c_str(), "zone_%d_%d_", &x, &z) == 2 && residentZones.count(kworld::zoneIndexOf({x, z})) != 0;
+		const std::uint64_t size = it->file_size(error);
+		total += size;
+		entries.push_back({ it->last_write_time(error), size, it->path(), keep });
+	}
+	std::uint64_t freed = 0;
+	if (maxBytes != 0 && total > maxBytes)
+	{
+		std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.stamp != b.stamp ? a.stamp < b.stamp : a.path < b.path; });
+		for (const Entry& entry : entries)
+		{
+			if (total - freed <= maxBytes)
+				break;
+			if (entry.keep)
+				continue;
+			std::error_code gone;
+			fs::remove(entry.path, gone);
+			if (!gone)
+				freed += entry.size;
+		}
+		if (log)
+			log("nav cache: pruned " + std::to_string(freed) + " B of " + std::to_string(total) + " B (cap " + std::to_string(maxBytes) + " B)");
+	}
+	if (treeBytes != nullptr)
+		*treeBytes = total - freed;
+	return freed;
+}
+
+void MeshNavigator::schedulePrune(const std::vector<kworld::ZoneCell>& resident) const
+{
+	if (!background_ || cacheTree_.empty() || cacheOptions_.maxBytes == 0)
+		return;
+	std::set<int> keep;
+	for (const kworld::ZoneCell zone : resident)
+		keep.insert(kworld::zoneIndexOf(zone));
+	const std::lock_guard<std::mutex> lock(bgMutex_);
+	if (pool_ == nullptr)
+		pool_ = std::make_unique<BakePool>(bakeThreads_, cacheOptions_.bakePriority);
+	pool_->submit(kPrunePoolKey, 0, [this, keep] { pruneEntries(cacheTree_, cacheOptions_.maxBytes, keep, log_); });
+}
+
+void MeshNavigator::requestZones(const std::vector<kworld::ZoneCell>& zones, bool urgent) const
+{
+	if (!nativeSource_ || !background_)
+		return;
+	for (const kworld::ZoneCell zone : zones)
+		if (validZone(zone))
+			bgSubmit(zone, urgent ? kPrioUrgent : kPrioPrefetch);
+}
+
+std::size_t MeshNavigator::bakeBacklog() const
+{
+	const std::lock_guard<std::mutex> lock(bgMutex_);
+	return pool_ != nullptr ? pool_->backlog() : 0;
+}
+
+void MeshNavigator::waitBakeIdle() const
+{
+	BakePool* pool = nullptr;
+	{
+		const std::lock_guard<std::mutex> lock(bgMutex_);
+		pool = pool_.get();
+	}
+	if (pool != nullptr)
+		pool->waitIdle();
 }
 
 bool MeshNavigator::canCover(kworld::ZoneCell zone) const
@@ -1462,11 +2101,11 @@ std::vector<kworld::ZoneCell> MeshNavigator::coveredZones() const
 	return zones;
 }
 
-MeshNavigator::CoverageChange MeshNavigator::setCoverage(const std::vector<kworld::ZoneCell>& wanted) const
+MeshNavigator::CoverageChange MeshNavigator::setCoverage(const std::vector<kworld::ZoneCell>& wanted, bool offTick) const
 {
 	if (resident_)
 		return {}; // the whole mesh is resident: nothing streams in or out
-	return applyCoverage(wanted, kMaxZones);
+	return applyCoverage(wanted, kMaxZones, offTick);
 }
 
 std::vector<kworld::ZoneCell> MeshNavigator::worldZones()
@@ -1498,7 +2137,7 @@ MeshNavigator::CoverageChange MeshNavigator::makeResident(const std::vector<kwor
 	for (const auto& [region, regionZones] : byRegion)
 	{
 		held.insert(held.end(), regionZones.begin(), regionZones.end());
-		const CoverageChange step = applyCoverage(held, held.size());
+		const CoverageChange step = applyCoverage(held, held.size(), false);
 		total.added += step.added;
 		total.removed += step.removed;
 		total.tilesAdded += step.tilesAdded;
@@ -1528,7 +2167,7 @@ MeshNavigator::CoverageChange MeshNavigator::makeResident(const std::vector<kwor
 	return total;
 }
 
-MeshNavigator::CoverageChange MeshNavigator::applyCoverage(const std::vector<kworld::ZoneCell>& wanted, std::size_t cap) const
+MeshNavigator::CoverageChange MeshNavigator::applyCoverage(const std::vector<kworld::ZoneCell>& wanted, std::size_t cap, bool offTick) const
 {
 	CoverageChange change;
 	if (!streaming())
@@ -1543,6 +2182,33 @@ MeshNavigator::CoverageChange MeshNavigator::applyCoverage(const std::vector<kwo
 			++change.overflow;
 		else
 			target.insert(kworld::zoneIndexOf(zone));
+	}
+	if (nativeSource_ && background_)
+	{
+		// Every zone goes through the pool; the tick (offTick) takes only the ones that are ready, the others are queued ahead of
+		// the prefetch and wait out of the mesh. A load, a teleport or the open waits for its zones, as the inline path does.
+		std::vector<kworld::ZoneCell> missing;
+		for (const kworld::ZoneCell zone : wanted)
+		{
+			const int index = kworld::zoneIndexOf(zone);
+			if (target.count(index) != 0 && zones_.count(index) == 0 && !zoneReady(zone))
+				missing.push_back(zone);
+		}
+		for (const kworld::ZoneCell zone : missing)
+			bgSubmit(zone, 2);
+		for (const kworld::ZoneCell zone : missing)
+		{
+			if (offTick)
+			{
+				if (bgNoteWait(zone))
+				{
+					target.erase(kworld::zoneIndexOf(zone));
+					++change.waiting;
+				} else
+					target.erase(kworld::zoneIndexOf(zone)); // failed: logged once, never retried
+			} else
+				bgWait(zone);
+		}
 	}
 	const knav::NavConfig& config = mesh_.config();
 	std::vector<knav::TileCoord> removedTiles;
@@ -1591,8 +2257,19 @@ MeshNavigator::CoverageChange MeshNavigator::applyCoverage(const std::vector<kwo
 			}
 		}
 	};
-	if (nativeSource_)
+	if (nativeSource_ && background_)
 	{
+		std::map<RegionKey, std::vector<kworld::ZoneCell>> byRegion;
+		for (const kworld::ZoneCell zone : newZones)
+			byRegion[{zone.x / knav::kRegionZones, zone.z / knav::kRegionZones}].push_back(zone);
+		for (const auto& [region, regionZones] : byRegion)
+		{
+			const int key = region.second * (kworld::kZoneCellsPerAxis / knav::kRegionZones) + region.first;
+			keepZoneTiles(bgRegionTiles(key), regionZones);
+			bgRecent_.erase(std::remove(bgRecent_.begin(), bgRecent_.end(), key), bgRecent_.end());
+			bgRecent_.insert(bgRecent_.begin(), key);
+		}
+	} else if (nativeSource_) {
 		// One conversion per region whatever zones of it are wanted: a region of 4 x 4 zones converts whole.
 		std::map<RegionKey, std::vector<kworld::ZoneCell>> byRegion;
 		for (const kworld::ZoneCell zone : newZones)
@@ -1642,7 +2319,9 @@ MeshNavigator::CoverageChange MeshNavigator::applyCoverage(const std::vector<kwo
 		applyStood(back);
 	}
 	change.applyMs = msSince(applyStart);
-	if (nativeSource_)
+	if (nativeSource_ && background_)
+		bgJoined(newZones);
+	if (nativeSource_ && !background_)
 	{
 		// The cache: the regions with a resident zone stay (a zone coming back is instant), plus the two most recently used
 		// others (a step back across a border does not convert again); the rest are dropped, so a long walk over many regions
@@ -1674,6 +2353,7 @@ MeshNavigator::CoverageChange MeshNavigator::applyCoverage(const std::vector<kwo
 			staleStats_.checkMs - staleBefore.checkMs, staleStats_.bakeMs - staleBefore.bakeMs);
 		log_(line);
 	}
+	totals_.waiting += change.waiting;
 	totals_.added += change.added;
 	totals_.removed += change.removed;
 	totals_.tilesAdded += change.tilesAdded;

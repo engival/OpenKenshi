@@ -932,6 +932,21 @@ std::optional<BuildingNav> CollisionLibrary::addBuilding(const PlacedInstance& p
 			++coverage.partsNoGeometry;
 		}
 	}
+	// A ruin's `destroyed boundary` (the exe's interior gather adds it, mask 0x82600, kinspect findings/navinterior_cut.md and
+	// rwh350_ruin_interior_job_static.md): a trimesh outline extruded through the floor, a cutter only, so the interior job's floor ends at the
+	// walls and the pruning to the seed drops the slab outside them (kenshi-k16.7.294).
+	if (nav.ruined && interiors && nav.pathMode == PathMode::Walkable)
+	{
+		bool unreadable = false;
+		if (const CollisionModel* boundary = model(building->fileOr("destroyed boundary"), unreadable))
+		{
+			const std::size_t first = placedShapes.size();
+			placeModel(*boundary, { placed.x, placed.y, placed.z }, { placed.qw, placed.qx, placed.qy, placed.qz }, placed.scale,
+				NavUse::Obstacle, false, placedShapes);
+			for (std::size_t i = first; i < placedShapes.size(); ++i)
+				placedShapes[i].boundary = true;
+		}
+	}
 	// A walkable building with an interior mask: the mask volume is ONE convex hull of all its points (hullPlanes), not the boxes'
 	// intersection. UPPER shapes only (`building floor` >= 1 and stairs, `upper`) keep inside it: on this Recast path the zone side and the
 	// interior bake from the same shapes, and in the original the hull bounds the interior mesh only, while the zone mesh is cut by the

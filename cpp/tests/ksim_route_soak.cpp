@@ -119,6 +119,12 @@ int main(int argc, char** argv)
 		int asked = 0;
 		int found = 0;
 		std::string worstText;
+		std::uint64_t legHash = 14695981039346656037ull; // FNV-1a over every route's found flag and points (a change that must not move a route compares this)
+		const auto mix = [&](const void* data, std::size_t size)
+		{
+			for (std::size_t b = 0; b < size; ++b)
+				legHash = (legHash ^ static_cast<const unsigned char*>(data)[b]) * 1099511628211ull;
+		};
 		for (std::size_t i = 1; i < points.size(); ++i)
 		{
 			const Spot& from = points[i - 1];
@@ -131,6 +137,9 @@ int main(int argc, char** argv)
 			if (route.found && nodes > worstFoundNodes)
 				worstFoundNodes = nodes;
 			worstNodes = std::max(worstNodes, nodes);
+			mix(&route.found, sizeof route.found);
+			for (const auto& point : route.points)
+				mix(&point, sizeof point);
 			++asked;
 			found += route.found ? 1 : 0;
 			totalMs += ms;
@@ -145,6 +154,7 @@ int main(int argc, char** argv)
 			}
 		}
 		std::cout << "routes at radius 4: " << asked << " asked, " << found << " found, mean " << totalMs / asked << " ms\n";
+		std::cout << "route leg hash: " << std::hex << legHash << std::dec << "\n";
 		std::cout << "worst route: " << worstMs << " ms, " << worstText << "\n";
 		std::cout << "worst route that found a way: " << worstFoundMs << " ms, " << worstFoundNodes << " clearance nodes (worst of any route: " << worstNodes << ")\n";
 		// Reachability first: with a fixed 2,400-node budget only 100 of these 239 pairs routed at radius 4 (the client's

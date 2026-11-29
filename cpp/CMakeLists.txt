@@ -589,7 +589,7 @@ if(KSIM_DEV)
 endif()
 target_sources(ksim PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/knav_bake_gen/knav_bake_srchash.h)	# the nav cache tree name folds the bake source hash (kenshi-k16.7.161); rule at knav_bake
 target_include_directories(ksim PUBLIC include PRIVATE src/ksim ${CMAKE_CURRENT_BINARY_DIR}/knav_bake_gen)	# private headers beside their sources, as "<subsystem>/x.hpp" (kenshi-k16.6.387)
-target_link_libraries(ksim PUBLIC kworld knav flecs ksim_paths PRIVATE lua55 kutil)
+target_link_libraries(ksim PUBLIC kworld knav flecs ksim_paths kutil PRIVATE lua55)
 # The shipped default behaviour scripts (data/behaviour/default).
 # The build's git hash (SIMLINK SCENARIO_STARTED simHash, server --version): written at build time into one generated file, so a new HEAD
 # recompiles that object only (never a compile define on the library).
@@ -637,6 +637,10 @@ if(KSIM_DEV)
 	target_compile_definitions(ksim_navcoll_export PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 	kdata_warnings(ksim_navcoll_export)
 	# kenshi-k16.7.190: fills the native nav cache tree for a range of regions (the whole-world bake into the shared cache).
+	add_executable(ksim_bake_world tools/ksim_bake_world.cpp)
+	target_link_libraries(ksim_bake_world PRIVATE ksim knav RecastNavigation::Detour)
+	target_compile_definitions(ksim_bake_world PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+	kdata_warnings(ksim_bake_world)
 	add_executable(ksim_navcache_bake tools/ksim_navcache_bake.cpp)
 	target_link_libraries(ksim_navcache_bake PRIVATE ksim knav RecastNavigation::Detour)
 	target_compile_definitions(ksim_navcache_bake PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -1842,7 +1846,7 @@ kdata_warnings(knav)
 # (empty = off; the KNAV_BAKE_CACHE env var and --cache override it per run).
 set(KNAV_BAKE_CACHE "" CACHE PATH "knav_bake result cache directory (empty = off)")
 # The source hash is generated at build time (any generator), from the contents of the sources knav_bake is built from.
-file(GLOB_RECURSE KNAV_BAKE_SRCS CONFIGURE_DEPENDS src/knav/* include/knav/* src/kworld/* include/kworld/* src/kutil/* include/kutil/*
+file(GLOB_RECURSE KNAV_BAKE_SRCS CONFIGURE_DEPENDS src/knav/* include/knav/* src/kworld/* include/kworld/* src/kutil/platform/*/mapped_file.cpp include/kutil/platform/mapped_file.hpp
 	src/kdata/* include/kdata/* third_party/clipper2-2.0.1/*)
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/knav_bake_gen/knav_bake_srchash.h
 	COMMAND ${CMAKE_COMMAND} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/knav_bake_gen/knav_bake_srchash.h -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
@@ -1904,6 +1908,10 @@ add_executable(knav_diag_check tools/knav_diag_check.cpp)
 target_link_libraries(knav_diag_check PRIVATE knav)
 target_compile_definitions(knav_diag_check PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_diag_check)
+add_executable(knav_fold_census tools/knav_fold_census.cpp)
+target_link_libraries(knav_fold_census PRIVATE knav)
+kdata_warnings(knav_fold_census)
+
 add_executable(knav_hkt_dump tools/knav_hkt_dump.cpp)
 target_link_libraries(knav_hkt_dump PRIVATE knav)
 target_compile_definitions(knav_hkt_dump PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -2170,6 +2178,21 @@ target_compile_definitions(ksim_native_cache PRIVATE
 kdata_warnings(ksim_native_cache)
 add_test(NAME ksim_native_cache COMMAND ksim_native_cache)
 set_tests_properties(ksim_native_cache PROPERTIES SKIP_RETURN_CODE 77)
+
+# The nav bake pool (NAVMESH_CACHE.md "Bake thread", kenshi-k16.24.1): a far walk into cold zones, Blocking against Background (tick wall
+# time bound, the same mesh hash after everything joined).
+add_executable(ksim_bake_queue tests/ksim_bake_queue.cpp)
+target_link_libraries(ksim_bake_queue PRIVATE ksim)
+target_compile_definitions(ksim_bake_queue PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_bake_queue)
+add_test(NAME ksim_bake_queue COMMAND ksim_bake_queue)
+set_tests_properties(ksim_bake_queue PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(ksim_nav_bake_pool tests/ksim_nav_bake_pool.cpp)
+target_link_libraries(ksim_nav_bake_pool PRIVATE ksim)
+target_compile_definitions(ksim_nav_bake_pool PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_nav_bake_pool)
+add_test(NAME ksim_nav_bake_pool COMMAND ksim_nav_bake_pool)
+set_tests_properties(ksim_nav_bake_pool PROPERTIES SKIP_RETURN_CODE 77)
 
 # The cache root keeps the newest 3 recipe trees (NAVMESH_CACHE.md "Prune"; kenshi-k16.7.101).
 add_executable(ksim_nav_cache_prune tests/ksim_nav_cache_prune.cpp)
@@ -3535,6 +3558,11 @@ add_executable(kutil_crashlog tests/kutil_crashlog.cpp)
 target_link_libraries(kutil_crashlog PRIVATE kutil)
 kdata_warnings(kutil_crashlog)
 add_test(NAME kutil_crashlog COMMAND kutil_crashlog $<TARGET_FILE:kutil_crashlog_crasher>)
+# Thread priority front (kutil/thread_priority.hpp): lower, read back, a child inherits (Linux), a refused raise says why.
+add_executable(kutil_thread_priority tests/kutil_thread_priority.cpp)
+target_link_libraries(kutil_thread_priority PRIVATE kutil Threads::Threads)
+kdata_warnings(kutil_thread_priority)
+add_test(NAME kutil_thread_priority COMMAND kutil_thread_priority)
 # Task CG: 58 JOB_MEDIC as a package goal - a squadmate treats an injured one, within the 40 u distance cap (dt24_58 / dt16 section 6).
 add_executable(ksim_medic tests/ksim_medic.cpp)
 target_link_libraries(ksim_medic PRIVATE ksim)
@@ -4241,6 +4269,8 @@ set(KSIM_SLOW_TESTS
 	ksim_move_detour
 	ksim_native_cache
 	ksim_native_nav
+	ksim_nav_bake_pool
+	ksim_bake_queue
 	ksim_nav_regions
 	ksim_new_game_twice
 	ksim_newgame

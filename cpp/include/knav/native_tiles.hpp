@@ -48,6 +48,7 @@ struct NativeTileStats
 	std::size_t overfull = 0; // tiles past kMaxPolysPerTile, left out
 	std::size_t duplicates = 0; // coincident polygons merged into one
 	std::size_t openLinks = 0; // streaming-link edges with no partner in their tile and not on its border
+	std::size_t stepsAcrossLine = 0; // shared edges of a generated mesh whose opposite lies in another tile: borders in their tile, not open shared (kenshi-k16.7.313)
 	std::size_t openShared = 0; // edges with an opposite face that found no partner (welding or clipping lost it)
 	// every open shared edge (kenshi-k16.7.307): its ends (world), source mesh / face / the face its opposite names, and why no partner was found:
 	// 0 the mesh edge names no opposite, 1 its opposite left no polygon edge in this tile, 2 it did, but none runs along this edge
@@ -82,7 +83,13 @@ inline constexpr double kGeneratedTileCell = 1.0 / 64.0;
 // point where an edge crosses a tile line (ground::latticeMesh), so a face is cut to the tile at its own corners and triangulated there on
 // exact arithmetic. No corner is joined to another, nothing is rounded, no triangle has no area, the area out is the area in, and an edge
 // finds its partner by its reversed edge or by its opposite's name (a streaming link by its run); the repair rules are a shipped mesh's.
+//
+// `floorAt` (kenshi-k16.7.313): the terrain height under a point. A face lying on the sea plane (y = config.waterLevel) is the original's one flat water
+// surface (shipped faceData 3, no depth in it), so its Shallow / Swim tag takes its depth from the ground under the polygon's centre, not from the
+// polygon's own height (always 0 on the plane). Without it a plane polygon is Land.
+using WaterFloor = std::function<double(double x, double z)>;
 std::vector<BakedTile> nativeTiles(const NavConfig& config, const std::vector<native::Mesh>& meshes,
-	const std::vector<TileCoord>& coords, const NativeDoorKeys& doorKeys = {}, NativeTileStats* stats = nullptr, double cell = kShippedTileCell);
+	const std::vector<TileCoord>& coords, const NativeDoorKeys& doorKeys = {}, NativeTileStats* stats = nullptr, double cell = kShippedTileCell,
+	const WaterFloor& floorAt = {});
 
 } // namespace knav

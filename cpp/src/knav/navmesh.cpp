@@ -823,6 +823,9 @@ constexpr float kStraightGoal = 10.0f; // the shortcut's goal tolerance: 1.0 Hav
 constexpr float kCornerPush = 5.0f;
 constexpr float kShrinkShare = 0.5f; // shrunkFunnel moves a portal end inward by at most this share of the portal's width
 constexpr float kBodyHop = 4.0f; // walkLeg's hop for a body
+constexpr float kWallMargin = 0.5f; // walkLeg's ray: how far inside a border edge it must cross it
+constexpr float kWallNear = 2.0f; // walkLeg's ray: a wall nearer than this to the start is left to the walk
+constexpr int kProbeHops = 4; // walkLeg's probe: the hops before a ray's wall that the walk starts from
 constexpr float kLevelTolerance = 6.0f; // walkLeg: how far a body's leg may end off its goal's height, and a side line run off the middle line's
 constexpr float kDoorClutter = 20.0f; // route corners this near a door's middle are replaced by its run-in points
 constexpr float kDoorRunIn = 8.0f; // the run-in point each side of a door's middle
@@ -1752,6 +1755,84 @@ bool NavQuery::walkLeg(const Point& from, const Point& to, float radius, const T
 	// hop. Not the straight line between the ends' heights: open ground rises and falls under a long leg (a 640 u leg over a 15 u rise
 	// was refused as a change of floor, and the route kept Detour's corridor 4 % long: ksim_gate_heft_hole, kenshi-k16.7.306).
 	std::vector<float> middle;
+	// The middle line's walk is straight hops over the surface, so it stops at a wall a ray over the polygons ends on: a ray from `from`
+	// ends on a border edge (no neighbour, or a tile-border edge no link crosses) short of `to`, clearly inside the edge and kWallNear off
+	// `from`, refuses the leg with no walk. A ray that ends elsewhere short of `to` (a wall's corner, a filtered polygon) tells where the
+	// walk likely stops: kProbeHops hops before that spot are walked first, the surface height from the ray's polygons; blocked there
+	// is blocked (a long leg to a distant wall costs a few slides, not the whole way), anything else walks the whole line.
+	float probeShare = -1.0f;
+	Point probeAt{};
+	{
+		TravelQueryFilter filter(travel);
+		const float extents[3] = { 1.0f, 12.0f, 1.0f };
+		dtPolyRef start = 0;
+		float on[3];
+		std::array<dtPolyRef, 128> path;
+		float t = 1.0f;
+		float normal[3];
+		int count = 0;
+		dtStatus status = DT_FAILURE;
+		if (!dtStatusFailed(query_->findNearestPoly(from.data(), extents, &filter, &start, on)) && start != 0)
+			status = query_->raycast(start, on, to.data(), &filter, &t, normal, path.data(), &count, static_cast<int>(path.size()));
+		if (!dtStatusFailed(status) && (status & DT_BUFFER_TOO_SMALL) == 0 && t < 1.0f && count > 0)
+		{
+			const dtMeshTile* tile = nullptr;
+			const dtPoly* poly = nullptr;
+			if (!dtStatusFailed(std::as_const(mesh_.detour()).getTileAndPolyByRef(path[static_cast<std::size_t>(count - 1)], &tile, &poly)))
+			{
+				const float rx = to[0] - on[0];
+				const float rz = to[2] - on[2];
+				const float reach = std::hypot(rx, rz);
+				for (int j = 0; j < poly->vertCount; ++j)
+				{
+					bool linked = poly->neis[j] != 0 && (poly->neis[j] & 0x8000) == 0;
+					for (unsigned int k = poly->firstLink; k != DT_NULL_LINK && !linked; k = tile->links[k].next)
+						linked = tile->links[k].edge == j;
+					if (linked)
+						continue;
+					const float* c = &tile->verts[poly->verts[j] * 3];
+					const float* d = &tile->verts[poly->verts[(j + 1) % poly->vertCount] * 3];
+					const float sx = d[0] - c[0];
+					const float sz = d[2] - c[2];
+					const float denom = rx * sz - rz * sx;
+					if (std::fabs(denom) < 1e-9f)
+						continue;
+					const float along = ((c[0] - on[0]) * sz - (c[2] - on[2]) * sx) / denom;
+					const float across = ((c[0] - on[0]) * rz - (c[2] - on[2]) * rx) / denom;
+					const float edge = std::hypot(sx, sz);
+					if (along > 0.0f && along < 1.0f && along * reach >= kWallNear && across * edge >= kWallMargin && (1.0f - across) * edge >= kWallMargin)
+						return false;
+				}
+			}
+			const int hops = std::max(1, static_cast<int>(std::ceil(distance(from, to) / kBodyHop)));
+			const int first = static_cast<int>(t * hops) - kProbeHops;
+			if (first > 0)
+			{
+				probeShare = static_cast<float>(first) / static_cast<float>(hops);
+				probeAt = { from[0] + (to[0] - from[0]) * probeShare, from[1], from[2] + (to[2] - from[2]) * probeShare };
+				bool found = false;
+				for (int k = count - 1; k >= 0 && !found; --k)
+					found = !dtStatusFailed(query_->getPolyHeight(path[static_cast<std::size_t>(k)], probeAt.data(), &probeAt[1]));
+				if (!found)
+					probeShare = -1.0f;
+			}
+		}
+	}
+	if (probeShare > 0.0f)
+	{
+		// The same hops as the whole walk (hops of the whole line), from the probe's point.
+		const int hops = std::max(1, static_cast<int>(std::ceil(distance(from, to) / kBodyHop)));
+		Point at = probeAt;
+		for (int i = static_cast<int>(probeShare * hops + 0.5f) + 1; i <= hops; ++i)
+		{
+			const Point target{ from[0] + (to[0] - from[0]) * i / hops, at[1], from[2] + (to[2] - from[2]) * i / hops };
+			bool blocked = false;
+			Point out;
+			if (!slide(at, target, { 1.0f, 12.0f, 1.0f }, out, blocked, travel) || blocked)
+				return false;
+			at = out;
+		}
+	}
 	if (!open(from, to, nullptr, &middle) || std::fabs(middle.back() - to[1]) > kLevelTolerance)
 		return false;
 	const float length = distance(from, to);

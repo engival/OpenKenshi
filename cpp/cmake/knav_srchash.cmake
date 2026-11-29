@@ -1,6 +1,6 @@
 # Build-time hash of the sources knav_bake is built from (the bake cache key, tools/knav_bake_cache.hpp).
 # cmake -DOUT=<header> -DROOT=<cpp dir> -P knav_srchash.cmake ; the header is rewritten only when the hash changes.
-set(dirs src/knav include/knav src/kworld include/kworld src/kutil include/kutil src/kdata include/kdata)
+set(dirs src/knav include/knav src/kworld include/kworld src/kdata include/kdata)
 set(files)
 foreach(d ${dirs})
 	file(GLOB_RECURSE found "${ROOT}/${d}/*")
@@ -8,6 +8,9 @@ foreach(d ${dirs})
 endforeach()
 list(APPEND files "${ROOT}/src/format.cpp" "${ROOT}/src/gamedata.cpp" "${ROOT}/tools/knav_bake.cpp"
 	"${ROOT}/tools/knav_bake_cache.hpp" "${ROOT}/cmake/recast.cmake" "${ROOT}/cmake/knav_srchash.cmake")
+# kutil is not hashed whole (a thread-priority or socket edit changes no mesh): only the file kworld's heightmap includes.
+file(GLOB_RECURSE kutilFound "${ROOT}/src/kutil/platform/*/mapped_file.cpp")
+list(APPEND files ${kutilFound} "${ROOT}/include/kutil/platform/mapped_file.hpp")
 list(SORT files)
 set(all "")
 foreach(f ${files})

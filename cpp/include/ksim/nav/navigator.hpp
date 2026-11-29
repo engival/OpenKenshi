@@ -1,5 +1,7 @@
 #pragma once
 
+#include "kutil/thread_priority.hpp"
+
 // The simulation's view of coarse navigation: where squads may go and the
 // route between two ground points (ARCHITECTURE.md "Pathfinding": at Squad
 // and Strategic level squads move along the coarse region/portal graph, so a
@@ -23,6 +25,9 @@
 #include "kworld/coords.hpp"
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -45,6 +50,8 @@ class NavHashSource;
 }
 
 namespace ksim {
+
+class BakePool;
 
 struct Route
 {
@@ -203,6 +210,15 @@ struct NavStats
 // The native loader's disk cache (docs/formats/NAVMESH_CACHE.md "Patch cache"): the converted shipped regions and our zone
 // rebakes, kept between runs in an XDG cache tree. Entries are immutable and content-addressed (a temp file, then a rename); a
 // corrupt one is deleted, logged and rebuilt, never a crash and never a silent fallback (MeshNavigator::openNative).
+// Who bakes (docs/formats/NAVMESH_CACHE.md "Bake thread", kenshi-k16.24.1). Blocking: the tick converts and rebakes the zones it wants
+// itself and waits (the default of tests and tools, the same bytes always). Background: setCoverage(wanted, offTick = true) queues the
+// zones that are not ready on the navigator's bake pool and leaves them out of the mesh until they are.
+enum class NavBakeMode
+{
+	Blocking,
+	Background,
+};
+
 struct NativeCacheOptions
 {
 	// The cache root. Empty: nativeCacheRoot() (KENSHI_NAV_CACHE, $XDG_CACHE_HOME, %LOCALAPPDATA%, %APPDATA%, then ~/.cache).
@@ -212,6 +228,14 @@ struct NativeCacheOptions
 	// The load order's content hash (kworld::dataHash), the tree's world key: one tree per mod set, order and game data.
 	// 0 = no key, so no tree: the cache stays off (a test or a tool that has no load order).
 	std::uint64_t worldKey = 0;
+	NavBakeMode bakeMode = NavBakeMode::Blocking;
+	// Background: the bake thread budget, shared by the pool's zone jobs and bakeZone's own threads; 0 = auto, half the usable CPUs.
+	int bakeThreads = 0;
+	// Background: the pool threads' priority (Lowest by default; bakeZone's threads inherit it on Linux).
+	kutil::ThreadPriority bakePriority = kutil::ThreadPriority::Lowest;
+	// The disk cache's size cap in bytes (docs/formats/NAVMESH_CACHE.md "Bake thread", kenshi-k16.24.2): the least recently used entries over it
+	// are deleted, never those of a resident zone. 0 = no cap. ksim_server --nav-cache-gb.
+	std::uint64_t maxBytes = 8ull << 30;
 	// The bake sources' hash in the tree name (KNAV_BAKE_SRC_HASH, kenshi-k16.7.161). Empty = the one compiled in; a test injects one.
 	std::string bakeSrcHash;
 	// Trees kept under the root, the newest by mtime (the tree in use always stays). 0 = the default (3: a few mod sets or recipes).
@@ -246,6 +270,11 @@ struct NativeCacheStats
 	// and converting / rebaking on a miss (the write included).
 	double keySeconds = 0, readSeconds = 0, convertSeconds = 0;
 	std::size_t keyFiles = 0, keyBytes = 0, readFiles = 0, readBytes = 0;
+#if KSIM_DEV
+	// zoneCacheKey calls, their wall time, and the 3 x 3 gather's share of it (kenshi-k16.24.12; summed over threads, lock wait included in neither)
+	double zoneKeySeconds = 0, zoneGatherSeconds = 0;
+	std::size_t zoneKeys = 0;
+#endif
 };
 
 // One navmesh (a bake of a few zones, or a `knav_bake --out` cache file) and the movement step on
@@ -467,6 +496,7 @@ public:
 		std::size_t tilesAdded = 0;
 		std::size_t tilesRemoved = 0;
 		std::size_t overflow = 0; // wanted zones left out for kMaxZones
+		std::size_t waiting = 0; // Background: wanted zones whose bake is not ready, left out of this change
 		double readMs = 0.0; // obtaining the new tiles: reading the region files, or converting the shipped navtiles
 		double applyMs = 0.0; // NavMesh::replaceTiles (Detour tiles, links, door index and paint)
 		bool changed() const noexcept { return added != 0 || removed != 0; }
@@ -476,7 +506,41 @@ public:
 	// seams. Door paint is kept (NavMesh::replaceTiles re-applies the book). Tile versions of changed tiles go up by one, so the
 	// client's tile stream sends the new ones and removes the dropped ones. At a tick boundary only, like applyDoors; const for
 	// the same reason (the mesh is the navigator's own view). Not streaming: does nothing.
-	CoverageChange setCoverage(const std::vector<kworld::ZoneCell>& wanted) const;
+	// `offTick` (the per-tick sync of a Background navigator): a wanted zone that is not ready is queued on the bake pool (ahead of
+	// the prefetch) and left out; only ready zones join, so the call never converts or bakes. false, or Blocking mode: the call
+	// bakes what it needs itself, as always.
+	CoverageChange setCoverage(const std::vector<kworld::ZoneCell>& wanted, bool offTick = false) const;
+	// Background mode (NativeCacheOptions::bakeMode); the rest of this block is a no-op or false without it.
+	bool backgroundBake() const noexcept { return background_; }
+	// Queues zones for the pool, in the given order, behind every zone a coverage wants; `urgent` puts them ahead of the prefetch.
+	void requestZones(const std::vector<kworld::ZoneCell>& zones, bool urgent = false) const;
+	// The zone's tiles are baked and can join at the next setCoverage (or it is resident).
+	bool zoneReady(kworld::ZoneCell zone) const;
+	// The whole map on the pool (kenshi-k16.24.2): every zone of `ordered` (most interesting first; zones already queued by a coverage keep
+	// their urgent place) behind everything a coverage asked for. Called again with a new order it re-ranks the zones still queued (a running
+	// job is never cancelled) and returns true; at most once a second (false: too soon, nothing changed, call again later). A zone whose
+	// job is done leaves the bookkeeping: the cache holds it, not the mesh.
+	bool queueWorld(const std::vector<kworld::ZoneCell>& ordered) const;
+	// The zones the world pass finished, in order (the last 8192; tests).
+	std::vector<int> worldFinished() const;
+	// `converted`: regions converted by a world-pass job; `cacheSkipped`: zones finished by a key check alone (their entry was on disk).
+	struct WorldProgress { std::size_t queued = 0, done = 0, failed = 0, converted = 0, cacheSkipped = 0; };
+	WorldProgress worldProgress() const;
+	// The order of the world pass (a pure function): `area` (the 3 x 3 areas of the players, in the caller's order), `goals` (the zones along move
+	// goals and far orders, the goal zone first), the next ring around the area, then every other zone of the world by distance to the nearest of
+	// `centres` (world x, z; none: by index). Each zone once.
+	static std::vector<kworld::ZoneCell> worldInterestOrder(const std::vector<kworld::ZoneCell>& area, const std::vector<kworld::ZoneCell>& goals,
+		const std::vector<std::pair<double, double>>& centres);
+	// Disk prune (a pure function of the tree): deletes the least recently used entry files (mtime; a cache read refreshes it) until the tree is
+	// at most `maxBytes`, skipping the entries of `residentZones` (zone indices) and their regions. Returns the bytes freed.
+	static std::uint64_t pruneEntries(const std::string& tree, std::uint64_t maxBytes, const std::set<int>& residentZones,
+		const std::function<void(const std::string&)>& log = {}, std::uint64_t* treeBytes = nullptr);
+	// Queues a prune of this navigator's tree on the pool (lowest priority, after the world pass); no cap or no tree: nothing.
+	void schedulePrune(const std::vector<kworld::ZoneCell>& resident) const;
+	// Zones queued or baking now.
+	std::size_t bakeBacklog() const;
+	// Blocks until the pool has nothing queued or running (tests, tools).
+	void waitBakeIdle() const;
 	// The resident zones, ascending by zone index.
 	std::vector<kworld::ZoneCell> coveredZones() const;
 	// A region file exists for the zone: it can be covered.
@@ -533,7 +597,29 @@ private:
 	std::vector<knav::BakedTile> bakeNativeZone(kworld::ZoneCell zone) const;
 	std::vector<knav::BakedTile> bakeNativeZoneFresh(kworld::ZoneCell zone) const;
 	std::vector<knav::BakedTile> convertNativeRegion(int rx, int rz) const;
-	bool applyStaleCheck(std::vector<knav::BakedTile>& tiles, kworld::ZoneCell zone) const;
+	// `tilesLock`: the lock of `tiles` when other threads read it (a Background job); the check itself runs outside it.
+	bool applyStaleCheck(std::vector<knav::BakedTile>& tiles, kworld::ZoneCell zone, std::mutex* tilesLock = nullptr) const;
+	// The bake pool (Background): one job per zone converts its region (once), runs the stale check and marks the zone ready.
+	struct BgRegion;
+	struct BgZone
+	{
+		enum class State { Queued, Running, Ready, Failed };
+		State state = State::Queued;
+		int priority = 0;
+		bool logged = false; // the wait was logged
+		std::chrono::steady_clock::time_point wanted{}; // when a coverage first wanted it and it was not ready
+		bool waitedFor = false;
+		std::chrono::steady_clock::time_point touched{}; // the last request
+		bool world = false; // queued by the world pass only (no coverage has asked for it)
+	};
+	void bgSubmit(kworld::ZoneCell zone, int priority, bool world = false) const;
+	void bgRetireRegion(int regionKey) const;
+	void bgJob(kworld::ZoneCell zone) const;
+	bool zoneCached(kworld::ZoneCell zone) const;
+	bool bgNoteWait(kworld::ZoneCell zone) const;
+	void bgWait(kworld::ZoneCell zone) const;
+	std::vector<knav::BakedTile> bgRegionTiles(int regionKey) const;
+	void bgJoined(const std::vector<kworld::ZoneCell>& joined) const;
 
 	// The disk cache (docs/formats/NAVMESH_CACHE.md "Patch cache"): resolve the tree, key the entries, read and write them.
 	void openNativeCache(const NativeCacheOptions& cache);
@@ -553,6 +639,13 @@ private:
 	std::string sharedTree_; // <sharedRoot>/w<recipe>_<worldKey> (no source hash) when it exists; read-only, empty = none
 	std::string cacheTree_; // <root>/w<recipe>_<srcHash>_<worldKey> (openNative); empty = no cache
 	mutable NativeCacheStats cacheStats_;
+	// Threads (Background): statsMutex_ guards cacheStats_, staleStats_ and staleReports_; dataMutex_ the gatherer and the hash
+	// source (not thread safe, with caches inside); log_ is wrapped by a lock at open. The terrain is read only.
+	mutable std::mutex statsMutex_;
+	mutable std::mutex dataMutex_;
+	bool background_ = false;
+	int bakeThreads_ = 1;
+	int innerBakeThreads_ = 4;
 	std::unique_ptr<kworld::Heightmap> terrain_;
 	std::unique_ptr<kworld::AreaGatherer> gatherer_;
 	std::unique_ptr<kworld::NavHashSource> hashSource_;
@@ -566,12 +659,22 @@ private:
 	mutable std::vector<std::pair<kworld::ZoneCell, std::vector<knav::BakedTile>>> bakeMemo_; // the last bakeNativeZone results
 	mutable std::map<int, std::vector<knav::BakedTile>> nativeRegions_; // openNative: the converted tiles of each region held now
 	mutable std::vector<int> nativeRecent_; // ... in use order, most recent first (the small LRU beside the resident regions)
+	mutable std::mutex bgMutex_; // bgRegions_, bgZones_ and the pool
+	mutable std::condition_variable bgDone_;
+	mutable std::map<int, std::shared_ptr<BgRegion>> bgRegions_; // Background: the converted regions held now, by region key
+	mutable std::map<int, BgZone> bgZones_; // by zone index
+	mutable std::vector<int> bgRecent_;
+	mutable std::set<int> worldQueued_, worldDone_; // the world pass (bgMutex_): zone indices queued, and finished (job done, bookkeeping gone)
+	mutable std::size_t worldFailed_ = 0, worldSkipped_ = 0;
+	mutable std::atomic<std::size_t> worldConverted_{0};
+	mutable std::vector<int> worldOrder_; // finished, in order (capped)
+	mutable std::chrono::steady_clock::time_point worldSorted_{};
 	mutable std::set<int> zones_; // resident zone indices (kworld::zoneIndexOf)
 	mutable std::map<int, bool> fileOk_; // canCover answers (a stat per zone per tick would be waste)
 	mutable CoverageChange totals_;
 	bool resident_ = false; // makeResident: setCoverage is a no-op from here on
 	ResidentLoad residentLoad_;
-	CoverageChange applyCoverage(const std::vector<kworld::ZoneCell>& wanted, std::size_t cap) const;
+	CoverageChange applyCoverage(const std::vector<kworld::ZoneCell>& wanted, std::size_t cap, bool offTick) const;
 	// Mutable for applyDoors only: the paint is the navigator's door view, the tiles themselves never change.
 	mutable knav::NavMesh mesh_;
 	mutable std::uint64_t doorPaints_ = 0;
@@ -594,6 +697,7 @@ private:
 	mutable knav::RouteSets routeSets_;
 	knav::Walker walker_;
 	knav::NavQuery query_;
+	mutable std::unique_ptr<BakePool> pool_; // last: the threads stop before anything they read goes
 };
 
 // THE route installer (PATH_WALK.md 3a, kenshi-e9s9.4): every writer of a fighter's route calls this with the final points. Installs `points` as

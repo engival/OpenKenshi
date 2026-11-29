@@ -64,6 +64,8 @@ void Simulation::syncNavCoverage(bool spread)
 		for (const std::int32_t region : area.regions)
 			addRegion(region);
 	}
+	if (navigation_->backgroundBake())
+		queueWorldBake(wanted);
 	if (!spread && promotionSaved_.nav)
 	{
 		// A loaded save's mesh holds the zones it held (a spread load may have been part way); the rest follow as in the straight run.
@@ -137,15 +139,70 @@ void Simulation::syncNavCoverage(bool spread)
 		missing.emplace_back(i < areaZones ? nearest : 1e29 + nearest, wanted[i]); // prefetch zones after every area zone
 	}
 	std::stable_sort(missing.begin(), missing.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+	// A Background navigator bakes off the tick (NAVMESH_CACHE.md "Bake thread"): every missing zone is queued, the area's ahead of the
+	// prefetch, and only a zone that is ready can join this tick (the nearest ready one first).
+	std::size_t readyZones = missing.size();
+	const bool background = navigation_->backgroundBake();
+	if (background)
+	{
+		std::vector<kworld::ZoneCell> inArea, ahead;
+		for (const auto& [rank, zone] : missing)
+			(rank < 1e29 ? inArea : ahead).push_back(zone);
+		navigation_->requestZones(inArea, true);
+		navigation_->requestZones(ahead, false);
+		readyZones = std::stable_partition(missing.begin(), missing.end(),
+			[&](const auto& entry) { return navigation_->zoneReady(entry.second); }) - missing.begin();
+	}
 	// Drops go first and alone (the cap on resident zones counts the new one); the loads follow, kNavZonesPerTick a tick.
 	if (target.size() == loaded.size())
 	{
 		for (std::size_t i = 0; i < missing.size() && i < kNavZonesPerTick; ++i)
 			target.push_back(missing[i].second);
+		// The nearest zone still baking goes in too: setCoverage queues it first, logs the wait and leaves it out.
+		if (background && readyZones < missing.size() && readyZones >= kNavZonesPerTick)
+			target.push_back(missing[readyZones].second);
 	}
 	if (target.size() == loaded.size() && std::all_of(target.begin(), target.end(), [&](kworld::ZoneCell zone) { return loaded.count(kworld::zoneIndexOf(zone)) != 0; }))
 		return; // nothing to load or drop
-	navigation_->setCoverage(target);
+	navigation_->setCoverage(target, true);
+}
+
+// The whole map on the bake pool (NAVMESH_CACHE.md "Bake thread"), ordered by interest: the areas, the zones along far orders, the next ring, the
+// rest by distance to the players. Re-ordered when that interest changes (the navigator takes it once a second at most).
+void Simulation::queueWorldBake(const std::vector<kworld::ZoneCell>& areaZones)
+{
+	const state::PlayerAreas* centres = world_.ecs().get<state::PlayerAreas>();
+	std::vector<std::pair<double, double>> points;
+	if (centres != nullptr)
+		for (const state::GroundPoint& point : centres->centres)
+			points.emplace_back(point.x, point.z);
+	std::vector<kworld::ZoneCell> goals;
+	for (const auto& [id, order] : farOrders_)
+	{
+		// The goal's zone first, then the zones on the straight line from the nearest player centre (a leg's rough course).
+		goals.push_back(kworld::zoneCellOf(order.goalX, order.goalZ));
+		double fromX = order.goalX, fromZ = order.goalZ, best = 1e30;
+		for (const auto& [x, z] : points)
+			if (const double d = std::hypot(order.goalX - x, order.goalZ - z); d < best)
+				fromX = x, fromZ = z, best = d;
+		const int steps = static_cast<int>(best / (kworld::kZoneSize * 0.5)) + 1;
+		for (int i = 0; i < steps && best < 1e29; ++i)
+			goals.push_back(kworld::zoneCellOf(fromX + (order.goalX - fromX) * i / steps, fromZ + (order.goalZ - fromZ) * i / steps));
+	}
+	std::uint64_t signature = 14695981039346656037ull;
+	for (const kworld::ZoneCell zone : areaZones)
+		signature = (signature ^ static_cast<std::uint64_t>(kworld::zoneIndexOf(zone) + 1)) * 1099511628211ull;
+	signature = (signature ^ 0x9e3779b9ull) * 1099511628211ull;
+	for (const kworld::ZoneCell zone : goals)
+		signature = (signature ^ static_cast<std::uint64_t>(kworld::zoneIndexOf(zone) + 1)) * 1099511628211ull;
+	if (signature != navWorldSig_ && navigation_->queueWorld(MeshNavigator::worldInterestOrder(areaZones, goals, points)))
+		navWorldSig_ = signature;
+	const auto now = std::chrono::steady_clock::now();
+	if (now - navPruneAt_ > std::chrono::minutes(10))
+	{
+		navPruneAt_ = now;
+		navigation_->schedulePrune(navigation_->coveredZones());
+	}
 }
 
 void Simulation::furnishNavCoverage()

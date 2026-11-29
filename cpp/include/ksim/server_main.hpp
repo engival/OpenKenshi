@@ -35,8 +35,13 @@ struct ServerConfig
 	std::string navmesh; // knav_bake --out cache for the duel's navmesh; empty = bake the Hub zone at startup
 	std::string navworld; // knav_bake --world DIR: the navmesh follows the players' full-detail areas; empty = --navmesh / the Hub bake
 	bool nativeNav = false; // --native-nav: accepted, the default (a no-op); the same streaming over the shipped navtiles (MeshNavigator::openNative)
+	bool navBakeBackground = false; // --nav-bake background|blocking: the native mesh bakes off the tick (NAVMESH_CACHE.md "Bake thread"); the ksim_server binary defaults to background, the library to blocking
 	bool navResident = false; // --nav-resident=world|off: load the whole world's navmesh before tick 0 (default off until the world cache is baked)
 	std::string navZones; // --nav-zones SET (dev only; ksim/dev/nav_zone_set.hpp): the resident navmesh holds this zone set, not the whole world
+	double navCacheGb = 8.0; // --nav-cache-gb G: the disk cache's size cap (least recently used zone entries go); 0 = no cap
+	int bakeThreads = 0; // --bake-threads N|auto: the bake thread budget (pool + bakeZone's threads); 0 = auto, half the usable CPUs
+	bool bakeLowPriority = true; // --bake-priority lowest|normal: the bake threads' priority (kutil/thread_priority.hpp)
+	bool simRaise = false; // --sim-priority normal|raise: ask the OS to raise the tick's thread (needs CAP_SYS_NICE / an RLIMIT_NICE grant on Linux); a refusal is logged once
 	bool navCache = true; // --no-nav-cache: no native patch cache on disk (docs/formats/NAVMESH_CACHE.md "Patch cache")
 	bool followHeadingFix = false; // squad.follow_heading_fix
 	bool fixExtraAttackSlots = true; // --fix-extra-attack-slots on|off: CombatSettings::fixExtraAttackSlots (COMBAT_OPTIONS.md 1)

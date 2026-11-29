@@ -35,6 +35,34 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+// --dump-faces X0 Z0 X1 Z1 (kenshi-k16.7.317): the faces of the zone mesh before the weld, after it, and as nativeTiles got it, whose box meets this rectangle
+double gDumpBox[4] = {};
+bool gDump = false;
+
+void dumpFaces(const char* label, const knav::native::Mesh& mesh)
+{
+	std::cout << label << ": " << mesh.faces.size() << " faces\n";
+	for (std::size_t f = 0; f < mesh.faces.size(); ++f)
+	{
+		const knav::native::Face& face = mesh.faces[f];
+		double x0 = 1e30, x1 = -1e30, z0 = 1e30, z1 = -1e30;
+		for (std::uint32_t e = face.startEdge; e < face.startEdge + face.numEdges; ++e)
+		{
+			const auto& v = mesh.vertices[mesh.edges[e].a];
+			x0 = std::min(x0, v[0]); x1 = std::max(x1, v[0]); z0 = std::min(z0, v[2]); z1 = std::max(z1, v[2]);
+		}
+		if (x1 < gDumpBox[0] || x0 > gDumpBox[2] || z1 < gDumpBox[1] || z0 > gDumpBox[3])
+			continue;
+		std::cout << "  face " << f << (face.top ? " top" : "") << ":";
+		for (std::uint32_t e = face.startEdge; e < face.startEdge + face.numEdges; ++e)
+		{
+			const auto& v = mesh.vertices[mesh.edges[e].a];
+			std::cout << " (" << v[0] << " " << v[1] << " " << v[2] << (mesh.edges[e].oppositeFace >= 0 ? " >" + std::to_string(mesh.edges[e].oppositeFace) : "") << ")";
+		}
+		std::cout << "\n";
+	}
+}
+
 double secondsSince(Clock::time_point from)
 {
 	return std::chrono::duration<double>(Clock::now() - from).count();
@@ -58,10 +86,17 @@ std::vector<knav::BakedTile> bakeRange(knav::AreaGatherer& gatherer, const kworl
 			gatherSeconds += secondsSince(step);
 			const knav::NavConfig zoneConfig = knav::configForWorldZones(zone, zone);
 			knav::ZoneGenReport report;
+			report.wantWelded = gDump;
 			for (knav::BakedTile& tile : knav::bakeZone(zoneConfig, terrain, area, knav::zoneBakeSeeds(terrain, area, seedsDef, zone, zoneConfig.waterLevel), threads, &report, &windows, zone))
 				tiles.push_back(std::move(tile));
 			for (std::size_t i = 0; i < report.failedIds.size(); ++i)
 				std::cerr << "knav_bake: zone " << x << "," << z << ": building not generated: " << report.failedIds[i] << ": " << report.failedWhy[i] << "\n";
+			if (gDump)
+			{
+				dumpFaces("before the weld", report.preWeldWorld);
+				dumpFaces("after the weld", report.weldedWorld);
+				dumpFaces("given to nativeTiles", report.finalWorld);
+			}
 			if (report.overfullTiles != 0)
 				std::cerr << "knav_bake: zone " << x << "," << z << ": " << report.overfullTiles << " tiles over " << knav::kMaxPolysPerTile << " polygons left out\n";
 		}
@@ -187,6 +222,12 @@ int main(int argc, char** argv)
 		{
 			for (int& region : regions)
 				region = std::atoi(argv[++i]);
+		}
+		else if (arg == "--dump-faces" && i + 4 < argc)
+		{
+			gDump = true;
+			for (double& edge : gDumpBox)
+				edge = std::atof(argv[++i]);
 		}
 		else if (arg == "--zones" && i + 4 < argc)
 		{

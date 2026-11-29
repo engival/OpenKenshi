@@ -1189,11 +1189,33 @@ void zone(const std::string& dataDir, const kworld::Heightmap& terrain, const ch
 		// The final mesh does not fold (kenshi-k16.7.307): no two polygons of one mesh (the zone's, or one interior's) lie over each other, no shared
 		// edge is open, no ring turns over on the lattice. What is left between two meshes is an interior's floor against the zone's ground or its
 		// own zone side where the interior reaches past its building (kenshi-k16.7.294; the Hub: 6.83 u2 in six pairs), listed above, pair by pair.
-		std::cout << "  folds " << name << ": pairs inside one mesh " << foldsInOneMesh << ", area between an interior and the zone's mesh " << foldAreaAcross << " u2; open shared " << report.openShared
+		std::cout << "  folds " << name << ": pairs inside one mesh " << foldsInOneMesh << ", area between an interior and the zone's mesh " << foldAreaAcross << " u2; open shared " << report.openShared << " + step links across a tile line " << report.stepsAcrossLine
 			<< "; rings turned over on the lattice " << report.lattice.flipped + report.interiorLattice.flipped << "\n";
 		gate(foldsInOneMesh == 0, std::string(name) + ": no two polygons of one mesh lie over each other");
-		gate(report.openShared == 0, std::string(name) + ": no shared edge is left without its partner");
+		gate(report.openShared == 0 && report.stepsAcrossLine == 0, std::string(name) + ": no shared edge is left without its partner, none across a tile line (" + std::to_string(report.stepsAcrossLine) + " step links across a line)");
 		gate(report.lattice.flipped + report.interiorLattice.flipped == 0, std::string(name) + ": no ring turns over on the lattice");
+		if (std::string(name) == "zone 21,41")
+		{
+			// the swamp lake: the mesh lies on the sea plane (y = 100), the Shallow / Swim tag takes its depth from the terrain under the polygon (kenshi-k16.7.313)
+			double byArea[8]{};
+			for (const knav::BakedTile& baked : tiles)
+			{
+				const dtMeshTile* tile = whole.detour().getTileAt(baked.x, baked.z, 0);
+				for (int p = 0; p < tile->header->polyCount; ++p)
+				{
+					double twice = 0.0;
+					for (int k = 0; k < tile->polys[p].vertCount; ++k)
+					{
+						const float* a = &tile->verts[tile->polys[p].verts[k] * 3];
+						const float* b = &tile->verts[tile->polys[p].verts[(k + 1) % tile->polys[p].vertCount] * 3];
+						twice += static_cast<double>(a[0]) * b[2] - static_cast<double>(b[0]) * a[2];
+					}
+					byArea[tile->polys[p].getArea() & 7] += std::fabs(twice) / 2;
+				}
+			}
+			std::cout << "  water " << name << " (u2): Shallow " << byArea[static_cast<int>(knav::Area::Shallow)] << ", Swim " << byArea[static_cast<int>(knav::Area::Swim)] << "\n";
+			gate(byArea[static_cast<int>(knav::Area::Shallow)] > 0.0 && byArea[static_cast<int>(knav::Area::Swim)] > 0.0, std::string(name) + ": the lake keeps its Shallow and Swim polygons on the sea plane");
+		}
 		const double foldArea = fold.areaBySource[0] + fold.areaBySource[1] + fold.areaBySource[2] + fold.areaBySource[3];
 		const double preArea = preFolds.area[0] + preFolds.area[1] + preFolds.area[2];
 		std::cout << "  fold area " << name << " (u2): before the weld " << preArea << " (" << preFolds.pairs[0] + preFolds.pairs[1] + preFolds.pairs[2] << " pairs; top/top " << preFolds.area[2] << "), final " << foldArea << " (" << fold.pairs << " pairs)\n";
@@ -1371,6 +1393,26 @@ void zone(const std::string& dataDir, const kworld::Heightmap& terrain, const ch
 			spotReport(whole, "828a", 67037, -72177, 6);
 			spotReport(whole, "828b", 67095, -72169, 6);
 			spotReport(whole, "828c", 67086, -72160, 4);
+			// is each spot on the mesh? (the nearest walkable point in xz, within 40 u)
+			const knav::NavQuery spotQuery(whole);
+			for (const std::array<float, 3> spot : { std::array<float, 3>{ 67037, 1270, -72177 }, { 67095, 1270, -72169 }, { 67086, 1270, -72160 } })
+			{
+				knav::Point hit{};
+				const bool found = spotQuery.nearestPointXZ(spot, 40.0f, hit);
+				std::cout << "    828 spot " << spot[0] << "," << spot[2] << ": nearest walkable " << (found ? std::hypot(hit[0] - spot[0], hit[2] - spot[2]) : -1.0) << " u at y " << (found ? hit[1] : 0.0) << "\n";
+			}
+			// the route the field trace walked: from where the Wanderer was ordered to the 828b point, and from the pin to it
+			for (const std::array<float, 3> from : { std::array<float, 3>{ 67113.33f, 1250, -72102.62f }, { 67086, 1248, -72160 } })
+			{
+				knav::Point start{}, end{};
+				spotQuery.nearestPointXZ(from, 40.0f, start);
+				spotQuery.nearestPointXZ({ 67095, 1284, -72169 }, 40.0f, end);
+				const knav::PathResult path = spotQuery.findPath(start, end, { 4, 6, 4 });
+				std::cout << "    828 path from " << from[0] << "," << from[2] << " (y " << start[1] << ") to 828b (y " << end[1] << "): found " << path.found << " complete " << path.complete << " length " << path.length << " points " << path.points.size() << ":";
+				for (const knav::Point& pt : path.points)
+					std::cout << " (" << pt[0] << "," << pt[1] << "," << pt[2] << ")";
+				std::cout << "\n";
+			}
 		}
 	}
 	useNodeCensus(dataDir, terrain, name, cell, tiles);
@@ -1399,34 +1441,46 @@ void useNodeCensus(const std::string& dataDir, const kworld::Heightmap& terrain,
 	{
 		double distance;
 		std::string id;
+		std::string record;
 		knav::Point at;
 	};
 	std::vector<Off> off;
 	std::size_t nodes = 0, buildings = 0, buildingsOff = 0;
 	for (const auto& building : area.buildings)
 	{
-		if (!building.shapes || building.shapes->empty() || !building.shapes->front().useNodes)
+		if (!building.shapes)
 			continue;
 		++buildings;
 		std::size_t offHere = 0;
-		for (const std::array<float, 3>& node : *building.shapes->front().useNodes)
+		// the nodes sit on the furniture shapes, not the shell (the first shape): every shape, each shared list once
+		const std::vector<std::array<float, 3>>* seen = nullptr;
+		for (const kworld::WorldShape& shape : *building.shapes)
 		{
-			++nodes;
-			knav::Point hit{};
-			const double far = query.nearestPointXZ(node, 8.0f, hit) ? std::hypot(hit[0] - node[0], hit[2] - node[2]) : 1e9;
-			if (far > 0.75)
+			if (!shape.useNodes || shape.useNodes.get() == seen)
+				continue;
+			seen = shape.useNodes.get();
+			for (const std::array<float, 3>& node : *shape.useNodes)
 			{
-				off.push_back({ far, building.id, node });
-				++offHere;
+				const kworld::ZoneCell at = kworld::zoneCellOf(node[0], node[2]);
+				if (at.x != cell.x || at.z != cell.z)
+					continue;
+				++nodes;
+				knav::Point hit{};
+				const double far = query.nearestPointXZ(node, 8.0f, hit) ? std::hypot(hit[0] - node[0], hit[2] - node[2]) : 1e9;
+				if (far > 0.75)
+				{
+					off.push_back({ far, building.id, building.placed.buildingID, node });
+					++offHere;
+				}
 			}
 		}
 		buildingsOff += offHere != 0;
 	}
 	std::sort(off.begin(), off.end(), [](const Off& a, const Off& b) { return a.distance > b.distance; });
 	std::cout << "  use-node census " << name << " " << cell.x << "," << cell.z << ": " << nodes << " nodes in " << buildings << " buildings, " << off.size() << " off the mesh (" << buildingsOff
-		<< " buildings)\n";
+		<< " buildings), " << std::count_if(off.begin(), off.end(), [](const Off& o) { return o.distance > 8.0; }) << " with no mesh within 8 u, " << std::count_if(off.begin(), off.end(), [](const Off& o) { return o.distance <= 8.0; }) << " within 8 u\n";
 	for (std::size_t i = 0; i < off.size() && i < 20; ++i)
-		std::cout << "    " << off[i].id << " node (" << off[i].at[0] << " " << off[i].at[1] << " " << off[i].at[2] << ") nearest walkable " << off[i].distance << " u\n";
+		std::cout << "    " << off[i].id << " (" << off[i].record << ") node (" << off[i].at[0] << " " << off[i].at[1] << " " << off[i].at[2] << ") nearest walkable " << off[i].distance << " u\n";
 }
 
 } // namespace
@@ -1459,6 +1513,10 @@ int main(int argc, char** argv)
 		// the two zones that kept thin faces longest (kenshi-k16.7.307 / 310): a cut point chain at a top's corner, a strip under a top's edge, a slit
 		zone(dataDir, terrain, "zone 18,35", { 18, 35 });
 		zone(dataDir, terrain, "zone 52,52", { 52, 52 });
+		// a step link across a tile line (kenshi-k16.7.313): six edges whose opposite lies in the next tile, borders in theirs, not open shared
+		zone(dataDir, terrain, "zone 21,41", { 21, 41 });
+		// the Rebirth tower's interior floor: two lobes pinched at one corner (a path visiting a corner twice) triangulated over 205 u2 too much (kenshi-k16.7.327): fold pairs 0 asserted
+		zone(dataDir, terrain, "zone 55,54", { 55, 54 });
 		// a stood (player / save) TwoStorey, kenshi-k16.7.218: its doors must key faces too
 		kworld::PlacedInstance stood;
 		stood.instanceID = "player/N";

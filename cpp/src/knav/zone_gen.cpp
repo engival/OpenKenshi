@@ -22,6 +22,21 @@
 namespace knav
 {
 
+namespace
+{
+std::atomic<void (*)()> workerInit{ nullptr };
+void runWorkerThreadInit()
+{
+	if (void (*init)() = workerInit.load())
+		init();
+}
+} // namespace
+
+void setWorkerThreadInit(void (*init)())
+{
+	workerInit = init;
+}
+
 std::vector<GeneratedBuilding> generateBuildings(const kworld::AreaGeometry& area, ZoneGenReport* report, int threads, const NavConfig* config)
 {
 	// Each building is generated on its own (a pure function of its shapes); the results keep the area's order whatever the thread count.
@@ -101,7 +116,7 @@ std::vector<GeneratedBuilding> generateBuildings(const kworld::AreaGeometry& are
 	};
 	std::vector<std::thread> pool;
 	for (std::size_t t = 1; t < std::min<std::size_t>(static_cast<std::size_t>(std::max(threads, 1)), todo.size()); ++t)
-		pool.emplace_back(drain);
+		pool.emplace_back([&drain] { runWorkerThreadInit(); drain(); });
 	drain();
 	for (std::thread& thread : pool)
 		thread.join();
@@ -727,7 +742,7 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	};
 	std::vector<std::thread> pool;
 	for (int t = 1; t < std::max(1, std::min<int>(threads, jobs.size())); ++t)
-		pool.emplace_back(drain);
+		pool.emplace_back([&drain] { runWorkerThreadInit(); drain(); });
 	drain();
 	for (std::thread& thread : pool)
 		thread.join();
@@ -908,7 +923,8 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	if (wantWelded)
 		local.finalMeshes = meshes;
 	NativeTileStats tileStats;
-	std::vector<BakedTile> tiles = nativeTiles(config, meshes, coords, nativeDoorKeys(area.buildings), &tileStats, kGeneratedTileCell);
+	std::vector<BakedTile> tiles = nativeTiles(config, meshes, coords, nativeDoorKeys(area.buildings), &tileStats, kGeneratedTileCell,
+		[&terrain](double x, double z) { return terrain.height(x, z); });
 	if (!tiles.empty())
 	{
 		// The last cut, on the tiles as Detour links them (kenshi-k16.7.293): the ground generator joins a top to the ground wherever their edges meet
@@ -950,6 +966,7 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	local.maxPolys = tileStats.maxPolys;
 	local.openLinks = tileStats.openLinks;
 	local.openShared = tileStats.openShared;
+	local.stepsAcrossLine = tileStats.stepsAcrossLine;
 	local.openSharedEdges = std::move(tileStats.openSharedEdges);
 	local.tilePolys = tileStats.tilePolys;
 	local.topPolys = std::move(tileStats.topPolys);

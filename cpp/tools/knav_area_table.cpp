@@ -196,7 +196,7 @@ int main(int argc, char** argv)
 					const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 
 					// ours, on the Detour tiles: areas, and the components over the links of the zone's own mesh
-					double total = 0, tops = 0, interiors = 0, townOurs = 0, floatClosed = 0, floatRim = 0, deepOurs = 0, deepShip = 0;
+					double total = 0, tops = 0, interiors = 0, townOurs = 0, floatClosed = 0, floatRim = 0, deepOurs = 0, deepShip = 0, shallowOurs = 0, swimOurs = 0;
 					std::size_t polys = 0, islands = 0;
 					double islandTops = 0, islandGround = 0;
 					if (!tiles.empty())
@@ -239,6 +239,8 @@ int main(int argc, char** argv)
 								for (int k = 0; k < poly.vertCount; ++k)
 									meanY += tile->verts[poly.verts[k] * 3 + 1] / poly.vertCount;
 								deepOurs += meanY < config.waterLevel - 4.0 ? polyArea[at] : 0.0;
+								shallowOurs += poly.getArea() == static_cast<unsigned>(knav::Area::Shallow) ? polyArea[at] : 0.0;
+								swimOurs += poly.getArea() == static_cast<unsigned>(knav::Area::Swim) ? polyArea[at] : 0.0;
 								townOurs += town.boxes.empty() ? 0.0 : town.inside(pts);
 								const bool interior = faceOf != report.polyFace.end() && static_cast<std::size_t>(p) < faceOf->second.size() && faceOf->second[static_cast<std::size_t>(p)] == 0xffffffffu;
 								isTop[at] = !interior && topMarks != report.topPolys.end() && static_cast<std::size_t>(p) < topMarks->second.size() && topMarks->second[static_cast<std::size_t>(p)] != 0;
@@ -409,9 +411,9 @@ int main(int argc, char** argv)
 					const double shipTotal = shipOutdoor + shipInterior;
 					std::string lines;
 					char buf[1024];
-					std::snprintf(buf, sizeof buf, "Z\t%d\t%d\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.4f\t%s\t%.0f\t%.0f\t%zu\t%zu\t%zu\t%.0f\t%.0f\t%zu\t%zu\t%zu\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\n", x, z, total, tops, interiors,
+					std::snprintf(buf, sizeof buf, "Z\t%d\t%d\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.4f\t%s\t%.0f\t%.0f\t%zu\t%zu\t%zu\t%.0f\t%.0f\t%zu\t%zu\t%zu\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\n", x, z, total, tops, interiors,
 						floatClosed, floatRim, shipOutdoor, shipInterior, shipTotal, shipTotal > 0 ? total / shipTotal : 0.0, verdict, townOurs, townShip, town.boxes.size(), polys,
-						report.cullFaces, report.cullTopArea, report.cullGroundArea, report.cullWindows, report.cullCapped, report.cutPolys, report.cutArea, deepOurs, deepShip, joined, ms);
+						report.cullFaces, report.cullTopArea, report.cullGroundArea, report.cullWindows, report.cullCapped, report.cutPolys, report.cutArea, deepOurs, deepShip, joined, ms, shallowOurs, swimOurs);
 					lines += buf;
 					std::snprintf(buf, sizeof buf, "T\t%d\t%d\t%.0f\t%.0f\t%zu\t%.0f\t%.0f\t%.0f\n", x, z, report.topsUnlinkedAfterCull, report.topsUnlinkedFinal, islands, islandTops, islandGround, report.cullKeptArea);
 					lines += buf;
