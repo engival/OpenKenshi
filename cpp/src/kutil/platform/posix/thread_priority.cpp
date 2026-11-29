@@ -14,6 +14,7 @@
 #include <sys/syscall.h>
 #endif
 #ifdef __APPLE__
+#include <pthread.h>
 #include <pthread/qos.h>
 #endif
 
@@ -50,7 +51,13 @@ bool setThreadPriority(ThreadPriority priority, std::string* error)
 int threadPriorityValue()
 {
 #ifdef __APPLE__
-	return ::getpriority(PRIO_PROCESS, 0);
+	// macOS sets a thread's QoS class, not its nice value (getpriority reads the process): report the class on the nice scale setThreadPriority
+	// uses elsewhere (Lowest 19, Raised -5, default 0; GitHub CI macOS, kenshi-k16.24.17)
+	qos_class_t qos = QOS_CLASS_UNSPECIFIED;
+	int relative = 0;
+	if (::pthread_get_qos_class_np(::pthread_self(), &qos, &relative) != 0)
+		return 0;
+	return qos == QOS_CLASS_BACKGROUND || qos == QOS_CLASS_UTILITY ? 19 : qos == QOS_CLASS_USER_INTERACTIVE ? -5 : 0;
 #else
 	errno = 0;
 	return ::getpriority(PRIO_PROCESS, threadId());

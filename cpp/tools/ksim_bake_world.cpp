@@ -7,7 +7,9 @@
 #include "kworld/loadorder.hpp"
 #include "ksim/nav/navigator.hpp"
 
-#include <sys/resource.h>
+#ifndef _WIN32
+#include <sys/resource.h> // peak RSS (getrusage); Windows prints none (GitHub CI, kenshi-k16.24.17)
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -151,9 +153,13 @@ int main(int argc, char** argv)
 	for (const auto& entry : std::filesystem::recursive_directory_iterator(cache.dir, error))
 		if (entry.is_regular_file(error))
 			bytes += entry.file_size(error), ++files;
+	long peakRssMb = -1;
+#ifndef _WIN32
 	rusage usage{};
 	getrusage(RUSAGE_SELF, &usage);
+	peakRssMb = usage.ru_maxrss / 1024;
+#endif
 	std::cout << "RESULT open " << opened << " s, world pass total " << total << " s, " << p.done << " / " << p.queued << " zones done, " << p.failed
-			  << " failed, cache " << files << " files " << bytes << " B, peak RSS " << usage.ru_maxrss / 1024 << " MB\n";
+			  << " failed, cache " << files << " files " << bytes << " B, peak RSS " << peakRssMb << " MB\n";
 	return p.failed == 0 ? 0 : 1;
 }

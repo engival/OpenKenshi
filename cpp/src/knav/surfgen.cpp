@@ -1393,35 +1393,67 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 	stage("pieces");
 
 	// 2. regions: the surface's pieces minus every solid's footprint on its plane (a convex solid never cuts its own top, a triangle of an open
-	// shape never cuts the surface it is part of)
+	// shape never cuts the surface it is part of). A piece up to ownerTolerance off the surface's plane is cut against its OWN plane when it
+	// strays more than cutBase: against the surface's, two near-coplanar layers (a bridge deck's overlapping triangles, 0.03 - 0.08 u apart) each
+	// read the other as over it by more than cutBase and both lose the overlap (kenshi-k16.7.330).
 	for (Surface& s : surfaces)
 	{
-		c2::Paths64 own;
-		std::vector<std::size_t> ownSolids;
-		std::map<std::size_t, std::vector<std::size_t>> ownTriangles;
+		std::vector<std::size_t> near, strays;
 		for (const std::size_t pi : s.pieces)
 		{
-			own.push_back(grid.path(pieces[pi].poly));
-			if (pieces[pi].triangle == SIZE_MAX)
-				ownSolids.push_back(pieces[pi].shape);
-			else
-				ownTriangles[pieces[pi].shape].push_back(pieces[pi].triangle);
+			double dev = 0.0;
+			for (const P2& v : pieces[pi].poly)
+				dev = std::max(dev, std::fabs(s.plane.at(v[0], v[1]) - pieces[pi].plane.at(v[0], v[1])));
+			(dev > cfg.cutBase ? strays : near).push_back(pi);
 		}
-		for (auto& [shape, tris] : ownTriangles)
-			std::sort(tris.begin(), tris.end());
-		std::vector<Poly> cutters;
-		for (std::size_t sj = 0; sj < solids.size(); ++sj)
+		const auto regionOf = [&](const std::vector<std::size_t>& group, const Plane& plane)
 		{
-			if (std::find(ownSolids.begin(), ownSolids.end(), sj) != ownSolids.end())
-				continue;
-			const auto skip = ownTriangles.find(sj);
-			footprints(solids[sj], s.plane, cfg.cutBase, cfg.characterHeight, s.bmin, s.bmax, cfg.barrierHalfWidth, cutters,
-				skip != ownTriangles.end() ? &skip->second : nullptr);
+			c2::Paths64 own;
+			P2 gmin{ 1e30, 1e30 }, gmax{ -1e30, -1e30 };
+			std::vector<std::size_t> ownSolids;
+			std::map<std::size_t, std::vector<std::size_t>> ownTriangles;
+			for (const std::size_t pi : s.pieces)
+			{
+				const bool inGroup = std::find(group.begin(), group.end(), pi) != group.end();
+				if (pieces[pi].triangle == SIZE_MAX)
+					ownSolids.push_back(pieces[pi].shape);
+				else if (inGroup)
+					ownTriangles[pieces[pi].shape].push_back(pieces[pi].triangle);
+			}
+			for (const std::size_t pi : group)
+			{
+				own.push_back(grid.path(pieces[pi].poly));
+				for (const P2& v : pieces[pi].poly)
+					for (std::size_t k = 0; k < 2; ++k)
+					{
+						gmin[k] = std::min(gmin[k], v[k]);
+						gmax[k] = std::max(gmax[k], v[k]);
+					}
+			}
+			for (auto& [shape, tris] : ownTriangles)
+				std::sort(tris.begin(), tris.end());
+			std::vector<Poly> cutters;
+			for (std::size_t sj = 0; sj < solids.size(); ++sj)
+			{
+				if (std::find(ownSolids.begin(), ownSolids.end(), sj) != ownSolids.end())
+					continue;
+				const auto skip = ownTriangles.find(sj);
+				footprints(solids[sj], plane, cfg.cutBase, cfg.characterHeight, gmin, gmax, cfg.barrierHalfWidth, cutters,
+					skip != ownTriangles.end() ? &skip->second : nullptr);
+			}
+			c2::Paths64 cut;
+			for (const Poly& c : cutters)
+				cut.push_back(grid.path(c));
+			return c2::Difference(c2::Union(own, c2::FillRule::NonZero), c2::Union(cut, c2::FillRule::NonZero), c2::FillRule::NonZero);
+		};
+		s.region = near.empty() ? c2::Paths64{} : regionOf(near, s.plane);
+		for (const std::size_t pi : strays)
+		{
+			const c2::Paths64 more = regionOf({ pi }, pieces[pi].plane);
+			s.region.insert(s.region.end(), more.begin(), more.end());
 		}
-		c2::Paths64 cut;
-		for (const Poly& c : cutters)
-			cut.push_back(grid.path(c));
-		s.region = c2::Difference(c2::Union(own, c2::FillRule::NonZero), c2::Union(cut, c2::FillRule::NonZero), c2::FillRule::NonZero);
+		if (!strays.empty())
+			s.region = c2::Union(s.region, c2::FillRule::NonZero);
 	}
 	const auto countRegions = [&](std::atomic<std::size_t>& paths, std::atomic<std::size_t>& corners)
 	{

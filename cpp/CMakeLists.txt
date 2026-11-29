@@ -4628,6 +4628,8 @@ endif()
 if(NOT WIN32 AND Python3_FOUND)
 	add_test(NAME ksim_navcheck_trees COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../tools/navcheck_selftest.sh ${CMAKE_CURRENT_BINARY_DIR})
 	set_property(TEST ksim_navcheck_trees PROPERTY FIXTURES_REQUIRED worker_guard)
+else()
+	list(APPEND KSIM_PLATFORM_ABSENT_TESTS ksim_navcheck_trees) # its validity row stays valid on Windows (GitHub CI, kenshi-k16.24.17)
 endif()
 
 # Validity labels (kenshi-k16.15.26): golden / pin / infra (+ unverified, wrong) per test, generated from cpp/tests/validity/*.tsv, the one home

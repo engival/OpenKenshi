@@ -1055,7 +1055,7 @@ void zone(const std::string& dataDir, const kworld::Heightmap& terrain, const ch
 		// The tops' own output (before linkTops): no two top pieces over each other within 18 u (kenshi-k16.7.290).
 		const knav::ground::Stats& gs = report.groundStats;
 		std::cout << "  tops " << name << ": " << gs.topShapes << " walkable shapes in " << gs.topSurfgen << " groups (largest " << gs.topGroupMax << "), step 1 " << static_cast<long>(gs.msTopGroups) << " ms of tops "
-			<< static_cast<long>(gs.msTops) << " ms; tops over each other within 18 u " << gs.topOverlapArea << " u2 in " << gs.topOverlapPairs << " pairs (narrower than 0.1 u, not counted: " << gs.topOverlapNoise << " u2; inside one building's zone side, the building bake's own: " << gs.topOverlapZoneSide << " u2)\n";
+			<< static_cast<long>(gs.msTops) << " ms; tops over each other within 18 u " << gs.topOverlapArea << " u2 in " << gs.topOverlapPairs << " pairs (narrower than 0.1 u, not counted: " << gs.topOverlapNoise << " u2; inside one building's zone side, the building bake's own: " << gs.topOverlapZoneSide << " u2); thin strips (under 0.1 u wide) the lower top gave up: " << gs.topThinTrim << " u2 in " << gs.topThinTrimPairs << " pairs\n";
 		for (std::size_t i = 0; i < gs.topOverlaps.size() && i < 12; ++i)
 			std::cout << "    overlap " << gs.topOverlaps[i].area << " u2 at " << gs.topOverlaps[i].x << "," << gs.topOverlaps[i].z << " (" << gs.topOverlaps[i].apart << " u apart): [" << gs.topOverlaps[i].a << "] / [" << gs.topOverlaps[i].b << "]\n";
 		std::cout << "  simplifier " << name << ": concave removals refused over other ground " << gs.refusedGround << " (evaluations)\n";
@@ -1435,15 +1435,47 @@ void useNodeCensus(const std::string& dataDir, const kworld::Heightmap& terrain,
 	const knav::AreaGeometry area = knav::gatherArea(dataDir, terrain, cell, cell);
 	const knav::NavMesh mesh = knav::NavMesh::fromTiles(knav::configForWorldZones(cell, cell), std::move(tiles));
 	const knav::NavQuery query(mesh);
+	// the shipped meshes of the zone (outdoor and every interior), to ask whether the original has walkable at a node (kenshi-k16.7.316): a face whose xz
+	// outline lies within 0.75 u of it and whose vertex heights, widened by 2 u, hold the node's y
+	const std::vector<knav::native::Mesh> shippedMeshes = knav::native::loadTile(knav::native::navtilesDir(dataDir), cell.x, cell.z);
+	const auto shippedHas = [&](const std::array<float, 3>& node)
+	{
+		for (const knav::native::Mesh& m : shippedMeshes)
+			for (const knav::native::Face& f : m.faces)
+			{
+				double lo = 1e18, hi = -1e18, best = 1e18;
+				bool inside = false;
+				for (std::uint32_t k = 0; k < f.numEdges; ++k)
+				{
+					const auto& a = m.vertices[m.edges[f.startEdge + k].a];
+					const auto& b = m.vertices[m.edges[f.startEdge + (k + 1) % f.numEdges].a];
+					lo = std::min(lo, a[1]);
+					hi = std::max(hi, a[1]);
+					const double ex = b[0] - a[0], ez = b[2] - a[2], len2 = ex * ex + ez * ez;
+					const double t = len2 > 0 ? std::clamp(((node[0] - a[0]) * ex + (node[2] - a[2]) * ez) / len2, 0.0, 1.0) : 0.0;
+					best = std::min(best, std::hypot(a[0] + t * ex - node[0], a[2] + t * ez - node[2]));
+					if ((a[2] > node[2]) != (b[2] > node[2]) && node[0] < a[0] + (node[2] - a[2]) * ex / ez)
+						inside = !inside;
+				}
+				if ((inside || best <= 0.75) && node[1] >= lo - 2.0 && node[1] <= hi + 2.0)
+					return true;
+			}
+		return false;
+	};
 	struct Off
 	{
 		double distance;
 		std::string id;
 		std::string record;
 		knav::Point at;
+		bool shipped = false; // the shipped navtiles have walkable at the node
+		bool floorUnder = false; // a shape of the building has its top within 2 u under the node (xz inside its box)
+		bool upperUnder = false; // ... and it is an upperPart / keepInside shape
+		bool inShell = false; // the node lies inside the box of a non-furniture shape (a solid, data)
+		double dy; // the xz-nearest mesh height minus the node's (1e9: no mesh within 8 u)
 	};
 	std::vector<Off> off;
-	std::size_t nodes = 0, buildings = 0, buildingsOff = 0;
+	std::size_t nodes = 0, buildings = 0, buildingsOff = 0, wrongLayer = 0, dyBins[6] = {};
 	for (const auto& building : area.buildings)
 	{
 		if (!building.shapes)
@@ -1465,18 +1497,73 @@ void useNodeCensus(const std::string& dataDir, const kworld::Heightmap& terrain,
 				++nodes;
 				knav::Point hit{};
 				const double far = query.nearestPointXZ(node, 8.0f, hit) ? std::hypot(hit[0] - node[0], hit[2] - node[2]) : 1e9;
-				if (far > 0.75)
+				// y too (kenshi-k16.7.316): the nearest walkable point of this node's own layer, within kLayer of its height
+				const float y = node[1];
+				knav::Point hitY{};
+				const double farY = query.nearestPointXZ(node, 8.0f, hitY, [&](const knav::PolyLoc& loc) { return std::fabs(loc.point[1] - y) <= 2.0f; })
+					? std::hypot(hitY[0] - node[0], hitY[2] - node[2]) : 1e9;
+				if (far <= 0.75)
+					++dyBins[std::min<std::size_t>(5, static_cast<std::size_t>(std::fabs(hit[1] - y) / 0.5f))];
+				wrongLayer += far <= 0.75 && farY > 0.75;
+				if (farY > 0.75)
 				{
-					off.push_back({ far, building.id, building.placed.buildingID, node });
+					Off o{ farY, building.id, building.placed.buildingID, node, shippedHas(node), false, false, false, far > 8.0 ? 1e9 : hit[1] - y };
+					for (const kworld::WorldShape& under : *building.shapes)
+					{
+						const bool xzIn = node[0] >= under.min[0] && node[0] <= under.max[0] && node[2] >= under.min[2] && node[2] <= under.max[2];
+						if (!xzIn)
+							continue;
+						if (under.max[1] <= y + 0.1f && under.max[1] >= y - 2.0f)
+						{
+							o.floorUnder = true;
+							o.upperUnder = o.upperUnder || under.upperPart || under.keepInside;
+						}
+						o.inShell = o.inShell || (!under.furniture && under.min[1] < y - 0.1f && under.max[1] > y + 0.1f);
+					}
+					off.push_back(std::move(o));
 					++offHere;
 				}
 			}
 		}
 		buildingsOff += offHere != 0;
 	}
+	std::cout << "  use-node |dy| to the xz-nearest mesh, 0.5 u bins (last = 2.5+):";
+	for (const std::size_t bin : dyBins)
+		std::cout << " " << bin;
+	std::cout << "\n";
 	std::sort(off.begin(), off.end(), [](const Off& a, const Off& b) { return a.distance > b.distance; });
 	std::cout << "  use-node census " << name << " " << cell.x << "," << cell.z << ": " << nodes << " nodes in " << buildings << " buildings, " << off.size() << " off the mesh (" << buildingsOff
-		<< " buildings), " << std::count_if(off.begin(), off.end(), [](const Off& o) { return o.distance > 8.0; }) << " with no mesh within 8 u, " << std::count_if(off.begin(), off.end(), [](const Off& o) { return o.distance <= 8.0; }) << " within 8 u\n";
+		<< " buildings), " << std::count_if(off.begin(), off.end(), [](const Off& o) { return o.distance > 8.0; }) << " with no mesh within 8 u, " << std::count_if(off.begin(), off.end(), [](const Off& o) { return o.distance <= 8.0; }) << " within 8 u (y within 2 u; " << wrongLayer << " of them have mesh in xz only over another layer)\n";
+	// traced by building (kenshi-k16.7.316): count, node heights, and what the mesh has under them: no mesh at all within 8 u (an unbaked interior, a
+	// solid), a layer far above / below (a floor top not walkable, a missing storey), or one near (a node off a furniture edge)
+	struct Group
+	{
+		std::size_t n = 0, noMesh = 0, near = 0, far = 0, shipped = 0, mine = 0, mineFloor = 0, mineUpper = 0, mineNoFloor = 0, mineShell = 0, gapShell = 0;
+		double y0 = 1e9, y1 = -1e9;
+	};
+	std::map<std::string, Group> groups;
+	for (const Off& o : off)
+	{
+		Group& g = groups[o.id + " (" + o.record + ")"];
+		++g.n;
+		(o.dy > 1e8 ? g.noMesh : std::fabs(o.dy) < 8.0 ? g.near : g.far) += 1;
+		g.shipped += o.shipped;
+		if (o.shipped)
+		{
+			++g.mine;
+			g.mineFloor += o.floorUnder;
+			g.mineUpper += o.upperUnder;
+			g.mineNoFloor += !o.floorUnder;
+			g.mineShell += o.inShell;
+		} else {
+			g.gapShell += o.inShell;
+		}
+		g.y0 = std::min<double>(g.y0, o.at[1]);
+		g.y1 = std::max<double>(g.y1, o.at[1]);
+	}
+	for (const auto& [key, g] : groups)
+		std::cout << "    group " << key << ": " << g.n << " nodes, y " << g.y0 << ".." << g.y1 << ", no mesh at any height " << g.noMesh << ", another layer " << g.far << ", same layer " << g.near << "\n        (a) mesh fault, shipped has walkable at the node: " << g.mine << " (a shape's top under it " << g.mineFloor << ", of those upperPart/keepInside " << g.mineUpper
+			<< ", no shape top under it " << g.mineNoFloor << ", inside a non-furniture shape's box " << g.mineShell << "); (b) shipped has none either: " << g.n - g.mine << " (inside a shell box " << g.gapShell << ")\n";
 	for (std::size_t i = 0; i < off.size() && i < 20; ++i)
 		std::cout << "    " << off[i].id << " (" << off[i].record << ") node (" << off[i].at[0] << " " << off[i].at[1] << " " << off[i].at[2] << ") nearest walkable " << off[i].distance << " u\n";
 }
@@ -1515,6 +1602,8 @@ int main(int argc, char** argv)
 		zone(dataDir, terrain, "zone 21,41", { 21, 41 });
 		// the Rebirth tower's interior floor: two lobes pinched at one corner (a path visiting a corner twice) triangulated over 205 u2 too much (kenshi-k16.7.327): fold pairs 0 asserted
 		zone(dataDir, terrain, "zone 55,54", { 55, 54 });
+		// a ramp's foot over a platform 0.02 u apart, shadowed by the original's ray offset of 0.01 u (kenshi-k16.7.322): fold pairs 0 asserted
+		zone(dataDir, terrain, "zone 35,42", { 35, 42 });
 		// a stood (player / save) TwoStorey, kenshi-k16.7.218: its doors must key faces too
 		kworld::PlacedInstance stood;
 		stood.instanceID = "player/N";

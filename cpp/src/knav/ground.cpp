@@ -31,6 +31,7 @@ using P3 = std::array<double, 3>;
 // within 1e-4 u of a cut line as lying on it (splitBy), so the same crossing computed from the two sides can differ by that over the sine of the
 // lines' angle; under this they are one point by construction, never by a later move.
 constexpr double kSeamOn = 1e-3;
+constexpr double kTopRayStart = 0.01;	// the original's ray start offset over a top piece (kenshi-rwh.339 / rwh.349): a surface 0.01 u or more over it is over it
 
 // The signed loop area a corner removal takes away: the loop runs b -> v -> a (the boundary edge v -> a leaves v; a = the ring's first vertex)
 double loopCut(const P3& a, const P3& v, const P3& b)
@@ -375,6 +376,7 @@ public:
 	}
 	void topFaces(const std::vector<Cutter>& cutters, const Params& prm, Stats& st);
 	void topPieces(const Params& prm, Stats& st);
+	void trimThinOverlaps(const Params& prm, Stats& st);
 	void tops(const Params& prm, Stats& st);
 	bool buildingAt(const P2& q, double y) const;	// a building cutter takes the ground out at q (xz) over height y
 	native::Mesh finish(const std::vector<std::array<double, 2>>& seeds, Stats& st);
@@ -1921,7 +1923,7 @@ void Gen::topFaces(const std::vector<Cutter>& cutters, const Params& prm, Stats&
 			surfgen::Settings sg;
 			sg.slopeDegrees = std::max(prm.topSlopeDeg, prm.featureSlopeDeg);	// each member's own limit chose its triangles above
 			sg.characterHeight = prm.characterHeight;
-			sg.cutBase = prm.cutBase;
+			sg.cutBase = kTopRayStart;	// the original's ray starts 0.01 u over a top piece: a shape 0.01 u over it shadows it
 			sg.keepIslands = true;
 			// no narrow cut: surfgen normalises the tops here, it does not decide what is walkable. The tops had no width rule before (a fallen
 			// tree's trunk, TreeFall01 in knav_ground_objects, is under minPassage wide and lost its top with it); one is ksim's call.
@@ -2079,7 +2081,7 @@ void Gen::topPieces(const Params& prm, Stats& st)
 					if (!pc.box.overlaps(fb) || pc.src->label == c.label)
 						continue;
 					const std::size_t before = pieces.size();
-					const std::size_t dropped = cutByCutter(pc, pieces, fA, fB, fC, prm.cutBase, prm.characterHeight, 0.05);
+					const std::size_t dropped = cutByCutter(pc, pieces, fA, fB, fC, kTopRayStart, prm.characterHeight, kTopRayStart);
 					if (dropped > 0 || pieces.size() != before)
 						++st.topForeignCut;
 				}
@@ -2117,6 +2119,7 @@ void Gen::topPieces(const Params& prm, Stats& st)
 			}
 		}
 	}
+	trimThinOverlaps(prm, st);
 	// the pieces as cutters of the ground, one per source: each piece's fan on its plane
 	std::vector<Cutter*> of(sources_.size(), nullptr);
 	for (const TopPiece& tp : pieces_)
@@ -2147,6 +2150,135 @@ void Gen::topPieces(const Params& prm, Stats& st)
 		facePcs_.back().top = true;
 	}
 	st.msTops += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// Two tops of different sources that still lie over each other within characterHeight along a strip under 0.1 u wide, or on one plane within cutBase (kenshi-k16.7.322): surfgen
+// closes cracks under 0.04 u in each surface's region on its own, so two surfaces that meet along a line each reach over it, and the shadow cut
+// (an exact outline) leaves that reach. The higher surface there (its height at the overlap's centre; a tie: the lower source) keeps the strip, the
+// other piece loses it, as surfgen's own merge leaves the loser's edge on the winner's. A wider overlap is a shadow the cut missed: reported, not trimmed.
+void Gen::trimThinOverlaps(const Params& prm, Stats& st)
+{
+	constexpr double cell = 32.0;
+	const auto cellOf = [&](double v) { return (int64_t)std::floor(v / cell); };
+	std::unordered_map<uint64_t, std::vector<size_t>> cells;
+	std::vector<Box2> box(pieces_.size());
+	std::vector<std::vector<size_t>> beaten(pieces_.size());	// per piece: the pieces whose strips it gives up
+	std::vector<P2> both, neg, pos;
+	for (size_t i = 0; i < pieces_.size(); ++i)
+	{
+		const TopPiece& a = pieces_[i];
+		box[i] = boxOf(a.poly);
+		std::set<size_t> seen;
+		for (int64_t cx = cellOf(box[i].x0); cx <= cellOf(box[i].x1); ++cx)
+			for (int64_t cz = cellOf(box[i].z0); cz <= cellOf(box[i].z1); ++cz)
+			{
+				std::vector<size_t>& here = cells[cellKeyOf(cx, cz)];
+				seen.insert(here.begin(), here.end());
+				here.push_back(i);
+			}
+		for (const size_t j : seen)
+		{
+			const TopPiece& b = pieces_[j];
+			if (b.source == a.source || !box[j].overlaps(box[i], 0))
+				continue;
+			both = a.poly;
+			for (size_t e = 0; e < b.poly.size() && both.size() >= 3; ++e)
+			{
+				const P2& u = b.poly[e], & w = b.poly[(e + 1) % b.poly.size()];
+				const double l = std::hypot(w[0] - u[0], w[1] - u[1]);
+				if (l < 1e-12)
+					continue;
+				const Line L{ -(w[1] - u[1]) / l, (w[0] - u[0]) / l, ((w[1] - u[1]) * u[0] - (w[0] - u[0]) * u[1]) / l };
+				if (splitBy(both, L, neg, pos))
+				{
+					both = pos;
+				} else {
+					bool outside = false;
+					for (const P2& q : both)
+						outside = outside || L.at(q) < -1e-9;
+					if (outside)
+						both.clear();
+				}
+			}
+			const double area = both.size() < 3 ? 0.0 : std::fabs(area2(both)) / 2;
+			if (area <= 1e-6)
+				continue;
+			P2 mid = { 0, 0 };
+			for (const P2& q : both)
+				mid = { mid[0] + q[0] / both.size(), mid[1] + q[1] / both.size() };
+			const double ha = a.A * mid[0] + a.B * mid[1] + a.C, hb = b.A * mid[0] + b.B * mid[1] + b.C;
+			if (std::fabs(ha - hb) > prm.characterHeight)
+				continue;
+			double reach = 0;
+			for (const P2& q : both)
+				for (const P2& r : both)
+					reach = std::max(reach, std::hypot(q[0] - r[0], q[1] - r[1]));
+			// coincident surfaces (within cutBase over the whole overlap: surfgen's coplanar) shadow neither the other: we keep one
+			double apart = 0;
+			for (const P2& q : both)
+				apart = std::max(apart, std::fabs(a.A * q[0] + a.B * q[1] + a.C - (b.A * q[0] + b.B * q[1] + b.C)));
+			if (area / reach > 0.1 && apart > prm.cutBase)
+				continue;
+			const bool aLoses = ha < hb || (ha == hb && a.source > b.source);
+			beaten[aLoses ? i : j].push_back(aLoses ? j : i);
+			st.topThinTrim += area;
+			++st.topThinTrimPairs;
+		}
+	}
+	std::vector<TopPiece> out;
+	out.reserve(pieces_.size());
+	for (size_t i = 0; i < pieces_.size(); ++i)
+	{
+		if (beaten[i].empty())
+		{
+			out.push_back(std::move(pieces_[i]));
+			continue;
+		}
+		std::vector<std::vector<P2>> left = { pieces_[i].poly };
+		for (const size_t w : beaten[i])
+		{
+			const std::vector<P2>& win = pieces_[w].poly;
+			std::vector<std::vector<P2>> next;
+			for (std::vector<P2>& frag : left)
+			{
+				for (size_t e = 0; e < win.size() && frag.size() >= 3; ++e)
+				{
+					const P2& u = win[e], & v = win[(e + 1) % win.size()];
+					const double l = std::hypot(v[0] - u[0], v[1] - u[1]);
+					if (l < 1e-12)
+						continue;
+					const Line L{ -(v[1] - u[1]) / l, (v[0] - u[0]) / l, ((v[1] - u[1]) * u[0] - (v[0] - u[0]) * u[1]) / l };
+					if (splitBy(frag, L, neg, pos))
+					{
+						if (neg.size() >= 3)
+							next.push_back(neg);
+						frag = pos;
+					} else {
+						bool outside = false;
+						for (const P2& q : frag)
+							outside = outside || L.at(q) < -1e-9;
+						if (outside)
+						{
+							next.push_back(std::move(frag));
+							frag.clear();
+						}
+					}
+				}
+				// what is left of the fragment inside every edge of the winner is the strip: gone
+			}
+			left = std::move(next);
+		}
+		for (std::vector<P2>& frag : left)
+		{
+			double perimeter = 0;
+			for (size_t k = 0; k < frag.size(); ++k)
+				perimeter += std::hypot(frag[(k + 1) % frag.size()][0] - frag[k][0], frag[(k + 1) % frag.size()][1] - frag[k][1]);
+			if (frag.size() < 3 || std::fabs(area2(frag)) < 0.04 || std::fabs(area2(frag)) / perimeter < 0.02)
+				continue;
+			out.push_back({ std::move(frag), pieces_[i].A, pieces_[i].B, pieces_[i].C, pieces_[i].source });
+		}
+	}
+	pieces_ = std::move(out);
 }
 
 // The pieces become polygons over P_ once the ground is cut: a piece's corner over a corner of the ground's is the seam (topVertex).

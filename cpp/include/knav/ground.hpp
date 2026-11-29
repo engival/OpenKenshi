@@ -169,6 +169,8 @@ struct Stats
 		std::string a, b;	// the two pieces' labels
 	};
 	double topOverlapArea = 0, topOverlapNoise = 0;
+	double topThinTrim = 0;	// strips under 0.1 u wide that the lower of two tops of different sources gave up (kenshi-k16.7.322)
+	std::size_t topThinTrimPairs = 0;
 	double topOverlapZoneSide = 0;	// overlaps inside one prebuilt top (a masked building's zone side as its own surfgen call left it): not in topOverlapArea
 	std::size_t topOverlapPairs = 0;
 	std::vector<TopOverlap> topOverlaps;
