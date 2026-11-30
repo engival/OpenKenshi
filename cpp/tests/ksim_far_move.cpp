@@ -209,13 +209,15 @@ int main(int argc, char** argv)
 			std::cout << "ksim_far_move: road factor used " << sim.roadFactor(id) << " (faction road preference, exe 0.7 for the Nameless)\n";
 			std::cout << "ksim_far_move: peak " << w.peak << " u/s, slow ticks " << w.slowTicks << ", reversals " << w.reversals << ", empty-route ticks "
 				<< w.emptyTicks << ", routeVersion bumps " << w.bumps << ", legs " << w.legs << ", zones " << w.zones << '\n';
+			std::cout << "ksim_far_move: tile-swap re-plans " << sim.combat()->tileSwapReplans() << ", reroutes " << sim.combat()->reroutes() << ", off-route re-plans " << sim.combat()->offPathRepaths() << ", coverage zones +" << sim.navigation()->coverageTotals().added << " -" << sim.navigation()->coverageTotals().removed << "\n";
 			std::cout << "ksim_far_move: corridors installed " << w.installs << ", route points " << w.routePoints << ", portals " << w.portals << ", point portals "
 				<< w.pointPortals << ", runs of 2+ point portals " << w.pointRuns << ", " << (w.installs ? static_cast<double>(w.pointPortals) * 52.0 / w.installs : 0.0)
 				<< " B a corridor in point portals\n";
 			// The exe's handover (rwh.268) cuts a road corner and takes it by the velocity slew: a sharp one dips under a quarter of the peak for a tick or two
 			// (v cos(theta/2)); a brake to nothing at a marker would be dozens of ticks.
 			test::require(w.slowTicks <= 6, std::to_string(w.slowTicks) + " ticks under a quarter speed during the far walk (a leg handover braked it)");
-			test::require(w.bumps <= w.legs + 8, std::to_string(w.bumps) + " routeVersion bumps for " + std::to_string(w.legs) + " legs");
+			// A navmesh tile swap re-plans the walker once to its same goal (kenshi-e9s9.27, nav msg 0xb): up to 3 a zone border (rwh.304: 1-5 a crossing).
+			test::require(w.bumps <= w.legs + 8 + 3 * w.zones, std::to_string(w.bumps) + " routeVersion bumps for " + std::to_string(w.legs) + " legs");
 			test::require(w.reversals == 0, std::to_string(w.reversals) + " facing reversals during the far walk");
 			test::require(w.emptyTicks == 0, std::to_string(w.emptyTicks) + " ticks with the order held and no route");
 			test::require(w.setOff, "the walker did not set off within 3 s");

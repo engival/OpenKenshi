@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -223,7 +224,7 @@ public:
 	// (kenshi-k16.7.197).
 	double featureReach(const FeaturePlacement& placement);
 	// Forgets the parsed models (pointers from model() are invalid after it; the next use parses again).
-	void dropModels() { models_.clear(); }
+	void dropModels() { const std::lock_guard<std::mutex> lock(modelMutex_); models_.clear(); } // the caller keeps gathers out (AreaGatherer's lock)
 
 private:
 	// nullptr when the record names no file, the file is absent or bad.
@@ -231,6 +232,7 @@ private:
 	bool partHasMesh(const kdata::Record& part) const;
 
 	const kdata::GameData& gameData_;
+	mutable std::mutex modelMutex_; // models_ and reach_: gathers run in parallel (kenshi-k16.24.14); model pointers stay valid until dropModels
 	std::unordered_map<std::string, double> reach_; // collision file -> largest vertex distance (featureReach)
 	std::unordered_map<std::string, std::string> files_; // lower-case relative path -> path
 	std::map<std::string, std::unique_ptr<CollisionModel>> models_; // null = unreadable

@@ -760,6 +760,7 @@ const CollisionModel* CollisionLibrary::model(const std::string& recordPath, boo
 		unreadable = true;
 		return nullptr;
 	}
+	const std::lock_guard<std::mutex> lock(modelMutex_); // a parse holds it: the first use of a file only
 	auto cached = models_.find(file->second);
 	if (cached == models_.end())
 	{
@@ -1152,18 +1153,22 @@ double CollisionLibrary::featureReach(const FeaturePlacement& placement)
 	if (record == nullptr)
 		return 0.0;
 	const std::string file = record->fileOr("collision");
-	const auto known = reach_.find(file);
-	double reach;
-	if (known != reach_.end())
+	double reach = -1.0;
 	{
-		reach = known->second;
-	} else {
+		const std::lock_guard<std::mutex> lock(modelMutex_);
+		const auto known = reach_.find(file);
+		if (known != reach_.end())
+			reach = known->second;
+	}
+	if (reach < 0.0)
+	{
 		reach = 0.0;
 		bool unreadable = false;
 		if (const CollisionModel* shapes = model(file, unreadable))
 			for (const CollisionShape& s : shapes->shapes)
 				for (std::size_t i = 0; i + 2 < s.vertices.size(); i += 3)
 					reach = std::max(reach, (double)std::sqrt(s.vertices[i] * s.vertices[i] + s.vertices[i + 1] * s.vertices[i + 1] + s.vertices[i + 2] * s.vertices[i + 2]));
+		const std::lock_guard<std::mutex> lock(modelMutex_);
 		reach_[file] = reach;
 	}
 	return reach * std::max({ std::fabs(placement.scaleX), std::fabs(placement.scaleY), std::fabs(placement.scaleZ) });

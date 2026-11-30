@@ -32,6 +32,7 @@ struct Settings
 	double slopeDegrees = 60.0; // the building slope limit
 	double characterHeight = 18.0; // a solid this close above a face cuts it
 	double cutBase = 0.1; // ... but only above this rise (below it two surfaces are coplanar)
+	double confirmBase = -1; // a solid cuts only if it also rises more than this over the surface somewhere (negative: no test): cutBase below it lets a solid that only grazes the plane cut a band across it (kenshi-k16.7.354)
 	double ownerTolerance = 0.1; // pieces this close to one plane form one surface
 	// Where two surfaces' regions (after the cut) overlap in plan within this of each other they merge: per connected piece of that overlap the
 	// higher (mean height over the piece; within `weld`: the lower index) keeps all of it, the other loses it (kenshi-k16.7.282). Well under a step, far
@@ -79,6 +80,9 @@ struct Input
 	// A ruin's interior job (rwh.360): the one seed is a ray down from the building's origin (0, 0 in its own frame); every region within 4 u of
 	// where it lands stays. Set by the pose branch when the building has a destroyed boundary; no landing: the older rule.
 	bool rayFromOrigin = false;
+	// A ruined gate queues no Interior job (rwh.360): the building has no interior mesh and the floor inside its hull is zone ground, so the Zone
+	// side keeps the whole region (no cut by the interior hull). Set by the caller; the Interior side of such a building is not used.
+	bool noInterior = false;
 	Side side = Side::Interior;
 	// The building's pose: world = origin + rotation (w, x, y, z) * local. Set: `shapes` and `mask` are in the building's own frame
 	// (kworld::AreaBuilding::localShapes / localMask), the seed is in the world, and the mesh comes out in the world. Bake buildings in their own

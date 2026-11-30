@@ -1233,6 +1233,17 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 				continue;
 			}
 			TilePoly& kept = unique[at->second];
+			// The copy's edge that the kept one holds as a wall is the one its neighbour's link names (a top's sliver over the ground triangle with the
+			// same corners: the ground's edge there is a border, the top's the shared edge of the link); the kept polygon takes it, so that neighbour
+			// keeps a partner (52,52 tile 940,945 face 9197, kenshi-k16.7.345).
+			for (std::size_t i = 0; i < poly.piece.corners.size(); ++i)
+			{
+				const int from = poly.piece.corners[i], to = poly.piece.corners[(i + 1) % poly.piece.corners.size()];
+				for (std::size_t j = 0; j < kept.piece.corners.size(); ++j)
+					if (kept.piece.corners[j] == from && kept.piece.corners[(j + 1) % kept.piece.corners.size()] == to && kept.piece.kinds[j].kind == EdgeKind::Wall
+						&& poly.piece.kinds[i].kind == EdgeKind::Shared)
+						kept.piece.kinds[j] = poly.piece.kinds[i];
+			}
 			for (std::size_t i = 1; i + 1 < poly.piece.corners.size(); ++i)
 				stats.areaDuplicate += -0.5 * kCell * kCell * static_cast<double>(tile.cross(poly.piece.corners[0], poly.piece.corners[i], poly.piece.corners[i + 1]));
 			if (poly.area == Area::DoorOpen && kept.area != Area::DoorOpen)

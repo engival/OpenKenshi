@@ -1438,8 +1438,15 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 				if (std::find(ownSolids.begin(), ownSolids.end(), sj) != ownSolids.end())
 					continue;
 				const auto skip = ownTriangles.find(sj);
-				footprints(solids[sj], plane, cfg.cutBase, cfg.characterHeight, gmin, gmax, cfg.barrierHalfWidth, cutters,
-					skip != ownTriangles.end() ? &skip->second : nullptr);
+				const std::vector<std::size_t>* skipTriangles = skip != ownTriangles.end() ? &skip->second : nullptr;
+				if (cfg.confirmBase > cfg.cutBase)
+				{
+					std::vector<Poly> real;
+					footprints(solids[sj], plane, cfg.confirmBase, cfg.characterHeight, gmin, gmax, cfg.barrierHalfWidth, real, skipTriangles);
+					if (real.empty())
+						continue;
+				}
+				footprints(solids[sj], plane, cfg.cutBase, cfg.characterHeight, gmin, gmax, cfg.barrierHalfWidth, cutters, skipTriangles);
 			}
 			c2::Paths64 cut;
 			for (const Poly& c : cutters)
@@ -1838,6 +1845,12 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			// a ruin's floor in the hull beyond its walls is in neither mesh: no zone face may meet the ring, off the hull's planes
 			if (!boundaryArea.empty())
 				inside = tidy(c2::Intersect(inside, boundaryArea, c2::FillRule::NonZero));
+			// no interior job (a ruined gate): the floor inside the hull is the zone's too
+			if (input.noInterior)
+			{
+				outside = S.region;
+				inside.clear();
+			}
 		}
 		for (auto& [paths, side] : { std::pair{ inside, Side::Interior }, std::pair{ outside, Side::Zone } })
 		{

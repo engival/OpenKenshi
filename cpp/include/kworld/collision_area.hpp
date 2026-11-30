@@ -70,7 +70,8 @@ struct AreaGeometry
 std::uint64_t areaDigest(const AreaGeometry& area);
 
 // Loads the game data once and gathers any number of zone rectangles from it
-// (a world bake gathers one per region). Not thread-safe.
+// (a world bake gathers one per region). gather() calls may run in parallel with each other;
+// addPlacement and dropCaches wait for them (kenshi-k16.24.14).
 class AreaGatherer
 {
 public:

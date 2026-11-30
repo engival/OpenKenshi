@@ -123,6 +123,8 @@ public:
 	// A far goal (its zone not loaded) is walked one zone at a time: the route ends at the exit of the walker's zone (clamped), the caller asks again
 	// from there (MeshNavigator::routeFarFrom, kenshi-k16.6.482). The default is routeFor.
 	// The portal corridor of a final route's points (PATH_WALK.md 3a): empty = none known (setRoute then lays a point portal at every point).
+	// Counts the navmesh tile swaps (tiles added or removed); a route set under an older count is re-planned once (nav msg 0xb). Door paint does not count.
+	virtual std::uint64_t tileEpoch() const noexcept { return 0; }
 	virtual std::vector<state::RoutePortal> corridorFor(const std::vector<state::RoutePoint>&, Body) const { return {}; }
 	// The doors a corridor crosses that are not locked now: a walker on this route keeps going through them when they lock (rwh.231 c3a, rwh.244;
 	// the lock refuses a plan, not a walk under way). A door locked at the plan is not in it: the walker stops there as before.
@@ -383,7 +385,15 @@ public:
 	std::uint64_t doorPaints() const noexcept { return doorPaints_; }
 
 	// Swaps navmesh tiles in place (a tile patch); the revision change drops the no-route cache.
-	void replaceTiles(const std::vector<knav::TileCoord>& removed, std::vector<knav::BakedTile> added) const { mesh_.replaceTiles(removed, std::move(added)); }
+	void replaceTiles(const std::vector<knav::TileCoord>& removed, std::vector<knav::BakedTile> added) const { if (!removed.empty() || !added.empty()) ++tileEpoch_; mesh_.replaceTiles(removed, std::move(added)); }
+	std::uint64_t tileEpoch() const noexcept override { return tileEpoch_; }
+	// setCoverage loads a zone or two a tick; the epoch moves once the loading has drained (the original's nav msg 0xb fires once per drained batch,
+	// rwh.304), which Simulation::syncNavCoverage calls here on a tick that changed no coverage. A direct replaceTiles moves it at once.
+	void settleTiles() const noexcept { if (swapPending_) { ++tileEpoch_; swapPending_ = false; } quietTicks_ = 0; }
+	// One coverage tick: a pending batch settles after kSettleQuiet ticks with no coverage change (~2 s at 20 Hz; rwh.304: the unload-triggered
+	// invalidation came ~4 s after the load popup closed).
+	static constexpr int kSettleQuiet = 40;
+	void coverageTick(bool changed) const noexcept { if (changed) quietTicks_ = 0; else if (swapPending_ && ++quietTicks_ >= kSettleQuiet) settleTiles(); }
 	const NavStats& stats() const noexcept { return stats_; }
 	const knav::NavMesh& mesh() const noexcept { return mesh_; }
 	const knav::Walker& walker() const noexcept { return walker_; }
@@ -590,6 +600,9 @@ private:
 	};
 	void applyStood(const std::vector<kworld::ZoneCell>& zones) const;
 	mutable std::vector<StoodBuilding> stood_;
+	mutable std::uint64_t tileEpoch_ = 0;
+	mutable bool swapPending_ = false;
+	mutable int quietTicks_ = 0;
 
 	// The stale check's inputs, loaded once by openNative (the gatherer loads the game data the audit and the rebake
 	// both read; declaration order matters: the hash source refers into the gatherer, the gatherer into the terrain).

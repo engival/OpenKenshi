@@ -35,6 +35,13 @@ void Simulation::syncNavCoverage(bool spread)
 		navCoverageNow_ = false;
 		spread = false;
 	}
+	// A run of ticks that changed no coverage ends the batch: walkers planned before its swaps re-plan (MeshNavigator::settleTiles).
+	struct Settle
+	{
+		const MeshNavigator& nav;
+		const std::size_t moved = nav.coverageTotals().added + nav.coverageTotals().removed;
+		~Settle() { nav.coverageTick(nav.coverageTotals().added + nav.coverageTotals().removed != moved); }
+	} settle{*navigation_};
 	const std::vector<Area>& areas = regions_->areas();
 	if (areas.empty())
 	{

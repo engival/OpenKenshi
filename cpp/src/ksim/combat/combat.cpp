@@ -3715,6 +3715,20 @@ struct CombatArena::Ctx
 			f.forwardSpeed = 0.0;
 			return;
 		}
+		// A navmesh tile swap since the route was planned: the original's nav msg 0xb breaks every mover's path and each asks again for its same goal. Once
+		// (a failed ask keeps the old corridor; the epoch is taken either way).
+		if (f.navEpoch == ~std::uint64_t{0})
+			f.navEpoch = n->tileEpoch();
+		if (f.navEpoch != n->tileEpoch() && f.routeNext < f.route.size() && !f.routeChase)
+		{
+			f.navEpoch = n->tileEpoch();
+			++arena.tileSwapReplans_;
+			if (replanWalk(m, f.route.back(), Fighter::kReplanTileSwap))
+			{
+				f.swingProgress = computeSwingProgress(f);
+				return;
+			}
+		}
 #if KSIM_DEV
 		arena.walkStats_.walkSeconds += dt;
 		arena.walkStats_.maybePrint(arena.time_);

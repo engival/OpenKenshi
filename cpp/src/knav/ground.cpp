@@ -46,6 +46,13 @@ double segDist(const P3& a, const P3& b, const P3& c)	// xz distance of point c 
 	return std::hypot(c[0] - (a[0] + u * dx), c[2] - (a[2] + u * dz));
 }
 
+double segY(const P3& a, const P3& b, const P3& c)	// the height of segment a-b over the xz of c's nearest point
+{
+	const double dx = b[0] - a[0], dz = b[2] - a[2], len2 = dx * dx + dz * dz;
+	const double u = len2 < 1e-12 ? 0 : std::clamp(((c[0] - a[0]) * dx + (c[2] - a[2]) * dz) / len2, 0.0, 1.0);
+	return a[1] + u * (b[1] - a[1]);
+}
+
 // Orientation in xz: > 0 when a, b, c turn counter-clockwise (x right, z up on the page).
 double cross2(const P3& a, const P3& b, const P3& c)
 {
@@ -98,6 +105,7 @@ struct Tri
 	std::array<int, 3> v;
 	bool alive = true;
 	std::vector<int> pts;	// removed samples (vertex ids) that lie over this triangle
+	int label = -1;	// the top pass (simplifyTops): the top polygon's label, -1 for the ground
 };
 
 using P2 = std::array<double, 2>;
@@ -363,6 +371,8 @@ public:
 	void cut(const std::vector<Cutter>& cutters, Stats& st);
 	void trim(Stats& st);
 	void simplify(Stats& st);
+	void simplifyTops(Stats& st);
+	void drain(Stats& st);
 	void prepareCutters(const std::vector<Cutter>& cutters)
 	{
 		pcs_.clear();
@@ -378,7 +388,6 @@ public:
 	void topPieces(const Params& prm, Stats& st);
 	void trimThinOverlaps(const Params& prm, Stats& st);
 	void tops(const Params& prm, Stats& st);
-	bool buildingAt(const P2& q, double y) const;	// a building cutter takes the ground out at q (xz) over height y
 	native::Mesh finish(const std::vector<std::array<double, 2>>& seeds, Stats& st);
 
 private:
@@ -395,7 +404,7 @@ private:
 	bool loopGuard(int v, int a, int b, double cut) const;
 	void indexLoops();
 	void classifyBorder(Stats& st);
-	std::vector<uint8_t> bld_, nearRim_;	// materialRule: per vertex, on a building-owned border loop / on a terrain loop within rimBand of the window rim
+	std::vector<uint8_t> nearRim_;	// materialRule: per vertex, on a terrain loop within rimBand of the window rim
 	void addLoopSeg(int s, int e, int loop);
 	std::vector<int> loopOf_;	// vertex -> its border loop (-1: none, or a pinched one: no guard)
 	std::vector<double> loopArea_;	// the loops' signed xz area, carried through the removals
@@ -409,14 +418,14 @@ private:
 	{
 		const P3 n = normal(a, b, c);
 		const double len = length(n);
-		return len > 1e-12 && n[1] / len >= cosSlope_;
+		return len > 1e-12 && n[1] / len >= (topPass_ ? cosTop_ : cosSlope_);
 	}
 	bool earClip(const std::vector<int>& poly, std::vector<std::array<int, 3>>& out) const;
 	bool evaluate(int v, Plan& plan);
 	void apply(int v, const Plan& plan);
-	void addTri(const std::array<int, 3>& v, std::vector<int> pts)
+	void addTri(const std::array<int, 3>& v, std::vector<int> pts, int label = -1)
 	{
-		T_.push_back({ v, true, std::move(pts) });
+		T_.push_back({ v, true, std::move(pts), label });
 		for (const int k : v)
 			vt_[k].push_back((int)T_.size() - 1);
 	}
@@ -439,6 +448,9 @@ private:
 	const Grid& g_;
 	const Params& prm_;
 	const double cosSlope_;
+	bool topPass_ = false;	// simplifyTops: only a vertex whose faces are all one feature's / foliage's top is evaluated
+	double cosTop_ = 0;
+	std::vector<uint8_t> topStuck_;	// simplifyTops: a vertex the pass leaves alone (a step to the ground, a T-junction, a face that stays out)
 	std::vector<P3> P_;
 	std::vector<Tri> T_;
 	std::vector<std::vector<int>> vt_;	// vertex -> triangles (dead ones dropped lazily)
@@ -483,6 +495,7 @@ private:
 	std::unordered_map<int64_t, std::vector<int>> borderCells_;
 	void addBorderSeg(int s, int e);
 	bool capOverGround(int v, const P3& A, const P3& V, const P3& B) const;
+	bool linkCandidate(int a, int b) const;
 public:
 	void fixSeams();
 private:
@@ -614,6 +627,8 @@ bool cutterDrops(const PreparedCutter& pc, const P2& m, double g, double lo, dou
 			drop = drop || (h > y0 && h < y1);
 		if (pc.band && useBand)
 			return drop;
+		// UNSURE (kenshi-k16.7.344, item k16.7.358): this closure also makes the lean footprint under an open leaning wall sheet solid (10,41 yard strips);
+		// dropping it there folds the Hub, so it stays until the original's rule is known
 		if (hits.size() % 2)
 			hits.insert(hits.begin(), -1e300);	// a shell open at the bottom (a rock sunk in the ground)
 		for (size_t k = 0; k + 1 < hits.size() && !drop; k += 2)
@@ -1205,6 +1220,14 @@ bool Gen::evaluate(int v, Plan& plan)
 	inc.erase(std::remove_if(inc.begin(), inc.end(), [&](int t) { return !T_[t].alive; }), inc.end());
 	if (inc.empty())
 		return false;
+	if (topPass_)
+	{
+		if (topStuck_[v])
+			return false;
+		for (const int t : inc)
+			if (T_[t].label != T_[inc[0]].label || T_[t].label < 0)
+				return false;
+	}
 
 	// the ring: each triangle (v, a, b) counter-clockwise gives the edge a -> b
 	std::vector<std::pair<int, int>> edges;
@@ -1264,6 +1287,8 @@ bool Gen::evaluate(int v, Plan& plan)
 	plan.cut = 0;
 	if (!boundary && v < (int)seamLine_.size() && seamLine_[v])
 		return false;
+	if (boundary && topPass_ && (linkCandidate(plan.ring.front(), v) || linkCandidate(v, plan.ring.back())))
+		return false;
 	if (boundary)
 	{
 		const int p = plan.ring.front(), n = plan.ring.back();
@@ -1287,17 +1312,18 @@ bool Gen::evaluate(int v, Plan& plan)
 			// corner where several pieces meet (kenshi-k16.7.310: five within 0.13 u at zone 18,35, a face a lattice step wide at that end)
 			if (std::fabs(turn) / std::sqrt(len2) > kSeamOn || chord > prm_.buildingTol)
 				return false;
-		} else if (prm_.materialRule && bld_[v]) {
-			// a building-owned loop: only a corner on its chord goes (the original keeps every corner of a building shape's loop)
-			if (std::sqrt(len2) < 1e-3 || std::fabs(turn) / std::sqrt(len2) > prm_.buildingTol || chord > prm_.buildingTol)
-				return false;
 		} else {
+			// The ground's border is a terrain loop wherever no top lies across it, beside a building's wall as anywhere else: the original's building
+			// block is chosen by the material of the faces on the loop, and a wall has no face (kenshi-k16.7.334: the shipped ground keeps 7 % of its wall
+			// corners straight, ours kept 56 % at zone 18,35, one where each terrain triangle's edge crosses a wall's line). The concave pass reads the
+			// same height error as the convex one (FUN_140de5740: block + 0x1c).
 			const bool nearRim = prm_.materialRule && nearRim_[v];
 			const double limArea = nearRim ? prm_.rimBorderArea : prm_.borderArea, limHeight = nearRim ? prm_.rimBorderHeight : prm_.borderHeight;
-			if (area > (turn > 0 ? limArea : prm_.concaveArea) || chord > (turn > 0 ? limHeight : prm_.concaveHeight))
+			if (area > (turn > 0 ? limArea : prm_.concaveArea) || chord > limHeight)
 				return false;
-			// a long thin cut is under the area rule yet takes a corner of a passage off (the Hub bar's stoop: two 3 u cuts left 8 u of 14)
-			if (turn > 0 && std::fabs(turn) > prm_.borderDepth * std::sqrt(len2))
+			// ours, off by default: a long thin cut is under the area rule yet takes a corner of a passage off (the Hub bar's stoop, a stale zone: two
+			// 3 u cuts left 8 u of 14), but the shipped outline of 8 current zones is nearer without it (kenshi-k16.7.334); the original's guards are loopGuard's
+			if (turn > 0 && prm_.borderDepth > 0 && std::fabs(turn) > prm_.borderDepth * std::sqrt(len2))
 			{
 				++refusedDepth_;
 				return false;
@@ -1369,10 +1395,12 @@ void Gen::apply(int v, const Plan& plan)
 	if (plan.border)
 		addBorderSeg(plan.ring.front(), plan.ring.back());
 	std::vector<int> pts = { v };
+	int label = -1;
 	for (const int t : vt_[v])
 	{
 		if (!T_[t].alive)
 			continue;
+		label = T_[t].label;
 		T_[t].alive = false;
 		pts.insert(pts.end(), T_[t].pts.begin(), T_[t].pts.end());
 		T_[t].pts.clear();
@@ -1394,7 +1422,7 @@ void Gen::apply(int v, const Plan& plan)
 		}
 	}
 	for (size_t k = 0; k < plan.tris.size(); ++k)
-		addTri(plan.tris[k], std::move(share[k]));
+		addTri(plan.tris[k], std::move(share[k]), label);
 	removed_[v] = 1;
 }
 
@@ -1499,6 +1527,44 @@ bool Gen::capOverGround(int v, const P3& A, const P3& V, const P3& B) const
 	return false;
 }
 
+// Whether a top's outline edge a - b may be the one the tops' link step joins to another face's edge: a border edge of the ground or of another top runs
+// against it (the matcher's alignment) within the matcher's separation and step. The top pass keeps such an edge as it is: moving it would drop the
+// link (kenshi-k16.7.346: the Metal Arch Bridge's deck lost the join to the ground at its end).
+bool Gen::linkCandidate(int a, int b) const
+{
+	const P3& A = P_[a], & B = P_[b];
+	const double dx = B[0] - A[0], dz = B[2] - A[2], len = std::hypot(dx, dz), sep = prm_.matchSeparation;
+	if (len < 1e-9)
+		return false;
+	const double cosAlign = std::cos(prm_.matchAlignDeg * 3.14159265358979 / 180.0);
+	for (int cx = (int)std::floor((std::min(A[0], B[0]) - sep) / 8); cx <= (int)std::floor((std::max(A[0], B[0]) + sep) / 8); ++cx)
+		for (int cz = (int)std::floor((std::min(A[2], B[2]) - sep) / 8); cz <= (int)std::floor((std::max(A[2], B[2]) + sep) / 8); ++cz)
+		{
+			const auto it = borderCells_.find(cellKey(cx, cz));
+			if (it == borderCells_.end())
+				continue;
+			for (const int k : it->second)
+			{
+				const std::array<int, 2>& g = borderSegs_[k];
+				if (removed_[g[0]] || removed_[g[1]] || g[0] == a || g[1] == a || g[0] == b || g[1] == b)
+					continue;
+				const P3& S = P_[g[0]], & E = P_[g[1]];
+				const double ex = E[0] - S[0], ez = E[2] - S[2], elen = std::hypot(ex, ez);
+				// either direction: the same stretch of a top's edge comes wound both ways where two pieces fold over a step (kenshi-k16.7.346: 33,31, a
+				// stair of tops lost its one join to the rest at a removal the matcher's direction test let through)
+				if (elen < 1e-9 || std::fabs(dx * ex + dz * ez) / (len * elen) < cosAlign)
+					continue;
+				for (const P3* q : { &S, &E })
+					if (segDist(A, B, *q) <= sep && std::fabs(q->at(1) - segY(A, B, *q)) <= prm_.matchStep)
+						return true;
+				for (const P3* q : { &A, &B })
+					if (segDist(S, E, *q) <= sep && std::fabs(q->at(1) - segY(S, E, *q)) <= prm_.matchStep)
+						return true;
+			}
+		}
+	return false;
+}
+
 void Gen::addLoopSeg(int s, int e, int loop)
 {
 	loopSegs_.push_back({ s, e, loop });
@@ -1512,9 +1578,10 @@ void Gen::addLoopSeg(int s, int e, int loop)
 
 // The original's two border-loop guards on a convex removal of v (chord a-b; `cut` is the signed loop area it takes away), as the helper
 // measured them (rwh291; FUN_140de3df0 / FUN_140de1e10): the loop through v may not shrink to 0.75 of its area or flip its sign, and a corridor
-// between the loop's own stretches (min 4 / max 6 u) that the chord would narrow from within the maximum to under the minimum keeps its corner.
+// between the loop's stretches and those of any other loop (min 4 / max 6 u) that the chord would narrow from within the maximum to under the
+// minimum keeps its corner (across loops: kenshi-k16.7.344, a yard whose only way out is a slit between two walls is two loops' gap).
 // UNSURE: the corridor test's exact form, and its "both sides the same region" condition (every ground loop here is one region, so it is not
-// tested); only loop-internal corridors are seen. The loop area is carried, the corridor test looks at the loop's edges within reach of the chord.
+// tested). The loop area is carried, the corridor test looks at the border edges within reach of the chord.
 bool Gen::loopGuard(int v, int a, int b, double cut) const
 {
 	if (v >= (int)loopOf_.size() || loopOf_[v] < 0)
@@ -1540,7 +1607,7 @@ bool Gen::loopGuard(int v, int a, int b, double cut) const
 			for (const int k : it->second)
 			{
 				const LoopSeg& g = loopSegs_[k];
-				if (g.loop != loop || removed_[g.s] || removed_[g.e] || g.s == v || g.e == v || g.s == a || g.e == b
+				if (removed_[g.s] || removed_[g.e] || g.s == v || g.e == v || g.s == a || g.e == b
 					|| std::find(seen.begin(), seen.end(), k) != seen.end())
 					continue;
 				seen.push_back(k);
@@ -1557,27 +1624,11 @@ bool Gen::loopGuard(int v, int a, int b, double cut) const
 	return true;
 }
 
-bool Gen::buildingAt(const P2& q, double y) const
-{
-	static thread_local std::vector<double> hits;
-	static thread_local std::vector<int> near;
-	for (const PreparedCutter& pc : pcs_)
-	{
-		if (pc.src->prebuilt || !pc.box.contains(q) || materialOfLabel(pc.src->label) != Material::Building)
-			continue;
-		hitsAt(pc, q, hits, near);
-		if (cutterDrops(pc, q, y, prm_.cutBase, prm_.characterHeight, hits))
-			return true;
-	}
-	return false;
-}
-
-// materialRule: which rule each border vertex takes. A loop is building-owned when a building cutter takes the ground out just beside any of its
-// edges (an edge on the window rim has no owner: the window ends there); the whole loop then keeps its corners. A loop (open at the rim or not) with a
-// vertex within rimBand of the window rim takes the rim rule. A vertex on no loop (a pinch) goes by its own edges.
+// materialRule: which rule each border vertex takes. A loop (open at the rim or not) with a vertex within rimBand of the window rim takes the rim
+// rule, every other the terrain rule: the ground beside a building's wall is a terrain loop (kenshi-k16.7.334, no building rule). A vertex on no loop
+// (a pinch) goes by its own edges.
 void Gen::classifyBorder(Stats& st)
 {
-	bld_.assign(P_.size(), 0);
 	nearRim_.assign(P_.size(), 0);
 	const double x1 = g_.x0 + (g_.nx - 1) * g_.step, z1 = g_.z0 + (g_.nz - 1) * g_.step;
 	std::set<std::pair<int, int>> dir;
@@ -1586,7 +1637,6 @@ void Gen::classifyBorder(Stats& st)
 			for (int k = 0; k < 3; ++k)
 				dir.insert({ t.v[k], t.v[(k + 1) % 3] });
 	std::map<int, std::vector<int>> byLoop;	// loop id -> its vertices
-	std::vector<char> loopBld(loopArea_.size(), 0), loopRim(loopArea_.size(), 0), loopRimEdge(loopArea_.size(), 0);
 	const auto near = [&](int v)
 	{
 		const P3& p = P_[v];
@@ -1601,29 +1651,10 @@ void Gen::classifyBorder(Stats& st)
 			const int a = t.v[k], b = t.v[(k + 1) % 3];
 			if (dir.count({ b, a }))
 				continue;
-			const P3& A = P_[a], & B = P_[b], & W = P_[t.v[(k + 2) % 3]];
-			const double dx = B[0] - A[0], dz = B[2] - A[2], len = std::hypot(dx, dz);
-			if (len < 1e-9)
+			if (std::hypot(P_[b][0] - P_[a][0], P_[b][2] - P_[a][2]) < 1e-9)
 				continue;
-			const bool onRim = (rim_[a] & rim_[b]) != 0;
-			bool bld = false;
-			if (!onRim)
-			{
-				const double side = cross2(A, B, W) > 0 ? -1 : 1;	// away from the triangle
-				const P2 q = { (A[0] + B[0]) / 2 + side * 0.05 * -dz / len, (A[2] + B[2]) / 2 + side * 0.05 * dx / len };
-				bld = buildingAt(q, (A[1] + B[1]) / 2);
-			}
-			const int lp = loopOf_[a];
 			for (const int v : { a, b })
-			{
-				bld_[v] = bld_[v] | bld;
 				nearRim_[v] = nearRim_[v] | (uint8_t)near(v);
-			}
-			if (lp >= 0)
-			{
-				loopBld[lp] = loopBld[lp] | bld;
-				loopRimEdge[lp] = loopRimEdge[lp] | onRim;
-			}
 		}
 	}
 	for (int v = 0; v < (int)P_.size(); ++v)
@@ -1631,20 +1662,13 @@ void Gen::classifyBorder(Stats& st)
 			byLoop[loopOf_[v]].push_back(v);
 	for (const auto& [lp, vs] : byLoop)
 	{
-		bool b = loopBld[lp], r = false;
+		bool r = false;
 		for (const int v : vs)
 			r = r || nearRim_[v];
-		if (loopRimEdge[lp])
-			b = false;	// the window's outer loop: its building parts are flagged edge by edge
 		for (const int v : vs)
-		{
-			if (!loopRimEdge[lp])
-				bld_[v] = bld_[v] | b;
 			nearRim_[v] = nearRim_[v] | r;
-		}
-		st.buildingLoops += b;
-		st.rimLoops += !b && r;
-		st.terrainLoops += !b && !r;
+		st.rimLoops += r;
+		st.terrainLoops += !r;
 	}
 }
 
@@ -1653,6 +1677,16 @@ void Gen::simplify(Stats& st)
 	indexLoops();
 	if (prm_.materialRule)
 		classifyBorder(st);
+	drain(st);
+	st.refusedLoop = refusedLoop_;
+	st.refusedCorridor = refusedCorridor_;
+	st.refusedDepth = refusedDepth_;
+	st.refusedGround = refusedGround_;
+}
+
+// The greedy removal over every vertex `evaluate` accepts: cheapest first, a removal puts its ring back in the queue.
+void Gen::drain(Stats& st)
+{
 	using Item = std::tuple<double, int, uint32_t>;
 	std::priority_queue<Item, std::vector<Item>, std::greater<Item>> pq;
 	Plan plan;
@@ -1675,9 +1709,8 @@ void Gen::simplify(Stats& st)
 		st.maxError = std::max(st.maxError, plan.cost);
 		if (plan.border && prm_.materialRule)
 		{
-			st.removedBuilding += bld_[v];
-			st.removedRim += !bld_[v] && nearRim_[v];
-			st.removedTerrain += !bld_[v] && !nearRim_[v];
+			st.removedRim += nearRim_[v];
+			st.removedTerrain += !nearRim_[v];
 		}
 		apply(v, plan);
 		++st.removed;
@@ -1689,10 +1722,192 @@ void Gen::simplify(Stats& st)
 				pq.push({ plan.key, r, stamp_[r] });
 		}
 	}
-	st.refusedLoop = refusedLoop_;
-	st.refusedCorridor = refusedCorridor_;
-	st.refusedDepth = refusedDepth_;
-	st.refusedGround = refusedGround_;
+}
+
+// The tops of map features and walkable foliage through the same vertex removal as the ground (kenshi-k16.7.346; the original: a rock is terrain
+// material in the one mesh, rwh336, and the one simplifier takes its loops by the terrain block, rwh291 stages 0xe-0x14). Inner vertices go by the
+// sample rule, the outline by the border rule; a building's top stays as it is. It runs after the ground's pass, on the tops' own triangles: a
+// vertex whose faces are not all one owner's top is left alone, and so is one the join depends on: a step's corner (a ground corner stands on its
+// xz, the link matches the two), a corner an edge of another top passes through (T-junction), a corner of a face that stays out.
+void Gen::simplifyTops(Stats& st)
+{
+	if (topPolys_.empty() || !prm_.simplifyTops)
+		return;
+	// The tops among themselves first: a corner another top's edge passes through is put into that edge, so a piece's neighbour is its neighbour in
+	// the mesh and the ring of a corner on the line between two pieces is closed (the same step finish takes for all faces; it finds nothing left here)
+	{
+		const auto key = [](int x, int y) { return ((uint64_t)(uint32_t)x << 32) | (uint32_t)y; };
+		std::vector<std::vector<int>> poly = topPolys_;
+		std::unordered_map<uint64_t, int> owner;
+		for (size_t f = 0; f < poly.size(); ++f)
+			for (size_t k = 0; k < poly[f].size(); ++k)
+				owner[key(poly[f][k], poly[f][(k + 1) % poly[f].size()])] = (int)f;
+		conform(poly, std::vector<uint8_t>(poly.size(), 0), owner, st);
+		topPolys_ = std::move(poly);
+		topStuck_.assign(P_.size(), 0);
+	}
+	std::vector<uint8_t> eligible(topLabels_.size(), 0);
+	bool any = false;
+	for (size_t l = 0; l < topLabels_.size(); ++l)
+	{
+		const Material m = materialOfLabel(topLabels_[l]);
+		eligible[l] = (m == Material::Feature || m == Material::Foliage) && !topCutter_[l]->prebuilt;
+		any = any || eligible[l];
+	}
+	if (!any)
+		return;
+	const auto cellOf = [](double v) { return (int64_t)std::floor(v / 8); };
+	std::vector<uint8_t> onGround(P_.size(), 0);
+	std::unordered_map<uint64_t, std::vector<int>> groundCells;
+	for (const Tri& t : T_)
+		if (t.alive)
+			for (const int v : t.v)
+				if (!onGround[v])
+				{
+					onGround[v] = 1;
+					groundCells[cellKeyOf(cellOf(P_[v][0]), cellOf(P_[v][2]))].push_back(v);
+				}
+	std::unordered_map<uint64_t, std::vector<int>> topCells;	// every top polygon's corners
+	std::vector<uint8_t> seenVert(P_.size(), 0);
+	for (const std::vector<int>& tp : topPolys_)
+		for (const int v : tp)
+			if (!seenVert[v])
+			{
+				seenVert[v] = 1;
+				topCells[cellKeyOf(cellOf(P_[v][0]), cellOf(P_[v][2]))].push_back(v);
+				if (onGround[v])
+					continue;	// a seam vertex: fixed already
+				for (int64_t dx = -1; dx <= 1; ++dx)
+					for (int64_t dz = -1; dz <= 1; ++dz)
+					{
+						const auto it = groundCells.find(cellKeyOf(cellOf(P_[v][0]) + dx, cellOf(P_[v][2]) + dz));
+						if (it != groundCells.end())
+							for (const int g : it->second)
+								if (std::fabs(P_[g][0] - P_[v][0]) <= kSeamOn && std::fabs(P_[g][2] - P_[v][2]) <= kSeamOn)
+									topStuck_[v] |= 1;
+					}
+			}
+	std::vector<std::vector<int>> polys;	// the polygons that stay as they are
+	std::vector<int> labels;
+	std::vector<std::array<int, 3>> tris;
+	std::vector<int> triLabel;
+	std::vector<int> passPoly;	// the polygons that went into the pass, and where their triangles start in `tris`
+	std::vector<std::size_t> passFirst;
+	for (size_t i = 0; i < topPolys_.size(); ++i)
+	{
+		const std::vector<int>& tp = topPolys_[i];
+		std::vector<std::array<int, 3>> fan;
+		const bool ok = eligible[topLabel_[i]] && earClip(tp, fan);
+		if (!ok)
+		{
+			for (const int v : tp)
+				topStuck_[v] |= 2;
+			polys.push_back(tp);
+			labels.push_back(topLabel_[i]);
+			continue;
+		}
+		passPoly.push_back((int)i);
+		passFirst.push_back(tris.size());
+		for (const auto& t : fan)
+		{
+			tris.push_back(t);
+			triLabel.push_back(topLabel_[i]);
+		}
+	}
+	// T-junctions: a corner of any top inside the edge of a triangle of the pass, and that edge's own ends
+	std::set<std::pair<int, int>> dirTop;
+	for (const std::vector<int>& tp : topPolys_)
+		for (size_t k = 0; k < tp.size(); ++k)
+			dirTop.insert({ tp[k], tp[(k + 1) % tp.size()] });
+	for (const auto& t : tris)
+		for (int k = 0; k < 3; ++k)
+		{
+			const int a = t[k], b = t[(k + 1) % 3];
+			if (dirTop.count({ b, a }))
+				continue;	// paired: no corner of another top can lie inside
+			const P3& A = P_[a], & B = P_[b];
+			for (int64_t cx = cellOf(std::min(A[0], B[0]) - 0.01); cx <= cellOf(std::max(A[0], B[0]) + 0.01); ++cx)
+				for (int64_t cz = cellOf(std::min(A[2], B[2]) - 0.01); cz <= cellOf(std::max(A[2], B[2]) + 0.01); ++cz)
+				{
+					const auto it = topCells.find(cellKeyOf(cx, cz));
+					if (it == topCells.end())
+						continue;
+					for (const int q : it->second)
+					{
+						// a corner on an end's own xz at another height: two tops' corners one step apart (not in the edge)
+						for (const int e : { a, b })
+							if (q != e && std::fabs(P_[q][0] - P_[e][0]) <= kSeamOn && std::fabs(P_[q][2] - P_[e][2]) <= kSeamOn)
+								topStuck_[q] |= 1, topStuck_[e] |= 1;
+						if (std::fabs(P_[q][0] - A[0]) <= kSeamOn && std::fabs(P_[q][2] - A[2]) <= kSeamOn)
+							continue;
+						if (std::fabs(P_[q][0] - B[0]) <= kSeamOn && std::fabs(P_[q][2] - B[2]) <= kSeamOn)
+							continue;
+						if (q != a && q != b && segDist(A, B, P_[q]) <= kSeamOn && std::fabs(P_[q][1] - segY(A, B, P_[q])) <= prm_.matchStep)
+						{
+							topStuck_[q] |= 4, topStuck_[a] |= 4, topStuck_[b] |= 4;
+							++st.topStuckJunction;
+						}
+					}
+				}
+		}
+	const std::size_t first = T_.size();
+	for (size_t i = 0; i < tris.size(); ++i)
+		addTri(tris[i], {}, triLabel[i]);
+	for (const auto& t : tris)
+		for (const int v : t)
+			if (seenVert[v] == 1)
+			{
+				seenVert[v] = 2;
+				++(topStuck_[v] || fixed_[v] ? st.topVertsStuck : st.topVertsFree);
+			}
+	// a concave cap of the pass never covers a top that stays out of it (the ground's capOverTop, over the polygons the pass does not hold: a
+	// building's top, a stuck one; the pass's own polygons are borders in capOverGround). One rule for all tops (kenshi-k16.7.346: 14,49 / 14,50
+	// had a simplified outline across 3-4 neighbours)
+	topVertCells_.clear();
+	topEdgeCells_.clear();
+	for (const std::vector<int>& tp : polys)
+		for (size_t k = 0; k < tp.size(); ++k)
+		{
+			const int u = tp[k], w = tp[(k + 1) % tp.size()];
+			topVertCells_[cellKeyOf(cellOf(P_[u][0]), cellOf(P_[u][2]))].push_back(u);
+			for (int64_t cx = cellOf(std::min(P_[u][0], P_[w][0])); cx <= cellOf(std::max(P_[u][0], P_[w][0])); ++cx)
+				for (int64_t cz = cellOf(std::min(P_[u][2], P_[w][2])); cz <= cellOf(std::max(P_[u][2], P_[w][2])); ++cz)
+					topEdgeCells_[cellKeyOf(cx, cz)].push_back({ u, w });
+		}
+	topPass_ = true;
+	cosTop_ = std::cos(std::max(prm_.topSlopeDeg, prm_.featureSlopeDeg) * 3.14159265358979 / 180.0);
+	indexLoops();
+	Stats tmp;
+	if (prm_.materialRule)
+		classifyBorder(tmp);
+	drain(tmp);
+	topPass_ = false;
+	st.topSimplified = tmp.removed;
+	// the tops again: what stayed out, then the live triangles of the pass (merged by finish)
+	// a polygon none of whose triangles the pass touched is the surfgen polygon again (its fan would merge back worse)
+	for (size_t k = 0; k < passPoly.size(); ++k)
+	{
+		const std::size_t from = first + passFirst[k], to = first + (k + 1 < passPoly.size() ? passFirst[k + 1] : tris.size());
+		bool whole = true;
+		for (std::size_t t = from; t < to; ++t)
+			whole = whole && T_[t].alive;
+		if (!whole)
+			continue;
+		for (std::size_t t = from; t < to; ++t)
+			T_[t].alive = false;
+		polys.push_back(topPolys_[passPoly[k]]);
+		labels.push_back(topLabel_[passPoly[k]]);
+	}
+	for (size_t t = first; t < T_.size(); ++t)
+	{
+		if (!T_[t].alive)
+			continue;
+		T_[t].alive = false;
+		polys.push_back({ T_[t].v[0], T_[t].v[1], T_[t].v[2] });
+		labels.push_back(T_[t].label);
+	}
+	topPolys_ = std::move(polys);
+	topLabel_ = std::move(labels);
 }
 
 // ---- walkable tops (NAVMESH_GENERATOR.md section 12 steps 1-5) ----
@@ -1924,6 +2139,7 @@ void Gen::topFaces(const std::vector<Cutter>& cutters, const Params& prm, Stats&
 			sg.slopeDegrees = std::max(prm.topSlopeDeg, prm.featureSlopeDeg);	// each member's own limit chose its triangles above
 			sg.characterHeight = prm.characterHeight;
 			sg.cutBase = kTopRayStart;	// the original's ray starts 0.01 u over a top piece: a shape 0.01 u over it shadows it
+			sg.confirmBase = prm.cutBase;	// ... but one that only grazes the plane (never over 0.1 u) cuts nothing: its sliver cut a stair top's band away (13,12)
 			sg.keepIslands = true;
 			// no narrow cut: surfgen normalises the tops here, it does not decide what is walkable. The tops had no width rule before (a fallen
 			// tree's trunk, TreeFall01 in knav_ground_objects, is under minPassage wide and lost its top with it); one is ksim's call.
@@ -2041,10 +2257,12 @@ void Gen::topPieces(const Params& prm, Stats& st)
 			for (const P2& p : poly)
 				faceMin = std::min(faceMin, fA * p[0] + fB * p[1] + fC);
 			if (faceMin > under + prm.cutBase)
+			{
 				pieces.push_back(poly);
-			else
+			} else {
 				// The face stays where it is more than cutBase over the terrain: per terrain triangle under it, the part on the upper side of the line
 				// where the two planes are cutBase apart. The ground is cut along the same pieces after, so the two meet on that line.
+				bool whole = true;	// no terrain triangle's line takes anything off its part of the face
 				for (int j = j0; j <= j1; ++j)
 					for (int i = i0; i <= i1; ++i)
 					{
@@ -2059,14 +2277,22 @@ void Gen::topPieces(const Params& prm, Stats& st)
 							if (!ok)
 								continue;
 							const double da = fA - t.A, db = fB - t.B, dc = fC - t.C - prm.cutBase, dl = std::hypot(da, db);
+							const double before = std::fabs(area2(piece));
 							if (dl < 1e-9)
 								ok = dc >= 0;
 							else
 								ok = clipKeep(piece, Line{ da / dl, db / dl, dc / dl });
+							whole = whole && ok && std::fabs(std::fabs(area2(piece)) - before) <= 1e-9;
 							if (ok)
 								pieces.push_back(std::move(piece));
 						}
 					}
+				// A face the terrain cuts nowhere is one piece, not a slice per terrain triangle: the slices' corners on the grid lines were corners
+				// of the top, fixed vertices of the seam and, after the tiles' six-corner split, fans (kenshi-k16.7.334: 48 % of the top corners of zone
+				// 18,35 lay on a terrain line, 69 % at 40,19)
+				if (whole)
+					pieces.assign(1, poly);
+			}
 			if (pieces.empty())
 				continue;
 			// A prebuilt top (a building's zone side) was cut by its own building's shapes in its own surfgen call and joins no group: every solid that
@@ -2231,7 +2457,7 @@ void Gen::trimThinOverlaps(const Params& prm, Stats& st)
 	{
 		if (beaten[i].empty())
 		{
-			out.push_back(std::move(pieces_[i]));
+			out.push_back(pieces_[i]);	// a copy: a loser later in the list clips against this piece's polygon (a moved-from one is empty and the loser vanished whole, 15,47)
 			continue;
 		}
 		std::vector<std::vector<P2>> left = { pieces_[i].poly };
@@ -3400,6 +3626,7 @@ native::Mesh generate(const Grid& grid, const std::vector<std::array<double, 2>>
 	gen.fixSeams();
 	const auto t6 = std::chrono::steady_clock::now();
 	gen.simplify(st);
+	gen.simplifyTops(st);
 	if (params.trimAfterSimplify)
 	{
 		const std::size_t tips = st.trimmedTips;
@@ -4240,6 +4467,7 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 		std::uint8_t flags;
 		bool paired;	// the edge, or the edge it is a part of, had an opposite
 		std::uint32_t a0;	// the edge's own start vertex before the copies became one (its position before the rounding)
+		std::int32_t parent = -1;	// a part of a cut edge: the old edge it came from (old is -1 for a part)
 	};
 	struct Ring
 	{
@@ -4259,6 +4487,8 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 	// than `meet` apart) are one point of its outline, and the edge out and back between them has no area. The edges that lose their run here pair
 	// up again by lattice point at the end.
 	const auto same = [&](std::uint32_t a, std::uint32_t b) { return q[a].x == q[b].x && q[a].z == q[b].z; };
+	std::vector<std::pair<std::int32_t, std::int32_t>> collapsed;	// the old edges of a ring or spike that went (out and back over one run): what lay across them pairs up
+	const auto wholeOf = [](const Corner& c) { return c.old >= 0 ? c.old : c.parent; };
 	const auto tidy = [&](std::vector<Corner> c, std::vector<std::vector<Corner>>& out)
 	{
 		std::vector<std::vector<Corner>> work;
@@ -4280,6 +4510,7 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 						--k;
 					} else if (n >= 3 && same(r[prev].v, r[next].v)) {
 						// prev -> k -> next (= prev): both edges go, the corner stays with next's edge
+						collapsed.push_back({ wholeOf(r[prev]), wholeOf(r[k]) });
 						if (k > prev)
 						{
 							r.erase(r.begin() + (std::ptrdiff_t)k);
@@ -4294,7 +4525,11 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 				}
 			}
 			if (r.size() < 3)
+			{
+				if (r.size() == 2)
+					collapsed.push_back({ wholeOf(r[0]), wholeOf(r[1]) });
 				continue;
+			}
 			bool split = false;
 			for (std::size_t i = 0; i < r.size() && !split; ++i)
 				for (std::size_t j = i + 1; j < r.size() && !split; ++j)
@@ -4640,8 +4875,10 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 					}
 					lastX = q[v0].x;
 					lastZ = q[v0].z;
+					const std::int32_t whole = c.back().old >= 0 ? c.back().old : c.back().parent;
 					c.back().old = -1;
-					c.push_back({ v, -1, from.linked, from.flags, from.paired, v });
+					c.back().parent = whole;
+					c.push_back({ v, -1, from.linked, from.flags, from.paired, v, whole });
 					++stats.inserted;
 					cut = true;
 				}
@@ -4729,8 +4966,10 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 					}
 					v = at->second;
 				}
+				const std::int32_t whole = c.back().old >= 0 ? c.back().old : c.back().parent;
 				c.back().old = -1;
-				c.push_back({ v, -1, from.linked, from.flags, from.paired, v });
+				c.back().parent = whole;
+				c.push_back({ v, -1, from.linked, from.flags, from.paired, v, whole });
 				cut = true;
 			}
 			if (!cut)
@@ -4807,6 +5046,7 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 	out.faces.clear();
 	out.edges.clear();
 	std::vector<std::int32_t> newOf(m.edges.size(), -1), faceOfNew;
+	std::unordered_map<std::int32_t, std::vector<std::int32_t>> partsOf;	// a linked old edge -> the edges it became (itself, or its parts), in order along it
 	for (const Ring& r : rings)
 	{
 		const std::int64_t twice = twiceArea(r.c);
@@ -4831,6 +5071,8 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 				newOf[r.c[k].old] = (std::int32_t)out.edges.size();
 				e.oppositeEdge = m.edges[r.c[k].old].oppositeEdge;
 			}
+			if (const std::int32_t whole = r.c[k].old >= 0 ? r.c[k].old : r.c[k].parent; whole >= 0 && m.edges[(std::size_t)whole].oppositeEdge >= 0)
+				partsOf[whole].push_back((std::int32_t)out.edges.size());
 			faceOfNew.push_back((std::int32_t)out.faces.size());
 			out.edges.push_back(e);
 		}
@@ -4913,6 +5155,117 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 			other.oppositeEdge = (std::int32_t)i;
 			other.oppositeFace = faceOfNew[i];
 			++stats.pairedAcross;
+		}
+	}
+	// The tile (column, row) an edge part lies in, by its midpoint: latticeMesh cuts every edge at the tile lines, so a part lies in one tile (the faces are
+	// cut later, in nativeTiles, so a face's tile is not known here). A pair across a tile line is a border in Detour, never an internal link (recipe 103),
+	// so the re-pairing below joins parts of the same tile only (kenshi-k16.7.365).
+	const auto tileOfPart = [&](std::int32_t k)
+	{
+		const auto& a = m.vertices[out.edges[(std::size_t)k].a];
+		const auto& b = m.vertices[out.edges[(std::size_t)k].b];
+		return std::pair<std::int64_t, std::int64_t>(tiles.size > 0 ? (std::int64_t)std::floor(((a[0] + b[0]) * 0.5 - tiles.x0) / tiles.size) : 0, tiles.size > 0 ? (std::int64_t)std::floor(((a[2] + b[2]) * 0.5 - tiles.z0) / tiles.size) : 0);
+	};
+	// A linked seam cut into the same number of parts on both sides, at different lattice points (its two edges ended a few hundredths apart, so each
+	// cut put its corner on its own line), has lost its link part by part. The parts pair in order, as declared opposites, when their ends are within
+	// kSeamReach in xz and the edge matcher's 5 u step in height (kenshi-k16.7.350: a deck's riser seam, 61 u long, ends 0.06 u apart, was cut at a tile
+	// line and the deck closed there; kenshi-k16.7.365: a whole top linked to a ramp's top at a 0.38 u step lost its link at the tile line the same way,
+	// and the walkway behind it was cut as unreachable, 30,15).
+	{
+		constexpr double kSeamReach = 0.1, kSeamStep = 5.0;
+		const auto apart = [&](std::uint32_t u, std::uint32_t w)
+		{
+			return std::hypot(m.vertices[u][0] - m.vertices[w][0], m.vertices[u][2] - m.vertices[w][2]) > kSeamReach || std::fabs(m.vertices[u][1] - m.vertices[w][1]) > kSeamStep;
+		};
+		for (const auto& [oldEdge, parts] : partsOf)
+		{
+			const std::int32_t across = m.edges[(std::size_t)oldEdge].oppositeEdge;
+			const auto other = partsOf.find(across);
+			if (across < oldEdge || other == partsOf.end() || other->second.size() != parts.size() || parts.size() < 2)
+				continue;	// once per pair; a part count that differs is not a seam cut the same way
+			for (std::size_t i = 0; i < parts.size(); ++i)
+			{
+				const std::int32_t j = other->second[parts.size() - 1 - i];
+				native::Edge& e = out.edges[(std::size_t)parts[i]];
+				native::Edge& o = out.edges[(std::size_t)j];
+				if (e.oppositeEdge >= 0 || o.oppositeEdge >= 0 || faceOfNew[(std::size_t)parts[i]] == faceOfNew[(std::size_t)j] || tileOfPart(parts[i]) != tileOfPart(j) || apart(e.a, o.b) || apart(e.b, o.a))
+					continue;
+				e.oppositeEdge = j;
+				e.oppositeFace = faceOfNew[(std::size_t)j];
+				o.oppositeEdge = parts[i];
+				o.oppositeFace = faceOfNew[(std::size_t)parts[i]];
+				++stats.pairedAcross;
+			}
+		}
+	}
+	// The same seam with a different number of parts (a tile line crosses one edge a hair from its end and the other not at all: 52,53 ramp top over
+	// the ground, kenshi-k16.7.365) pairs the parts that still run back along each other: over the edge matcher's 2 u in xz and 5 u in height, at least
+	// half of the shorter one's length in common. A part with no such partner stays open, as before.
+	{
+		constexpr double kReach = 2.0, kStep = 5.0;
+		// the part i of a linked edge pairs with the part of `others` that runs back along it, if one does
+		const auto repair = [&](const std::int32_t i, const std::vector<std::int32_t>& others)
+		{
+			native::Edge& e = out.edges[(std::size_t)i];
+			if (e.oppositeEdge >= 0)
+				return;
+			const auto& a0 = m.vertices[e.a];
+			const auto& a1 = m.vertices[e.b];
+			const double dx = a1[0] - a0[0], dz = a1[2] - a0[2], len = std::hypot(dx, dz);
+			if (len < 1e-9)
+				return;
+			std::int32_t best = -1;
+			double most = 0;
+			for (const std::int32_t j : others)
+			{
+				const native::Edge& o = out.edges[(std::size_t)j];
+				if (o.oppositeEdge >= 0 || faceOfNew[(std::size_t)j] == faceOfNew[(std::size_t)i] || tileOfPart(j) != tileOfPart(i))
+					continue;
+				const auto& b0 = m.vertices[o.a];
+				const auto& b1 = m.vertices[o.b];
+				const double ex = b1[0] - b0[0], ez = b1[2] - b0[2], olen = std::hypot(ex, ez);
+				if (olen < 1e-9 || dx * ex + dz * ez >= 0)
+					continue;
+				const double t0 = ((b1[0] - a0[0]) * dx + (b1[2] - a0[2]) * dz) / len, t1 = ((b0[0] - a0[0]) * dx + (b0[2] - a0[2]) * dz) / len;
+				const double shared = std::min(len, std::max(t0, t1)) - std::max(0.0, std::min(t0, t1));
+				bool near = shared >= 0.5 * std::min(len, olen);
+				for (const auto& v : { b0, b1 })
+					near = near && std::fabs((v[0] - a0[0]) * dz - (v[2] - a0[2]) * dx) / len <= kReach;
+				if (near && std::fabs((a0[1] + a1[1] - b0[1] - b1[1]) * 0.5) <= kStep && shared > most)
+				{
+					most = shared;
+					best = j;
+				}
+			}
+			if (best < 0)
+				return;
+			native::Edge& o = out.edges[(std::size_t)best];
+			e.oppositeEdge = best;
+			e.oppositeFace = faceOfNew[(std::size_t)best];
+			o.oppositeEdge = i;
+			o.oppositeFace = faceOfNew[(std::size_t)i];
+			++stats.pairedAcross;
+		};
+		for (const auto& [oldEdge, parts] : partsOf)
+		{
+			const std::int32_t across = m.edges[(std::size_t)oldEdge].oppositeEdge;
+			const auto other = partsOf.find(across);
+			if (across < oldEdge || other == partsOf.end())
+				continue;
+			for (const std::int32_t i : parts)
+				repair(i, other->second);
+		}
+		// A ring that went out and back over one run (a top's sliver a hundredth of a unit wide, its edge linked to the ground along a stretch of the
+		// top's own edge: rounded to the lattice the two edges are a spike) leaves what lay across its two edges side by side: those pair, part with part
+		// as above (kenshi-k16.7.367: 28,39's ramp tops were cut as unreachable, their one link to the ground was on such a spike).
+		for (const auto& [a, b] : collapsed)
+		{
+			const std::int32_t across = a >= 0 ? m.edges[(std::size_t)a].oppositeEdge : -1, back = b >= 0 ? m.edges[(std::size_t)b].oppositeEdge : -1;
+			const auto first = partsOf.find(across), second = partsOf.find(back);
+			if (across < 0 || back < 0 || first == partsOf.end() || second == partsOf.end())
+				continue;
+			for (const std::int32_t i : first->second)
+				repair(i, second->second);
 		}
 	}
 	m = std::move(out);

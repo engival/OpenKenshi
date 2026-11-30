@@ -85,7 +85,12 @@ std::vector<GeneratedBuilding> generateBuildings(const kworld::AreaGeometry& are
 				in.mask.push_back(&shape);
 			GeneratedBuilding& one = made[i];
 			one.building = &building;
-			one.interior = surfgen::generate(in);
+			// setDestroyed queues an Interior job only for a building with no gate (rwh.360, 140557280): a ruined gate has no interior mesh, and the
+			// floor inside its hull goes to the zone side
+			const bool noInterior = building.nav.ruined && building.nav.gateway;
+			in.noInterior = noInterior;
+			if (!noInterior)
+				one.interior = surfgen::generate(in);
 			in.side = surfgen::Side::Zone;
 			one.zoneSide = surfgen::generate(in);
 			// Only a building with no walkable face on either side fails. An outdoor-only one (the floor all outside the mask hull: ramparts, platforms)
@@ -334,6 +339,7 @@ std::size_t cutDoorStrip(native::Mesh& world, const DoorRing& d)
 			return -1;
 		};
 		std::vector<char> relinked(source.size(), 0);
+		const std::size_t firstNew = world.edges.size();
 		bool first = true;
 		const auto emit = [&](Path64 path, std::int32_t data, std::uint64_t key)
 		{
@@ -422,6 +428,35 @@ std::size_t cutDoorStrip(native::Mesh& world, const DoorRing& d)
 		for (std::size_t k = 0; k < source.size(); ++k)
 			if (source[k].oppositeEdge >= 0 && relinked[k] == 0)
 			{
+				// A source edge the cut broke into several (a door strip across a long top edge: the whole top has no terrain line cutting it first) is
+				// no longer one edge for the neighbour's, which the lattice cannot pair with its parts. The longest part of it takes the link, so the
+				// seam stays walkable (10,41 stair 520a4b reach, kenshi-k16.7.345).
+				std::size_t longest = world.edges.size();
+				double reach = 0;
+				for (std::size_t e = firstNew; e < world.edges.size(); ++e)
+				{
+					const native::Edge& piece = world.edges[e];
+					if (piece.oppositeEdge >= 0 || piece.linked || onSource(world.vertices[piece.a], world.vertices[piece.b]) != static_cast<int>(k))
+						continue;
+					const double len = std::hypot(world.vertices[piece.a][0] - world.vertices[piece.b][0], world.vertices[piece.a][2] - world.vertices[piece.b][2]);
+					if (len > reach)
+					{
+						reach = len;
+						longest = e;
+					}
+				}
+				if (longest < world.edges.size())
+				{
+					native::Edge& neighbour = world.edges[static_cast<std::size_t>(source[k].oppositeEdge)];
+					world.edges[longest].oppositeEdge = source[k].oppositeEdge;
+					world.edges[longest].oppositeFace = source[k].oppositeFace;
+					neighbour.oppositeEdge = static_cast<std::int32_t>(longest);
+					for (std::size_t g = f; g < world.faces.size(); ++g)
+						if (g == f || g >= count)
+							if (longest >= world.faces[g].startEdge && longest < world.faces[g].startEdge + world.faces[g].numEdges)
+								neighbour.oppositeFace = static_cast<std::int32_t>(g);
+					continue;
+				}
 				native::Edge& neighbour = world.edges[static_cast<std::size_t>(source[k].oppositeEdge)];
 				neighbour.oppositeEdge = -1;
 				neighbour.oppositeFace = -1;

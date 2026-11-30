@@ -15,7 +15,7 @@ hub_barman	open	route	-50642.5	1089.0	-1095.3	-50600.0	-	-1190.0	4	ask: the barm
 gate_heft_south	open	route	66496.56	970.0	-53185.93	66254.188	-	-52593.66	4	ask: through the south gate of Heft (ksim_gate_heft_hole)
 squin_stair_foot	open	route	-61660.0	324.0	16300.0	-61643.56	324.99	16332.44	4	Border Zone 18,35 stair foot, 0.8 k E of Squin: a street point to the foot's ground vertex (reviews/2026-11-29-ground-simplify/REPORT.md)
 metal_arch_53_32184	open	route	318.2	1204.1	-32910.9	-191.6	1201.8	-31450.0	4	Metal Arch Bridge: rim ground to rim ground over the deck (knav_ground_features site)
-metal_arch_54433_95121	open	route	-54124.4	1617.7	-95828.7	-54721.3	1583.3	-94403.7	4	Metal Arch Bridge: rim ground to rim ground over the deck
+metal_arch_54433_95121	open	route	-54124.4	1617.7	-95828.7	-54721.3	-	-94403.7	4	Metal Arch Bridge: rim ground to rim ground over the deck (goal height free: the simplified ground there is up to 15 u off the terrain, heightError)
 metal_arch_12399_29427	open	route	11704.9	1200.6	-29998.9	13108.6	1234.8	-28874.1	4	Metal Arch Bridge (the 345 u deck): rim ground to rim ground
 hub_80815	open	route	-51589.0	1613.7	2205.0	-51638.4	1615.5	2140.7	4	Hub 20,32 interior 80815, street point B
 hub_100815	open	route	-50801.0	1551.3	3215.0	-50777.4	1552.4	3209.5	4	Hub 20,32 interior 100815, street point B

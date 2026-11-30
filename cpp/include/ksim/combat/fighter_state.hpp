@@ -872,6 +872,8 @@ struct Fighter
 	// the first portal whose route point is routeNext or later. vx / vz: the walk's velocity as a vector (speed x walkHeading), kept in step by walkOrder.
 	// Nothing walks by them yet.
 	std::vector<RoutePortal> portals;
+	// The navigator's tile-swap epoch when the route was set (setRoute); transient. A walker whose epoch is behind re-plans once to its same goal (nav msg 0xb, PATH_WALK.md re-plan kinds).
+	std::uint64_t navEpoch = ~std::uint64_t{0}; // unset (a loaded save): adopted at the first walk step, no re-plan
 	// The unlocked doors the route was planned through (MeshNavigator::openDoorsOn), not saved: the walk goes through them if they lock.
 	std::vector<std::uint64_t> routeDoors;
 	std::uint32_t portalNext = 0;
@@ -1143,6 +1145,7 @@ struct Fighter
 		kClearTaskEnded = 24, // the default for a clearRoute() with no reason
 		kClearIncapacitated = 25,
 		kClearWentDirect = 26,
+		kReplanTileSwap = 27, // a navmesh tile swap (setCoverage, a stood building): re-planned to the same goal
 	};
 	std::uint8_t clearWhy = 0;
 	// Drops the route, bumping routeVersion only if there was one (the wire sends the clear). `why` is kept only for a real clear (an

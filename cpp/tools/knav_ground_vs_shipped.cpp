@@ -570,9 +570,9 @@ int main(int argc, char** argv)
 			}
 			std::printf("%d.%d\t%zu\t%zu\t%zu\t%.0f\t%zu\t%zu\t%.0f\t%.1f\t%.1f\t%.0f\t%zu\t%zu\t%zu\n", zx, zz, m.faces.size(), m.vertices.size(), ourN, ourLen, shipFaces, shipN, shipLen,
 				share(ours, shipped, x0, z0, x1, z1), share(shipped, ours, x0, z0, x1, z1), ms, st.refusedLoop, st.refusedCorridor, st.refusedDepth);
-			std::printf("#  %d.%d wall edges by material (count / mean u): building %zu / %.1f, terrain %zu / %.1f, feature %zu / %.1f, foliage %zu / %.1f; loops building %zu rim %zu terrain %zu, removed building %zu rim %zu terrain %zu, top collinear %zu\n",
+			std::printf("#  %d.%d wall edges by material (count / mean u): building %zu / %.1f, terrain %zu / %.1f, feature %zu / %.1f, foliage %zu / %.1f; loops rim %zu terrain %zu, removed rim %zu terrain %zu, top collinear %zu\n",
 				zx, zz, byMat[1], byMat[1] ? lenMat[1] / byMat[1] : 0.0, byMat[0], byMat[0] ? lenMat[0] / byMat[0] : 0.0, byMat[2], byMat[2] ? lenMat[2] / byMat[2] : 0.0,
-				byMat[3], byMat[3] ? lenMat[3] / byMat[3] : 0.0, st.buildingLoops, st.rimLoops, st.terrainLoops, st.removedBuilding, st.removedRim, st.removedTerrain, st.topCollinearDropped);
+				byMat[3], byMat[3] ? lenMat[3] / byMat[3] : 0.0, st.rimLoops, st.terrainLoops, st.removedRim, st.removedTerrain, st.topCollinearDropped);
 			if (const char* at = std::getenv("KNAV_TRIS"))	// "label x z": the cutter triangles within 1.5 u (xz) of the point
 			{
 				char lab[128];

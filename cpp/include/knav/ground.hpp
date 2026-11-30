@@ -83,18 +83,18 @@ struct Params
 	double slopeDeg = 40;
 	double heightError = 15;	// inner vertices: max vertical distance of any covered sample to the simplified surface
 	double borderArea = 100;	// border vertices: projected cap area (u2), convex corner; measured on the shipped tiles (kenshi-ffmi.23): rwh291's global block, 100 u2 / 15 u, not the job override's 10 u2 / 1 u
-	double borderDepth = 1.5;	// convex corner: its distance (xz) to the chord that replaces it, at most (a long thin cut narrows a passage under the area rule)
-	double concaveArea = 1.5;	// concave corner (UNSURE: neither confirmed nor refuted by the shipped tiles)
-	double concaveHeight = 1;	// concave corner: vertical distance to its chord
-	double borderHeight = 15;	// convex corner: vertical distance of the border vertex to its chord
+	double borderDepth = 0;		// convex corner: its distance (xz) to the chord that replaces it, at most; 0: no bound (ours, not the original's: 1.5 u until kenshi-k16.7.334, off since the shipped outline is nearer without it)
+	double concaveArea = 1.5;	// concave corner (the shipped outline fits 0.15 .. 1.5 u2 and not 3 or more, kenshi-k16.7.334; the settings read 0.15 Havok, UNSURE which unit)
+	double borderHeight = 15;	// vertical distance of the border vertex to its chord, convex and concave (FUN_140de3df0 / FUN_140de5740: block + 0x1c)
 	double loopShrink = 0.75;	// a convex removal is undone when the border loop's area drops to this share of it or flips sign (FUN_140de3df0)
 	double corridorMin = 4;		// a removal that narrows a corridor of the loop's own stretches from <= corridorMax to under corridorMin is undone (FUN_140de1e10)
 	double corridorMax = 6;
-	// The border rule by material (kenshi-k16.7.244; the original's one simplifier over the merged mesh, rwh335 / TOPS_SIMPLIFIER): a border loop with a
-	// building region on either side keeps every corner but the collinear ones (`buildingTol` u off the chord); a terrain loop with a vertex within
-	// `rimBand` u of the window rim takes `rimBorderArea` / `rimBorderHeight` instead of borderArea / borderHeight. Off: borderArea / borderHeight everywhere.
+	// The border rule by material (kenshi-k16.7.244; the original's one simplifier over the merged mesh, rwh335 / TOPS_SIMPLIFIER): a terrain loop with a
+	// vertex within `rimBand` u of the window rim takes `rimBorderArea` / `rimBorderHeight` instead of borderArea / borderHeight. Off: borderArea /
+	// borderHeight everywhere. A building's own faces keep their corners (the seam is fixed, a top's outline drops only collinear corners); the ground
+	// beside a building's wall is a terrain loop (kenshi-k16.7.334).
 	bool materialRule = true;
-	double buildingTol = 0.01;
+	double buildingTol = 0.01;	// a seam vertex under no top corner: its height off the chord, at most, to go
 	double topCollinearTol = 1e-4;	// the same for a top face's outline vertex: tight, the tops must stay convex (a looser drop made a top 4e-4 reflex)
 	double rimBand = 10;
 	double rimBorderArea = 10;
@@ -130,6 +130,7 @@ struct Params
 	// walkable shape (building, feature, foliage) whose box meets a member's in xz and within characterHeight in y, so two owners' tops are one mesh where they meet.
 	bool topClusters = true;
 	bool topOverlapCensus = false;	// measure Stats::topOverlapArea (tests and reports; the bake does not need it)
+	bool simplifyTops = true;	// the tops of map features and walkable foliage take the ground's vertex removal (kenshi-k16.7.346); a building's top stays as it is
 	bool keepLooseTops = false;	// debug: tops that reach no ground stay, so a viewer or a test can see what the prune would drop
 };
 
@@ -138,9 +139,9 @@ struct Stats
 	std::size_t cells = 0, walkableTris = 0, rimKept = 0, removed = 0, trisAfter = 0, faces = 0, components = 0, droppedComponents = 0,
 		droppedFaces = 0;
 	double maxError = 0;		// the largest sample error accepted
-	std::size_t buildingLoops = 0, rimLoops = 0, terrainLoops = 0;	// the simplifier's border loops by rule (materialRule)
+	std::size_t rimLoops = 0, terrainLoops = 0;	// the simplifier's border loops by rule (materialRule)
 	std::size_t topCollinearDropped = 0;	// materialRule: collinear outline vertices dropped from building tops
-	std::size_t removedBuilding = 0, removedRim = 0, removedTerrain = 0;	// border removals by rule
+	std::size_t removedRim = 0, removedTerrain = 0;	// border removals by rule
 	std::size_t refusedLoop = 0, refusedCorridor = 0, refusedDepth = 0;	// convex removals a guard refused, counted per evaluation (a vertex is evaluated more than once)
 	std::size_t refusedGround = 0;	// concave removals refused because the cap would lie over other ground (kenshi-k16.7.307), per evaluation
 	double msGrid = 0, msSimplify = 0, msMerge = 0, msPrune = 0;
@@ -152,6 +153,7 @@ struct Stats
 	double postTrimmedArea = 0;
 	std::vector<std::array<std::array<double, 3>, 3>> culled;	// the trim's dropped triangles, world
 	// Walkable tops
+	std::size_t topSimplified = 0, topStuckJunction = 0, topVertsStuck = 0, topVertsFree = 0;	// simplifyTops: corners removed, T-junction hits, corners the pass leaves / may take
 	std::size_t topShapes = 0, topTris = 0, topPieces = 0, topFaces = 0, topLinks = 0, topDroppedFaces = 0;
 	std::size_t conformed = 0;	// corners put into another face's boundary edge they lie on (the seam's T-junctions, before the links)
 	std::size_t topForeignCut = 0;	// prebuilt (zone side) face cuts that a solid of another building made (kenshi-k16.7.234)

@@ -13,6 +13,8 @@
 #include <optional>
 #include <unordered_map>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 
 namespace kworld {
@@ -76,15 +78,23 @@ struct AreaGatherer::State
 	// generateFoliage per cell, newest last: a gather of one zone generates its 3 x 3 cells, so a sweep over zones generates every cell nine times
 	// (the 4096-zone resident load: 76 % of the gather time, kenshi-k16.7.331). The scatter is a pure function of the cell, so a bounded cache is safe.
 	std::deque<std::pair<int, std::shared_ptr<const std::vector<FoliageInstance>>>> foliageCache;
+	// Gathers run in parallel (kenshi-k16.24.14): they hold `world` shared; addPlacement and dropCaches hold it exclusive. cacheMutex guards the two
+	// caches (a miss builds outside it: two threads may build one entry, the result is the same).
+	std::shared_mutex world;
+	std::mutex cacheMutex;
 	static constexpr std::size_t kFoliageCacheCells = 160;
 
 	std::shared_ptr<const std::vector<FoliageInstance>> foliageOf(ZoneCell cell)
 	{
 		const int key = cell.z * kZoneCellsPerAxis + cell.x;
-		for (const auto& [at, trees] : foliageCache)
-			if (at == key)
-				return trees;
+		{
+			const std::lock_guard<std::mutex> lock(cacheMutex);
+			for (const auto& [at, trees] : foliageCache)
+				if (at == key)
+					return trees;
+		}
 		auto trees = std::make_shared<const std::vector<FoliageInstance>>(generateFoliage(cell, terrain, biomes, gameData, features, towns));
+		const std::lock_guard<std::mutex> lock(cacheMutex);
 		foliageCache.emplace_back(key, trees);
 		if (foliageCache.size() > kFoliageCacheCells)
 			foliageCache.pop_front();
@@ -169,6 +179,7 @@ AreaSources AreaGatherer::sources() const
 
 void AreaGatherer::dropCaches()
 {
+	const std::unique_lock<std::shared_mutex> exclusive(state_->world);
 	state_->foliageCache.clear();
 	state_->buildingCache.clear();
 	state_->library.dropModels();
@@ -176,12 +187,14 @@ void AreaGatherer::dropCaches()
 
 void AreaGatherer::addPlacement(const PlacedInstance& placed)
 {
+	const std::unique_lock<std::shared_mutex> exclusive(state_->world);
 	state_->placed.push_back(placed);
 }
 
 AreaGeometry AreaGatherer::gather(ZoneCell min, ZoneCell max)
 {
 	State& s = *state_;
+	const std::shared_lock<std::shared_mutex> shared(s.world);
 	AreaGeometry area;
 	for (std::size_t index = 0; index < s.placed.size(); ++index)
 	{
@@ -190,16 +203,25 @@ AreaGeometry AreaGatherer::gather(ZoneCell min, ZoneCell max)
 		if (cell.x >= min.x - 1 && cell.x <= max.x + 1 && cell.z >= min.z - 1 && cell.z <= max.z + 1)
 		{
 			// A building is a pure function of its placement, and a zone's gather takes the 3 x 3 cells round it: a sweep builds each nine times.
-			auto cached = s.buildingCache.find(index);
-			if (cached == s.buildingCache.end())
+			State::BuiltBuilding built;
+			bool have = false;
 			{
+				const std::lock_guard<std::mutex> lock(s.cacheMutex);
+				const auto cached = s.buildingCache.find(index);
+				if (cached != s.buildingCache.end())
+					{ built = cached->second; have = true; }
+			}
+			if (!have)
+			{
+				built = s.buildBuilding(placed);
+				const std::lock_guard<std::mutex> lock(s.cacheMutex);
 				if (s.buildingCache.size() >= State::kBuildingCacheMax)
 					s.buildingCache.clear();
-				cached = s.buildingCache.emplace(index, s.buildBuilding(placed)).first;
+				s.buildingCache.emplace(index, built);
 			}
-			addCoverage(area.coverage, cached->second.coverage);
-			if (cached->second.building)
-				area.buildings.push_back(*cached->second.building);
+			addCoverage(area.coverage, built.coverage);
+			if (built.building)
+				area.buildings.push_back(std::move(*built.building));
 		}
 	}
 

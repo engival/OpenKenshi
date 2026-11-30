@@ -743,6 +743,8 @@ public:
 	std::uint64_t routesBlocked() const noexcept { return routesBlocked_; }
 	// Reroutes done after a blocked walk or chase (bounded per walk: kMaxReroutes).
 	std::uint64_t reroutes() const noexcept { return reroutes_; }
+	// Walkers asked to re-plan by a navmesh tile swap (PATH_WALK.md re-plan kinds).
+	std::uint64_t tileSwapReplans() const noexcept { return tileSwapReplans_; }
 	// Re-requests after 5 s off the route (the exe's timeOffPath).
 	std::uint64_t offPathRepaths() const noexcept { return offPathRepaths_; }
 	// The melee gates' path queries so far and cache hits (task AQ's cost counters; ksim_fight prints the queries).
@@ -831,6 +833,7 @@ private:
 	std::uint64_t uncorrectable_ = 0;
 	std::uint64_t routesBlocked_ = 0;
 	std::uint64_t reroutes_ = 0;
+	std::uint64_t tileSwapReplans_ = 0;
 	std::uint64_t offPathRepaths_ = 0;
 #if KSIM_DEV
 public:
