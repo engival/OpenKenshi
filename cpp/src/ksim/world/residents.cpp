@@ -623,7 +623,7 @@ bool Simulation::promoteForOrder(std::uint64_t id)
 	return combat_->find(id) != nullptr;
 }
 
-std::optional<state::Fighter> Simulation::templateFighter(flecs::entity member, const state::SquadInstance& instance, std::size_t index, std::uint64_t& base)
+std::optional<state::Fighter> Simulation::templateFighter(flecs::entity member, const state::SquadInstance& instance, std::size_t index, std::uint64_t& base, bool setSlot)
 {
 	// Task CC: the build dice and the combat stream hang on the member's stable identity (squad content + slot), not its Id, so a spawn
 	// elsewhere in the world leaves the person (stats, weapon, armour) and its fight the same.
@@ -636,7 +636,7 @@ std::optional<state::Fighter> Simulation::templateFighter(flecs::entity member, 
 	std::size_t slot = index;
 	if (const state::MemberSlot* own = member.get<state::MemberSlot>())
 		slot = own->slot;
-	else
+	else if (setSlot)
 		member.set<state::MemberSlot>(state::MemberSlot{static_cast<std::uint32_t>(index)});
 	const std::uint64_t dice = memberDiceKey(instance, slot);
 	base = streamSeed(streamSeed(seed_, kRoutineStream), static_cast<std::size_t>(dice));
@@ -648,6 +648,93 @@ std::optional<state::Fighter> Simulation::templateFighter(flecs::entity member, 
 		return fighter;
 	} catch (const std::exception&) {
 		return std::nullopt;
+	}
+}
+
+constexpr std::size_t kFarBuildsPerCall = 32;
+
+void Simulation::farFigures(const std::function<bool(double, double)>& wanted, std::vector<FarFigure>& out)
+{
+	if (combat_ == nullptr || residentData_ == nullptr)
+		return;
+	flecs::world& ecs = ecsMutable();
+	if (!farSquadQuery_)
+		farSquadQuery_.emplace(ecs.query<const state::Id, const state::Position, const state::SquadInstance>());
+	const std::uint64_t now = clockTick();
+	std::size_t builds = 0; // template builds this call: a wide interest meets thousands at once, so they arrive over some ticks
+	farSquadQuery_->each([&](flecs::entity squad, const state::Id& id, const state::Position& at, const state::SquadInstance& instance)
+	{
+		// A scenario file's squad draws at the file's spots after promotion (scenarioMember), not on the ring: no far figure.
+		if (!wanted(at.x, at.z) || squad.has<state::PlayerSquad>() || instance.source == state::SpawnSource::Dismissed
+			|| residentData_->fileSquads.count(id.value) != 0)
+			return;
+		FarSquad& cache = farSquads_[id.value];
+		cache.used = now;
+		if (cache.refreshed == 0 || now / routines::kResidentIntervalTicks != cache.refreshed / routines::kResidentIntervalTicks)
+		{
+			cache.members = membersOf(squad);
+			cache.refreshed = now + 1;
+		}
+		const std::size_t n = cache.members.size();
+		const std::int32_t team = inRoutineMode(squad, instance, ai_.get(), residentData_->packages) ? 0 : worldTeam(ecs, *gameData_, instance.faction);
+		for (std::size_t k = 0; k < n; ++k)
+		{
+			const auto& [memberId, member] = cache.members[k];
+			if (combat_->find(memberId) != nullptr)
+				farBuilt_.erase(memberId); // promoted: if it is demoted later it carries a MemberDelta, so its far build is made again
+			if (!member.is_alive() || combat_->find(memberId) != nullptr || member.has<state::Fighter>() || residentData_->skipped.count(memberId) != 0)
+				continue;
+			auto built = farBuilt_.find(memberId);
+			const state::MemberDelta* kept = member.get<state::MemberDelta>();
+			// A build made before the member was demoted lacks its delta: made again.
+			if (built != farBuilt_.end() && kept != nullptr && !built->second.delta)
+				built = farBuilt_.end();
+			if (built == farBuilt_.end())
+			{
+				if (builds >= kFarBuildsPerCall)
+					continue;
+				++builds;
+				std::uint64_t base = 0;
+				std::optional<state::Fighter> fighter = templateFighter(member, instance, k, base, false);
+				if (!fighter)
+					continue;
+				// A member demoted before draws as itself: what promotion applies (MemberDelta), so the look does not change at promotion.
+				if (kept != nullptr)
+					kept->applyTo(*fighter);
+				built = farBuilt_.insert_or_assign(memberId, FarBuild{}).first;
+				built->second.member.id = memberId;
+				built->second.member.fighter = std::move(*fighter);
+				built->second.delta = kept != nullptr;
+			}
+			// The squad's ring (buildMember's), so a squad that is promoted by the bounds without a routine pass keeps its look. A town squad's
+			// members are then moved to their routine sites (scoreMember), so those figures jump once at promotion: accepted, the far ring
+			// does not run the scorer at strategic level.
+			const double angle = 2.0 * std::numbers::pi * static_cast<double>(k) / static_cast<double>(n);
+			const double ring = n > 1 ? routines::kResidentRing : 0.0;
+			state::Fighter& f = built->second.member.fighter;
+			f.x = at.x + ring * std::cos(angle);
+			f.z = at.z + ring * std::sin(angle);
+			f.y = groundHeight(f.x, f.z).value_or(0.0);
+			f.team = team;
+			f.squad = id.value;
+			out.push_back({&built->second.member, id.value});
+		}
+	});
+	// A squad no session's interest has asked for in 10 s drops its cache and builds (several sessions share them, so one's view cannot prune).
+	if (now >= farPruned_ + 10 * routines::kResidentIntervalTicks)
+	{
+		farPruned_ = now;
+		for (auto it = farSquads_.begin(); it != farSquads_.end();)
+		{
+			if (it->second.used + 10 * routines::kResidentIntervalTicks > now)
+			{
+				++it;
+				continue;
+			}
+			for (const auto& [memberId, member] : it->second.members)
+				farBuilt_.erase(memberId);
+			it = farSquads_.erase(it);
+		}
 	}
 }
 

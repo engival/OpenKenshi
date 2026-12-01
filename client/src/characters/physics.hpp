@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // A frame's most fixed 1/60 s steps: the player speeds are 1x, 2x and 5x (5 steps); past the cap the ragdoll clock lags the sim rather than
@@ -108,6 +109,7 @@ public:
 private:
 	PhysicsWorld& world_;
 	std::shared_ptr<const std::vector<kworld::WorldShape>> shapes_;
+	std::unordered_set<size_t> failedShapes_;	// shape indices that made no collider (not retried until the next gather)
 	std::unordered_map<size_t, uint32_t> postedShapes_;	// index in shapes_ -> body id
 	std::unordered_map<uint64_t, uint32_t> patches_;	// (px, pz) -> body id
 	std::vector<uint32_t> bodies_;	// the body ids of the last sync: a changed set syncs this frame

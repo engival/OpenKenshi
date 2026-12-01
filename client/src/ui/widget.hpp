@@ -89,6 +89,9 @@ namespace ui
 		virtual bool focusable() const { return false; }
 		virtual bool onKey(int, bool) { return false; }
 		virtual std::string tip() const { return tooltip; }	// the tooltip under the pointer (a List answers per row)
+		// A rich tip in a fixed box instead of at the pointer (the original's map town tip): its top-left and width, pixels; w 0 = at the pointer.
+		struct TipBox { float x = 0, y = 0, w = 0; };
+		virtual TipBox tipBox() const { return {}; }
 		// Its inputs for the control hints panel: its own lines (ownHints; default none), then keyHints. Not virtual: a widget lists its own in ownHints.
 		virtual void ownHints(std::vector<HintLine>&) const {}
 		void hints(std::vector<HintLine>& out) const { ownHints(out); out.insert(out.end(), keyHints.begin(), keyHints.end()); }

@@ -525,6 +525,12 @@ std::vector<Mesh> loadKnm(const std::string& path)
 {
 	std::ifstream in(path, std::ios::binary);
 	const std::vector<char> bytes{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+	return parseKnm(bytes.data(), bytes.size(), path);
+}
+
+std::vector<Mesh> parseKnm(const char* data, std::size_t size, const std::string& path)
+{
+	struct Bytes { const char* p; std::size_t n; std::size_t size() const { return n; } const char* data() const { return p; } } bytes{ data, size };
 	std::size_t at = 0;
 	auto take = [&](auto& value)
 	{
@@ -604,6 +610,61 @@ std::vector<Mesh> loadKnm(const std::string& path)
 		mesh.tileZ = static_cast<int>(std::floor((centre[2] - kworld::kWorldMin) / kworld::kZoneSize));
 	}
 	return meshes;
+}
+
+// Reference pack "KNRP": 'KNRP', u32 version 1, u32 zones per axis, then per zone (z * axis + x) u64 offset, u64 size, then the blobs: each a whole KNM1 file.
+namespace
+{
+constexpr std::size_t kPackHeader = 12;
+constexpr std::uint32_t kPackAxis = 64;
+}
+
+void writeRefPack(const std::string& path, const std::vector<std::string>& zoneBlobs)
+{
+	if (zoneBlobs.size() != static_cast<std::size_t>(kPackAxis) * kPackAxis)
+		throw std::runtime_error("writeRefPack: need one blob per zone");
+	std::ofstream out(path, std::ios::binary);
+	const std::uint32_t head[3] = { 0, 1, kPackAxis };
+	out.write("KNRP", 4);
+	out.write(reinterpret_cast<const char*>(head + 1), 8);
+	std::uint64_t offset = kPackHeader + zoneBlobs.size() * 16;
+	for (const std::string& blob : zoneBlobs)
+	{
+		const std::uint64_t entry[2] = { blob.empty() ? 0 : offset, blob.size() };
+		out.write(reinterpret_cast<const char*>(entry), 16);
+		offset += blob.size();
+	}
+	for (const std::string& blob : zoneBlobs)
+		out.write(blob.data(), static_cast<std::streamsize>(blob.size()));
+	if (!out)
+		throw std::runtime_error(path + ": write failed");
+}
+
+std::vector<Mesh> loadRefPackZone(const std::string& path, int i, int j)
+{
+	if (i < 0 || j < 0 || i >= static_cast<int>(kPackAxis) || j >= static_cast<int>(kPackAxis))
+		return {};
+	std::ifstream in(path, std::ios::binary);
+	char head[kPackHeader];
+	if (!in.read(head, kPackHeader) || std::string_view(head, 4) != "KNRP")
+		throw std::runtime_error(path + ": not a KNRP reference pack");
+	std::uint32_t version = 0;
+	std::uint32_t axis = 0;
+	std::memcpy(&version, head + 4, 4);
+	std::memcpy(&axis, head + 8, 4);
+	if (version != 1 || axis != kPackAxis)
+		throw std::runtime_error(path + ": unsupported KNRP version");
+	std::uint64_t entry[2] = {};
+	in.seekg(static_cast<std::streamoff>(kPackHeader + (static_cast<std::size_t>(j) * kPackAxis + static_cast<std::size_t>(i)) * 16));
+	if (!in.read(reinterpret_cast<char*>(entry), 16))
+		throw std::runtime_error(path + ": truncated index");
+	if (entry[1] == 0)
+		return {};
+	std::string blob(entry[1], '\0');
+	in.seekg(static_cast<std::streamoff>(entry[0]));
+	if (!in.read(blob.data(), static_cast<std::streamsize>(blob.size())))
+		throw std::runtime_error(path + ": truncated zone blob");
+	return parseKnm(blob.data(), blob.size(), path);
 }
 
 } // namespace knav::native

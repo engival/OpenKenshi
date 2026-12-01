@@ -11,6 +11,7 @@
 //   near_miss a marker 50 u .. road width from another road: listed with its distance, never merged
 // Positions are xz. Rows come in a fixed order (kind, then road order, then marker order), the roads in string-id order.
 
+#include "kworld/roadfixups.hpp"
 #include "kworld/roads.hpp"
 
 #include <array>
@@ -58,5 +59,12 @@ struct RoadNormalizeResult
 RoadNormalizeResult normalizeRoads(const RoadNetwork& net);
 
 const char* roadChangeKindName(RoadChange::Kind kind);
+
+// Phase 2 (kenshi-k16.6.718): the analysis as v2 fixup rows (docs/formats/ROAD_FIXUPS.md), the content of data/fixups/roads_normalized.tsv. Repeats become
+// merge_node + split_at + reconnect_end (one junction per node; the lowest existing end id, else one derived from the position), consecutive repeats in
+// one road a delete, T-touches a split_at point, overlap runs a share_run (the later road's run is dropped: the earlier road's pieces carry it). Crossings
+// are never joined (kenshi-rwh.305: the original joins by junction id only; rwh.306 found no walked turn): they are listed as comments, as is every
+// run the rows cannot express. Deterministic: the same network gives the same table. `stamp` goes in the header.
+RoadFixupTable emitNormalizedFixups(const RoadNetwork& net, const RoadNormalizeResult& result, const RoadInputStamp& stamp);
 
 } // namespace kworld

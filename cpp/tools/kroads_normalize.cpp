@@ -1,6 +1,7 @@
-// Offline road normalization analysis (kenshi-k16.6.716). Reads the game data dir, runs kworld::normalizeRoads over the raw roads
-// and writes the change list as TSV (to stdout, or to OUT) with the input data stamp in the header and the counts per kind.
-// Nothing is applied. Usage: kroads_normalize [DATA_DIR] [OUT.tsv]
+// Offline road normalization (kenshi-k16.6.716 analysis, k16.6.718 fixups). Reads the game data dir, runs kworld::normalizeRoads over the raw roads.
+//   kroads_normalize [DATA_DIR] [OUT.tsv]          the analysis: the change list as TSV (stdout or OUT), data stamp in the header, counts per kind
+//   kroads_normalize --emit [DATA_DIR] [OUT.tsv]   the fixup rows (format v2, docs/formats/ROAD_FIXUPS.md): the content of data/fixups/roads_normalized.tsv
+// Nothing is applied here; the loader applies the generated file, never normalizing at launch.
 
 #include "kworld/roads.hpp"
 #include "kworld/roads_normalize.hpp"
@@ -36,6 +37,12 @@ int main(int argc, char** argv)
 {
 	try
 	{
+		const bool emit = argc > 1 && std::string(argv[1]) == "--emit";
+		if (emit)
+		{
+			--argc;
+			++argv;
+		}
 		const std::string dataDir = argc > 1 && argv[1][0] ? argv[1] : KENSHI_DATA;
 		std::FILE* out = argc > 2 ? std::fopen(argv[2], "w") : stdout;
 		if (!out)
@@ -46,6 +53,14 @@ int main(int argc, char** argv)
 		const kworld::RoadInputStamp stamp = kworld::roadInputStamp(dataDir);
 		const kworld::RoadNetwork net = kworld::RoadNetwork::load(dataDir);
 		const kworld::RoadNormalizeResult result = kworld::normalizeRoads(net);
+		if (emit)
+		{
+			const std::string text = kworld::writeRoadFixups(kworld::emitNormalizedFixups(net, result, stamp));
+			std::fwrite(text.data(), 1, text.size(), out);
+			if (out != stdout)
+				std::fclose(out);
+			return 0;
+		}
 		std::fprintf(out, "# kroads_normalize v1 zone=%.0f roads=%zu\n# data_stamp %016llx\n", kworld::RoadNormalizeResult::kZone, net.roads().size(), static_cast<unsigned long long>(stamp.hash));
 		for (const auto& layer : stamp.layers)
 			std::fprintf(out, "# layer %s size=%llu fnv=%016llx\n", layer.layer.c_str(), static_cast<unsigned long long>(layer.size), static_cast<unsigned long long>(layer.hash));

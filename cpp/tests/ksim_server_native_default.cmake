@@ -12,7 +12,7 @@ foreach(variant default alias)
 		set(extra "--native-nav")
 	endif()
 	execute_process(
-		COMMAND "${SERVER}" --scenario duel ${extra} --dump-snapshot "${WORK}/${variant}.txt" --dump-ticks 30 --dump-script "${WORK}/script.txt"
+		COMMAND "${SERVER}" --seed 1 --scenario duel ${extra} --dump-snapshot "${WORK}/${variant}.txt" --dump-ticks 30 --dump-script "${WORK}/script.txt"
 		RESULT_VARIABLE status ERROR_VARIABLE log OUTPUT_QUIET)
 	if(NOT status EQUAL 0)
 		message(FATAL_ERROR "${variant}: ksim_server exited ${status}\n${log}")

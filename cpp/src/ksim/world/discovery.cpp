@@ -1,14 +1,18 @@
 // Map discovery (SIMLINK.md DISCOVERED 37 and event 19; kinspect findings/map24_static.md section 5, exe 14092f6b0).
-// Once per sim-second a place within 8500 of a player character or of the camera focus is discovered, within 400 visited. Both
-// flags only turn on and are saved on the player faction (state::PlayerFaction::discovered / visited).
+// Once per sim-second a place within 8500 of a player character or of the camera focus is discovered, within 400 visited, but only
+// when that position lies in the 3x3 zone block around one of the placement's zones (kenshi-rwh.29: the town's own zone, or the
+// zones its state lists; the type-2 radius of 17000 never binds). Both flags only turn on and are saved on the player faction (state::PlayerFaction::discovered / visited).
 
 #include "ksim/core/simulation.hpp"
 
 #include "kdata/gamedata.hpp"
 #include "kworld/gamedata.hpp"
+#include "kworld/coords.hpp"
 #include "kworld/towns.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <unordered_set>
 
 namespace ksim {
@@ -30,7 +34,13 @@ struct DiscoveryData
 		std::string sid;
 		std::int32_t type = 0;
 		double radius = kDiscoverRadius;
-		std::vector<std::pair<double, double>> at; // every placement
+		struct Spot
+		{
+			double x = 0.0;
+			double z = 0.0;
+			std::vector<kworld::ZoneCell> zones; // the buckets the exe registers the placement in
+		};
+		std::vector<Spot> at; // every placement
 	};
 	std::vector<Place> places;
 };
@@ -64,7 +74,27 @@ std::shared_ptr<const DiscoveryData> Simulation::discoveryData() const
 				continue;
 			place.radius = discoveryRadius(place.type);
 			for (const std::size_t index : town.placementIndices)
-				place.at.emplace_back(towns.placements()[index].x, towns.placements()[index].z);
+			{
+				const kworld::TownPlacement& placement = towns.placements()[index];
+				DiscoveryData::Place::Spot spot{placement.x, placement.z, {}};
+				// Town::vf115: up to 6 listed zones, each within 2 of the town's own; one too far drops the placement.
+				bool valid = true;
+				for (const auto& [zx, zz] : placement.declaredCells)
+				{
+					if (spot.zones.size() >= 6)
+						break;
+					if (std::abs(zx - placement.cell.x) > 2 || std::abs(zz - placement.cell.z) > 2)
+						valid = false;
+					spot.zones.push_back({zx, zz});
+				}
+				if (!valid)
+					continue;
+				if (spot.zones.empty())
+					spot.zones.push_back(placement.cell);
+				place.at.push_back(std::move(spot));
+			}
+			if (place.at.empty())
+				continue;
 			data->places.push_back(std::move(place));
 		}
 		discoveryData_ = std::move(data);
@@ -117,11 +147,20 @@ void Simulation::stepDiscovery(bool force)
 	{
 		bool near = false;
 		bool close = false;
-		for (const auto& [px, pz] : place.at)
+		for (const DiscoveryData::Place::Spot& spot : place.at)
 		{
 			for (const auto& [x, z] : where)
 			{
-				const double d2 = (px - x) * (px - x) + (pz - z) * (pz - z);
+				const kworld::ZoneCell cell = kworld::zoneCellOf(x, z);
+				if (cell.x < 0 || cell.x >= kworld::kZoneCellsPerAxis || cell.z < 0 || cell.z >= kworld::kZoneCellsPerAxis)
+					continue; // the exe drops positions outside the world
+				const bool gate = std::any_of(spot.zones.begin(), spot.zones.end(), [&](const kworld::ZoneCell& zone)
+				{
+					return std::abs(cell.x - zone.x) <= 1 && std::abs(cell.z - zone.z) <= 1;
+				});
+				if (!gate)
+					continue;
+				const double d2 = (spot.x - x) * (spot.x - x) + (spot.z - z) * (spot.z - z);
 				near = near || d2 < place.radius * place.radius;
 				close = close || d2 < kVisitRadius * kVisitRadius;
 			}
@@ -134,6 +173,38 @@ void Simulation::stepDiscovery(bool force)
 		if (close && knownVisited.count(place.sid) == 0)
 		{
 			faction.visited.push_back(place.sid);
+			changed = true;
+		}
+	}
+	if (changed)
+		entity.set<state::PlayerFaction>(std::move(faction));
+}
+
+void Simulation::discoverStartTowns(const std::vector<std::string>& towns)
+{
+	const std::shared_ptr<const DiscoveryData> data = discoveryData();
+	if (data == nullptr)
+		return;
+	flecs::entity entity{};
+	std::uint64_t lowest = 0;
+	ecsMutable().each([&](flecs::entity e, const state::Id& id, const state::PlayerFaction&)
+	{
+		if (lowest == 0 || id.value < lowest)
+		{
+			lowest = id.value;
+			entity = e;
+		}
+	});
+	if (!entity.is_valid())
+		return;
+	state::PlayerFaction faction = *entity.get<state::PlayerFaction>();
+	bool changed = false;
+	for (const DiscoveryData::Place& place : data->places)
+	{
+		if (std::find(towns.begin(), towns.end(), place.sid) != towns.end()
+			&& std::find(faction.discovered.begin(), faction.discovered.end(), place.sid) == faction.discovered.end())
+		{
+			faction.discovered.push_back(place.sid);
 			changed = true;
 		}
 	}

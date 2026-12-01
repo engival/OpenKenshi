@@ -34,8 +34,8 @@ using Point = std::array<float, 3>;
 
 // Clearance component labels (NavQuery::refusedByComponents) are built whole on the first query by default, which is deterministic: the
 // world hash does not depend on when a build finished. A live server calls this to build them in slices instead (kenshi-k16.6.699): no tick
-// stalls 0.2-0.8 s per streamed region, but a query answers "no refusal" while a build is pending, so routes then depend on query history.
-void setSlicedComponents(bool sliced) noexcept;
+// stalls 0.2-0.8 s per streamed region, and a query answers "no refusal" while a build is pending. Only the sim tick advances a build (NavQuery::advanceComponents), never a query, so routes depend on the tick count and not on query history (k16.24.5).
+void setSlicedComponents(bool sliced, int slicePolys = 1024) noexcept; // slicePolys: polygons per NavQuery::advanceComponents call
 
 // Inclusive rectangle of tile coordinates.
 struct TileRect
@@ -135,6 +135,7 @@ struct BakedTile
 	int z = 0;
 	std::vector<std::uint8_t> data; // dtCreateNavMeshData output
 	std::vector<DoorPoly> doors; // ascending poly; the door polygons of `data`
+	int fullLinks = 0; // resident trim (shareTileData): the tile's link slots before the trim, 0 = not trimmed
 };
 
 struct TileCoord
@@ -186,6 +187,8 @@ public:
 	// that exist as files. Throws if the region's own file is missing.
 	static NavMesh loadRegion(const std::string& dir, int rx, int rz, int margin);
 	void save(const std::string& path) const;
+	// Writes a cache file from tiles without building a mesh (the recode tool, kenshi-k16.7.380).
+	static void writeTiles(const std::string& path, const NavConfig& config, const std::vector<BakedTile>& tiles);
 
 	// Swaps in rebuilt tiles: `removed` leave the mesh, `added` replace or join
 	// it. Not safe against concurrent queries; call at a tick boundary.
@@ -305,6 +308,7 @@ private:
 	std::unordered_map<dtPolyRef, DoorKey> doorOfRef_;
 	std::map<std::pair<int, int>, TileLog> tileLogs_;
 	std::size_t polyCount_ = 0;
+	void regrowLinks(const std::vector<TileCoord>& touched);
 	bool shareTileData_ = false;
 	std::uint64_t revision_ = nextRevision();
 	std::uint64_t geometryRevision_ = nextRevision();
@@ -473,12 +477,16 @@ private:
 	// True when no clearance search from `start` to `end` at `radius` can arrive: the two lie in different clearance components (portals the
 	// body fits, the first hop out of the start when `exemptFirst` and the last into the goal exempt, as in the search). Labelled per radius
 	// over the whole mesh on first use, kept until tiles change. Doors and filters are ignored, so a refusal is never wrong.
+	bool buildComponents(float radius, int budget) const;
 	bool refusedByComponents(dtPolyRef startRef, dtPolyRef endRef, const Point& end, float radius, bool exemptFirst) const;
 public:
+	void advanceComponents() const; // sliced mode: one slice of the pending label build; the live server calls it once per sim tick
 	// Tests: a hash of the clearance partition at `radius` (labels by first appearance, so it does not depend on the ids), building the labels if need be;
 	// and how many whole builds (0), window updates after a tile swap (1) and window updates that fell back to a rebuild (2) have run.
 	std::uint64_t componentsDigest(float radius) const;
 	unsigned componentStat(int which) const;
+	// Tests: refusedByComponents between the polygons under two points (false when either is off the mesh).
+	bool componentsRefuse(const Point& from, const Point& to, float radius) const;
 
 private:
 

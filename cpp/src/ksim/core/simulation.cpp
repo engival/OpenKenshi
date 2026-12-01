@@ -724,7 +724,9 @@ Simulation Simulation::loadGame(std::string_view dataDir, const kworld::LoadOrde
 	KSIM_PHASE(World);
 	auto gameData = [&order] { KSIM_PHASE(Data); return std::make_shared<const kdata::GameData>(kworld::loadMergedGameData(order)); }();
 	World world = buildWorld(*gameData, dataDir, order);
-	return restore(std::move(world), in, regions, force, result, std::move(gameData));
+	Simulation simulation = restore(std::move(world), in, regions, force, result, std::move(gameData));
+	simulation.setNavSidecar(path + ".knavz");
+	return simulation;
 }
 
 Simulation Simulation::restore(World world, std::istream& in,
@@ -1264,6 +1266,8 @@ void Simulation::saveGame(const std::string& path) const
 	syncBoardStates();
 	const struct Drop { const Simulation& sim; ~Drop() { sim.dropBoardStates(); } } drop{*this};
 	writeSaveFile(path, world_.ecs(), world_.loadOrder(), pending_);
+	if (navigation_ != nullptr)
+		navigation_->saveSidecar(path + ".knavz"); // beside the save, not in it: not in the state hash, no save bump
 }
 
 std::uint64_t Simulation::clockTick() const
@@ -1390,6 +1394,8 @@ void Simulation::tick()
 	KSIM_PROFILE_MARK(Tasks);
 	stepPlayerAreas();
 	syncNavCoverage(true); // before stepResidents builds anyone on the new areas
+	if (navigation_ != nullptr)
+		navigation_->advanceLabels(); // sliced clearance labels advance by sim tick, never by query (k16.24.5)
 	KSIM_PROFILE_SUB(PlayerAreas);
 	stepResidents();
 	KSIM_PROFILE_SUB(Residents);

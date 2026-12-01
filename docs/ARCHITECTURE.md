@@ -132,6 +132,7 @@ come in gradually on top of that.
   ON, like `KSIM_DEBUG_VIEW`), reached from the sim through thin hooks. An OFF build drops it, compiles, and its server
   runs a new game; tests that need it skip themselves (77) when it is OFF. New dev code goes there from now on; what
   already sits outside is moved under kenshi-379.9.
+- `-DKSIM_TEST_ASAN=ON` (default OFF, dev-only) builds the libs and tests with AddressSanitizer; configure it in its own build dir.
 - **Source layout (decided 2026-11-18, user via kenshi-k16.6.387; shared-code terms agreed by the sim and client leads
   on that item).**
   - Libraries and their layering are CMake deps, lowest first: `kutil` <- `kdata` <- `kworld` <- `knav` <- `ksim`. A

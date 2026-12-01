@@ -631,12 +631,17 @@ struct App
 	int floorShown = 0;	// the floor diamond's label: the last floor shown while it had a target
 	double rmbAt = -1;	// ui::now() of an RMB press on a target (character, item, door); held kHoldMenu without a drag: the order menu
 	double clickX = 0, clickY = 0, clickDrag = 0;	// right button: where it went down, and how far the mouse moved since (raw counts while locked)
-	double clickAt = 0, clickPend[2] = {};	// ui::now() of the press; mouse motion held back until the press turns into a look drag
+	double clickAt = 0;	// ui::now() of the right press
+	bool rmbCam = false;	// this right press is a camera press (input.right_drag = camera): app.look is on, the counts wait in clickPend until the drag threshold
+	double clickPend[2] = {};
 	// Box selection (kenshi-k16.2.230.1): an LMB press on the ground or a character waits for its release; moved past kBoxDrag it draws a rectangle
 	// and selects the player's characters inside, held still it is the click it always was (sim_click at the press).
 	bool boxDown = false, boxDrag = false, boxShift = false;
 	double boxX0 = 0, boxY0 = 0, boxX1 = 0, boxY1 = 0;	// framebuffer pixels: the press, the pointer now
-	bool lookDrag = false;	// the press became a look drag (kDragFar, or kDragNear after kClickTime): its release sends no order
+	bool rmbHeld = false, rmbStream = false;	// the right button is down (an order press, kenshi-mth05); its held-on-ground move order stream is on (pick.cpp rmb_stream)
+	double streamAt = 0, streamPt[2] = {};	// ui::now() and ground x z of the stream's last order
+	double lookPend[2] = {};	// mouse-look counts (middle button) not yet applied to the camera: apply_look_ease eats them by an exponential approach
+	bool lookDrag = false;	// debug.mouse_look: set at once (no right press is a look drag any more)
 	double fps = 0;
 	double pos[3] = {};
 	double yaw = 0, pitch = 0;

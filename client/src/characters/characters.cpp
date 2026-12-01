@@ -217,11 +217,14 @@ bool Characters::action(size_t i, const std::string& name, float speed, float t,
 	if (!startAction(c, name, speed, err)) { return false; }
 	Layer& l = c.layers[(size_t)c.action];
 	l.loop = loop;
-	if (loop && t > 1 && l.clip->length > 0)
+	if (loop && t > 1.0f / 60.0f && l.clip->length > 0)
 	{
-		// a long-running loop (a reconnect mid-task): jump to its phase a second early and step only that second (the blend-in), not hours of frames
-		l.time = std::fmod((t - 1) * c.actionSpeed, l.clip->length);
-		t = 1;
+		// kenshi-m2155: a looping job clip's age is where its phase is, not how far its blend-in has run. The client first draws the action when
+		// it arrives (the held-tool gate, a reconnect, the wire's latency), often seconds after the sim started it, and stepping the weights
+		// through that age pre-rolled the blend to full weight on the first drawn frame: the pose jumped (mining start). Take the phase from
+		// the age and step no frame, so the layer fades in from 0 at its layer rate as the original's crossfade does (LOCOMOTION.md 5).
+		l.time = std::fmod(t * c.actionSpeed, l.clip->length);
+		t = 0;
 	}
 	for (; t > 0; t -= 1.0f / 60.0f) { locomote(c, std::min(t, 1.0f / 60.0f), false); }
 	c.spec.actionTime = age;
@@ -1428,6 +1431,17 @@ bool Characters::toolShown(size_t i, const std::string& item) const
 	const Char& c = chars_[i];
 	if (item.empty()) { return c.spec.tool.empty(); }
 	return c.spec.tool == item && shownOf(c) == &c;
+}
+
+std::string Characters::frameState(size_t i) const
+{
+	if (i >= chars_.size()) { return "none"; }
+	const Char& c = chars_[i];
+	const Char* shown = shownOf(c);
+	char b[192];
+	snprintf(b, sizeof b, "shown %s standin %d cover %.2f drawable %d replaced %d action '%s' layers %zu", shown == &c ? "own" : shown ? "was" : "NONE", standinStage(c), (double)c.cover, drawable(c) ? 1 : 0,
+		c.replaced ? 1 : 0, c.actionName.c_str(), c.layers.size());
+	return b;
 }
 
 std::string Characters::animSummary(size_t i) const

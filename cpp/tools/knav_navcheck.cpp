@@ -2,8 +2,9 @@
 // docs/formats/NAVMESH_CACHE.md "Patch cache") and the shipped navtiles, one row of numbers. It reads the cache and never bakes
 // (knav_area_table bakes; its per-zone report figures need the bake and stay with it). tools/navcheck.sh runs it in bands and
 // tools/navcheck_report.py turns the rows into report.tsv, summary.md and the verdict.
-//   knav_navcheck [--navtiles DIR] TREE [X0 Z0 X1 Z1]     rows on stdout, tab separated, two '#' header lines first
+//   knav_navcheck [--navtiles DIR | --ref PACK] TREE [X0 Z0 X1 Z1]     rows on stdout, tab separated, two '#' header lines first
 //   knav_navcheck --header                                the header lines alone (navcheck.sh: are kept rows this reader's?)
+// --ref PACK: the original's own regenerated meshes (knav_refpack, kenshi-k16.7.337) are the shipped side in place of the navtiles; no hash is checked.
 // --navtiles: the shipped tiles' directory in place of the game data's (an empty one: every zone "noship"; the tree test).
 //   Z x z state hash, then the columns of kColumns (docs/formats/NAVMESH_CACHE.md "Whole-world navmesh check" explains each)
 //   I x z id hash | our area over the interior's faces (clipped, at their height), shipped area, ratio | reach, shut: the share of that area
@@ -271,16 +272,16 @@ int main(int argc, char** argv)
 		std::printf("#Z\tx\tz\tstate\thash\t%s\n#I\tx\tz\tid\thash\tours\tship\tratio\treach\tshut\n", kColumns);
 		return 0;
 	}
-	std::string shipDir;
-	if (argc >= 3 && std::strcmp(argv[1], "--navtiles") == 0)
+	std::string shipDir, refPack;
+	if (argc >= 3 && (std::strcmp(argv[1], "--navtiles") == 0 || std::strcmp(argv[1], "--ref") == 0))
 	{
-		shipDir = argv[2];
+		(argv[1][2] == 'n' ? shipDir : refPack) = argv[2];
 		argv += 2;
 		argc -= 2;
 	}
 	if (argc != 2 && argc != 6)
 	{
-		std::cerr << "usage: knav_navcheck [--navtiles DIR] TREE [X0 Z0 X1 Z1] | --header\n";
+		std::cerr << "usage: knav_navcheck [--navtiles DIR | --ref PACK] TREE [X0 Z0 X1 Z1] | --header\n";
 		return 2;
 	}
 	namespace fs = std::filesystem;
@@ -304,7 +305,7 @@ int main(int argc, char** argv)
 		std::optional<kworld::Heightmap> terrain;
 		std::optional<kworld::AreaGatherer> gatherer;
 		std::optional<kworld::NavHashSource> hashes;
-		if (shipDir.empty())
+		if (shipDir.empty() && refPack.empty())
 			try
 			{
 				terrain.emplace(kworld::Heightmap::open(dataDir + "/newland/land/fullmap.tif"));
@@ -323,7 +324,7 @@ int main(int argc, char** argv)
 				std::vector<knav::native::Mesh> meshes;
 				try
 				{
-					meshes = knav::native::loadTile(navtiles, x, z, &stored);
+					meshes = refPack.empty() ? knav::native::loadTile(navtiles, x, z, &stored) : knav::native::loadRefPackZone(refPack, x, z);
 				} catch (const std::exception& e) {
 					std::cerr << "knav_navcheck: shipped " << x << "," << z << ": " << e.what() << "\n";
 				}

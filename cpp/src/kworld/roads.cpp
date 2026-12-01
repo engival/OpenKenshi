@@ -15,7 +15,10 @@
 #include <iostream>
 #include <sstream>
 #include <limits>
+#include <cstdio>
 #include <map>
+#include <mutex>
+#include <set>
 #include <queue>
 #include <system_error>
 #include <unordered_map>
@@ -219,6 +222,17 @@ std::uint64_t fnv(std::uint64_t hash, const void* data, std::size_t size)
 
 } // namespace
 
+static void addToStamp(RoadInputStamp& stamp, const std::string& layerName, const void* data, std::size_t size)
+{
+	RoadInputStamp::Layer layer{layerName, size, fnv(kFnvOffset, data, size)};
+	const std::uint8_t zero = 0;
+	stamp.hash = fnv(stamp.hash, layer.layer.data(), layer.layer.size());
+	stamp.hash = fnv(stamp.hash, &zero, 1);
+	stamp.hash = fnv(stamp.hash, &layer.size, sizeof(layer.size)); // little-endian host
+	stamp.hash = fnv(stamp.hash, &layer.hash, sizeof(layer.hash));
+	stamp.layers.push_back(std::move(layer));
+}
+
 RoadInputStamp roadInputStamp(std::string_view dataDir)
 {
 	RoadInputStamp stamp;
@@ -226,25 +240,77 @@ RoadInputStamp roadInputStamp(std::string_view dataDir)
 	for (const Source& source : roadSources(dataDir))
 	{
 		const auto bytes = detail::readFile(source.path.string());
-		RoadInputStamp::Layer layer{source.layer, bytes.size(), fnv(kFnvOffset, bytes.data(), bytes.size())};
-		const std::uint8_t zero = 0;
-		stamp.hash = fnv(stamp.hash, layer.layer.data(), layer.layer.size());
-		stamp.hash = fnv(stamp.hash, &zero, 1);
-		stamp.hash = fnv(stamp.hash, &layer.size, sizeof(layer.size)); // little-endian host
-		stamp.hash = fnv(stamp.hash, &layer.hash, sizeof(layer.hash));
-		stamp.layers.push_back(std::move(layer));
+		addToStamp(stamp, source.layer, bytes.data(), bytes.size());
 	}
 	return stamp;
 }
 
-RoadNetwork RoadNetwork::load(std::string_view dataDir, std::string_view fixupsPath)
+namespace {
+
+std::string hex16(std::uint64_t v)
+{
+	char buf[24];
+	std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(v));
+	return buf;
+}
+
+// Reads a fixup file; a missing or unusable one warns (naming the file) and gives no table, a bad row is reported and skipped.
+bool readTable(std::string_view path, RoadFixupTable& table)
+{
+	std::ifstream in{std::string(path), std::ios::binary};
+	std::ostringstream text;
+	text << in.rdbuf();
+	try
+	{
+		if (!in)
+			throw Error("road fixups: cannot read " + std::string(path));
+		table = parseRoadFixups(text.str());
+	}
+	catch (const Error& e)
+	{
+		std::cerr << "roads: WARNING " << path << ": " << e.what() << " - roads load UNPATCHED\n";
+		return false;
+	}
+	for (const std::string& bad : table.errors)
+		std::cerr << "roads: WARNING " << path << ": " << bad << " - row skipped\n";
+	return true;
+}
+
+void logApplied(const char* what, const std::vector<RoadFixup>& rows, const std::vector<RoadFixupResult>& results, bool eachRow)
+{
+	std::size_t applied = 0;
+	for (std::size_t i = 0; i < results.size(); ++i)
+	{
+		const RoadFixup& row = rows[i];
+		const RoadFixupResult& result = results[i];
+		if (!result.applied)
+			std::cerr << "roads: " << what << " row " << i + 1 << " (line " << row.line << ", " << row.road << ' ' << fixupOpName(row.op) << " #" << row.index << ") skipped: " << result.why << "\n";
+		else if (row.op != FixupOp::Mark)
+		{
+			++applied;
+			if (eachRow && (row.op == FixupOp::Move || row.op == FixupOp::Insert || row.op == FixupOp::Delete))
+				std::cerr << "roads: fixup " << row.road << " #" << row.index << ' ' << fixupOpName(row.op) << " (" << result.before.x << ", " << result.before.z << ") -> (" << result.after.x << ", " << result.after.z
+					<< "), road length " << result.lengthBefore << " -> " << result.lengthAfter << "\n";
+		}
+	}
+	if (!eachRow && applied > 0)
+		std::cerr << "roads: " << what << ": " << applied << " of " << rows.size() << " rows applied\n";
+}
+
+} // namespace
+
+RoadNetwork RoadNetwork::load(std::string_view dataDir, std::string_view fixupsPath, std::string_view normalizedPath)
 {
 	const std::vector<Source> sources = roadSources(dataDir);
 	const std::int32_t roadType = itemTypeByName("ROAD");
 	std::map<std::string, Road> byId;
+	RoadInputStamp stamp;
+	stamp.hash = kFnvOffset;
 	for (const Source& source : sources)
 	{
 		auto bytes = detail::readFile(source.path.string());
+		if (!normalizedPath.empty())
+			addToStamp(stamp, source.layer, bytes.data(), bytes.size());
 		const kdata::File file = kdata::parse(bytes, source.path.filename().string());
 		for (const kdata::Record& record : file.records)
 			if (record.type == roadType)
@@ -256,34 +322,32 @@ RoadNetwork RoadNetwork::load(std::string_view dataDir, std::string_view fixupsP
 		road.id = id;
 		roads.push_back(std::move(road));
 	}
-	if (!fixupsPath.empty())
+	// The generated table first (skipped whole, with one warning naming the tool, when its data stamp is not this data's), then the hand table.
+	RoadFixupTable generated, hand;
+	bool haveGenerated = false, haveHand = false;
+	if (!normalizedPath.empty() && std::filesystem::is_regular_file(std::string(normalizedPath)) && readTable(normalizedPath, generated))
 	{
-		// A bad table never takes routing down: a missing file or an unusable header warns and loads the roads unpatched; a bad row is skipped.
-		RoadFixupTable table;
-		std::ifstream in{std::string(fixupsPath), std::ios::binary};
-		std::ostringstream text;
-		text << in.rdbuf();
-		try
+		if (generated.dataStamp == hex16(stamp.hash))
+			haveGenerated = true;
+		else
 		{
-			if (!in)
-				throw Error("road fixups: cannot read " + std::string(fixupsPath));
-			table = parseRoadFixups(text.str());
+			static std::mutex lock;
+			static std::set<std::string> warned;
+			const std::lock_guard<std::mutex> guard(lock);
+			if (warned.insert(std::string(normalizedPath)).second)
+				std::cerr << "roads: WARNING " << normalizedPath << ": made by " << (generated.tool.empty() ? "kroads_normalize" : generated.tool) << " for road data stamp "
+					<< (generated.dataStamp.empty() ? "(none)" : generated.dataStamp) << ", this data is " << hex16(stamp.hash) << " - the generated fixups are SKIPPED (a mod changed the roads?); regenerate with kroads_normalize\n";
 		}
-		catch (const Error& e) { std::cerr << "roads: WARNING " << fixupsPath << ": " << e.what() << " - roads load UNPATCHED\n"; }
-		for (const std::string& bad : table.errors)
-			std::cerr << "roads: WARNING " << fixupsPath << ": " << bad << " - row skipped\n";
-		const std::vector<RoadFixupResult> results = applyRoadFixups(roads, table.rows);
-		for (std::size_t i = 0; i < results.size(); ++i)
-		{
-			const RoadFixup& row = table.rows[i];
-			const RoadFixupResult& result = results[i];
-			if (!result.applied)
-				std::cerr << "roads: fixup row " << i + 1 << " (" << row.road << " #" << row.index << ") skipped: " << result.why << "\n";
-			else if (row.op != FixupOp::Mark)
-				std::cerr << "roads: fixup " << row.road << " #" << row.index << ' ' << (row.op == FixupOp::Move ? "move" : row.op == FixupOp::Insert ? "insert" : "delete")
-					<< " (" << result.before.x << ", " << result.before.z << ") -> (" << result.after.x << ", " << result.after.z << "), road length "
-					<< result.lengthBefore << " -> " << result.lengthAfter << "\n";
-		}
+	}
+	if (!fixupsPath.empty())
+		haveHand = readTable(fixupsPath, hand);
+	if (haveGenerated || haveHand)
+	{
+		const RoadFixupApplied results = applyRoadFixupTables(roads, haveGenerated ? &generated : nullptr, haveHand ? &hand : nullptr);
+		if (haveGenerated)
+			logApplied("generated fixup", generated.rows, results.generated, false);
+		if (haveHand)
+			logApplied("fixup", hand.rows, results.hand, true);
 	}
 	return fromRoads(std::move(roads));
 }

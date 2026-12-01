@@ -232,7 +232,8 @@ void creator_event(const sapp_event* e)
 	}
 }
 
-constexpr double kDragNear = 6, kDragFar = 60, kClickTime = 0.25;	// counts; seconds (MINE)
+constexpr double kDragNear = 6, kDragFar = 60, kClickTime = 0.25;	// camera mode (input.right_drag): counts; seconds (MINE). The right press holds the camera still until a drag passes these
+constexpr double kRmbCancel = 6;	// counts: a right press on a target dragged this far is no click (the hold menu is off too)
 // An LMB drag on the world shows the selection box only when BOTH sides pass this: fixed pixels, not x ui::scale (the original's
 // test, 1407f2c30; kenshi-rwh.134). Below it the release is the ordinary click.
 constexpr double kBoxDragPx = 4;
@@ -555,14 +556,18 @@ void event(const sapp_event* e)
 			if (menu_shown() || dev::mirrorLocked()) { break; }	// follow mode (kenshi-cym.40.2.5): the player's clicks, look and orbit are locked	// a click no window took, under the title, the creator or a full-screen menu: no look, pick, selection box or order (kenshi-k16.2.472.1)
 			if (e->mouse_button == SAPP_MOUSEBUTTON_RIGHT)
 			{
-				app.look = true;
-				sappcmd::lockMouse(true);
+				// The right button is the move order, not the camera (the original; kenshi-mth05): held on the ground it streams orders (rmb_stream), the
+				// cursor stays free. The camera is the middle button's.
+				app.rmbHeld = true;
+				app.rmbStream = false;
 				app.clickX = app.mouseX;
 				app.clickY = app.mouseY;
 				app.clickDrag = 0;
 				app.clickAt = ui::now();
-				app.clickPend[0] = app.clickPend[1] = 0;
 				app.lookDrag = false;
+				app.rmbCam = kRightDrag.get() == "camera";
+				app.clickPend[0] = app.clickPend[1] = 0;
+				if (app.rmbCam && !app.look) { app.look = true; sappcmd::lockMouse(true); }	// the camera mode: the cursor locks at the press, the camera holds still until the drag threshold
 				app.rmbAt = app.uiOn && app.sim.active() && !app.wmap.full ? ui::now() : -1;
 				// a locked door's (or a prisoner's) menu opens on the press, without the hold (ctx18_static.md; Shift keeps the hold)
 				if (app.rmbAt >= 0 && !(e->modifiers & SAPP_MODIFIER_SHIFT))
@@ -570,6 +575,12 @@ void event(const sapp_event* e)
 					const Pick p = pick_screen(app.clickX, app.clickY);
 					const simlink::Interactable* t = p.kind == Pick::Door ? app.sim.thing(p.id) : nullptr;
 					if ((t && t->state == simlink::Interactable::kLocked) || (p.kind == Pick::Character && locked_cage(app.sim, p.id))) { app.rmbAt -= kHoldMenu; }	// a prisoner's two menus too (k16.2.105.1)
+				}
+				// A press on open ground is the first order at once and starts the stream; Shift keeps the plain queued click on the release, no stream
+				if (!app.rmbCam && app.rmbAt >= 0 && !(e->modifiers & SAPP_MODIFIER_SHIFT) && pick_screen(app.clickX, app.clickY).kind == Pick::Ground)
+				{
+					sim_click(app.clickX, app.clickY, true, false);
+					rmb_stream_begin();
 				}
 			}
 			if (e->mouse_button == SAPP_MOUSEBUTTON_MIDDLE) { app.orbit = true; sappcmd::lockMouse(true); }
@@ -617,12 +628,14 @@ void event(const sapp_event* e)
 		case SAPP_EVENTTYPE_MOUSE_UP:
 			if (dev::mirrorLocked() && !app.look && !app.orbit) { break; }
 			if (e->mouse_button == SAPP_MOUSEBUTTON_MIDDLE && app.orbit) { app.orbit = false; sappcmd::lockMouse(app.look); }
-			if (e->mouse_button == SAPP_MOUSEBUTTON_RIGHT && app.look)	// not after the hold menu took over the button
+			if (e->mouse_button == SAPP_MOUSEBUTTON_RIGHT && app.rmbHeld)	// not after the hold menu took over the button
 			{
-				app.look = false;
-				sappcmd::lockMouse(false);
-				// a menu_query still waiting (k16.2.121): the release is that right-click menu's, not a default click; it opens on the answer
-				if (!app.lookDrag && !app.wmap.full && app.sim.active() && !menuPending.on) { sim_click(app.clickX, app.clickY, true, e->modifiers & SAPP_MODIFIER_SHIFT); }
+				const bool streamed = app.rmbStream, cam = app.rmbCam, dragged = app.lookDrag;
+				app.rmbHeld = app.rmbStream = app.rmbCam = false;
+				if (cam) { app.look = false; sappcmd::lockMouse(app.orbit); if (dragged) { break; } }	// a look drag's release sends no order
+				// a menu_query still waiting (k16.2.121): the release is that right-click menu's, not a default click; it opens on the answer.
+				// A streamed press already sent its orders; a press on a target dragged away is cancelled.
+				if (!streamed && app.clickDrag < kRmbCancel && !app.wmap.full && app.sim.active() && !menuPending.on) { sim_click(app.clickX, app.clickY, true, e->modifiers & SAPP_MODIFIER_SHIFT); }
 			}
 			break;
 		case SAPP_EVENTTYPE_MOUSE_MOVE:
@@ -631,22 +644,21 @@ void event(const sapp_event* e)
 			if (!gDraining) { pointer::set(e->mouse_x, e->mouse_y); }	// a script's injected move (queued ones were stored by queue_event, newer ones must not be overwritten)
 		{
 			double dx = e->mouse_dx, dy = e->mouse_dy;
-			if (app.look && !app.lookDrag)	// a press not yet a drag: the camera holds still, so the click picks where it went down
+			if (app.rmbHeld) { app.clickDrag += std::fabs(dx) + std::fabs(dy); }
+			if (app.rmbHeld && app.rmbCam && app.look && !app.lookDrag)	// camera mode, a press not yet a drag: the camera holds still, so the click picks where it went down
 			{
-				app.clickDrag += std::fabs(dx) + std::fabs(dy);
 				app.clickPend[0] += dx;
 				app.clickPend[1] += dy;
 				app.lookDrag = app.clickDrag >= kDragFar || (app.clickDrag >= kDragNear && ui::now() - app.clickAt >= kClickTime);
 				if (!app.lookDrag) { break; }
-				dx = app.clickPend[0];
+				dx = app.clickPend[0];	// the held-back counts go to the ease with the rest: no jump at the threshold
 				dy = app.clickPend[1];
 			}
 			if ((app.look || app.orbit || held("mouse_rotate")) && !dev::mirrorLocked())	// the floating camera clamps the pitch (update_rts)
 			{
-				if (app.follow && !driving()) { app.followOffset += dx * 0.0025; }	// orbit; while driving, mouse look steers
-				else { app.yaw += dx * 0.0025; }
-				app.lookDx += dx;
-				app.pitch = std::fmax(-1.55, std::fmin(1.55, app.pitch - dy * 0.0025));
+				// not applied here: the camera eases after the mouse (apply_look_ease, per frame), so no threshold or burst of motion is a jump
+				app.lookPend[0] += dx;
+				app.lookPend[1] += dy;
 			}
 		}
 			break;
@@ -671,6 +683,7 @@ void event(const sapp_event* e)
 			memset(app.keys, 0, sizeof app.keys);
 			app.look = false;
 			app.orbit = false;
+			app.rmbHeld = app.rmbStream = app.rmbCam = false;
 			break;
 		default:
 			break;

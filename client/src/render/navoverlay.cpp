@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -31,6 +32,48 @@ namespace
 	// no bound (a dense town's navmesh is tens of thousands of polygons: hundreds of thousands of vertices), so a full context silently dropped the HUD,
 	// minimap, labels and windows after it, the same k16.19.6 bug the trails had. Past the cap the overlay stops and says so; the rest of the frame keeps its vertices.
 	constexpr int kMaxVertices = 56000;
+}
+
+namespace
+{
+	// A polygon's centre, unit normal (up) and horizontal reach, computed once per tile instead of in every pass of every frame (kenshi-6z352: a resident tile
+	// holds tens of thousands of polygons, and the three passes + the flood + the hover walked every one of them with Newell's method, ~30 ms a frame,
+	// whatever the range). A tile is replaced, never edited in place (a door patch changes flags/area/links, not the vertices), so the key is the tile pointer
+	// with its salt and shape.
+	struct PolyInfo { float c[3], n[3], r; };
+	struct TileInfo { unsigned salt = 0; int polys = -1, x = 0, y = 0; std::vector<PolyInfo> info; };
+	const std::vector<PolyInfo>& tile_info(const dtMeshTile* tile)
+	{
+		static std::unordered_map<const dtMeshTile*, TileInfo> cache;
+		TileInfo& ti = cache[tile];
+		const dtMeshHeader& h = *tile->header;
+		if (ti.polys == h.polyCount && ti.salt == tile->salt && ti.x == h.x && ti.y == h.y) { return ti.info; }
+		ti.salt = tile->salt; ti.polys = h.polyCount; ti.x = h.x; ti.y = h.y;
+		ti.info.assign(h.polyCount, PolyInfo{});
+		for (int i = 0; i < h.polyCount; i++)
+		{
+			const dtPoly& poly = tile->polys[i];
+			PolyInfo& o = ti.info[i];
+			for (int j = 0; j < poly.vertCount; j++)
+			{
+				const float* u = &tile->verts[poly.verts[j] * 3];
+				const float* v = &tile->verts[poly.verts[(j + 1) % poly.vertCount] * 3];
+				o.n[0] += (u[1] - v[1]) * (u[2] + v[2]);
+				o.n[1] += (u[2] - v[2]) * (u[0] + v[0]);
+				o.n[2] += (u[0] - v[0]) * (u[1] + v[1]);
+				for (int k = 0; k < 3; k++) { o.c[k] += u[k] / poly.vertCount; }
+			}
+			const float l = std::sqrt(o.n[0] * o.n[0] + o.n[1] * o.n[1] + o.n[2] * o.n[2]);
+			if (l > 0) { for (int k = 0; k < 3; k++) { o.n[k] /= l; } }
+			if (o.n[1] < 0) { for (int k = 0; k < 3; k++) { o.n[k] = -o.n[k]; } }
+			for (int j = 0; j < poly.vertCount; j++)
+			{
+				const float* u = &tile->verts[poly.verts[j] * 3];
+				o.r = std::max(o.r, std::hypot(u[0] - o.c[0], u[2] - o.c[2]));
+			}
+		}
+		return ti.info;
+	}
 }
 
 float overlay_range() { const double r = kRange.get(); return r > 0 ? (float)r : kNoLimit; }
@@ -77,23 +120,33 @@ void draw_navmesh(const knav::NavMesh& mesh, const float mvp[16], const double c
 	{
 		return !(focus[0] < h.bmin[0] - kRadius || focus[0] > h.bmax[0] + kRadius || focus[2] < h.bmin[2] - kRadius || focus[2] > h.bmax[2] + kRadius);
 	};
-	// a polygon's centre and unit normal (Newell's method; y up)
+	// The tiles in range, once a frame: dtNavMesh::getMaxTiles() is the whole world's slot count (1,327,104 at 1152 x 1152), and walking every slot in each of
+	// the four passes cost ~8 ms apiece whatever the range (kenshi-6z352). The grid cells the range covers hold the same tiles `visible` keeps.
+	std::vector<const dtMeshTile*> inRange;
+	{
+		int x0, y0, x1, y1;
+		const float lo[3] = { (float)focus[0] - kRadius, 0, (float)focus[2] - kRadius }, hi[3] = { (float)focus[0] + kRadius, 0, (float)focus[2] + kRadius };
+		nav.calcTileLoc(lo, &x0, &y0);
+		nav.calcTileLoc(hi, &x1, &y1);
+		const dtMeshTile* at[8];
+		for (int y = y0; y <= y1; y++)
+		{
+			for (int x = x0; x <= x1; x++)
+			{
+				const int n = nav.getTilesAt(x, y, at, 8);
+				for (int k = 0; k < n; k++) { if (at[k]->header && visible(*at[k]->header)) { inRange.push_back(at[k]); } }
+			}
+		}
+	}
+	// a polygon's centre and unit normal (Newell's method; y up), from the tile's cache
 	auto plane = [](const dtMeshTile* tile, const dtPoly& poly, float c[3], float n[3])
 	{
-		c[0] = c[1] = c[2] = n[0] = n[1] = n[2] = 0;
-		for (int j = 0; j < poly.vertCount; j++)
-		{
-			const float* u = &tile->verts[poly.verts[j] * 3];
-			const float* v = &tile->verts[poly.verts[(j + 1) % poly.vertCount] * 3];
-			n[0] += (u[1] - v[1]) * (u[2] + v[2]);
-			n[1] += (u[2] - v[2]) * (u[0] + v[0]);
-			n[2] += (u[0] - v[0]) * (u[1] + v[1]);
-			for (int k = 0; k < 3; k++) { c[k] += u[k] / poly.vertCount; }
-		}
-		const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-		if (l > 0) { for (int k = 0; k < 3; k++) { n[k] /= l; } }
-		if (n[1] < 0) { for (int k = 0; k < 3; k++) { n[k] = -n[k]; } }
+		const PolyInfo& pi = tile_info(tile)[&poly - tile->polys];
+		std::copy(pi.c, pi.c + 3, c);
+		std::copy(pi.n, pi.n + 3, n);
 	};
+	// a polygon whose every point lies at or beyond the range from the focus (the fade is 0 there): nothing of it draws
+	auto outside = [&](const PolyInfo& pi) { return std::hypot(pi.c[0] - focus[0], pi.c[2] - focus[2]) - pi.r >= kRadius; };
 	const float stairCos = std::cos(bands.stair * 0.0174533f), flatCos = std::cos(bands.flat * 0.0174533f);
 	auto stairWeight = [&](const float* c) { return std::clamp(kStairRange + 1 - (float)(std::abs(c[1] - bands.ref) / bands.band), 0.0f, 1.0f); };
 	// the surface: the polygon holding `at` (in XZ, the nearest in height within the band), flooded across links while the slope barely changes
@@ -102,14 +155,14 @@ void draw_navmesh(const knav::NavMesh& mesh, const float mvp[16], const double c
 	{
 		dtPolyRef found = 0;
 		double best = maxDy;
-		for (int t = 0; t < nav.getMaxTiles(); t++)
+		for (const dtMeshTile* tile : inRange)
 		{
-			const dtMeshTile* tile = nav.getTile(t);
-			if (!tile || !tile->header || !visible(*tile->header)) { continue; }
 			for (int i = 0; i < tile->header->polyCount; i++)
 			{
 				const dtPoly& poly = tile->polys[i];
 				if (poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION || poly.flags == 0) { continue; }	// flags 0: no seed reaches it (the bake's prune)
+				const PolyInfo& pi = tile_info(tile)[i];
+				if (std::hypot(pi.c[0] - p[0], pi.c[2] - p[2]) > pi.r) { continue; }	// p lies outside the polygon's reach
 				bool in = false;
 				for (int j = 0, k = poly.vertCount - 1; j < poly.vertCount; k = j++)
 				{
@@ -155,14 +208,14 @@ void draw_navmesh(const knav::NavMesh& mesh, const float mvp[16], const double c
 	ovl::disable_texture();
 	// fills: the surface faintly (a fan each), so the floor being walked reads as one; stairs and ramps orange
 	ovl::begin_triangles();
-	for (int t = 0; t < nav.getMaxTiles(); t++)
+	for (const dtMeshTile* tile : inRange)
 	{
-		const dtMeshTile* tile = nav.getTile(t);
-		if (!tile || !tile->header || !visible(*tile->header)) { continue; }
 		for (int i = 0; i < tile->header->polyCount; i++)
 		{
 			const dtPoly& poly = tile->polys[i];
 			if (poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION || poly.flags == 0) { continue; }
+			const PolyInfo& pi = tile_info(tile)[i];
+			if (!bands.trace && std::hypot(pi.c[0] - focus[0], pi.c[2] - focus[2]) >= kRadius) { continue; }	// the fade is 0 from the range on
 			float c[3], n[3];
 			plane(tile, poly, c, n);
 			const bool stair = n[1] < stairCos;
@@ -216,15 +269,14 @@ void draw_navmesh(const knav::NavMesh& mesh, const float mvp[16], const double c
 		}
 	}
 	ovl::begin_lines();
-	for (int t = 0; t < nav.getMaxTiles(); t++)
+	for (const dtMeshTile* tile : inRange)
 	{
-		const dtMeshTile* tile = nav.getTile(t);
-		if (!tile || !tile->header || !visible(*tile->header)) { continue; }
 		const dtMeshHeader& h = *tile->header;
 		for (int i = 0; i < h.polyCount; i++)
 		{
 			const dtPoly& poly = tile->polys[i];
 			if (poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION || (poly.flags == 0 && !bands.pruned)) { continue; }
+			if (outside(tile_info(tile)[i])) { continue; }	// every edge's fade is 0
 			const knav::Area area = (knav::Area)poly.getArea();
 			float pc[3], pn[3];
 			plane(tile, poly, pc, pn);

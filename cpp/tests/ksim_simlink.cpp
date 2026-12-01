@@ -2415,6 +2415,221 @@ int main()
 			std::cout << "low detail: outside " << lowFrames << " frames in " << span << " ticks; switches both ways\n";
 		}
 
+		// An off-arena squad of three at (x, z): the first member carries a MemberDelta (a demoted-before member). Returns the squad.
+		const auto spawnFarSquad = [&](World& w, double x, double z, std::vector<std::uint64_t>& ids) -> flecs::entity
+		{
+			flecs::world& ecs = const_cast<flecs::world&>(w.sim->world().ecs());
+			std::string character;
+			for (const kdata::Record* record : w.gd->byType(kworld::itemTypeByName("CHARACTER")))
+			{
+				std::uint64_t build = 1;
+				try
+				{
+					w.data->makeFighter(*w.gd, record->stringID, "", build, "");
+					character = record->stringID;
+					break;
+				} catch (const std::exception&) {
+				}
+			}
+			test::require(!character.empty(), "far ring: no buildable CHARACTER record");
+			flecs::entity squad = ksim::state::createInstance(ecs);
+			squad.set<ksim::state::SquadInstance>(ksim::state::SquadInstance{});
+			squad.set<ksim::state::Position>(ksim::state::Position{x, z});
+			for (int i = 0; i < 3; ++i)
+			{
+				flecs::entity member = ksim::state::createInstance(ecs);
+				member.set<ksim::state::CharacterInstance>(ksim::state::CharacterInstance{character});
+				member.add<ksim::state::MemberOf>(squad);
+				if (i == 0)
+				{
+					ksim::state::MemberDelta delta;
+					delta.mask = ksim::state::MemberDelta::kLook;
+					delta.name = "Far Test";
+					delta.female = 1;
+					member.set<ksim::state::MemberDelta>(std::move(delta));
+				}
+				ids.push_back(member.get<ksim::state::Id>()->value);
+			}
+			return squad;
+		};
+
+		// ---- the far ring (kenshi-ld54): the characters of an unpromoted squad in the interest, outside the bounds ----
+		// They arrive as low-detail figures under the id promotion will give them; promoting the squad switches them to full detail with
+		// no event 11.
+		{
+			World fw = makeWorld(order, data, gd, nav);
+			ksim::CombatArena* arena = const_cast<ksim::CombatArena*>(fw.sim->combat());
+			fw.context.paused = true;
+			std::promise<int> portPromise;
+			ks::ServerOptions options;
+			options.onListening = [&portPromise](int listening) { portPromise.set_value(listening); };
+			ks::SimLinkServer server(*fw.sim, fw.context, options);
+			server.listen();
+			const int port = portPromise.get_future().get();
+			std::atomic<bool> stop{false};
+			std::thread thread([&]() { server.run(stop); });
+			const struct FarJoiner
+			{
+				std::atomic<bool>& stop;
+				std::thread& thread;
+				~FarJoiner()
+				{
+					stop.store(true);
+					if (thread.joinable())
+						thread.join();
+				}
+			} joiner{stop, thread};
+			Client c(port);
+			c.send(helloFrame(fw.context.dataHash));
+			test::require(c.pump([&]() { return c.snapshots >= 1 && !c.dec.bounds.empty(); }, 5000), "far ring: no initial snapshot");
+			const auto box = c.dec.bounds.front();
+			double px = 0, pz = 0;
+			server.call([&]() { px = arena->find(fw.duel.player)->x; pz = arena->find(fw.duel.player)->z; });
+			// A squad of three off the arena, outside the bounds.
+			std::vector<std::uint64_t> members;
+			flecs::entity squadEntity;
+			server.call([&]() { squadEntity = spawnFarSquad(fw, box.maxX + 20.0, pz, members); });
+			simlink::OrderWriter orders;
+			std::vector<std::uint8_t> out;
+			const std::uint32_t seqInterest = orders.setInterest(out, static_cast<float>(px), static_cast<float>(pz), static_cast<float>(box.maxX - px + 800.0));
+			c.send(out);
+			c.send(rawOrder(7000, 40, [](auto& v) { put<std::uint8_t>(v, 0); })); // unpause
+			test::require(c.pump([&]() { return c.find(9, seqInterest) != nullptr; }, 5000), "far ring: interest not acknowledged");
+			const auto lastFlags = [&](std::uint64_t id) { return c.extras.dynLog[id].empty() ? 0u : c.extras.dynLog[id].back().second; };
+			test::require(c.pump([&]() { for (const std::uint64_t id : members) if ((lastFlags(id) & simlink::kLowDetail) == 0) return false; return true; }, 10000),
+				"far ring: an unpromoted squad's members never arrived with the low-detail flag");
+			const auto elevens = [&]()
+			{
+				std::size_t n = 0;
+				for (const std::uint16_t kind : c.extras.eventKinds)
+					n += kind == 11 ? 1 : 0;
+				return n;
+			};
+			// The member demoted before draws as itself while far (its MemberDelta's name), not as its template.
+			server.call([&]()
+			{
+				std::vector<ksim::Simulation::FarFigure> figures;
+				fw.sim->farFigures([&](double x, double) { return std::abs(x - (box.maxX + 20.0)) < 1.0; }, figures);
+				bool found = false;
+				for (const ksim::Simulation::FarFigure& figure : figures)
+				{
+					if (figure.member->id == members.front())
+					{
+						found = true;
+						test::require(figure.member->fighter.name == "Far Test" && figure.member->fighter.look.female == 1, "far ring: the far figure ignores the member's MemberDelta look");
+					}
+				}
+				test::require(found, "far ring: the delta member is not in the far figures");
+			});
+			const std::size_t before = elevens();
+			bool promoted = false;
+			// The bounds reach the squad (here it is put on the player's ground, on the mesh) and it promotes in the same step.
+			server.call([&]()
+			{
+				squadEntity.set<ksim::state::Position>(ksim::state::Position{px, pz});
+				promoted = fw.sim->promoteForOrder(members.front()) && arena->find(members.front()) != nullptr;
+			});
+			test::require(promoted, "far ring: the squad did not promote");
+			const std::uint64_t t0 = c.lastSnapshotEnd;
+			test::require(c.pump([&]() { return c.lastSnapshotEnd >= t0 + 40; }, 20000), "far ring: ticks did not run after the promotion");
+			test::require(elevens() == before, "far ring: promotion sent an event 11 (the ids must carry over)");
+			test::require((lastFlags(members.front()) & simlink::kLowDetail) == 0, "far ring: a promoted member is still low detail");
+			std::cout << "far ring: " << members.size() << " members low detail, promoted with no event 11\n";
+		}
+
+		// ---- the far ring inside the bounds (kenshi-ld54): a squad the bounds have reached but promotion has not yet given bodies stays a
+		// low-detail figure (no event 11) until its arena body takes the id ----
+		{
+			World fw = makeWorld(order, data, gd, nav);
+			ksim::CombatArena* arena = const_cast<ksim::CombatArena*>(fw.sim->combat());
+			fw.context.paused = true; // the squad has no Detail component: promotion never picks it, so it lags for as long as the test runs
+			std::promise<int> portPromise;
+			ks::ServerOptions options;
+			options.onListening = [&portPromise](int listening) { portPromise.set_value(listening); };
+			ks::SimLinkServer server(*fw.sim, fw.context, options);
+			server.listen();
+			const int port = portPromise.get_future().get();
+			std::atomic<bool> stop{false};
+			std::thread thread([&]() { server.run(stop); });
+			const struct FarJoiner
+			{
+				std::atomic<bool>& stop;
+				std::thread& thread;
+				~FarJoiner()
+				{
+					stop.store(true);
+					if (thread.joinable())
+						thread.join();
+				}
+			} joiner{stop, thread};
+			Client c(port);
+			c.send(helloFrame(fw.context.dataHash));
+			test::require(c.pump([&]() { return c.snapshots >= 1 && !c.dec.bounds.empty(); }, 5000), "far ring in bounds: no initial snapshot");
+			double px = 0, pz = 0;
+			server.call([&]() { px = arena->find(fw.duel.player)->x; pz = arena->find(fw.duel.player)->z; });
+			std::vector<std::uint64_t> members;
+			flecs::entity squadEntity;
+			server.call([&]() { squadEntity = spawnFarSquad(fw, px + 30.0, pz, members); }); // inside the bounds, no body in the arena
+			simlink::OrderWriter orders;
+			std::vector<std::uint8_t> out;
+			const std::uint32_t seqInterest = orders.setInterest(out, static_cast<float>(px), static_cast<float>(pz), 800.0f);
+			c.send(out);
+			c.send(rawOrder(7000, 40, [](auto& v) { put<std::uint8_t>(v, 0); })); // unpause
+			test::require(c.pump([&]() { return c.find(9, seqInterest) != nullptr; }, 5000), "far ring in bounds: interest not acknowledged");
+			const auto lastFlags = [&](std::uint64_t id) { return c.extras.dynLog[id].empty() ? 0u : c.extras.dynLog[id].back().second; };
+			test::require(c.pump([&]() { for (const std::uint64_t id : members) if ((lastFlags(id) & simlink::kLowDetail) == 0) return false; return true; }, 10000),
+				"far ring in bounds: a squad inside the bounds without bodies was not sent low detail");
+			std::size_t elevens = 0;
+			for (const std::uint16_t kind : c.extras.eventKinds)
+				elevens += kind == 11 ? 1 : 0;
+			test::require(elevens == 0, "far ring in bounds: a figure inside the bounds was dropped (event 11) before promotion");
+			std::cout << "far ring: squad inside the bounds stays low detail until promotion\n";
+		}
+
+		// ---- the far ring writes no state (kenshi-ld54): a run with a session covering far squads hashes as one without ----
+		{
+			World aw = makeWorld(order, data, gd, nav);
+			ksim::CombatArena* arena = const_cast<ksim::CombatArena*>(aw.sim->combat());
+			aw.context.paused = true;
+			std::vector<std::uint64_t> ids;
+			double px = 0, pz = 0;
+			px = arena->find(aw.duel.player)->x;
+			pz = arena->find(aw.duel.player)->z;
+			spawnFarSquad(aw, px + 5000.0, pz, ids);
+			std::promise<int> portPromise;
+			ks::ServerOptions options;
+			options.onListening = [&portPromise](int listening) { portPromise.set_value(listening); };
+			ks::SimLinkServer server(*aw.sim, aw.context, options);
+			server.listen();
+			const int port = portPromise.get_future().get();
+			std::atomic<bool> stop{false};
+			std::thread thread([&]() { server.run(stop); });
+			Client c(port);
+			c.send(helloFrame(aw.context.dataHash));
+			test::require(c.pump([&]() { return c.snapshots >= 1; }, 5000), "far ring hash: no initial snapshot");
+			simlink::OrderWriter orders;
+			std::vector<std::uint8_t> out;
+			const std::uint32_t seqInterest = orders.setInterest(out, static_cast<float>(px), static_cast<float>(pz), 8000.0f);
+			c.send(out);
+			c.send(rawOrder(7000, 40, [](auto& v) { put<std::uint8_t>(v, 0); })); // unpause
+			test::require(c.pump([&]() { return c.find(9, seqInterest) != nullptr; }, 5000), "far ring hash: interest not acknowledged");
+			test::require(c.pump([&]() { return c.extras.dynLog.count(ids.front()) != 0; }, 20000), "far ring hash: the far figures never arrived");
+			const std::uint64_t until = c.lastSnapshotEnd + 100;
+			c.pump([&]() { return c.lastSnapshotEnd >= until; }, 10000);
+			stop.store(true);
+			thread.join();
+			const std::uint64_t endTick = aw.sim->clockTick();
+			const std::uint64_t withSession = aw.sim->stateHash();
+			World bw = makeWorld(order, data, gd, nav);
+			std::vector<std::uint64_t> idsB;
+			spawnFarSquad(bw, px + 5000.0, pz, idsB);
+			for (std::uint64_t t = bw.sim->clockTick() + 1; t <= endTick; ++t)
+				bw.sim->tick();
+			test::require(bw.sim->clockTick() == endTick, "far ring hash: the second run reached the same tick");
+			test::require(bw.sim->stateHash() == withSession, "far ring: a session covering far squads changes the state hash");
+			std::cout << "far ring: state hash equal with and without a session over " << endTick << " ticks\n";
+		}
+
 		// ---- order 60 action 14, the stealth KO (client-approved 2026-11-10) ----
 		// Refusals are answered at once (bad_target, not_allowed, bad_value for a queue flag and for any action above 14); an accepted
 		// order is applied at the next tick and the assassin starts the walk (Fighter::stealthKo).

@@ -466,6 +466,29 @@ bool cut_hidden(const double pos[3])
 
 bool char_cut_hidden(uint64_t id, const double pos[3])
 {
+	// The floor view's subject (kenshi-k16.2.236.15, the floor view model's step 4; k16.2.538 item 5): the model decides, never the wire's floor, which lags the
+	// model's view on a descent (the view flips on the hotspot, the wire's floor mid-flight). The subject is whoever the model follows: a V drive AND the RTS camera
+	// centred on a character (the free camera). Hidden only when the model's floor is above the shown level, which needs a manual step (R / F) above the subject;
+	// otherwise the shown level is the model's floor and the subject is drawn on every frame. Decided before the position tests: the body (the drawn position), its
+	// tag and its label (the placed one) get the same answer, one decision.
+	{
+		const int f = app.buildings.modelFloor(id);
+		if (f >= 0)
+		{
+			const bool hidden = f > app.buildings.floorStatus().shown;
+#ifdef KCLIENT_DEV_TOOLS
+			// One line per frame the followed subject is not drawn (the callers ask several times a frame): floor_threshold asserts there are none outside a
+			// manual step (kenshi-k16.2.236.15).
+			static uint64_t logged = ~0ull;
+			if (hidden && app.opt.debug && logged != (uint64_t)app.frames)
+			{
+				logged = (uint64_t)app.frames;
+				printf("floor: subject hidden id %llu frame %llu model floor %d shown %d\n", (unsigned long long)id, (unsigned long long)app.frames, f, app.buildings.floorStatus().shown);
+			}
+#endif
+			return hidden;
+		}
+	}
 	// A hover peek cuts an unoccupied building at its floor (kenshi-k16.2.311: s-IV's floor-1 guards stayed drawn over a peeked, cut deck): the same rule as
 	// the occupied cut, with the peek's floor as the level the wire floor is held against.
 	int level = -1;
@@ -473,25 +496,6 @@ bool char_cut_hidden(uint64_t id, const double pos[3])
 	{
 		level = app.buildings.peekCutFloor(pos);
 		if (level < 0) { return false; }
-	}
-	// The camera subject (kenshi-k16.2.236.15, the floor view model's step 4): the model decides, never the wire's floor, which lags the model's view on
-	// a descent (the view flips one rise below the top, the wire's floor mid-flight). Hidden only when the model's floor is above the shown level, which
-	// needs a manual step (R / F) above the subject; otherwise the shown level is the model's floor and the subject is drawn on every frame.
-	if (app.follow && app.followId == id)
-	{
-		const int f = app.buildings.modelFloor(id);
-		const bool hidden = f >= 0 && f > app.buildings.floorStatus().shown;
-#ifdef KCLIENT_DEV_TOOLS
-		// One line per frame the followed subject is not drawn (the callers ask several times a frame): floor_threshold asserts there are none outside a
-		// manual step (kenshi-k16.2.236.15).
-		static uint64_t logged = ~0ull;
-		if (hidden && app.opt.debug && logged != (uint64_t)app.frames)
-		{
-			logged = (uint64_t)app.frames;
-			printf("floor: subject hidden id %llu frame %llu model floor %d shown %d\n", (unsigned long long)id, (unsigned long long)app.frames, f, app.buildings.floorStatus().shown);
-		}
-#endif
-		return hidden;
 	}
 	const auto it = app.sim.decoder().chars.find(id);
 	if (it == app.sim.decoder().chars.end()) { return true; }
@@ -575,6 +579,7 @@ const cfg::Bool kOccluderFade{ cfg::Group{ "Building see-through" }, "camera.occ
 const cfg::Bool kHudText{ cfg::Group{ "Developer text" }, "debug.hud_text", false, "Debug: the top-left developer text block (camera, ground, zone, nearest town, counts, time, weather, timings, sim); needs --debug. Off: the F12 shot's .txt still carries every line (hud.* keys)" };
 const cfg::Text kShotDir{ cfg::Group{ "Screenshots" }, "screenshot.dir", "", "Where the screenshot key saves (and its .txt scene notes); empty: the user data dir's kclient/screenshots ($XDG_DATA_HOME or ~/.local/share; Windows %LOCALAPPDATA%\\OpenKenshi\\data)" };
 const cfg::Text kShotFormat{ cfg::Group{ "Screenshots" }, "screenshot.format", "webp", { "webp", "png" }, "The format of a shot nobody named (F12, scene_test, lockstep shots): webp = lossless WebP at a fast effort (cwebp -z 1, under 0.6 s at 1440p; Linux builds with libwebp; half the PNG size; the other platforms always write png), png. A path with an explicit .png / .webp keeps its extension" };
+const cfg::Text kRightDrag{ cfg::Group{ "Camera" }, "input.right_drag", "orders", { "orders", "camera" }, "What a right-button drag does: orders = move orders follow the cursor while the button is held (the original; the camera is the middle button), camera = it turns and tilts the camera (a plain click is still the move order; a hold on a target still opens the menu). The middle button turns the camera in both" };
 const cfg::Bool kPeek{ cfg::Group{ "Building see-through" }, "camera.peek", true, "Pointing at a building's inside from outside shows its walls as a ghost (ours; the original has none; playtest)" };
 const cfg::Text kSpeedUnit{ cfg::Group{ "HUD and labels" }, "ui.speed_unit", "kph", { "kph", "mph" }, "The unit of speeds in the panels (run speed, wind); the original shows mph" };
 // u/s -> the ui.speed_unit (1 u = 10 cm; mph: kinspect run_speed_mph.md, the exe's float)
@@ -959,6 +964,12 @@ const char* producer_cursor(const simlink::Interactable& t)
 {
 	const auto it = app.buildRecs.find(app.sim.decoder().str(t.record));
 	return it != app.buildRecs.end() && it->second.mining == 0 ? "use" : "mine";
+}
+// The verb the producer's context menu row shows: Mine (a mining producer), Man (a turret), Operate; the work progress bar names it as a gerund.
+const char* producer_verb(const simlink::Interactable& t)
+{
+	if (std::string(producer_cursor(t)) == "mine") { return "Mine"; }
+	return t.kind == simlink::Interactable::kMachine && t.hasMachine && t.machineKind == 3 ? "Man" : "Operate";
 }
 
 // Work a producer (a deposit, a mine; MINE_SELL_SLICE 3.1): order 60 action 4, the server walks the selection there and they operate it until it is
@@ -1748,12 +1759,12 @@ static void shot_route(const std::string& shotPath, int frame)	// frame: app.fra
 	fprintf(f, "# shot\t%s\tframe\t%d\ttick\t%.2f\t%s\n", tsv_text(shotPath).c_str(), frame, app.sim.tick(), tsv_text(app.sim.status()).c_str());
 	{
 		// The floor view's stair latch (kenshi-k16.2.236.8.4.3): the feet's building-local y against the two switch lines, the origin floor and the level it shows, and
-		// the hotspot's consumed state: armed (hot, will fire on the line) or fired (cold until the feet pass rearm_y, about 2 steps past the line).
+		// the hotspot's consumed state: armed (hot) or disabled (it fired, and stays cold until the feet are a few steps clear of the stairwell).
 		const auto& li = app.buildings.latchInfo();
 		if (li.on)
 		{
-			fprintf(f, "floor\tlatch\ty\t%.2f\tup_line\t%.2f\tlow_line\t%.2f\torigin\t%d\tshown\t%d\t%s\trearm_y\t%.2f\tto_rearm\t%.2f\n", li.y, li.upperLine, li.lowerLine, li.origin, li.side,
-				li.fired ? "fired" : "armed", li.rearmY, li.fired ? li.rearmY - li.y : 0.0);
+			fprintf(f, "floor\tlatch\ty\t%.2f\tup_edge\t%.2f\tdown_bottom\t%.2f\tdown_top\t%.2f\torigin\t%d\tshown\t%d\t%s\n", li.y, li.lowerLine, li.downBottom, li.upperLine, li.origin, li.side,
+				li.fired ? "disabled" : "armed");
 		}
 		else { fputs("floor\tlatch\toff\n", f); }
 	}
@@ -3749,7 +3760,7 @@ static std::string town_tip(const simlink::SimLinkDecoder& d, const simlink::Sim
 	const auto row = [&](const char* label, const std::string& v) { s += std::string("\n") + label + "\t" + v; };
 	if (t.owner)
 	{
-		row("Faction:", faction_name(d, t.owner));
+		row("{TipMarkup}Faction:", "{TipText}" + faction_name(d, t.owner));	// the label as a header (the map tip turns TipMarkup into MapTipHeader), the value plain
 		const auto r = std::find_if(d.relations.begin(), d.relations.end(), [&](const auto& x) { return x.faction == t.owner; });
 		if (r != d.relations.end()) { row("Relations:", std::to_string((int)r->value)); }
 	}

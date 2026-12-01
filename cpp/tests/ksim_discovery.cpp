@@ -223,6 +223,8 @@ struct Pick
 	std::string sid;
 	std::int32_t type = 0;
 	double x = 0, z = 0;
+	double room = 0; // along (dx, dz), from the town to the end of its 3x3 zone block (the zone gate, kenshi-rwh.29)
+	double dx = 1, dz = 0;
 };
 
 } // namespace
@@ -257,10 +259,17 @@ int main(int argc, char** argv)
 						picks[type] = Pick{town.stringID, type, at.x, at.z};
 					continue;
 				}
-				if (town.placementIndices.size() != 1 || std::hypot(at.x - ks::kHubX, at.z - ks::kHubZ) < 40000.0)
+				if (town.placementIndices.size() != 1 || std::hypot(at.x - ks::kHubX, at.z - ks::kHubZ) < 40000.0 || at.declaredCells.size() > 1)
 					continue;
+				// The block ends 2 zones above the town's cell and 1 below it: the room along the best of the four axis directions.
+				const double rooms[4] = {(at.cell.x + 2) * kworld::kZoneSize + kworld::kWorldMin - at.x, at.x - ((at.cell.x - 1) * kworld::kZoneSize + kworld::kWorldMin),
+					(at.cell.z + 2) * kworld::kZoneSize + kworld::kWorldMin - at.z, at.z - ((at.cell.z - 1) * kworld::kZoneSize + kworld::kWorldMin)};
+				const int best = static_cast<int>(std::max_element(rooms, rooms + 4) - rooms);
+				const double room = rooms[best];
+				if (type != 2 && room < Simulation::discoveryRadius(type) + 100.0)
+					continue; // the radius could not be probed inside the gate
 				if (picks.count(type) == 0)
-					picks[type] = Pick{town.stringID, type, at.x, at.z};
+					picks[type] = Pick{town.stringID, type, at.x, at.z, room, best < 2 ? (best == 0 ? 1.0 : -1.0) : 0.0, best >= 2 ? (best == 2 ? 1.0 : -1.0) : 0.0};
 			}
 		}
 		// Type 0 TOWNs (camps, nests) have no placement in the leveldata (nests are spawned), so they only get the radius check.
@@ -304,11 +313,14 @@ int main(int argc, char** argv)
 		{
 			if (type == 8 || type == 10)
 				continue;
+			// The zone gate (kenshi-rwh.29) bounds a position to the 3x3 block around the town's zone: +x reaches 4608 to 9216 from the town, so the radius decides for 4250 and 8500 (towns picked with room for it) and the gate cuts type 2 (17000): probe it at the block's end.
 			const double radius = Simulation::discoveryRadius(type);
-			r.goAndCheck(pick.x + radius + 50.0, pick.z);
-			test::require(!r.discovered(pick.sid), "type " + std::to_string(type) + ": not discovered at radius + 50");
-			r.goAndCheck(pick.x + radius - 50.0, pick.z);
-			test::require(r.discovered(pick.sid) && !r.visited(pick.sid), "type " + std::to_string(type) + ": discovered at radius - 50, not visited");
+			const double in = type == 2 ? pick.room - 50.0 : radius - 50.0;
+			const double out = type == 2 ? pick.room + 50.0 : radius + 50.0;
+			r.goAndCheck(pick.x + pick.dx * out, pick.z + pick.dz * out);
+			test::require(!r.discovered(pick.sid), "type " + std::to_string(type) + ": not discovered outside (radius, or the zone block for type 2)");
+			r.goAndCheck(pick.x + pick.dx * in, pick.z + pick.dz * in);
+			test::require(r.discovered(pick.sid) && !r.visited(pick.sid), "type " + std::to_string(type) + ": discovered inside, not visited");
 			r.goAndCheck(pick.x + 410.0, pick.z);
 			test::require(!r.visited(pick.sid), "type " + std::to_string(type) + ": not visited at 410");
 			r.goAndCheck(pick.x + 390.0, pick.z);

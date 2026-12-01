@@ -99,7 +99,7 @@ namespace audio
 		void setZone(Zone z);
 		void setDay(bool day);
 		// Enter_Building / Enter_Building_Big / Leave_Building (1406b0140): on entry the Indoors switch = material (Metal / Stone / Wicker, from the building's
-		// `interior ambience`; "" leaves it) and the Building_Integrity RTPC = integrity (>= 0) are set first. No-op when `inside` did not change.
+		// `interior ambience`; "" leaves it) and the Building_Integrity RTPC = integrity (>= 0) are set first. Posts on every call: the caller decides when the building hand changed (audiohook).
 		void setIndoors(bool inside, bool big = false, const std::string& material = std::string(), float integrity = -1);
 		// Height of the camera above the ground under it, world units (the game: (camera y - ground y) / 2000 * 100 -> Camera_Zoom).
 		void setCameraHeight(float h);

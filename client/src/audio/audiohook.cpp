@@ -113,7 +113,7 @@ namespace
 		std::vector<UiPost> uiEvents;	// audiohook_event() / audiohook_ui() calls the thread has not run yet
 		struct ObjectCmd { enum Kind { kRemove, kSwitch, kPost } kind; uint32_t object; std::string a, b; float gate; };
 		std::map<uint32_t, std::array<double, 3>> objects;	// world sound objects: the latest position of each
-		struct Indoor { bool inside = false, big = false; std::string material; float integrity = -1; } indoor;
+		struct Indoor { uint32_t hand = 0; bool enter = false, big = false; std::string material; float integrity = -1; } indoor;
 		std::vector<ObjectCmd> objectCmds;	// object switches, posts and removals the thread has not run yet, in order
 
 		void run();
@@ -271,7 +271,7 @@ namespace
 		auto lastBiome = audio::GameMusic::kNone;
 		auto lastZone = audio::GameAmbience::kNoZone;
 		bool lastDay = false;
-		bool lastInside = false;
+		uint32_t lastHand = 0;
 		std::unique_lock<std::mutex> lk(m);
 		while (!quit)
 		{
@@ -301,8 +301,16 @@ namespace
 				ind = indoor;
 			}
 			world.setListener(i.pos, i.fwd, i.right);
-			if (ind.inside != lastInside) { fprintf(stderr, "audio: %s%s Indoors=%s Building_Integrity=%.0f\n", ind.inside ? (ind.big ? "Enter_Building_Big" : "Enter_Building") : "Leave_Building", "", ind.material.c_str(), ind.integrity); lastInside = ind.inside; }
-			amb.setIndoors(ind.inside, ind.big, ind.material, ind.integrity);
+			if (ind.hand != lastHand)	// 1406b0140: only a changed hand posts; Leave first when the old one was a building (A -> B too), then Enter
+			{
+				if (lastHand) { fprintf(stderr, "audio: Leave_Building hand %u -> %u\n", lastHand, ind.hand); amb.setIndoors(false); }
+				if (ind.hand && ind.enter)
+				{
+					fprintf(stderr, "audio: %s hand %u Indoors=%s Building_Integrity=%.0f\n", ind.big ? "Enter_Building_Big" : "Enter_Building", ind.hand, ind.material.c_str(), ind.integrity);
+					amb.setIndoors(true, ind.big, ind.material, ind.integrity);
+				}
+				lastHand = ind.hand;
+			}
 			for (const auto& [id, p] : positions) { world.setObject(id, p.data()); }
 			for (const ObjectCmd& c : cmds)
 			{
@@ -434,11 +442,11 @@ void audiohook_object_switch(uint32_t object, const std::string& group, const st
 	objectCmd({ Hook::ObjectCmd::kSwitch, object, group, value, 0 });
 }
 
-void audiohook_indoors(bool inside, bool big, const std::string& material, float integrity)
+void audiohook_indoors(uint32_t hand, bool enter, bool big, const std::string& material, float integrity)
 {
 	if (!g_hook) { return; }
 	std::lock_guard<std::mutex> g(g_hook->m);
-	g_hook->indoor = { inside, big, material, integrity };
+	g_hook->indoor = { hand, enter, big, material, integrity };
 }
 
 void audiohook_object_post(uint32_t object, const std::string& event, float gate)

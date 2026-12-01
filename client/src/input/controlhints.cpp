@@ -763,7 +763,7 @@ void thing_menu(Hover& h, uint64_t id, const Context& ctx)
 		const bool turret = kind12 && t->hasMachine && t->machineKind == 3, furnace = kind12 && t->hasMachine && t->machineKind == 4;
 		if (!automatic || turret)
 		{
-			const bool mine = ctx.producerCursor && ctx.producerCursor(id) == "mine";
+			const bool mine = ctx.producerCursor && ctx.producerCursor(id) == "mine";	// the same verb as producer_verb (main.cpp), which the work progress bar names
 			menu_row(h, "menu_operate", mine ? "Mine" : turret ? "Man" : "Operate", "use", id, [pu = ctx.producerUse, id] { return pu && pu(id, false); });
 		}
 		if (!kind12 || furnace) { menu_row(h, "menu_open", "Open", "open", id, open); }

@@ -82,6 +82,8 @@ go through them. Adding a saved type = one list entry + a version bump.
 
 ## Layout
 
+One KSAV file. A navmesh sidecar `<save>.knavz` (the baked tiles of the zones holding player buildings) may sit beside it; it is not part of the save, not in the state hash, and a save without it is the same save (docs/formats/NAVMESH_CACHE.md "Per-save sidecar").
+
 All integers little-endian, fixed width. `str` = u32 byte length + bytes
 (UTF-8/raw, no terminator). `f64` = IEEE-754 bits as u64.
 

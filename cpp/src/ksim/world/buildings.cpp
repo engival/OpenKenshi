@@ -1466,6 +1466,8 @@ std::size_t Simulation::restandBuildings(bool navOnly)
 		one.scale = gameData_->find(one.buildingID)->floatOr("scale", 1.0f);
 		one.hasScale = true;
 	}
+	if (!navSidecar_.empty())
+		navigation_->loadSidecar(navSidecar_);
 	return navigation_->standBuildings(standing);
 }
 

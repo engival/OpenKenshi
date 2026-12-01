@@ -37,7 +37,8 @@ public:
 		std::string sid;             // the ROAD record's string id (empty for a hand-made road)
 		bool hidden = false;         // the ROAD's `hidden` flag (not drawn on the map; still walked)
 		std::vector<Marker> original; // the markers as the game data loads them, kept when a fixup row patched the road (else empty)
-		bool patched = false;        // a move / insert / delete row of the fixup table changed it (kworld/roadfixups.hpp)
+		bool patched = false;        // a move / insert / delete / split row of the fixup table changed it (kworld/roadfixups.hpp)
+		std::vector<std::uint32_t> origin; // per marker, where it came from (kOriginGenerated / kOriginHand | file line; 0 = the game data); empty = all game data
 	};
 
 	// The exe's scan radius (xz) for an entry or exit segment.
@@ -55,7 +56,9 @@ public:
 	// Throws kworld::Error when dataDir has no newland/leveldata. A later layer's road replaces an earlier one with the same string id.
 	// `fixupsPath` (empty = none): the road fixup table applied after the game data, never editing its files (kworld/roadfixups.hpp,
 	// docs/formats/ROAD_FIXUPS.md); an unreadable file, an unknown op or a newer version throws kworld::Error. Each applied row is logged to stderr once.
-	static RoadNetwork load(std::string_view dataDir, std::string_view fixupsPath = {});
+	// `normalizedPath` (empty = none): the generated data/fixups/roads_normalized.tsv, applied before the hand file; skipped with one warning naming
+	// the tool when its data stamp is not this data's. Nothing is normalized at load.
+	static RoadNetwork load(std::string_view dataDir, std::string_view fixupsPath = {}, std::string_view normalizedPath = {});
 	// A network from roads built by hand (tests); roads with under 2 markers or no length are dropped as the loader does.
 	static RoadNetwork fromRoads(std::vector<Road> roads);
 

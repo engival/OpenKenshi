@@ -67,6 +67,7 @@ namespace ui
 	void setHints(const HintBlock& b);
 	bool hintsShown();	// the panel is up this frame (setting on and lines to show)
 	HintBlock shownHints();	// what it shows (scripted tests), empty when hidden
+	Rect tooltipRect();	// where the floating tooltip draws this frame, pixels (scripted tests); empty when none
 	Rect hintsRect();	// where it draws this frame, pixels (scripted tests); empty when hidden
 	// The screen the panel docks to (the HUD while shown): given the panel's size in pixels, its rect; an empty rect: undocked. Null clears.
 	void dockHints(std::function<Rect(float w, float h)> dock);

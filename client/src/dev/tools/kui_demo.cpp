@@ -166,6 +166,7 @@ struct Demo
 	ui::SquadsState sq;
 	std::string sqLog;	// the squad actions asked
 	int sqNext = 3;	// the host's running squad number ("Nameless_3"), never reused
+	bool showMapTip = false;	// --show maptip: the map with the hub's town tip hovered (frames 119-126), the screenshot at 127 (kenshi-05rbi)
 	bool showSquads = false;	// --show squads: the screenshot ends on the squads window
 	std::unique_ptr<ui::Research> research;
 	ui::ResearchState rs;
@@ -1027,12 +1028,16 @@ void build()
 	}
 	demo.overview = std::make_unique<ui::Overview>(std::move(oa), std::move(ma));
 	{
+		// The hub's tip in main.cpp town_tip's shape (the rows of the user's The Hub capture, kenshi-ztg6); the names are our own.
+		static const char* const kHubTip = "{TipTitle}Crossroads\n{TipMarkup}Faction:\t{TipText}Road Wardens\nRelations:\t0\nResidents max:\t12/12\nActual Num Residents:\t26"
+			"\nRoaming currentMax/desiredMax:\t0/0\nRoaming Population:\t0\nNum Roaming Squads:\t0\n{TipMarkup}Residents:\n{TipText}-Road Wardens"
+			"\n{TipText}-Drifters\n{TipText}-Dust Dogs\n{TipText}-Wanderers\n{TipText}-Hired Blades\n{TipText}-Night Pickers\n{TipText}-Salt Traders";
 		using K = ui::MapPlaceKind;
 		using T = ui::MapTier;
 		using R = ui::MapRelation;
 		ui::MapState& m = demo.map;	// stand-in places of our own around the middle of the world
 		m.places = {
-			{ "hub", K::kTown, T::kMin, -5000, 3000, "Crossroads", R::kNeutral, "Crossroads\n\nFaction\tTraders\nRelations\t0\nResidents\t40" },
+			{ "hub", K::kTown, T::kMin, -5000, 3000, "Crossroads", R::kNeutral, kHubTip },
 			{ "home", K::kOutpost, T::kMin, 8000, -6000, "Home", R::kPlayer, "" },
 			{ "stack", K::kVillage, T::kMid, 2000, 9000, "Stack", R::kAlly, "" },
 			{ "camp", K::kCamp, T::kMid, -9000, -4000, "Dust camp", R::kEnemy, "" },
@@ -3884,7 +3889,8 @@ void script()
 		for (int i = 0; i < 6; i++) { clickOn(ov.mapButton(2)); }
 		const ui::Rect hub = ov.mapMarker(0);
 		send(SAPP_EVENTTYPE_MOUSE_MOVE, hub.x + hub.w / 2, hub.y + hub.h / 2);
-		check(ov.mapArea()->tip() == demo.map.places[0].tip, "map: a visited town's tip under the pointer");
+		check(ov.mapArea()->tip().starts_with("{TipTitle}Crossroads\n") && ov.mapArea()->tip().find("\n{MapTipHeader}Residents:\n") != std::string::npos
+			&& ov.mapArea()->tip().find("{TipMarkup}") == std::string::npos, "map: a visited town's tip under the pointer, its headers in MapTipHeader");
 		const ui::Rect home = ov.mapMarker(1);
 		send(SAPP_EVENTTYPE_MOUSE_MOVE, home.x + home.w / 2, home.y + home.h / 2);
 		check(ov.mapArea()->tip().empty(), "map: no tip without one");
@@ -4009,6 +4015,44 @@ void script()
 			printf("map shot: zoom %.4f level %d hub icon %.0fx%.0f\n", ov.mapZoom(), ov.mapLevel(), ov.mapMarker(0).w, ov.mapMarker(0).h);
 		}
 		if (demo.showSquads) { sw.show(true); }
+	}
+	// The town tip (kenshi-05rbi): original pins it to the map's top-left at the original's width, flat floats it at the pointer; both
+	// right-align the values. Hovered at 120 (the delay run out at once), checked at 126, the screenshot at 127.
+	if (demo.frame == 119 && demo.showMapTip)
+	{
+		ov.open(OP::kMap);
+		ui::frame(0);
+		for (int i = 0; i < 40; i++) { clickOn(ov.mapButton(1)); }
+		for (int i = 0; i < 4; i++) { clickOn(ov.mapButton(2)); }
+	}
+	if ((demo.frame == 120 || demo.frame == 126) && demo.showMapTip)
+	{
+		const ui::Rect hub = ov.mapMarker(0), view = ov.mapArea()->screen();
+		const float mx = hub.x + hub.w / 2, my = hub.y + hub.h / 2;
+		if (demo.frame == 120)
+		{
+			send(SAPP_EVENTTYPE_MOUSE_MOVE, mx, my);
+			ui::frame(0.6);
+		}
+		const ui::Rect tip = ui::tooltipRect();
+		const float s = ui::scale();
+		char got[96];
+		snprintf(got, sizeof got, "%.0f,%.0f %.0fx%.0f; view %.0f,%.0f", tip.x, tip.y, tip.w, tip.h, view.x, view.y);
+		if (ui::styles::original())
+		{
+			check(hub.w > 0 && tip.x == std::round(view.x) && tip.y == std::round(view.y) && std::abs(tip.w - std::round(466 * s)) <= 1
+				&& std::abs(tip.h - std::round(16 * std::round(20 * s) + 2 * std::round(15 * s))) <= 1,
+				(std::string("map tip: original: pinned to the map's top-left, 466 units wide, 16 rows of 20 (") + got + ")").c_str());
+		}
+		else
+		{
+			check(hub.w > 0 && tip.w > 0 && tip.x >= mx && tip.y >= my && tip.x - mx <= 20 * s,
+				(std::string("map tip: flat: at the pointer (") + got + ")").c_str());
+		}
+		ui::Color gold;
+		ui::Color::parse("#c2bd97", gold);
+		check(ui::style().colour("MapTipHeader", {}) == (ui::styles::original() ? gold : ui::style().colour("TipMarkup", {})),
+			"map tip: the headers in MapTipHeader: the original's pale gold (original), TipMarkup's red (flat)");
 	}
 	// Movable windows: a test window dragged by its header (ui::frame(0) lays it out at once), then removed.
 	if (demo.frame == 72)
@@ -7623,7 +7667,7 @@ void frame()
 	sg_end_pass();
 	sg_commit();
 	demo.frame++;
-	if (shooting && demo.frame == (demo.showTutorial || demo.showToast || demo.showJobs || demo.showProspect || demo.showMinimap || demo.showStatus || demo.showDebug || demo.showDebugSettings || demo.showCharBar || demo.showTree || demo.showTrails || demo.showRoads || demo.showLights || demo.showHints || demo.showAnim || demo.showScenarios || demo.showNotes || demo.showSpectator || demo.showBuild || demo.showAdvanced || demo.showResearch || demo.showCrafting || demo.showFaction || demo.showBuilding ? 125 : demo.showItems ? 130 : demo.showHudBuilding || demo.showGearBody || demo.showTag ? 127 : demo.showMenu ? 110 : demo.showTrade || demo.showGear ? 88 : demo.showStatsMock ? 135 : 73))	// the tooltip (0.5 s at 30 fps) is up; the gear and trade ones are hovered at 72
+	if (shooting && demo.frame == (demo.showTutorial || demo.showToast || demo.showJobs || demo.showProspect || demo.showMinimap || demo.showStatus || demo.showDebug || demo.showDebugSettings || demo.showCharBar || demo.showTree || demo.showTrails || demo.showRoads || demo.showLights || demo.showHints || demo.showAnim || demo.showScenarios || demo.showNotes || demo.showSpectator || demo.showBuild || demo.showAdvanced || demo.showResearch || demo.showCrafting || demo.showFaction || demo.showBuilding ? 125 : demo.showItems ? 130 : demo.showHudBuilding || demo.showGearBody || demo.showTag || demo.showMapTip ? 127 : demo.showMenu ? 110 : demo.showTrade || demo.showGear ? 88 : demo.showStatsMock ? 135 : 73))	// the tooltip (0.5 s at 30 fps) is up; the gear and trade ones are hovered at 72
 	{
 		save_png(demo.shot);
 		sapp_quit();
@@ -7716,6 +7760,7 @@ sapp_desc sokol_main(int argc, char** argv)
 		else if (a == "--show" && more && std::string(argv[i + 1]) == "spectator") { demo.showSpectator = true; i++; }
 		else if (a == "--show" && more && std::string(argv[i + 1]) == "squads") { demo.showSquads = true; i++; }
 		else if (a == "--show" && more && std::string(argv[i + 1]) == "overview") { demo.showOverview = true; i++; }
+		else if (a == "--show" && more && std::string(argv[i + 1]) == "maptip") { demo.showMapTip = true; i++; }
 		else if (a == "--map-sweep") { demo.mapSweep = true; }
 		else if (a == "--map-notches" && more) { demo.mapNotches = atoi(argv[++i]); }
 		else if (a == "--show" && more && std::string(argv[i + 1]) == "mainmenu") { demo.showMenu = 1; i++; }

@@ -209,14 +209,24 @@ The M1 free fly camera is a debug tool. All input reaches the sim as commands.
    at (`SimView::stateAt`), never the newest snapshot: the render clock runs a couple of ticks behind the sim and further behind after a stall, and the
    newest floor let a floor the feet had not yet reached settle the stair latch's origin (the climb's 0/1/0/1 flap under load, kenshi-k16.2.236.17).
    "On a flight" = the feet inside the flight's footprint and within 1.5 rises (`kOnFlightRises`) of its slope (the height interpolated from the foot
-   tread to the top tread). The stair latch remembers `origin`, the floor the
-   subject boarded from (first seen mid-flight: the wire floor): feet above top - 2 rises (`kDownLineRises`) show the upper floor, below top - 4
-   rises (`kUpLineRises`) the lower (the user's lines, kenshi-k16.2.236.13 Q3: the 4th and the 2nd step below the top), and between the two the floor that is not `origin`, so a climb flips four rises below the top and a descent
-   two rises below it, and turning round mid-flight flips back; a flip holds until the feet are half a rise (`kHoldRises`) past its line. Events:
-   a change of subject resets the latch; R / F / the diamond set the player's level and end the follow; a load
+   tread to the top tread). **The stair hotspots** are the user's rules, rungs counted from the top, inclusive (user 2026-11-30, kenshi-k16.2.538, after the
+   old line-at-N-rises reading missed their click: "I'm on floor 0. I click on the 4th rung from the top. I expect 4,3,2,1 rungs to auto-flip me to floor 1. The
+   character that just moved into that hotspot is now latched to that hotspot, so the hotspot is disabled. I move out onto the roof a small distance. (a few
+   steps, clearing the stairwell), hotspot is reenabled. Now I'm on floor 1. The only visible stairs from this angle is 2 and 1. If I land on either of them, the floor should flip
+   back to 0. Hotspot is once again disabled."; and 14:08: "a VERY SMALL distance from the top is a non-activation, so just grazing by the top of the stairwell doesn't
+   cause a flip out"). Rung 1 is the top tread (the tread at `topY`; the deck's lip is about 0.8 rise above it), rung n the tread n - 1 rises (`Flight::rise`) below it,
+   its band half a rise either side. From the lower floor a landing on rung 4, 3, 2 or 1 (the feet above top - 3.5 rises, `kUpRungs`) flips to the upper; from the upper
+   floor a landing on rung 2 or 1 (the feet between top - 1.5 rises, `kDownRungs`, and the dead band) flips to the lower; the dead band is the lip, above top + 0.3 rise
+   (`kDeadRises`, about half a rise below the deck's edge): a path that grazes the stairwell's top flips nothing. Rung 5 from the lower floor and rung 3 from the upper floor are not
+   hotspots. `origin` is the floor the subject boarded from (first seen mid-flight: the wire floor); a landing is read at the boarding frame too. The
+   character that fired a hotspot is latched to it: **disabled for that character**, also after it left the flight, until its feet are `kClearTreads` (3) treads outside the
+   flight's footprint (on the roof deck or off the bottom) or a storey off the slope; a hotspot disabled still shows the floor under the feet at the flight's ends (the deck end above
+   the dead band: the upper; the foot tread, or `kClearTreads` rises back down from the up hotspot, which also re-arms it: the lower). The rules run for the
+   follow's subject alone, the V camera or the RTS camera centred on a character (the free camera of a played session). Events:
+   a change of subject resets the latch and its disabled hotspot; R / F / the diamond set the player's level and end the follow; a load
    restores the player's level, and a followed restored subject shows its own floor. The old rules (the snap on engage, the auto threshold written once
    per crossing, the stair hotspot and its quiet zone) are in `client/retired/floor_threshold_rules.cpp`, not compiled; `client/tests/floor_threshold/run.sh`
-   (live, per-frame hidden check) and `kfloor_test` (the model alone) assert on the shown sequence. The diamond shows the player's level and only
+   (live, per-frame hidden check) and `kfloor_test` (the model alone: every rung of the user's scenario, `client/src/dev/tools/kfloor_test.cpp`) assert on the shown sequence. The diamond shows the player's level and only
    R / F / the diamond write it; a hovered building's peek and a click through it use that level clamped to the building's
    top (h2v.24.6), and a step while a building is sliced or hovered starts from the clamped floor. Nobody inside anything: the control is idle
    (no target, never a building nobody is in) and the next way in takes its floor afresh. Floors count from 0. No
@@ -225,8 +235,8 @@ The M1 free fly camera is a debug tool. All input reaches the sim as commands.
    Characters (and their shadows, name tags, the HUD's name labels) on a floor the cut hides are not drawn (Characters::culled,
    WorldBuildings::cutHides; user 2026-11-05: the guard on the roof at floor 0). One decision for the body, the debug tag and the
    HUD label, `main.cpp char_cut_hidden` (k16.2.264.1): the cut's geometric test AND the character's own wire floor over the
-   shown level. The camera subject is the exception (k16.2.236.15): it asks the floor view model, never the wire (the wire's floor lags the
-   model's view mid-flight on a descent), and is hidden only when the model's floor is above the shown level, which needs a floor step (R / F ends the follow, so the
+   shown level. The camera subject, the V follow and the RTS camera centred on a character alike, is the exception (k16.2.236.15, k16.2.538): it asks the floor view model, never the wire (the wire's floor lags the
+   model's view mid-flight on a descent), before any position test, so the body, the debug tag and the label share one answer; it is hidden only when the model's floor is above the shown level, which needs a floor step (R / F ends the follow, so the
    subject is then no longer the followed one: only a free step above it hides it); a followed subject is otherwise drawn on every frame (dev builds log `floor: subject hidden` per frame it is not; floor_threshold
    asserts none). Every other character keeps the wire rule — the client's derived floor table can put a storey's start below the deck the character stands on (the Outpost
    s-IV: floor 1 at local 123.93 under a deck at 139.35), and then the geometric test alone hid the body of a character on a floor
@@ -556,6 +566,10 @@ Moved to `CLIENT_GOALS.md` (one section per feature): M1 — walk the bare terra
   first line is key=value words) and the F12 sidecar's `clicks:` block holds the last 6, newest first, before the cursor's own pick (F12 comes
   after the fact; the cursor is not the click). Script `click replay KEY=VALUE...` (the record's words) repeats the pick from that camera and
   prints MATCH / DIFFERS against the recorded pick.
+  **Exception (kenshi-it4gf, k16.2.538 item 3; kenshi-7pg88, user 2026-11-30 "I clicked on the 2nd rung from the top")**: the Storm House flight's treads are open, and a ray between them
+  reaches the stairwell's back wall. Where the nearest drawn surface is not ground (no walkable-slope drawn triangle at the hit) and the ray first meets a visible
+  building collision shape with `solid` (a stair body, flat-topped over the gaps; counted by its low face like "Click through visible stairs"), that shape's hit is
+  the ground hit (`host/pick.cpp` `ray_hit`, after the drawn loop). A drawn tread keeps its own point; no nav lookup. Measured: findings/kenshi-it4gf.
 - [ ] **Camera modes and controls** (user, 2026-11-02; design under "Camera and control modes"). Coded (main.cpp
   `update_rts` / `set_rts` / `free_camera`): the floating camera is the default on connect, with WASD pan by distance,
   a focus tether at 800 u from the nearest bar character, Q/E orbit, `,` / `.` tilt (-85..-5°), wheel / Home / End zoom

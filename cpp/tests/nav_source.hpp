@@ -34,11 +34,11 @@ inline bool bakeNav()
 	return bake != nullptr && *bake != '\0';
 }
 
-inline std::shared_ptr<ksim::MeshNavigator> openWorldNav(const std::string& bakeDir, const std::vector<kworld::ZoneCell>& zones)
+inline std::shared_ptr<ksim::MeshNavigator> openWorldNav(const std::string& bakeDir, const std::vector<kworld::ZoneCell>& zones,
+	ksim::NativeCacheOptions cache = {})
 {
 	if (bakeNav())
 		return ksim::MeshNavigator::openWorld(bakeDir, zones, KENSHI_DATA);
-	ksim::NativeCacheOptions cache;
 	cache.worldKey = kworld::dataHash(kworld::resolveLoadOrder(KENSHI_DATA));
 	return ksim::MeshNavigator::openNative(KENSHI_DATA, zones, {}, nullptr, cache);
 }

@@ -107,6 +107,7 @@
 #include "ksim/dialogue/dialogue_book.hpp"
 #include "ksim/world/factions.hpp"
 #include "ksim/nav/navigator.hpp"
+#include "ksim/nav/world_fill.hpp"
 #include "ksim/net/simlink.hpp"
 #include "ksim/net/simlink_saves.hpp"
 #include "ksim/save/save_import.hpp"
@@ -128,6 +129,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -140,7 +142,9 @@
 #include <sstream>
 #include <optional>
 #include <set>
+#include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef KENSHI_DATA
@@ -262,7 +266,7 @@ std::vector<std::uint8_t> orderFrame(std::uint32_t seq, const std::string& line,
 int usage(std::ostream& err)
 {
 	err << "OpenKenshi server\nusage: OpenKenshi-server --listen HOST:PORT [--data DIR] [--sim-data DIR] [--scenario duel|duel_katana|duel_armour|squad|newgame [--start SID] [--stealth N]] [--seed N] [--no-world] [--follow-heading-fix [on|off]] [--fix-extra-attack-slots on|off] [--no-runaway-skills on|off]"
-		" [--run-without-clients] [--bake DIR [--regions RX0 RZ0 RX1 RZ1]] [--navmesh FILE | --navworld DIR] [--no-nav-cache] [--nav-bake background|blocking] [--bake-threads N|auto] [--nav-cache-gb G] [--bake-priority lowest|normal] [--sim-priority normal|raise] [--no-ai] [--ai-routes] [--debug-view] [--trace-member ID]... [--token-speeds on|off] [--squad-limit N]"
+		" [--run-without-clients] [--bake DIR [--regions RX0 RZ0 RX1 RZ1]] [--navmesh FILE | --navworld DIR] [--no-nav-cache] [--nav-bake background|blocking] [--nav-bake-world] [--nav-zones SET (dev)] [--bake-threads N|auto] [--nav-cache-gb G] [--bake-priority lowest|normal] [--sim-priority normal|raise] [--no-ai] [--ai-routes] [--debug-view] [--trace-member ID]... [--token-speeds on|off] [--squad-limit N]"
 		" [--dismemberment 0|1|2] [--dialogue 0|1] [--log-world-squads N] [--place-squad TEMPLATE X Z]... [--force-dialogue CHARACTER DIALOGUE] [--own-container ID]... [--money N] [--give-item ITEM [COUNT]]... [--record FILE] [--order-log FILE] [--mods FILE] [--save-dir DIR] [--crash-dir DIR] [--import-save SAVEDIR [--import-report PATH]] [--paused]"
 		" [--scenario-file PATH] [--scenarios DIR] [--combat-retarget-hold SECONDS] [--turret-manning on|off] [--offscreen-medical on|off] [--offscreen-fights on|off] [--campaign-victory-ai on|off] [--npc-raids on|off] [--dialogue-pause hold|freeze]\n"
 		"       OpenKenshi-server --dump-snapshot FILE [--dump-bin FILE] [--dump-ticks N] [--dump-script FILE]"
@@ -348,6 +352,7 @@ ServerConfig::ServerConfig() : scenarios(KSIM_SCENARIOS_DIR) {}
 int parseServerArgs(int argc, char** argv, ServerConfig& options)
 {
 	std::ostream& err = options.log != nullptr ? *options.log : std::cerr;
+	bool seedGiven = false;
 	try
 	{
 		for (int i = 1; i < argc; ++i)
@@ -404,7 +409,10 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 			else if (arg == "--mods" && hasValue)
 				options.mods = argv[++i];
 			else if (arg == "--seed" && hasValue)
+			{
 				options.seed = std::stoull(argv[++i]);
+				seedGiven = true;
+			}
 			else if (arg == "--follow-heading-fix")
 			{
 				// Bare = on (the old form); an on|off value may follow (the client's options table, kenshi-h2v.22.7).
@@ -432,10 +440,10 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 				options.nativeNav = true;
 			else if (arg == "--nav-resident" && hasValue)
 			{
-				const std::string mode = argv[++i];
-				if (mode != "world" && mode != "off")
-					throw std::runtime_error("--nav-resident: world or off");
-				options.navResident = mode == "world";
+				// Deprecated (kenshi-k16.24.26): the whole world is always resident. "world" is the default and a no-op; "off" is gone.
+				if (std::string(argv[++i]) != "world")
+					throw std::runtime_error("--nav-resident: only world (deprecated, the default): the navmesh is always resident");
+				std::cerr << "ksim_server: --nav-resident is deprecated: the whole world's navmesh is always resident\n";
 			}
 			else if (arg == "--nav-zones" && hasValue)
 				options.navZones = argv[++i];
@@ -460,6 +468,8 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 				options.traceMembers.push_back(std::stoull(argv[++i]));
 			else if (arg == "--no-nav-cache")
 				options.navCache = false;
+			else if (arg == "--nav-bake-world")
+				options.navBakeWorld = true;
 			else if (arg == "--nav-bake" && hasValue)
 			{
 				const std::string value = argv[++i];
@@ -592,8 +602,71 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 		err << "ksim_server: unknown scenario '" << options.scenario << "' (known: duel, duel_katana, duel_armour, squad, newgame)\n";
 		return 2;
 	}
+	// The menu server (--scenario newgame, no --seed): every new game rolls its own seed. Scenario runs keep seed 1 (fixed scripts).
+	options.rollSeed = !seedGiven && options.scenarioFile.empty() && options.scenario == "newgame";
 	return -1;
 }
+
+namespace
+{
+std::string duration(double seconds)
+{
+	const long total = std::lround(seconds);
+	char text[32];
+	if (total >= 3600)
+		std::snprintf(text, sizeof text, "%ldh%02ldm", total / 3600, total / 60 % 60);
+	else
+		std::snprintf(text, sizeof text, "%ldm%02lds", total / 60, total % 60);
+	return text;
+}
+
+// Pre-start world fill (docs/formats/NAVMESH_CACHE.md "Bake thread"): the library API of ksim/nav/world_fill.hpp, driven from the CLI.
+void fillWorldBeforeStart(bool permitted, const std::string& dataDir, const kdata::GameData* gameData, const NativeCacheOptions& cache, std::ostream& err)
+{
+	const WorldFillSurvey survey = surveyWorldFill(cache);
+	const WorldFillPlan plan = planWorldFill(survey, permitted);
+	if (plan == WorldFillPlan::None)
+		return;
+	const std::string tree = "tree " + survey.treeName + " (private " + survey.privateTree + ", shared KENSHI_NAV_CACHE_SHARED="
+		+ (std::getenv("KENSHI_NAV_CACHE_SHARED") ? std::getenv("KENSHI_NAV_CACHE_SHARED") : "unset") + ")";
+	const std::string missing = std::to_string(survey.zonesMissing) + " of " + std::to_string(survey.zonesTotal) + " zones";
+	if (plan == WorldFillPlan::CacheOff)
+		throw std::runtime_error("the navmesh cache is off (--no-nav-cache) and " + missing + " have no entry: a background-bake or whole-world start needs the cache");
+	if (plan == WorldFillPlan::Ask)
+		throw std::runtime_error("the navmesh cache is missing " + missing + " for this build's recipe, " + tree + ": 10 % or more. Point KENSHI_NAV_CACHE_SHARED at"
+			" a baked tree's root (e.g. ~/.cache/kenshi/navcache_shared), or pass --nav-bake blocking (no world bake), or --nav-bake-world to bake it now, before the server starts");
+	WorldFillConfig config;
+	config.dataDir = dataDir;
+	config.gameData = gameData;
+	config.cache = cache;
+	config.jobs = cache.bakeThreads > 0 ? cache.bakeThreads : survey.suggestedJobs;
+	config.log = [&err](const std::string& line) { err << "ksim_server: " << line << "\n"; };
+	const bool big = static_cast<double>(survey.zonesMissing) >= kWorldFillAutoShare * static_cast<double>(survey.zonesTotal);
+	if (big)
+		err << "ksim_server: WARNING: --nav-bake-world: baking " << missing << " of the navmesh BEFORE the server starts; it uses up to " << config.jobs
+			<< " bake threads on this host for a long while (the ETA follows once the first zones are timed), writes about " << survey.bytesEstimate / (1ull << 20)
+			<< " MiB into " << survey.privateTree << ", and the server listens only when it is done\n";
+	err << "ksim_server: nav fill: " << missing << " missing, baking before the server starts; " << config.jobs << " bake threads ("
+		<< (cache.bakeThreads > 0 ? "--bake-threads" : "auto: min(usable CPUs, free memory / 2 GB, zones)") << "), " << tree << "\n";
+	WorldFill fill(config);
+	fill.start();
+	auto next = std::chrono::steady_clock::now();
+	while (!fill.finished())
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		if (std::chrono::steady_clock::now() < next)
+			continue;
+		next += std::chrono::seconds(10);
+		const WorldFillProgress now = fill.progress();
+		err << "ksim_server: nav fill: " << now.zonesDone << " / " << now.zonesTotal << " zones, " << now.zonesPerSecond << " zones/s, "
+			<< (now.etaSeconds < 0 ? std::string("ETA unknown") : "ETA " + duration(now.etaSeconds)) << ", elapsed " << duration(now.elapsedSeconds) << "\n";
+	}
+	const WorldFillProgress done = fill.progress();
+	if (done.state != WorldFillProgress::State::Done)
+		throw std::runtime_error("the navmesh fill failed: " + done.error);
+	err << "ksim_server: nav fill done: " << done.zonesDone << " zones in " << duration(done.elapsedSeconds) << ", starting the server\n";
+}
+} // namespace
 
 int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 {
@@ -653,23 +726,32 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		context.scenariosDir = options.scenarios; // task CE: SCENARIO_LIST and SCENARIO_LOAD read it
 		if (!options.scenarios.empty())
 			err << "ksim_server: scenarios " << options.scenarios << "\n";
-		context.dataHash = kworld::foldRoadFixups(simlink::dataHash(order), kworld::defaultRoadFixupsPath()); // the road fixup table is world data too
+		// The load order alone, not the road fixup tables: the client's hello sends kworld::dataHash (a folded hash refused every client once a table
+		// had rows), and the navmesh cache is keyed on it as the bake tools key it. Folding the tables back in waits on the client (kenshi-dmad1).
+		context.dataHash = simlink::dataHash(order);
 		context.squadLimit = options.squadLimit;
 		context.dialogueFreeze = options.dialogueFreeze;
 		err << "ksim_server: dialogue pause " << (options.dialogueFreeze ? "freeze (--dialogue-pause freeze: the tick stops while a menu is open)" : "hold (default: real time, the two parties held)") << "\n";
 		err << "ksim_server: data hash " << std::hex << context.dataHash << std::dec << " ("
 			<< order.files.size() << " files, " << seconds() << " s; stage " << lap() << " s)\n";
 
+		std::uint64_t seed = options.seed;
+		if (options.rollSeed)
+		{
+			seed = std::random_device{}() | (static_cast<std::uint64_t>(std::random_device{}()) << 32);
+			err << "ksim_server: world seed " << seed << " (rolled; --seed N pins it)\n";
+		}
 		ksim::SpawnOptions spawnOptions;
-		spawnOptions.seed = options.seed;
+		spawnOptions.seed = seed;
 		spawnOptions.stageHook = [&](const std::string& stage)
 		{
 			err << "ksim_server: " << stage << " (stage " << lap() << " s, " << seconds() << " s since start)\n";
 		};
-		Simulation sim = options.noWorld ? Simulation::load(dataDir, options.seed)
+		Simulation sim = options.noWorld ? Simulation::load(dataDir, seed)
 			: Simulation::newGame(dataDir, order, spawnOptions);
 		if (options.noWorld)
 			sim.setClockTick(tickAt(kNewGameDay, kNewGameHour, kNewGameMinute)); // a new game starts at 10:00; midnight is night
+		sim.setRollSeedPerGame(options.rollSeed);
 		context.gameData = sim.gameData();
 		if (context.gameData == nullptr)
 			context.gameData = std::make_shared<const kdata::GameData>(kworld::loadMergedGameData(order));
@@ -793,14 +875,22 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		cacheOptions.bakeThreads = options.bakeThreads;
 		cacheOptions.maxBytes = static_cast<std::uint64_t>(options.navCacheGb * (1ull << 30));
 		cacheOptions.bakePriority = options.bakeLowPriority ? kutil::ThreadPriority::Lowest : kutil::ThreadPriority::Normal;
+		// The world's navmesh is filled BEFORE the server starts, never while it runs (user 2026-11-30, kenshi-k16.24.19): under 10 % of the zones
+		// missing from the cache bake now, then the server starts; 10 % or more is refused unless --nav-bake-world. ctest's own servers
+		// (KSIM_NAV_BAKE_WORLD=1) skip it: they bake the zones they stand on, as with --nav-bake blocking.
+		const char* testServer = std::getenv("KSIM_NAV_BAKE_WORLD");
+		const bool ctestServer = testServer != nullptr && std::string(testServer) == "1";
+		if (native && options.navZones.empty() && !ctestServer)
+			fillWorldBeforeStart(options.navBakeWorld, dataDir, context.gameData.get(), cacheOptions, err);
 		const std::shared_ptr<MeshNavigator> mesh = (native ? MeshNavigator::openNative(dataDir, hubZones,
 			[&err](const std::string& line) { err << "ksim_server: " << line << "\n"; }, context.gameData.get(),
 			cacheOptions)
 			: !options.navworld.empty() ? MeshNavigator::openWorld(options.navworld, hubZones, dataDir)
 			: MeshNavigator::load(options.navmesh, dataDir));
-		// The whole world's navmesh is resident before tick 0 (kenshi-k16.7.204): no ground streaming, no prefetch. Missing zones bake, as in a cold cache.
-		// Default is still streaming: the whole world takes 282 s and 21.5 GB (kenshi-k16.7.209), so every test that starts a server would pay it; --nav-zones implies resident.
-		if (mesh->streaming() && (options.navResident || !options.navZones.empty()))
+		// The whole world's navmesh is resident before tick 0 (kenshi-k16.7.204, always: kenshi-k16.24.26): no zone streaming, no prefetch, no walker on no mesh.
+		// --nav-zones restricts the set (dev). A ctest server (KSIM_NAV_BAKE_WORLD=1, no --nav-zones) cannot pay the whole world per test (282 s, 21.5 GB,
+		// kenshi-k16.7.209): it keeps the library navigator, whose coverage follows its players' areas, as before.
+		if (mesh->streaming() && (!ctestServer || !options.navZones.empty()))
 		{
 			std::vector<kworld::ZoneCell> resident = MeshNavigator::worldZones();
 			if (!options.navZones.empty())
@@ -903,7 +993,7 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		} else if (!options.scenarioFile.empty())
 		{
 			const scenario::File file = scenario::parseFile(options.scenarioFile);
-			const scenario::Placed placed = scenario::apply(sim, *context.gameData, *data, context, file, options.seed);
+			const scenario::Placed placed = scenario::apply(sim, *context.gameData, *data, context, file, seed);
 			err << "ksim_server: scenario file " << options.scenarioFile << " (save " << file.save << "): " << file.chars.size() << " characters ("
 				<< placed.players.size() << " player-controlled), " << placed.removedSquads << " world squads removed, clock day " << file.day << " "
 				<< file.hour << ":" << file.minute << (file.weatherGroup.empty() ? "" : ", weather " + file.weather) << "\n";
@@ -1017,7 +1107,7 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 			simlink::TextWriter text(textFile, &session.strings());
 			simlink::BinaryWriter binary(bytes);
 			simlink::TeeWriter tee(text, binary);
-			textFile << "# ksim_server --dump-snapshot, scenario " << options.scenario << ", seed " << options.seed
+			textFile << "# ksim_server --dump-snapshot, scenario " << options.scenario << ", seed " << seed
 				<< (options.noWorld ? ", no world" : "") << "; player id " << names["PLAYER"] << ", enemy id "
 				<< names["ENEMY"] << "; one record per line, `NAME key=value ...`, lists `key=N[k=v,k=v; ...]`\n";
 			session.begin(tee);

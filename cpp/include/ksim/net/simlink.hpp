@@ -884,11 +884,15 @@ private:
 	const std::unordered_map<std::uint64_t, std::uint64_t>* squadOf_ = nullptr; // character -> squad Id (the Simulation's cache), set each sendTick
 	std::uint64_t squadIdOf(std::uint64_t character) const
 	{
+		if (const auto far = farSquadOf_.find(character); far != farSquadOf_.end())
+			return far->second.first;
 		if (squadOf_ == nullptr)
 			return 0;
 		const auto found = squadOf_->find(character);
 		return found != squadOf_->end() ? found->second : 0;
 	}
+	std::unordered_map<std::uint64_t, std::pair<std::uint64_t, std::uint64_t>> farSquadOf_; // the far ring's characters (no arena body) -> squad Id and the tick last sent as a low-detail figure
+
 	std::shared_ptr<const prospect::Result> prospectDue_; // PROSPECT: the latest finished task, sent at the next sendTick
 	std::vector<Observed> observed_;
 	std::vector<std::pair<std::uint32_t, std::string>> lateRejects_; // event 10 after the order was applied (talk: nothing_to_say)

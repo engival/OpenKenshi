@@ -1496,6 +1496,29 @@ const Characters::Body* Characters::body(const std::string& race, bool female, s
 	return finishBody(key, *ri, g, race, std::move(b), rest);
 }
 
+// kenshi-jdrb5: the action clips are resident with their race's skeleton (the whole file's animations are parsed at body load, prewarm() queues every race at
+// init), so no action waits on a clip load. One line per skeleton file at its load: the clips, their memory, and how many of the ANIMATION records' clips
+// (the set a character can be ordered into: jobs, beds, carry, first aid, combat, locomotion) are among them (the rest: named, MINE, not in this skeleton).
+void Characters::logClipSet(const std::string& race, const kworld::Skeleton& sk)
+{
+	size_t bytes = 0;
+	for (const kworld::SkeletonAnimation& a : sk.animations)
+	{
+		for (const kworld::SkeletonTrack& t : a.tracks) { bytes += t.keys.size() * sizeof(kworld::SkeletonKey) + sizeof t; }
+		bytes += a.trackOfBone.size() * sizeof(int);
+	}
+	size_t records = 0, resident = 0;
+	std::string missing;
+	for (const auto& [name, a] : anims_)
+	{
+		records++;
+		if (sk.animation(a.clip)) { resident++; }
+		else if (missing.size() < 160) { missing += (missing.empty() ? "" : ", ") + a.clip; }
+	}
+	fprintf(stdout, "clips: %s skeleton: %zu clips resident, %.2f MB; ANIMATION records %zu, their clip resident %zu%s%s\n", race.c_str(), sk.animations.size(), (double)bytes / 1048576.0, records, resident,
+		missing.empty() ? "" : ", not in this skeleton: ", missing.c_str());
+}
+
 // body()'s CPU half on the logic thread when no worker built it (no prefetch, or its build failed: the error is reported here). decoded /
 // decodedSkel: a worker's parse of the mesh and its skeleton (both or neither), moved from.
 bool Characters::buildBody(const std::string& race, const RaceInfo& rinfo, int g, const std::string& meshFile, ogre::Mesh* decoded, kworld::Skeleton* decodedSkel, std::unique_ptr<Body>& out, std::string& err)
@@ -1544,6 +1567,7 @@ const Characters::Body* Characters::finishBody(const std::string& key, const Rac
 {
 	const RaceInfo* ri = &rinfo;
 
+	logClipSet(race, b->skel);
 	// part per bone (140075600): the part naming the bone, else its nearest ancestor's, else part 1
 	memcpy(b->bloodCol, ri->bloodCol, sizeof b->bloodCol);
 	memcpy(b->portrait, ri->portrait, sizeof b->portrait);
@@ -2279,6 +2303,34 @@ void Characters::addTool(Char& c, const std::string& item)
 	p.cmap = nothing_;
 	p.mounted = true;
 	c.parts.push_back(p);
+}
+
+// kenshi-m2155: the operate clip's tool comes and goes with the clip. A rebuild for it restarts every clip of the new body at time 0 and drops a fading
+// action layer: the pose jumped on the frame the tool changed (mining's start and end). The tool is the last mount and part of a body that carries one
+// (addTool runs last in add()), so it comes off and goes on in place. Only a plain body qualifies (loco, no ragdoll, none still standing in).
+bool Characters::setTool(size_t i, const std::string& item)
+{
+	if (i >= chars_.size()) { return false; }
+	Char& c = chars_[i];
+	if (!c.spec.loco || !c.rag.empty() || standinLive(c) || c.was || !drawable(c)) { return false; }
+	if (c.spec.tool == item) { return true; }
+	if (!c.spec.tool.empty())
+	{
+		if (c.mounts.empty() || c.parts.empty() || !c.parts.back().mounted || c.mountNames.back().find("tool " + c.spec.tool) == std::string::npos) { return false; }
+		c.mounts.pop_back();
+		c.mountNames.pop_back();
+		c.parts.pop_back();
+		c.spec.tool.clear();
+		c.poseValid = false;
+	}
+	if (item.empty()) { return true; }
+	const size_t m = c.mounts.size(), p = c.parts.size();
+	addTool(c, item);
+	if (c.mounts.size() != m + 1 || c.parts.size() != p + 1) { return false; }	// nothing added: the rebuild reports why
+	if (!drawable(c)) { c.mounts.resize(m); c.mountNames.resize(m); c.parts.resize(p); return true; }	// the tool's buffers are still queued (addTool asked for them): try again next frame, the body stays as it is
+	c.spec.tool = item;
+	c.poseValid = false;
+	return true;
 }
 
 // The hand filter (14051d240): per hand 0 = must be empty, 1 = must hold a weapon, 2 = either; a record wanting both passes with exactly one held.

@@ -3,14 +3,17 @@
 // slabs (Storm_House_01FloorCOL01/02/03) of the base part's collision, 60 units thick, and the Hub houses
 // are tilted with the terrain (up to 5 degrees): a footprint fill that ended below the highest slab corner
 // removed the whole top face where it is lower, so the bake had almost no interior (see knav/bake.cpp
-// walkableTopLow, COLLISION_FORMAT.md). Reads the baked Hub cache (argv[1]).
+// walkableTopLow, COLLISION_FORMAT.md). Runs on the runtime mesh (our generated zones from the shared nav cache; argv[1] = the navworld bake
+// directory), not the old Hub bake fixture (kenshi-k16.7.343).
 
+#include "ksim/nav/navigator.hpp"
 #include "knav/area.hpp"
 #include "knav/navmesh.hpp"
 #include "kworld/collision.hpp"
 #include "kworld/gamedata.hpp"
 #include "kworld/heightmap.hpp"
 #include "kworld/layouts.hpp"
+#include "nav_source.hpp"
 #include "test_util.hpp"
 
 #include <algorithm>
@@ -116,20 +119,24 @@ int main(int argc, char** argv)
 {
 	try
 	{
-		test::require(argc == 2, "usage: knav_storm_house CACHE");
-		const auto mesh = knav::NavMesh::load(argv[1]);
+		test::require(argc == 2, "usage: knav_storm_house NAVWORLD");
+		std::vector<kworld::ZoneCell> zones;
+		for (int z = 31; z <= 33; ++z)
+			for (int x = 19; x <= 21; ++x)
+				zones.push_back({ x, z });
+		const std::shared_ptr<ksim::MeshNavigator> nav = test::openWorldNav(argv[1], zones);
 		const std::string dataDir = KENSHI_DATA;
 		const auto terrain = kworld::Heightmap::open(dataDir + "/newland/land/fullmap.tif");
 		const knav::AreaGeometry area = knav::gatherArea(dataDir, terrain, { 19, 31 }, { 21, 33 });
-		const knav::NavQuery query(mesh);
+		const knav::NavQuery query(nav->walker().mesh());
 		const kdata::GameData gameData = kworld::loadMergedGameData(dataDir);
 		kworld::CollisionLibrary library(dataDir, gameData);
 		kworld::CollisionCoverage coverage;
 		const kworld::InteriorLayouts layouts = kworld::InteriorLayouts::load(dataDir);
 
-		// (a) Every Hub storm house has a walkable interior floor. Before the fix the tilted ones had
-		// 3 to 22 % of their slab tops walkable (the untilted ones about 35 %: the rest is under the
-		// walls and their erosion); now all have over a quarter.
+		// (a) Every Hub storm house has a walkable interior floor. The Hub copies are ruins: their interior is the floor inside the
+		// destroyed-boundary ring (GROUND_NAVGEN 2026-11-28, kenshi-k16.7.294), the slab beyond the walls is in neither mesh, so
+		// 9-14 % of the 4 u slab samples (the whole slab is 180 x 170 u) are walkable on them, about 35 % on an intact one.
 		int houses = 0;
 		for (const knav::AreaBuilding& building : area.buildings)
 		{
@@ -145,7 +152,7 @@ int main(int argc, char** argv)
 			std::cout << building.id << " " << type << ": slab samples " << samples << " (" << free << " not under furniture), walkable "
 				<< static_cast<int>(walkable * 100) << " %\n";
 			test::require(samples > 1000, "a storm house has no floor slabs");
-			test::require(walkable > 0.25, "a storm house floor is not walkable");
+			test::require(walkable > 0.06, "a storm house floor is not walkable");
 			++houses;
 		}
 		test::require(houses >= 5, "too few storm houses in the Hub");
@@ -166,9 +173,17 @@ int main(int argc, char** argv)
 			<< path.length << "\n";
 		test::require(path.complete, "no path from outside the east ramp onto the storm house floor");
 		test::require(std::fabs(path.points.back()[1] - 1577.0f) < 3.0f, "the storm house floor is not at y 1577");
+		// the ramp is one straight run: look along each leg, not only at its corners
 		bool onRamp = false;
-		for (const Point& p : path.points)
-			onRamp = onRamp || (std::hypot(p[0] - kRampMid[0], p[2] - kRampMid[1]) < 25.0f && std::fabs(p[1] - 1563.0f) < 8.0f);
+		for (std::size_t i = 0; i + 1 < path.points.size(); ++i)
+			for (int k = 0; k <= 40; ++k)
+			{
+				const float t = k / 40.0f;
+				const Point& a = path.points[i];
+				const Point& b = path.points[i + 1];
+				const float x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t, z = a[2] + (b[2] - a[2]) * t;
+				onRamp = onRamp || (std::hypot(x - kRampMid[0], z - kRampMid[1]) < 25.0f && std::fabs(y - 1563.0f) < 8.0f);
+			}
 		test::require(onRamp, "the walk into the storm house does not climb the east ramp");
 	} catch (const std::exception& e) {
 		std::cerr << "knav_storm_house: " << e.what() << "\n";

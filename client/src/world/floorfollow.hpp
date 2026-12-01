@@ -29,11 +29,13 @@
 // The stair latch (review section 3): "on a flight" means the feet are inside the flight's footprint and within about 1.5 rises of
 // the flight's own slope (the height interpolated from the foot tread to the top tread along the run). That one test replaces the old
 // footprint test, zone rect and height band: a character under the stairwell or on the deck beside it is not on the flight. When the
-// subject boards a flight, origin = the floor it was settled on (first seen mid-flight: the wire floor). With top = the top tread's
-// height and rise the measured riser: feet above top - 1 rise are on the upper floor, feet below top - 2 rises on the lower floor,
-// and between the two the floor that is not origin (the one it is heading to). So a climb flips at 2 rises below the top, a descent
-// at 1 rise below the top, and turning round mid-flight flips back. A flip holds until the feet are half a rise past the line it
-// crossed, which stops a stand on a line from flickering. When the subject leaves the flight, the floor it left on becomes settled.
+// subject boards a flight, origin = the floor it was settled on (first seen mid-flight: the wire floor). The hotspots are the user's rules
+// (2026-11-30, kenshi-k16.2.538), rungs counted from the top tread (rung 1), inclusive, rung n = the tread n - 1 rises below the top: from the lower
+// floor, a landing on rung 4, 3, 2 or 1 flips the view to the upper floor; from the upper floor, a landing on rung 2 or 1 flips it to the lower, except in
+// the dead band at the lip (about half a rise below the deck's edge: grazing the stairwell's top does not flip). The character that fired a hotspot is latched
+// to it: it is disabled for that character until it has walked a few treads clear of the stairwell's footprint (on the deck, or off the bottom), also after it
+// left the flight. A hotspot disabled shows the floor the feet are on (the deck end of the flight: the upper, its foot: the lower). When the subject leaves
+// the flight, the floor it left on becomes settled.
 //
 // What the model does not take, on purpose: the client's roof box test and its wire-key fallback stay in WorldBuildings (the sample
 // says which building, if any, the roof rule names), and the flight measurement stays in WorldBuildings::stairTopStep. The wire's
@@ -109,9 +111,9 @@ namespace ff
 		// The latch as of the last update, for the trace and the F12 sidecar's floor line (kenshi-k16.2.236.8.4.3).
 		struct LatchInfo
 		{
-			bool on = false, fired = false;	// on a flight; fired: the latch flipped away from its origin floor and is consumed
+			bool on = false, fired = false;	// on a flight; fired: the hotspot fired (or is still cold from a walk that did not clear the stairwell): disabled for this character
 			int origin = 0, side = 0;
-			double y = 0, upperLine = 0, lowerLine = 0, rearmY = 0;	// the feet's local y, the two switch lines, the y that re-arms (fired only)
+			double y = 0, upperLine = 0, lowerLine = 0, downBottom = 0;	// the feet's local y; the down hotspot's top (the dead band's edge) and bottom; the up hotspot's lower edge
 		};
 		const LatchInfo& latchInfo() const { return info_; }
 
@@ -123,8 +125,12 @@ namespace ff
 		};
 		Resolved resolve(const Sample& s);
 		static int onFlight(const Sample& s);		// the flight the feet are on, -1 none
-		static double rearmY(const Flight& f, int originSide);	// the feet's y past which a fired hotspot is hot again
-		static int sideOnFlight(const Flight& f, int origin, int prev, double y);	// the latch's level, with the half-rise hold
+		static bool onFlightOne(const Sample& s, const Flight& f);
+		static double upEdge(const Flight& f);		// the up hotspot (rungs 4..1): feet above this
+		static double downBottom(const Flight& f);	// the down hotspot (rungs 2..1): feet above this ...
+		static double downTop(const Flight& f);		// ... and at or below this (above it is the dead band at the lip)
+		static int fireSide(const Flight& f, int side, double y);	// the level an armed hotspot gives the feet
+		static bool clearOf(const Sample& s, const Flight& f);		// the feet are a few steps clear of the stairwell
 		void resetLatch();
 
 		int level_ = 3;			// the player's level (visible_'s start)
@@ -141,6 +147,12 @@ namespace ff
 			bool on = false;
 			int building = -1, flight = -1;
 			int origin = 0, side = 0;	// the floor it boarded from, and the level the latch shows now
+			bool disabled = false;		// the hotspot fired for this character: no more flips on this flight
 		} latch_;
+		struct Cool	// a fired hotspot's flight, disabled until the character walks clear of it (after it left the flight)
+		{
+			bool valid = false;
+			int building = -1, flight = -1;
+		} cool_;
 	};
 }

@@ -83,7 +83,8 @@ void takenToABed(std::uint16_t task)
 {
 	Rig rig({{task, 0, 24, 0, 0}, {routines::task::FindBedAndPutIn, 0, 24, 0, 0}}, 0);
 	setUpHome(rig);
-	const state::Fighter& at = rig.fighterOf(rig.member);
+	// A copy: spawning grows the fighter storage, which would leave a reference dangling.
+	const state::Fighter at = rig.fighterOf(rig.member);
 	// The bed building nearest the squad, within the 2,000 u the resolver's candidates reach.
 	const BuildingSite* house = findLayoutBuilding(rig, routines::SiteKind::Bed, true, at.x, at.z);
 	test::require(house != nullptr && std::hypot(house->cx - at.x, house->cz - at.z) < 1800.0, "no building with a bed within reach of the squad");

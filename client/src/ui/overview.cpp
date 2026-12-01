@@ -20,7 +20,7 @@ namespace ui
 		const char* const kRelations[] = { "MarkerPlayer", "MarkerAlly", "MarkerNeutral", "MarkerEnemy" };
 		// map.md / map24_static: zoom steps (pixels a texel; the levels and the max x the UI scale), marker sizes (units).
 		const double kWheel = 0.075, kLevel1 = 0.40, kLevel2 = 0.75, kMaxZoom = 1.5;
-		const float kDot = 32, kCamera = 20, kMoveW = 24, kMoveH = 36, kLabelGap = 2;	// the camera: the user's shot, a 20 x 13 px arrow at 1440
+		const float kDot = 32, kCamera = 20, kMoveW = 24, kMoveH = 36, kLabelGap = 2, kTipW = 466;	// the camera: the user's shot, a 20 x 13 px arrow at 1440
 		const double kMoveSeconds = 3;
 		const cfg::Bool kStepped{ cfg::Group{ "HUD and labels" }, "ui.map_icons_stepped", false, "World map: town icons jump in size at the zoom levels, as the original (off: they grow smoothly with the zoom)" };
 	}
@@ -230,8 +230,17 @@ namespace ui
 				best = &p;
 				bestTier = (int)p.tier;
 			}
-			return best ? best->tip : std::string();
+			if (!best) { return {}; }
+			// The host's section headers (Residents:, Hostile Occupiers:) come as TipMarkup, the trade tips' dark red in the original style:
+			// here they take MapTipHeader (flat: the same red; original: the original's pale gold).
+			std::string t = best->tip;
+			const std::string from = "{TipMarkup}", to = "{MapTipHeader}";
+			for (size_t at = t.find(from); at != std::string::npos; at = t.find(from, at + to.size())) { t.replace(at, from.size(), to); }
+			return t;
 		}
+
+		// The original style pins the town tip to the map's top-left at the original's width (466 units: 622 px at 1440); flat floats it.
+		TipBox tipBox() const override { return styles::original() ? TipBox{ screen_.x, screen_.y, std::round(kTipW * scale_) } : TipBox{}; }
 
 	protected:
 		void paint() const override

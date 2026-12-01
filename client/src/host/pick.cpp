@@ -337,6 +337,36 @@ bool ray_hit(const double origin[3], const double dir[3], double hit[3], bool* b
 		}
 		from = hitT + 0.5;
 	}
+	// kenshi-it4gf (k16.2.538 item 3; kenshi-7pg88, user 2026-11-30 "I clicked on the 2nd rung from the top"): the Storm House flight's treads are open, and a ray
+	// between them runs on to the stairwell's back wall, whose point the sim routes from to the wrong tread. The original picks collision shapes (kenshi-rwh.142),
+	// and a stair's solid body (`WorldShape::solid`) is flat-topped over those gaps. So where the nearest drawn surface is NOT ground (no walkable-slope drawn
+	// triangle at the hit: a wall, a prop) and a visible solid stair body is met first, its hit is the ground hit. A drawn tread (ground) keeps its own point.
+	if (!foliage)
+	{
+		double tw = 0;
+		const bool groundDrawn = drawn && app.buildings.walkableRay(origin, dir, 0, drawnT + 0.1, tw) && tw >= drawnT - 0.05;
+		if (!groundDrawn)
+		{
+			double cur[3] = { origin[0], origin[1], origin[2] }, t, used = 0;
+			float box[6];
+			bool solid = false, bld = false;
+			for (int n = 0; n < 16 && app.collide.ray(cur, dir, drawnT - used, t, box, {}, nullptr, &solid, &bld); n++)
+			{
+				double at[3];
+				for (int k = 0; k < 3; k++) { at[k] = cur[k] + dir[k] * t; }
+				std::string why;
+				if (solid && bld && !see_through(at, box[1], &why))	// a staircase counts by the floor it starts on, as ray_shapes does
+				{
+					std::copy(at, at + 3, hit);
+					app.buildings.levelCuts = prevCuts;
+					*building = true;
+					return true;
+				}
+				for (int k = 0; k < 3; k++) { cur[k] = at[k] + dir[k] * 0.5; }
+				used += t + 0.5;
+			}
+		}
+	}
 	app.buildings.levelCuts = prevCuts;
 	*building = false;
 	if (drawn)
@@ -725,6 +755,7 @@ void open_pick_menu(const PendingMenu& pm)
 	}
 	if (rows.empty() && cageRows.empty()) { return; }	// no row: no menu (the original opens none without an action)
 	app.look = false;
+	app.rmbHeld = app.rmbCam = false;	// the menu took the button: its release is not a click
 	sappcmd::lockMouse(false);
 	app.mouseX = pm.x;
 	app.mouseY = pm.y;
@@ -802,11 +833,36 @@ void menu_query_frame()
 	}
 }
 
+// The right button held on the ground: move orders follow the cursor (kenshi-mth05; the original's non-stop orders). The first went at the press
+// (events.cpp); then one per kStreamEvery at most, once the cursor's ground point is kStreamMin units from the last order's. Shift sends no stream.
+constexpr double kStreamEvery = 0.2, kStreamMin = 4;	// seconds, world units (MINE)
+void rmb_stream_begin()
+{
+	const Pick p = pick_screen(app.clickX, app.clickY);
+	app.rmbStream = true;
+	app.streamAt = ui::now();
+	app.streamPt[0] = p.hit[0];
+	app.streamPt[1] = p.hit[2];
+}
+
+void rmb_stream()
+{
+	if (!app.rmbStream) { return; }
+	if (!app.rmbHeld || !app.sim.active() || app.wmap.full) { app.rmbStream = false; return; }
+	if (ui::now() - app.streamAt < kStreamEvery || ui::wantsMouse()) { return; }
+	const Pick p = pick_screen(app.mouseX, app.mouseY);
+	if (p.kind != Pick::Ground || std::hypot(p.hit[0] - app.streamPt[0], p.hit[2] - app.streamPt[1]) < kStreamMin) { return; }
+	app.streamAt = ui::now();
+	app.streamPt[0] = p.hit[0];
+	app.streamPt[1] = p.hit[2];
+	sim_click(app.mouseX, app.mouseY, true, false);
+}
+
 // Per frame: RMB held still on a target long enough opens the menu where it went down; the release then picks (ui held mode).
 void rmb_hold_menu()
 {
-	if (app.rmbAt < 0 || !app.look) { app.rmbAt = -1; return; }
-	if (app.clickDrag >= 6) { app.rmbAt = -1; return; }	// a look drag
+	if (app.rmbAt < 0 || !app.rmbHeld) { app.rmbAt = -1; return; }
+	if (app.clickDrag >= 6) { app.rmbAt = -1; return; }	// dragged away
 	if (ui::now() - app.rmbAt < kHoldMenu) { return; }
 	app.rmbAt = -1;
 	Pick p = pick_screen(app.clickX, app.clickY);

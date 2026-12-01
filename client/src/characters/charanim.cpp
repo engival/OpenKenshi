@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <map>
+#include <unordered_map>
 #include <tuple>
 #include <cmath>
 #include <cstdio>
@@ -638,7 +639,7 @@ bool Characters::actionPath(Char& c, float dt)
 	if (b < 0) { return false; }
 	const float len = l.clip->length;
 	const float t = (c.spec.actionTime > 0 ? c.spec.actionTime : l.time / std::max(c.actionSpeed, 1e-3f)) * c.actionSpeed;
-	const float u = std::clamp(t, 0.0f, len);	// the sim clamps clipTime at the clip's length and ends the technique there (combat.cpp)
+	const float u = l.loop ? std::clamp(l.time, 0.0f, len) : std::clamp(t, 0.0f, len);	// a loop replays the layer's own wrapped time (the age runs on past the clip's length); the sim clamps clipTime at the clip's length and ends the technique there (combat.cpp)
 	const kworld::SkelVec3 r = kworld::sampleLocal(sk, l.clip, b, u).pos;
 	const kworld::SkelVec3 d = { r.x - c.actRoot0[0], 0, r.z - c.actRoot0[1] };
 	if (!c.actAnchored)
@@ -661,6 +662,22 @@ bool Characters::actionPath(Char& c, float dt)
 	}
 	const kworld::SkelQuat qy = { std::cos(c.actYaw0 * 0.5f), 0, std::sin(c.actYaw0 * 0.5f), 0 };
 	const kworld::SkelVec3 o = kworld::rotate(qy, d);
+	if (l.loop)
+	{
+		// kenshi-1cmat (k16.2.534): a looping action is a job at its post (mining, operating, first aid): the sim does not move the body, so the clip's
+		// root travel is the drawing's alone, as the original's unflagged clip applies Bip01 inside the node. The pose zeroes the root's x / z, so the
+		// node carries them around the wire position, with no ease onto the wire and no clamp: the clip authors its feet planted against that travel
+		// (journey_mine's stonemine: the feet drift 0.4-0.7 u over a cycle with it, 1.5-2.1 u without).
+		c.pos[0] = c.spec.pos[0] + o.x;
+		c.pos[2] = c.spec.pos[2] + o.z;
+		c.actPathPt[0] = c.pos[0];
+		c.actPathPt[1] = c.pos[2];
+		c.actCorr[0] = c.actCorr[1] = 0;
+		c.actG[0] = o.x;
+		c.actG[1] = o.z;
+		c.actWas = true;
+		return true;
+	}
 	const double path[2] = { c.actAnchor[0] + o.x, c.actAnchor[1] + o.z };
 	c.actPathPt[0] = path[0];
 	c.actPathPt[1] = path[1];
@@ -938,6 +955,31 @@ void Characters::pose(Char& c, float dt)
 		mul(m, skin[(size_t)mt.bone].data(), mt.local);
 		store((size_t)mt.slot, m);
 	}
+#ifdef KCLIENT_DEV_TOOLS
+	// KPOSELOG=<sim id> | player (kenshi-m2155): one line a frame for that character: the layer weights and the largest bone change since the last frame
+	// (model space: position in units, orientation in degrees), the evidence that a transition is a blend and not a one-frame jump
+	if (static const char* pl = std::getenv("KPOSELOG"); pl && (std::string(pl) == "player" ? c.spec.player : c.spec.id == (std::uint64_t)strtoull(pl, nullptr, 10)))
+	{
+		static std::mutex logLock;
+		static std::unordered_map<std::uint64_t, std::vector<kworld::SkelTransform>> prevs;
+		std::lock_guard<std::mutex> lk(logLock);
+		std::vector<kworld::SkelTransform>& prev = prevs[c.spec.id];
+		float dp = 0, dr = 0;
+		if (prev.size() == model.size())
+		{
+			for (size_t b = 0; b < model.size(); b++)
+			{
+				dp = std::max(dp, (float)std::hypot(std::hypot(model[b].pos.x - prev[b].pos.x, model[b].pos.y - prev[b].pos.y), model[b].pos.z - prev[b].pos.z));
+				const float d = std::fabs(model[b].rot.w * prev[b].rot.w + model[b].rot.x * prev[b].rot.x + model[b].rot.y * prev[b].rot.y + model[b].rot.z * prev[b].rot.z);
+				dr = std::max(dr, 2.0f * std::acos(std::min(1.0f, d)) * 57.29578f);
+			}
+		}
+		prev = model;
+		std::string ls;
+		for (const Layer& l : c.layers) { char b[96]; snprintf(b, sizeof b, " %s=%.2f", l.info ? (l.info == &actionInfo_ ? "ACT" : l.info->name.c_str()) : "?", l.weight); ls += b; }
+		fprintf(stdout, "poselog: id %llu dt %.4f dpos %.3f drot %.2f pending %.3f action %d done %d layers%s\n", (unsigned long long)c.spec.id, dt, dp, dr, c.inert.pending, c.action, (int)c.actionDone, ls.c_str());
+	}
+#endif
 	c.model = std::move(model);
 	// the cache above: this pose's inputs, so an unchanged paused / scripted frame can keep it
 	c.poseValid = cacheable;
@@ -1073,7 +1115,10 @@ void Characters::footOffset(Char& c, const std::vector<kworld::SkelTransform>& m
 		{
 			const double here = ground(c.pos[0], c.pos[2]);
 			double best = 1e9;
-			for (int f = 0; f < 2; f++) { if (y[f] <= low + kPlanted) { best = std::min(best, ground(gx[f], gz[f]) - here); } }
+			// a job at its post (a looping action): both feet are the body's stance whatever the clip lifts, so the vote does not hop between the feet's
+			// ground as the swing raises one (journey_mine's stonemine: the node stepped 0.75 u at each strike; kenshi-1cmat)
+			const bool post = c.action >= 0 && (size_t)c.action < c.layers.size() && c.layers[(size_t)c.action].loop;
+			for (int f = 0; f < 2; f++) { if (post || y[f] <= low + kPlanted) { best = std::min(best, ground(gx[f], gz[f]) - here); } }
 			target = (float)std::clamp(best, -3.0, 3.0);
 		}
 	}
@@ -1522,6 +1567,46 @@ void Characters::deriveContacts(Char& c)
 		if (!l.info || l.overlay || l.info->code != 0 || l.info->idle || !l.clip || l.clip->length <= 0) { continue; }
 		contactsOf(c, l);
 	}
+}
+
+// postCentre (characters.hpp): the action clip alone at time 0 over this body's bone sizes (as contactsOf's poseAt bakes them).
+bool Characters::postCentre(size_t i, double out[2]) const
+{
+	if (i >= chars_.size()) { return false; }
+	const Char& c = chars_[i];
+	if (!c.body || c.action < 0 || (size_t)c.action >= c.layers.size()) { return false; }
+	const Layer& l = c.layers[(size_t)c.action];
+	if (!l.loop || !l.clip || l.clip->length <= 0 || l.weight <= 0) { return false; }
+	const kworld::Skeleton& sk = c.body->skel;
+	std::vector<char> need(sk.bones.size(), 0);
+	int bones[4] = { sk.bone("Bip01 Head"), sk.bone("Bip01 Pelvis"), sk.bone("Bip01 L Foot"), sk.bone("Bip01 R Foot") };
+	for (const int b0 : bones)
+	{
+		if (b0 < 0) { return false; }
+		for (int b = b0; b >= 0 && !need[(size_t)b]; b = sk.bones[(size_t)b].parent) { need[(size_t)b] = 1; }
+	}
+	std::vector<kworld::SkelTransform> model(sk.bones.size());
+	for (const int b : sk.parentFirst)
+	{
+		if (!need[(size_t)b]) { continue; }
+		kworld::SkelTransform& m = model[(size_t)b];
+		const kworld::SkelTransform local = kworld::sampleLocal(sk, l.clip, b, 0.0f);
+		const kworld::SkelVec3& size = c.size[(size_t)b];
+		m.scale = { local.scale.x * size.x, local.scale.y * size.y, local.scale.z * size.z };
+		const int p = sk.bones[(size_t)b].parent;
+		if (p < 0) { m.pos = { 0, local.pos.y * size.y, 0 }; m.rot = local.rot; continue; }	// the root's x / z are zeroed in the pose (the node carries them)
+		const kworld::SkelVec3& ps = c.posSize[(size_t)b];
+		const float sy = model[(size_t)p].scale.y;
+		const kworld::SkelVec3 o = kworld::rotate(model[(size_t)p].rot, { local.pos.x * ps.x * sy, local.pos.y * ps.y * sy, local.pos.z * ps.z * sy });
+		m.pos = { model[(size_t)p].pos.x + o.x, model[(size_t)p].pos.y + o.y, model[(size_t)p].pos.z + o.z };
+		m.rot = kworld::multiply(model[(size_t)p].rot, local.rot);
+	}
+	float sx = 0, sz = 0;
+	for (const int b : bones) { sx += model[(size_t)b].pos.x; sz += model[(size_t)b].pos.z; }
+	const kworld::SkelVec3 w = kworld::rotate(c.orient, { sx / 4, 0, sz / 4 });
+	out[0] = c.spec.pos[0] + w.x;
+	out[1] = c.spec.pos[2] + w.z;
+	return true;
 }
 
 // One clip's contact windows and stride over this body (deriveContacts; and the action clip at its start, anim.action_root).

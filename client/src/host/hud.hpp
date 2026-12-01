@@ -28,6 +28,7 @@ uint64_t camera_subject();
 const char* compass(double deg);
 const ogre::Mesh* move_marker();
 extern const cfg::Bool kCharacterLabels;
+extern const cfg::Text kRightDrag;	// input.right_drag: orders | camera (main.cpp)
 extern const cfg::Bool kSelectionRing;
 extern const cfg::Bool kRouteLine;
 extern uint64_t hoverCage;

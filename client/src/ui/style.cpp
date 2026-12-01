@@ -57,6 +57,8 @@ namespace ui
 			{ "Banner", "#dfd8cf", "The zone banner's name (Kenshi_MainPanel BiomeTextBox)" },
 			{ "TipText", "#8c8c8c", "Item tooltips: rows and description" },
 			{ "TipTitle", "#cbbc9c", "Item tooltips: the item's name" },
+			{ "MapTipHeader", "#c46a4f", "Map town tooltip: Residents: / Hostile Occupiers: (the host's TipMarkup there; original style: the original's pale gold #c2bd97)" },
+			{ "MapTipBack", "#1d1d1d", "Map town tooltip, original style: the box pinned at the map's top-left (the original's)" },
 			{ "TipGood", "#c3c9a4", "Item tooltips: bonuses and protections" },
 			{ "TipBad", "#d0676d", "Item tooltips: penalties, Stolen" },
 			{ "StatGood", "#a0ad6e", "Race stats: skill bonuses" },
@@ -688,7 +690,7 @@ namespace ui
 				// colours darkened to read on it.
 				static const std::pair<const char*, const char*> kParchment[] = { { "StatGroup", "#492620" }, { "StatLabel", "#5a4f45" },
 					{ "StatUp", "#3d5a1c" }, { "StatDown", "#8c2a1c" }, { "SquadFull", "#59231a" },
-					{ "TipMarkup", "#59231a" }, { "HudBad", "#59231a" }, { "HudTag", "#492620" }, { "HudFaint", "#444444" },
+					{ "TipMarkup", "#59231a" }, { "MapTipHeader", "#c2bd97" }, { "HudBad", "#59231a" }, { "HudTag", "#492620" }, { "HudFaint", "#444444" },
 					{ "ProspectLow", "#59231a" }, { "ProspectMid", "#140806" }, { "ProspectHigh", "#a8b774" }, { "ProspectZone", "#492620" }, { "ProspectEnv", "#afa68b" }, { "BuildingCrafting", "#492620" }, { "HudBuildingName", "#492620" }, { "HudMoney", "#140806" },
 					{ "BuildPicked", "#bdb3a8" }, { "BuildLabel", "#140806" }, { "BuildKey", "#afa68b" },	// Build*: kinspect build.md
 					{ "ResearchName", "#492620" }, { "ResearchMissing", "#59231a" }, { "ResearchDim", "#444444" }, { "ResearchUnlock", "#a8b774" }, { "ResearchGood", "#a8b774" },
@@ -745,6 +747,8 @@ namespace ui
 		}
 
 		void shutdown() { active_.reset(); }
+
+		bool original() { return dynamic_cast<const SkinStyle*>(active_.get()) != nullptr; }
 	}
 
 	void drawTag(const Rect& px, std::string_view text, TagState s, const Font* font, Color ink)

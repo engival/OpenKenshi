@@ -172,6 +172,9 @@ struct PhysicsWorld::Impl
 		JPH::BodyCreationSettings settings(shape, JPH::RVec3(centre[0], centre[1], centre[2]), JPH::Quat::sIdentity(), type, dynamic ? kBodyLayer : kStaticLayer);
 		settings.mFriction = kFriction;
 		settings.mRestitution = kRestitution;
+		// A body falling from height reaches Jolt's 500 u/s cap (8 u a step): a 4 u box steps clean through the one-sided terrain mesh
+		// (kenshi-cc31s). LinearCast sweeps a fast body against the statics, so it lands on the first surface it crosses.
+		if (dynamic) { settings.mMotionQuality = JPH::EMotionQuality::LinearCast; }
 		const JPH::BodyID id = system.GetBodyInterface().CreateAndAddBody(settings, dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
 		if (id.IsInvalid()) { return 0; }
 		bodies.push_back({ id, dynamic, true, what });
@@ -235,6 +238,9 @@ uint32_t PhysicsWorld::addMesh(const float* vertices, size_t vertexCount, const 
 	}
 	settings.mIndexedTriangles.reserve(indexCount / 3);
 	for (size_t i = 0; i + 2 < indexCount; i += 3) { settings.mIndexedTriangles.push_back(JPH::IndexedTriangle(indices[i], indices[i + 1], indices[i + 2], 0)); }
+	// The default constructor skips Sanitize(); without it one zero-area triangle fails the whole shape.
+	settings.Sanitize();
+	if (settings.mIndexedTriangles.empty()) { return 0; }	// every triangle was degenerate or out of range
 	const JPH::ShapeSettings::ShapeResult r = settings.Create();
 	if (r.HasError()) { fprintf(stderr, "physics: mesh shape: %s\n", r.GetError().c_str()); return 0; }
 	JPH::Ref<JPH::Shape> shape = r.Get();
@@ -589,6 +595,7 @@ uint32_t PhysicsWorld::addRagdoll(const ragdoll::Def& def, const double pos[3], 
 		part.mAllowDynamicOrKinematic = true;	// pinBody: a carried animal's anchor body is kinematic while it is held
 		part.mFriction = kFriction;
 		part.mRestitution = kRestitution;
+		part.mMotionQuality = JPH::EMotionQuality::LinearCast;	// a falling ragdoll must not step through the terrain mesh (kenshi-cc31s)
 		part.mLinearDamping = std::max(0.0f, body.linearDamping);
 		part.mAngularDamping = std::max(0.0f, body.angularDamping * 10.0f);	// the record's f224 x 10 is the original's angular damping
 		part.mNumVelocityStepsOverride = std::clamp(body.solverIterations, kMinVelocitySteps, kMaxVelocitySteps);
@@ -793,6 +800,7 @@ void StaticColliders::update(const std::shared_ptr<const std::vector<kworld::Wor
 	{
 		for (const auto& [index, id] : postedShapes_) { world_.remove(id); }
 		postedShapes_.clear();
+		failedShapes_.clear();
 		shapes_ = shapes;
 	}
 	if (shapes_)
@@ -806,11 +814,16 @@ void StaticColliders::update(const std::shared_ptr<const std::vector<kworld::Wor
 				for (const auto& p : points) { if (nearBox(s, p.data(), radius)) { near = true; break; } }
 			}
 			const auto it = postedShapes_.find(i);
-			if (near && it == postedShapes_.end())
+			if (near && it == postedShapes_.end() && !failedShapes_.count(i))
 			{
 				const uint32_t id = s.closed && s.vertices.size() / 3 <= 64 ? world_.addConvex(s.vertices.data(), s.vertices.size() / 3)
 					: world_.addMesh(s.vertices.data(), s.vertices.size() / 3, s.indices.data(), s.indices.size());
 				if (id) { postedShapes_[i] = id; }
+				else
+				{
+					failedShapes_.insert(i);	// logged once, not retried until the next gather
+					fprintf(stderr, "physics: world shape %zu (%zu vertices, %zu indices, use %d) has no collider: no usable triangles\n", i, s.vertices.size() / 3, s.indices.size(), (int)s.use);
+				}
 			}
 			else if (!near && it != postedShapes_.end())
 			{

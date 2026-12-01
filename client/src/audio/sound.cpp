@@ -647,7 +647,6 @@ namespace audio
 
 	void GameAmbience::setIndoors(bool inside, bool big, const std::string& material, float integrity)
 	{
-		if (inside == inside_) return;
 		inside_ = inside;
 		if (inside)
 		{

@@ -91,12 +91,13 @@ else
 	NAVCACHE=${KENSHI_NAV_CACHE_SHARED:-$HOME/.cache/kenshi/navcache_shared}
 	if [ ! -d "$NAVCACHE" ]
 	then
-		echo "demo.sh: note: no shared navmesh cache dir $NAVCACHE (KENSHI_NAV_CACHE_SHARED): the server bakes the zones it lacks live (~3 s each)" >&2
+		echo "demo.sh: note: no shared navmesh cache dir $NAVCACHE (KENSHI_NAV_CACHE_SHARED): a server missing 10% or more of the world's zones refuses to start; pass --nav-bake-world to bake them first, then start" >&2
 		NAVCACHE=
 	fi
 fi
 # Every run: the server reads the baked zones from the shared tree (read-through; --world-nav adds the resident load), kenshi-udal.
 [ -z "$NAVCACHE" ] || SRVENV=("KENSHI_NAV_CACHE_SHARED=$NAVCACHE")
+_NAV_CACHE_DONE=1	# decided above (and noted once); launch_server's nav_cache_shared (ports.sh) must not repeat it
 WANT_PORT=$PORT	# --port N: kept or fails; unset: picked at each server start (retried on a bind failure, kenshi-k16.2.417.1)
 
 pick_server "$ROOT" "$SERVER"	# prints 'server: shared PATH' / 'server: built (reason)'; SHARED=1 for the first two sources

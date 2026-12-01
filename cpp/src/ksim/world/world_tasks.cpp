@@ -620,6 +620,8 @@ bool Simulation::weaponInHands(std::uint64_t id) const
 
 std::string Simulation::sheathedWeaponOf(std::uint64_t id) const
 {
+	if (combat_ == nullptr || combat_->find(id) == nullptr) // a far-ring figure has no arena body (fighterEntity indexes the arena)
+		return {};
 	const flecs::entity who = fighterEntity(id);
 	const state::Inventory* pack = who.is_valid() ? who.get<state::Inventory>() : nullptr;
 	if (pack == nullptr)

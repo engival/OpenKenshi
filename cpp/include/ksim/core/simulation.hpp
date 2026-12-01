@@ -380,7 +380,10 @@ public:
 
 	// Between ticks. Writes the pending commands too.
 	void save(std::ostream& out) const;
+	// Also writes the navmesh sidecar `<path>.knavz` (the stood player zones' baked tiles; MeshNavigator::saveSidecar) when a navmesh is attached.
 	void saveGame(const std::string& path) const;
+	// The sidecar the next enableNavigation reads before it stands the saved buildings; loadGame sets it to `<save path>.knavz`.
+	void setNavSidecar(std::string path) { navSidecar_ = std::move(path); }
 
 	// Takes ownership of a world and adopts its state. A world holding a
 	// saved state::Scheduler keeps its saved seed; seed is used otherwise.
@@ -774,6 +777,15 @@ public:
 	std::vector<machines::Record> machineRecords() const;
 	// Construction hours of a placed building at the current Ka (buildings.hpp buildHours); 0 for an unknown one.
 	double buildHoursOf(std::uint64_t building) const;
+	// The far ring (kenshi-ld54): the characters of squads with no body in the arena whose squad position `wanted` accepts, each as a template
+	// build (no dice from the live streams, no component written) standing where the squad's promotion would place it. The pointers live until
+	// the next call. The wire sends them as low-detail figures; promotion keeps their ids.
+	struct FarFigure
+	{
+		const CombatArena::Member* member;
+		std::uint64_t squad;
+	};
+	void farFigures(const std::function<bool(double, double)>& wanted, std::vector<FarFigure>& out);
 	// The ground height under a point (the full map's terrain), nullopt without game data or the heightmap.
 	std::optional<double> groundHeight(double x, double z) const;
 	// ---- new game (newgame.hpp, newgame.cpp; SIMLINK NEW_GAME 111 / STARTS 33 / order 84) ----
@@ -801,7 +813,7 @@ public:
 		bool operator==(const StartReady&) const = default;
 	};
 	// The start-off's squad as the sim expands it: the members of its `squad` refs with the ranges, `choosefrom list` and races drawn from
-	// the server seed and the start-off's sid alone (kStartSquadStream), so STARTS and NEW_GAME see the same squad. The one expansion.
+	// the game's seed (seed(); a seedless server rolls a new one per new game) and the start-off's sid alone (kStartSquadStream), so STARTS and NEW_GAME see the same squad. The one expansion.
 	std::vector<StartMember> startSquad(const StartOff& start) const;
 	std::vector<StartReady> startStatuses() const;
 	// The reason a NEW_GAME is refused, "" when it would apply: "unsupported" (no combat, game data or Nameless faction),
@@ -821,6 +833,9 @@ public:
 	void markPristine();
 	bool hasPristine() const noexcept { return pristine_ != nullptr; }
 	void newWorld();
+	// A server without --seed: newWorld rolls a fresh seed from entropy after the reload, so the next STARTS preview and NEW_GAME (names,
+	// squad, gear: startSquad) come from it. The world's instances stay as built. A loaded save keeps its own seed. Off = today's fixed seed.
+	void setRollSeedPerGame(bool on) noexcept { rollSeedPerGame_ = on; }
 	// The first player faction's squads as the PLAYER_SQUADS record has them; faction 0 = no player faction.
 	PlayerSquadsView playerSquads() const;
 	// The first player faction's completed RESEARCH sids (SIMLINK UNLOCKS 36); empty without a player faction.
@@ -1969,9 +1984,6 @@ public:
 	// Tests: the per-tick promotion budget (squads, members) in place of routines::kPromotesPerTick / kPromoteMembersPerTick, to keep a queue in flight.
 	void setPromoteBudget(std::size_t squads, std::uint64_t members) { promoteSquadsPerTick_ = squads; promoteMembersPerTick_ = members; }
 public:
-	// The zones ahead of the player's heading are prefetched (syncNavCoverage). A fight harness turns it off: its heading flips with the fight, the zones
-	// load and drop again, and every mesh change restarts the clearance-component build (3-8 s each; kenshi-q0ou).
-	void setNavPrefetch(bool on) { navPrefetch_ = on; }
 
 private:
 	// corpses.cpp, before dropGoneFighters: decay of dead characters (corpses.hpp, ARCHITECTURE.md "Corpses"; state::CorpseDecay, save v54).
@@ -1981,14 +1993,13 @@ private:
 	// routed on the new areas), when the navigation is enabled and after a load. While there are no areas the mesh keeps what it holds. Derived,
 	// never saved: a load rebuilds it from the saved PlayerAreas.
 	// `spread`: the per-tick call, which loads at most kNavZonesPerTick missing zones (nearest to the player first) and drops the zones no area
-	// wants; the rest of a promotion follows on the next ticks. The travel's heading also asks for the zones ahead (prefetch). Without it
+	// wants; the rest of a promotion follows on the next ticks. Without it
 	// (a load, a command that moved the areas, enabling the navigation) everything wanted is loaded now.
 	void syncNavCoverage(bool spread = false);
 	static constexpr std::size_t kNavZonesPerTick = 1;
 	// The doors and containers of the zones the mesh holds and has not furnished yet get their entities (never twice: spawnMeshDoors skips a key
 	// that has one). `furnishedZones_` is reset by a load, whose entities come from the save.
 	void furnishNavCoverage();
-	void queueWorldBake(const std::vector<kworld::ZoneCell>& areaZones);
 	// Before the combat step (residents.cpp): a fighter whose entity was destroyed (its squad was removed) leaves the arena and the
 	// reservation book. Free when no resident is promoted.
 	void dropGoneFighters();
@@ -2024,7 +2035,8 @@ private:
 		std::int32_t team, std::uint64_t& base, bool world = false, bool body = false);
 	// The Fighter makeFighter gives member k of `instance` from its template and dice (no placement, team or squad): what an untouched member
 	// is rebuilt as, and what demoteWorldSquad compares a member to (state::MemberDelta). Nullopt when the template cannot be built.
-	std::optional<state::Fighter> templateFighter(flecs::entity member, const state::SquadInstance& instance, std::size_t index, std::uint64_t& base);
+	// `setSlot` false: a member without a MemberSlot is not given one (the far ring's read-only build).
+	std::optional<state::Fighter> templateFighter(flecs::entity member, const state::SquadInstance& instance, std::size_t index, std::uint64_t& base, bool setSlot = true);
 	// Before the squad AI (gatecrew.cpp), once a second: every gate crew's binding is checked; one whose gate is gone rebinds
 	// (own gate, the home building's gate, the town's nearest free gateway, else it stands down: GateCrew removed).
 	void stepGateBinding();
@@ -2052,6 +2064,8 @@ private:
 	// After the commands (discovery.cpp): every kDiscoveryIntervalTicks (or `force`: a new game's first check) the places near a player
 	// character or the camera focus become discovered / visited on the first player faction.
 	void stepDiscovery(bool force);
+	// A new game: the start-off's `town` refs are discovered (not visited) at once, those with a discoverable record and a placement.
+	void discoverStartTowns(const std::vector<std::string>& towns);
 	// player_squads.cpp: the player faction's known set (PlayerFaction::known, SIMLINK FACTION_RELATIONS 38). seedKnownFactions adds every
 	// faction the player has a Relation pair toward (a new game: what the template and the start-off set explicitly); stepKnownFactions,
 	// once per sim-second, adds the faction of any character within perception::kBaseRange of a player character.
@@ -2462,6 +2476,7 @@ private:
 
 	World world_;
 	std::uint64_t seed_ = 1;
+	bool rollSeedPerGame_ = false; // setRollSeedPerGame; configuration, not saved
 	// Order 52: session key -> the character that session's camera follows. Session state, so it outlives a reload (not in WorldRuntime); not saved.
 	std::unordered_map<std::uint64_t, std::uint64_t> cameraFollow_;
 	std::array<RngStream, kSubsystemCount> rng_;
@@ -2471,6 +2486,7 @@ private:
 	std::unique_ptr<AiSystem> ai_;
 	std::unique_ptr<CombatArena> combat_;
 	std::shared_ptr<const MeshNavigator> navigation_;
+	std::string navSidecar_;
 	std::optional<flecs::query<const state::TownState>> wtTownQuery_;
 	std::optional<flecs::query<const state::Door>> doorQuery_; // the doors the sight rays read (a cached query: syncLineOfSight, k16.13.4)
 	std::unique_ptr<LineOfSight> los_; // the per-region collision hulls (task AZ); null until enabled
@@ -2481,9 +2497,7 @@ private:
 	double travelX_ = 0.0, travelZ_ = 0.0; // the first player area's centre at the last stepPlayerAreas pass, and the unit heading since (prefetch); derived
 	double headX_ = 0.0, headZ_ = 0.0;
 	bool travelKnown_ = false;
-	std::uint64_t navWorldSig_ = 0; // the interest the whole-world bake queue was last ordered by (never saved)
 	std::chrono::steady_clock::time_point navPruneAt_{}; // the last disk-cache prune queued
-	bool navPrefetch_ = true; // setNavPrefetch; never saved
 	// What a v126 save held of the region promotion's work in flight (RunStates), read by reload and used by the first resident pass, syncNavCoverage and
 	// syncLineOfSight that follow; empty = nothing saved: those load everything wanted at once.
 	struct PromotionSaved
@@ -2542,6 +2556,22 @@ private:
 	// (the settle's own ticks never start another).
 	std::uint64_t settleTicks_ = 0;
 	bool settleDue_ = false;
+	// farFigures: the squads (a cached query), each one's members (refreshed once a second) and the template builds, by character Id.
+	std::optional<flecs::query<const state::Id, const state::Position, const state::SquadInstance>> farSquadQuery_;
+	struct FarSquad
+	{
+		std::uint64_t refreshed = 0;
+		std::uint64_t used = 0; // the last tick a session's interest asked for it
+		std::vector<std::pair<std::uint64_t, flecs::entity>> members;
+	};
+	struct FarBuild
+	{
+		CombatArena::Member member;
+		bool delta = false; // built with the member's MemberDelta applied
+	};
+	std::unordered_map<std::uint64_t, FarSquad> farSquads_;
+	std::unordered_map<std::uint64_t, FarBuild> farBuilt_;
+	std::uint64_t farPruned_ = 0;
 #if KSIM_PROFILE
 	mutable profile::Profiler profiler_;
 	std::optional<flecs::query<const state::Fighter>> profileFighters_; // cached: counted every tick

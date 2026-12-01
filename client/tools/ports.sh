@@ -40,12 +40,27 @@ server_listening()
 	kill "$pid" 2>/dev/null
 	exit 3
 }
+# nav_cache_shared: the shared world nav cache every server start gets, as demo.sh gives it (kenshi-udal, kenshi-ocqpd): exports
+# KENSHI_NAV_CACHE_SHARED (a set value wins, default $HOME/.cache/kenshi/navcache_shared) so the server reads the baked zones instead of baking
+# them live; a missing dir unsets it and prints one stderr note. launch_server calls it, so every runner that starts a server here gets it.
+nav_cache_shared()
+{
+	[ -z "${_NAV_CACHE_DONE:-}" ] || return 0
+	_NAV_CACHE_DONE=1
+	local d=${KENSHI_NAV_CACHE_SHARED:-$HOME/.cache/kenshi/navcache_shared}
+	if [ -d "$d" ]; then export KENSHI_NAV_CACHE_SHARED=$d
+	else
+		echo "ports.sh: note: no shared navmesh cache dir $d (KENSHI_NAV_CACHE_SHARED): the server refuses to start unless its own cache holds the whole world (it will not bake the world live without --nav-bake-world)" >&2
+		unset KENSHI_NAV_CACHE_SHARED
+	fi
+}
 # launch_server LOG WANT CMD...: pick a port (WANT as for pick_port), start CMD with @PORT@ replaced, in the background, output to LOG.
 # Sets SERVER_PID and SERVER_PORT. Exits 3 when no port can be picked. The caller waits for "^listening" itself.
 launch_server()
 {
 	local log=$1 want=$2 p a cmd
 	shift 2
+	nav_cache_shared
 	p=$(pick_port "$want") || exit 3
 	cmd=(); for a in "$@"; do cmd+=("${a//@PORT@/$p}"); done
 	"${cmd[@]}" > "$log" 2>&1 &

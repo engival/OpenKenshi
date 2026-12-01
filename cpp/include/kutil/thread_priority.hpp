@@ -4,6 +4,7 @@
 // sim thread may ask for a raise (a dedicated server whose operator granted it). The OS code is in
 // src/kutil/platform/<posix|windows>/thread_priority.cpp (the kutil library, so no OS header leaks to the users: windows.h's far / near
 // broke ksim's names, kenshi-k16.24.17). Every call acts on the calling thread. Linux: a thread's nice value is its own and a thread it starts inherits it; Windows: priority is per thread, so a thread started by a lowered one is lowered again.
+#include <cstdint>
 #include <string>
 
 namespace kutil {
@@ -23,5 +24,9 @@ int threadPriorityValue();
 
 // The CPUs this process may run on: the affinity mask (sched_getaffinity / GetProcessAffinityMask), else hardware_concurrency; >= 1.
 unsigned usableCpus();
+
+// Memory a new allocation can use without swapping, in bytes; 0 = unknown (kenshi-k16.24.24). Linux: MemAvailable; macOS: (free + inactive) pages;
+// Windows: GlobalMemoryStatusEx ullAvailPhys.
+std::uint64_t availableMemoryBytes();
 
 } // namespace kutil

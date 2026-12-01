@@ -95,7 +95,7 @@ echo "dev_off_check: ok   a bare --screenshot with no server ($OUT/bare.png)"
 
 # 3. a new game: a server on the newgame scenario, the client joins it and reaches its first world frame
 # a fresh free port per start, a bind failure picks another (start_server_on_free_port, ports.sh; --port N keeps that port or fails; kenshi-k16.2.358)
-START_PORT=$PORT start_server_on_free_port "$OUT/server.log" env -C "$ROOT" "$SERVER" --data "$DATA" --listen "127.0.0.1:@PORT@" --scenario newgame
+START_PORT=$PORT start_server_on_free_port "$OUT/server.log" env -C "$ROOT" "$SERVER" --data "$DATA" --listen "127.0.0.1:@PORT@" --seed 1 --scenario newgame
 SPID=$SERVER_PID; PORT=$SERVER_PORT
 trap 'kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null' EXIT
 rm -f "$OUT/newgame.png"

@@ -226,6 +226,12 @@ static void body_anchor(uint64_t id, double pos[3])
 {
 	const int index = app.sim.charIndex(id);
 	if (index < 0) { return; }
+	if (double c[2]; app.chars.postCentre((size_t)index, c))	// a looping action (a job at its post): the clip's first-frame centre on the wire, still while the clip plays (kenshi-k16.2.535)
+	{
+		pos[0] = c[0];
+		pos[2] = c[1];
+		return;
+	}
 	double sx = 0, sz = 0;
 	int n = 0;
 	for (const char* name : { "Bip01 Head", "Bip01 Pelvis", "Bip01 L Foot", "Bip01 R Foot" })
@@ -259,6 +265,15 @@ void progress_frame()
 				if (!world_to_screen(pos, b.x, b.y)) { continue; }
 			b.id = t.ch;
 			b.text = caption;
+			if (t.kind == 9 || t.kind == 10)	// a producer: name the action by the verb its menu row shows (producer_verb), "Producing" when the target is not a known thing
+			{
+				const simlink::Interactable* th = app.sim.thing(t.target);
+				if (th && th->machineLike())
+				{
+					const std::string verb = producer_verb(*th);
+					b.text = verb == "Mine" ? "Mining" : verb == "Man" ? "Manning" : "Operating";
+				}
+			}
 			char v[32];
 			if (t.kind == 1 && t.value > 0) { snprintf(v, sizeof v, " (Chance %.1f%%)", (int)(t.value * 1000) * 0.1); b.text += v; }
 			if (t.kind == 7 && t.value > 0) { snprintf(v, sizeof v, ": %g", t.value); b.text += v; }

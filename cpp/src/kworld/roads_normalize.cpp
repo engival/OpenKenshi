@@ -1,9 +1,13 @@
 #include "kworld/roads_normalize.hpp"
 
+#include "kworld/roadfixups.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <map>
+#include <set>
 #include <numeric>
 #include <unordered_map>
 
@@ -376,6 +380,271 @@ RoadNormalizeResult normalizeRoads(const RoadNetwork& net)
 			result.changes.push_back(std::move(c));
 		}
 	return result;
+}
+
+
+RoadFixupTable emitNormalizedFixups(const RoadNetwork& net, const RoadNormalizeResult& result, const RoadInputStamp& stamp)
+{
+	const auto& roads = net.roads();
+	const int nRoads = static_cast<int>(roads.size());
+	std::map<std::string, int> roadOf;
+	std::vector<int> first(nRoads + 1, 0);
+	for (int r = 0; r < nRoads; ++r)
+	{
+		roadOf[roads[r].id] = r;
+		first[r + 1] = first[r] + static_cast<int>(roads[r].markers.size());
+	}
+	const int nMarkers = first[nRoads];
+	const auto gid = [&](const RoadRef& ref) { return first[roadOf.at(ref.road)] + ref.marker; };
+	std::vector<int> roadAt(nMarkers), indexAt(nMarkers);
+	for (int r = 0; r < nRoads; ++r)
+		for (int i = 0; i < static_cast<int>(roads[r].markers.size()); ++i)
+		{
+			roadAt[first[r] + i] = r;
+			indexAt[first[r] + i] = i;
+		}
+	const auto marker = [&](int g) -> const RoadNetwork::Marker& { return roads[roadAt[g]].markers[indexAt[g]]; };
+	const auto round2 = [](double v) { return std::round(v * 100.0) / 100.0; };
+
+	Dsu dsu(nMarkers);
+	for (const RoadChange& c : result.changes)
+		if (c.kind == Kind::Repeat)
+			dsu.join(gid(c.a), gid(c.b));
+	std::vector<int> node(nMarkers);
+	for (int g = 0; g < nMarkers; ++g)
+		node[g] = dsu.find(g);
+
+	RoadFixupTable table;
+	table.version = 2;
+	{
+		char buf[24];
+		std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(stamp.hash));
+		table.dataStamp = buf;
+	}
+	table.tool = "kroads_normalize 2";
+	for (const auto& layer : stamp.layers)
+		table.layers.emplace_back(layer.layer, layer.size);
+
+	const auto row = [&](FixupOp op, int g, const std::string& note)
+	{
+		RoadFixup r;
+		r.op = op;
+		r.road = roads[roadAt[g]].id;
+		r.index = indexAt[g];
+		r.status = "ok";
+		r.note = note;
+		return r;
+	};
+
+	// Consecutive markers of one road in one node collapse: the later one goes (the road's own end marker is never deleted).
+	std::vector<char> deleted(nMarkers, 0);
+	for (int r = 0; r < nRoads; ++r)
+	{
+		const int n = static_cast<int>(roads[r].markers.size());
+		int keep = 0;
+		for (int j = 1; j < n; ++j)
+		{
+			if (node[first[r] + j] != node[first[r] + keep])
+			{
+				keep = j;
+				continue;
+			}
+			if (j + 1 < n)
+				deleted[first[r] + j] = 1;
+			else if (keep > 0 && n > 2)
+			{
+				deleted[first[r] + keep] = 1;
+				keep = j;
+			}
+		}
+	}
+	for (int g = 0; g < nMarkers; ++g)
+		if (deleted[g])
+		{
+			RoadFixup d = row(FixupOp::Delete, g, "repeat of the neighbouring marker");
+			d.hasOld = true;
+			d.oldX = round2(marker(g).x);
+			d.oldZ = round2(marker(g).z);
+			table.rows.push_back(std::move(d));
+		}
+
+	struct Touch
+	{
+		int road, segment;
+		double t;
+	};
+	std::map<int, std::vector<Touch>> touches; // node -> segments it touches
+	for (const RoadChange& c : result.changes)
+		if (c.kind == Kind::TTouch)
+			touches[node[gid(c.a)]].push_back({roadOf.at(c.b.road), c.b.segment, c.b.t});
+	std::map<int, std::vector<int>> members; // node -> its kept markers, lowest first
+	for (int g = 0; g < nMarkers; ++g)
+		if (!deleted[g])
+			members[node[g]].push_back(g);
+	std::map<int, std::int32_t> junctionOf; // node -> its junction id
+	std::map<int, std::pair<double, double>> where;
+	std::size_t merged = 0, joinedIds = 0;
+	for (const auto& [nd, list] : members)
+	{
+		const auto hit = touches.find(nd);
+		if (list.size() < 2 && hit == touches.end())
+			continue;
+		++merged;
+		double px = marker(list[0]).x, pz = marker(list[0]).z;
+		if (hit != touches.end())
+		{
+			const Touch& t = hit->second.front();
+			const auto& a = roads[t.road].markers[t.segment];
+			const auto& b = roads[t.road].markers[t.segment + 1];
+			px = a.x + (b.x - a.x) * t.t;
+			pz = a.z + (b.z - a.z) * t.t;
+		}
+		px = round2(px);
+		pz = round2(pz);
+		where[nd] = {px, pz};
+		bool haveId = false;
+		std::int32_t id = 0;
+		std::set<std::int32_t> distinct;
+		for (const int g : list)
+		{
+			const auto& road = roads[roadAt[g]];
+			if (indexAt[g] == 0 || indexAt[g] + 1 == static_cast<int>(road.markers.size()))
+			{
+				const std::int32_t end = indexAt[g] == 0 ? road.start : road.end;
+				distinct.insert(end);
+				id = haveId ? std::min(id, end) : end;
+				haveId = true;
+			}
+		}
+		if (distinct.size() > 1)
+			++joinedIds;
+		junctionOf[nd] = haveId ? id : derivedJunction(px, pz);
+		const std::string why = "node of " + std::to_string(list.size()) + " markers";
+		for (std::size_t k = 0; k < list.size(); ++k)
+		{
+			const int g = list[k];
+			const auto& m = marker(g);
+			const double d = std::hypot(m.x - px, m.z - pz);
+			if (hit != touches.end() && d > 0.005)
+			{
+				RoadFixup mv = row(FixupOp::Move, g, "onto the touched segment");
+				mv.hasPos = true;
+				mv.x = px;
+				mv.y = m.y;
+				mv.z = pz;
+				mv.hasOld = true;
+				mv.oldX = round2(m.x);
+				mv.oldZ = round2(m.z);
+				table.rows.push_back(std::move(mv));
+			}
+			else if (hit == touches.end() && k > 0 && d > 0.005)
+			{
+				RoadFixup mn = row(FixupOp::MergeNode, list[0], "repeat " + std::to_string(static_cast<int>(std::lround(d * 10.0)) / 10.0).substr(0, 5) + " u");
+				mn.roadB = roads[roadAt[g]].id;
+				mn.indexB = indexAt[g];
+				mn.x = px;
+				mn.z = pz;
+				table.rows.push_back(std::move(mn));
+			}
+			const auto& road = roads[roadAt[g]];
+			const int n = static_cast<int>(road.markers.size());
+			if (indexAt[g] > 0 && indexAt[g] + 1 < n)
+			{
+				RoadFixup sp = row(FixupOp::SplitAt, g, why);
+				sp.hasJunction = true;
+				sp.junction = junctionOf[nd];
+				table.rows.push_back(std::move(sp));
+			} else {
+				const int end = indexAt[g] == 0 ? 0 : 1;
+				if ((end == 0 ? road.start : road.end) != junctionOf[nd])
+				{
+					RoadFixup rc = row(FixupOp::ReconnectEnd, g, why);
+					rc.index = -1;
+					rc.end = end;
+					rc.junction = junctionOf[nd];
+					rc.hasJunction = true;
+					table.rows.push_back(std::move(rc));
+				}
+			}
+		}
+	}
+	for (const auto& [nd, list] : touches)
+		for (const Touch& t : list)
+		{
+			const auto& a = roads[t.road].markers[t.segment];
+			const auto& b = roads[t.road].markers[t.segment + 1];
+			RoadFixup sp;
+			sp.op = FixupOp::SplitAt;
+			sp.road = roads[t.road].id;
+			sp.index = t.segment;
+			sp.hasPos = true;
+			sp.x = where[nd].first;
+			sp.z = where[nd].second;
+			sp.y = round2(a.y + (b.y - a.y) * t.t);
+			sp.hasJunction = true;
+			sp.junction = junctionOf[nd];
+			sp.status = "ok";
+			sp.note = "t_touch";
+			table.rows.push_back(std::move(sp));
+		}
+
+	// Overlap runs: the later road's run goes (trimmed to whole markers); its end nodes keep the run's junctions.
+	std::size_t runs = 0, runsListed = 0;
+	for (const RoadChange& c : result.changes)
+	{
+		if (c.kind != Kind::Overlap)
+			continue;
+		const RoadRef& lo = c.reversed ? c.bEnd : c.b;
+		const RoadRef& hi = c.reversed ? c.b : c.bEnd;
+		const int jLo = lo.marker >= 0 ? lo.marker : lo.segment + 1, jHi = hi.marker >= 0 ? hi.marker : hi.segment;
+		const int rb = roadOf.at(c.b.road);
+		const int nB = static_cast<int>(roads[rb].markers.size());
+		const int ra = roadOf.at(c.a.road);
+		// The marker of road A closest to a marker of B: the run's node there (the guard of the row).
+		const auto partner = [&](int g)
+		{
+			int best = 0;
+			double bestD = 1.0e30;
+			for (int i = 0; i < static_cast<int>(roads[ra].markers.size()); ++i)
+				if (const double d = std::hypot(roads[ra].markers[i].x - marker(g).x, roads[ra].markers[i].z - marker(g).z); d < bestD)
+				{
+					bestD = d;
+					best = i;
+				}
+			return best;
+		};
+		if (jHi <= jLo || jHi >= nB || deleted[first[rb] + jLo] || deleted[first[rb] + jHi] || !junctionOf.count(node[first[rb] + jLo]) || !junctionOf.count(node[first[rb] + jHi]))
+		{
+			table.comments.push_back("run not shared: " + c.a.road + " " + std::to_string(c.a.marker) + ".." + std::to_string(c.aEnd.marker) + " = " + c.b.road + " (too short or touches a deleted marker)");
+			++runsListed;
+			continue;
+		}
+		RoadFixup sr = row(FixupOp::ShareRun, first[rb] + jLo, std::to_string(c.nodes) + " shared nodes" + (c.reversed ? ", reversed" : ""));
+		sr.indexEnd = jHi;
+		sr.roadB = c.a.road;
+		sr.indexB = partner(first[rb] + jLo);
+		sr.indexBEnd = partner(first[rb] + jHi);
+		sr.reversed = sr.indexB > sr.indexBEnd;
+		sr.hasJunction = sr.hasJunctionEnd = true;
+		sr.junction = junctionOf[node[first[rb] + jLo]];
+		sr.junctionEnd = junctionOf[node[first[rb] + jHi]];
+		table.rows.push_back(std::move(sr));
+		++runs;
+	}
+
+	// Listed, never joined: crossings of two roads mid-span (the original has no join there).
+	std::size_t crossings = 0;
+	for (const RoadChange& c : result.changes)
+		if (c.kind == Kind::Crossing)
+		{
+			char buf[160];
+			std::snprintf(buf, sizeof buf, "crossing, not joined (rwh.305): %s seg %d x %s seg %d at %.1f,%.1f", c.a.road.c_str(), c.a.segment, c.b.road.c_str(), c.b.segment, c.x, c.z);
+			table.comments.push_back(buf);
+			++crossings;
+		}
+	table.comments.push_back("emitted: " + std::to_string(merged) + " nodes (" + std::to_string(joinedIds) + " join distinct junction ids), " + std::to_string(runs) + " shared runs (" + std::to_string(runsListed) + " listed only), "
+		+ std::to_string(crossings) + " crossings listed, " + std::to_string(result.perKind[static_cast<std::size_t>(Kind::NearMiss)]) + " near misses ignored");
+	return table;
 }
 
 } // namespace kworld

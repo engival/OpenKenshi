@@ -4448,6 +4448,50 @@ void Session::sendTick(RecordWriter& out, bool initial)
 				knownInventory_.erase(m.id); // back in view: the client dropped it with the character
 		}
 	}
+	// The far ring (kenshi-ld54): the characters of squads with no arena body (not promoted) in the interest and outside the bounds go as
+	// low-detail figures at the squad rate, under the id promotion will give them (no event 11 when they are promoted: the arena loop
+	// above takes them over as full detail).
+	if (arena != nullptr)
+	{
+		std::vector<Simulation::FarFigure> far;
+		sim_.farFigures([&](double x, double z) { return inInterest(x, z); }, far);
+		for (const Simulation::FarFigure& figure : far)
+		{
+			const CombatArena::Member& m = *figure.member;
+			if (present.count(m.id) != 0 || !inInterest(m.fighter.x, m.fighter.z))
+				continue;
+			farSquadOf_[m.id] = {figure.squad, tick};
+			auto it = known_.find(m.id);
+			const bool fresh = it == known_.end();
+			if (fresh)
+				it = known_.emplace(m.id, Known{0, false}).first;
+			const std::uint32_t version = lookVersion(m);
+			const bool appearance = it->second.version != version;
+			it->second.version = version;
+			const bool wasLow = it->second.low;
+			it->second.low = true;
+			lowVisible.push_back({&m, version, appearance || fresh || !wasLow, fresh || !wasLow || (tick + m.id) % kSlowIntervalTicks == 0});
+		}
+		// Gone from the ring (left interest, or dropped from the squad): event 11, unless promotion took the id (the arena loop above).
+		for (auto it = farSquadOf_.begin(); it != farSquadOf_.end();)
+		{
+			if (it->second.second == tick)
+			{
+				present.insert(it->first);
+				++it;
+				continue;
+			}
+			if (present.count(it->first) == 0 && known_.erase(it->first) != 0)
+			{
+				Observed left;
+				left.kind = 11;
+				left.who = it->first;
+				events.push_back(left);
+				blood_.forget(it->first);
+			}
+			it = farSquadOf_.erase(it);
+		}
+	}
 	for (auto it = known_.begin(); it != known_.end();)
 	{
 		if (present.count(it->first) == 0)

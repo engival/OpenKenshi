@@ -77,6 +77,7 @@ namespace ui
 	{
 		void init();	// picks the style from ui.style (after res::load)
 		void shutdown();
+		bool original();	// the active style is "original" (ui.style at init)
 	}
 
 	// A world tag (host overlay: item labels, name tags) in the active style, text centred. Between gfx::begin and gfx::end.

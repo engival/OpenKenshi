@@ -42,7 +42,7 @@ std::shared_ptr<const kworld::RoadNetwork> sharedRoadNetwork(const std::string& 
 	auto [slot, fresh] = cache.emplace(dataDir, nullptr);
 	if (fresh)
 	{
-		try { slot->second = std::make_shared<const kworld::RoadNetwork>(kworld::RoadNetwork::load(dataDir, kworld::defaultRoadFixupsPath())); }
+		try { slot->second = std::make_shared<const kworld::RoadNetwork>(kworld::RoadNetwork::load(dataDir, kworld::defaultRoadFixupsPath(), kworld::defaultRoadNormalizedPath())); }
 		catch (const std::exception& e) { std::cerr << "ksim: no road network: " << e.what() << "\n"; }
 	}
 	return slot->second;

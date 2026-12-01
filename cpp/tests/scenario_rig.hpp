@@ -54,7 +54,8 @@ struct Rig
 	ksim::simlink::ServerContext context;
 
 	// `seed`: the world seed. `window` empty: the 3 x 3 regions around the file's centre (the default 4 7 6 9 window is the Hub's).
-	Rig(const ksim::scenario::File& file, const std::string& world, std::optional<Window> window = std::nullopt, std::uint64_t seed = 7)
+	Rig(const ksim::scenario::File& file, const std::string& world, std::optional<Window> window = std::nullopt, std::uint64_t seed = 7,
+		ksim::NativeCacheOptions cache = {})
 		: sim(ksim::Simulation::newGame(KENSHI_DATA, kworld::resolveLoadOrder(KENSHI_DATA, ""), spawnOptions(seed)))
 	{
 		const kworld::ZoneCell zone = kworld::zoneCellOf(file.centreX, file.centreZ);
@@ -70,7 +71,7 @@ struct Rig
 		ksim::CombatSettings settings;
 		settings.substeps = 2;
 		sim.enableCombat(combatData, settings);
-		const std::shared_ptr<ksim::MeshNavigator> mesh = test::openWorldNav(world, zones);
+		const std::shared_ptr<ksim::MeshNavigator> mesh = test::openWorldNav(world, zones, std::move(cache));
 		sim.enableNavigation(mesh);
 		ksim::AiSystem::Config ai;
 		ai.registry = std::make_shared<ksim::BehaviourRegistry>(sim.world(), ksim::BehaviourRegistry::readRules(KSIM_AI_TABLE));

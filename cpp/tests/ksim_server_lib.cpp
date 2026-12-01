@@ -62,6 +62,22 @@ int main()
 		require(parse({"ksim_server", "--bogus"}, bad) == 2, "an unknown option is not exit code 2");
 		require(parse({"ksim_server"}, bad) == 2, "neither --listen nor --dump-snapshot is not exit code 2");
 
+		{
+			// The world seed (kenshi-zj3k): the menu server without --seed rolls one per new game; --seed and scenarios pin it.
+			const auto rolls = [&](std::vector<std::string> extra)
+			{
+				std::vector<std::string> words = {"ksim_server", "--dump-snapshot", "x.txt"};
+				words.insert(words.end(), extra.begin(), extra.end());
+				ServerConfig probe;
+				probe.log = &log;
+				require(parse(words, probe) == -1, "a probe command line parses");
+				return probe.rollSeed;
+			};
+			require(rolls({"--scenario", "newgame"}), "--scenario newgame without --seed rolls the seed");
+			require(!rolls({"--scenario", "newgame", "--seed", "1"}), "--seed pins it");
+			require(!rolls({}) && !rolls({"--scenario", "squad"}), "a scenario run keeps seed 1");
+		}
+
 		const std::string dump = "ksim_server_lib.txt";
 		ServerConfig config;
 		std::ostringstream out;

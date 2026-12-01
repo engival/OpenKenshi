@@ -42,7 +42,10 @@ void audiohook_object_remove(uint32_t object);
 bool audiohook_trace();
 void audiohook_object_switch(uint32_t object, const std::string& group, const std::string& value);
 void audiohook_object_post(uint32_t object, const std::string& event, float gate = 0);
-// The listener's character is inside a building (Enter_Building / Enter_Building_Big / Leave_Building, posted on the world / ambience object): material =
-// the Indoors switch (Metal / Stone / Wicker, "" none), integrity = the Building_Integrity RTPC (>= 0), big = the record's `cavernous`. Call each frame.
-void audiohook_indoors(bool inside, bool big, const std::string& material, float integrity);
+// The building hand under the camera focus point (original 1406b0140, kenshi-k3ef5; Enter_Building / Enter_Building_Big / Leave_Building, posted on the
+// world / ambience object). hand: the building placement's identity (instance index + 1, 0 = no hand: nothing under the focus, or a building without interior
+// data). Only a CHANGE of hand posts: Leave_Building when the old hand was non-empty, then, if `enter` (the record's `interior ambience` is non-zero),
+// Enter_Building / Enter_Building_Big. material = the Indoors switch (Metal / Stone / Wicker, "" none), integrity = the Building_Integrity RTPC (>= 0),
+// big = the record's `cavernous`. Call each frame.
+void audiohook_indoors(uint32_t hand, bool enter, bool big, const std::string& material, float integrity);
 void audiohook_shutdown();

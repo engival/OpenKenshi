@@ -182,7 +182,10 @@ bool SimView::pump()
 // the terrain competes and wins when nearer the navmesh y (a floor under a dune, a dune over a floor); not loaded (-1) keeps the navmesh y. Returns the new result, ry set when >= 1.
 int SimView::solveGround(int raw, double& ry, double x, double z, double th, double navY, double up, double down) const
 {
-	if (raw == 3) { ry = th; return 1; }
+	// Open ground: the terrain at any distance ABOVE the navmesh y; a terrain more than `down` BELOW it says nothing: the sim's ground ray found a surface here that the
+	// drawn walkable parts do not cover (the side of the Storm House flight, user 2026-11-30: the body drew 42 u down on the terrain while the wire stood on the stair), so
+	// the body keeps the sim's y (kenshi-sq6zz).
+	if (raw == 3) { if (th < navY - down) { return 0; } ry = th; return 1; }
 	if (raw == 0)
 	{
 		if (!(terrainMasked_ && terrainMasked_(x, th, z)) && std::fabs(th - navY) < std::fabs(ry - navY)) { ry = th; }
@@ -619,6 +622,13 @@ Characters::Spec SimView::specOf(uint64_t id, const Characters& chars, bool low)
 		const auto tool = th != dec_.things.end() && th->second.kind == simlink::Interactable::kProducer ? specialTools_.find(dec_.str(th->second.record)) : specialTools_.end();
 		if (tool != specialTools_.end() && !tool->second.empty()) { s.tool = tool->second; }
 	}
+	// kenshi-m2155: the clip fades out at its layer rate after the wire drops it (Characters::endAction); the tool stays in the hands until the layer is
+	// gone. Dropping it with the wire's action rebuilt the body that frame (a tool change is a rebuild), which lost the fading layer: the pose jumped
+	// from the clip to the idle in one frame.
+	if (s.tool.empty())
+	{
+		if (const auto sit = slots_.find(id); sit != slots_.end() && sit->second.index >= 0 && chars.actionLive((size_t)sit->second.index)) { s.tool = chars.liveTool((size_t)sit->second.index); }
+	}
 	s.loaded = a.crossbowAmmo > 0;
 	s.loco = true;	// an up character is drawn by the locomotion controller; its speed is the live vFwd (line 404), which may be negative
 	s.move = 0;
@@ -881,6 +891,13 @@ void SimView::sync(Characters& chars, const std::function<double(double, double)
 		if (sl.index < 0 || sl.down != Up) { continue; }
 		const Characters::Spec& cur = chars.live((size_t)sl.index);	// by reference: the spec is copied only when something below differs
 		if (carrier.carry == sl.carry && carrier.drawn == cur.drawn && carrier.weapons == cur.weapons && carrier.tool == cur.tool) { continue; }
+		// kenshi-jdrb5: a rebuild while the build is still standing in (its arrival stand-in and switch) restarts the switch, the dither the user saw at the start of mining:
+		// wait for it to end (the operate-clip gate holds the action meanwhile)
+		if (chars.switching((size_t)sl.index)) { continue; }
+		if (carrier.carry == sl.carry && carrier.drawn == cur.drawn && carrier.weapons == cur.weapons && chars.setTool((size_t)sl.index, carrier.tool)) { continue; }	// only the tool changed: in place (kenshi-m2155)
+#ifdef KCLIENT_DEV_TOOLS
+		if (std::getenv("KPOSELOG")) { fprintf(stdout, "poselog: equip rebuild id %llu tick %.1f carry %d/%d drawn %d/%d weapons %d tool '%s' -> '%s' slaction %d\n", (unsigned long long)id, tick_, (int)sl.carry, (int)carrier.carry, (int)cur.drawn, (int)carrier.drawn, (int)(carrier.weapons != cur.weapons), cur.tool.c_str(), carrier.tool.c_str(), sl.action ? 1 : 0); }
+#endif
 		Characters::Spec s = cur;
 		s.carry = carrier.carry;
 		s.drawn = carrier.drawn;
@@ -972,7 +989,7 @@ void SimView::sync(Characters& chars, const std::function<double(double, double)
 				if (std::hypot(rx - sl.missX, rz - sl.missZ) > 3.0)
 				{
 					sl.missX = rx; sl.missZ = rz;
-					evlog::add("standmiss", tick_, id, "standing ray: building mesh still loading at %.1f,%.1f wire y %.2f; drawn at the wire y", rx, rz, wy);
+					evlog::add("standmiss", tick_, id, "standing ray: %s at %.1f,%.1f wire y %.2f; drawn at the wire y", res == -1 ? "building mesh still loading" : "no drawn floor under the wire y (open ground far below)", rx, rz, wy);
 				}
 			}
 		}
@@ -1348,6 +1365,9 @@ void SimView::sync(Characters& chars, const std::function<double(double, double)
 		if (sl.failed && (down != sl.failedDown || poseClip != sl.failedClip)) { sl.failed = false; }
 		if (!sl.rising && (forced || (!sl.failed && (down != sl.down || poseClip != sl.poseClip))))
 		{
+#ifdef KCLIENT_DEV_TOOLS
+			if (std::getenv("KPOSELOG")) { fprintf(stdout, "poselog: state rebuild id %llu tick %.1f down %d (was %d) poseClip %u (was %u) forced %d flags %x\n", (unsigned long long)id, tick_, (int)down, (int)sl.down, poseClip, sl.poseClip, (int)forced, (unsigned)b.flags); }
+#endif
 			Characters::Spec s = specOf(id, chars);
 			s.carry = 0;
 			if (down == Carried) { s.carriedBy = carrier->second.index; s.drawn = false; s.weapons.clear(); }	// `carry me` deletes weapons (its ANIMATION `delete weapons`): none drawn, sheath or hand
@@ -1481,8 +1501,8 @@ void SimView::sync(Characters& chars, const std::function<double(double, double)
 			const Characters::Spec carrier = specOf(id, chars);
 			if (b.action || sl.action || !chars.live((size_t)sl.index).tool.empty() || (cs != dec_.charStats.end() && cs->second.hasAi && cs->second.goalEnum == 87))
 			{
-				fprintf(stdout, "toollog: id %llu tick %.1f action %s slaction %d goal %d carrier.tool '%s' spec.tool '%s' shown %d\n", (unsigned long long)id, tick_, b.action ? dec_.str(b.action).c_str() : "-", sl.action ? 1 : 0,
-					cs != dec_.charStats.end() && cs->second.hasAi ? (int)cs->second.goalEnum : -1, carrier.tool.c_str(), chars.live((size_t)sl.index).tool.c_str(), chars.toolShown((size_t)sl.index, carrier.tool) ? 1 : 0);
+				fprintf(stdout, "toollog: id %llu tick %.1f action %s slaction %d goal %d carrier.tool '%s' spec.tool '%s' shown %d | %s\n", (unsigned long long)id, tick_, b.action ? dec_.str(b.action).c_str() : "-", sl.action ? 1 : 0,
+					cs != dec_.charStats.end() && cs->second.hasAi ? (int)cs->second.goalEnum : -1, carrier.tool.c_str(), chars.live((size_t)sl.index).tool.c_str(), chars.toolShown((size_t)sl.index, carrier.tool) ? 1 : 0, chars.frameState((size_t)sl.index).c_str());
 			}
 		}
 #endif

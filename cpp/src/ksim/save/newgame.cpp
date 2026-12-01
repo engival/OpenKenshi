@@ -13,6 +13,7 @@
 #include "kworld/towns.hpp"
 
 #include <algorithm>
+#include <random>
 #include <cmath>
 #include <cstdlib>
 #include <optional>
@@ -463,6 +464,12 @@ void Simulation::newWorld()
 	std::istringstream in(*pristine_);
 	reload(in);
 	scenarioLockedCages_.clear();
+	if (rollSeedPerGame_)
+	{
+		std::random_device entropy;
+		seed_ = entropy() | (static_cast<std::uint64_t>(entropy()) << 32);
+		mirrorScheduler();
+	}
 }
 
 void Simulation::stepUnlocks()
@@ -737,6 +744,15 @@ void Simulation::runNewGame(const Command& command)
 			outcome.z = leader->z;
 		}
 		outcome.members.push_back(id);
+	}
+	{
+		std::vector<std::string> refs;
+		for (const StartOff::Place& place : start.places)
+		{
+			if (!place.town.empty())
+				refs.push_back(place.town);
+		}
+		discoverStartTowns(refs); // the start-off's `town` refs (a camp's or Hub's name is on the map from the start)
 	}
 	stepDiscovery(true); // the start position's first check
 	finish();

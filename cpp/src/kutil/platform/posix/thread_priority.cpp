@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <sys/resource.h>
@@ -14,6 +16,8 @@
 #include <sys/syscall.h>
 #endif
 #ifdef __APPLE__
+#include <mach/mach.h>
+#include <sys/sysctl.h>
 #include <pthread.h>
 #include <pthread/qos.h>
 #endif
@@ -73,6 +77,28 @@ unsigned usableCpus()
 		return static_cast<unsigned>(CPU_COUNT(&set));
 #endif
 	return std::max(1u, std::thread::hardware_concurrency());
+}
+
+std::uint64_t availableMemoryBytes()
+{
+#ifdef __APPLE__
+	vm_statistics64_data_t stats;
+	mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+	if (::host_statistics64(::mach_host_self(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&stats), &count) != KERN_SUCCESS)
+		return 0;
+	vm_size_t page = 0;
+	if (::host_page_size(::mach_host_self(), &page) != KERN_SUCCESS)
+		return 0;
+	return (static_cast<std::uint64_t>(stats.free_count) + stats.inactive_count) * page;
+#else
+	std::ifstream info("/proc/meminfo");
+	std::string key, unit;
+	std::uint64_t kb = 0;
+	while (info >> key >> kb >> unit)
+		if (key == "MemAvailable:")
+			return kb * 1024;
+	return 0;
+#endif
 }
 
 } // namespace kutil

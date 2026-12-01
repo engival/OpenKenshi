@@ -51,7 +51,7 @@ bool refuses(const std::string& text)
 void synthetic()
 {
 	test::require(parseRoadFixups(kHead).rows.empty(), "a header-only table has no rows");
-	test::require(refuses("# kenshi-road-fixups 2\nroad\top\n"), "a newer version is refused");
+	test::require(refuses("# kenshi-road-fixups 3\nroad\top\n"), "a newer version is refused");
 	test::require(refuses("road\top\n"), "a table with no version line is refused");
 	// A bad row is skipped and reported; the good rows still apply.
 	const RoadFixupTable partial = parseRoadFixups(std::string(kHead) + "a\tspin\t1\t\t\t\t\t\tok\t\n" + "a\tmove\t1\t1\t2\t3\t\t\tok\t\n" +

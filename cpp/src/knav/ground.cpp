@@ -5565,7 +5565,8 @@ std::vector<Cutter> cuttersOfArea(const kworld::AreaGeometry& area, const kworld
 	{
 		if (b.shapes)
 			for (const kworld::WorldShape& s : *b.shapes)
-				add(s, n.buildingShapes, b.mask ? Cutter::Top::None : Cutter::Top::Zone, b.id);	// a masked building's tops are surfgen's (sections 0-6)
+				if (!s.boundary)	// a ruin's destroyed boundary cuts the interior job's floor only (rwh.350), not the ground or the ramp up to its door
+					add(s, n.buildingShapes, b.mask ? Cutter::Top::None : Cutter::Top::Zone, b.id);	// a masked building's tops are surfgen's (sections 0-6)
 		if (b.mask)
 			for (const kworld::WorldShape& s : *b.mask)
 				add(s, n.maskShapes, Cutter::Top::None, b.id);

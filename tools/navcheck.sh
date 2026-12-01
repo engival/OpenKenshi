@@ -7,7 +7,9 @@
 #   A tree's rows are kept beside a stamp (the reader binary, the tree's file count and newest file) and made again when the stamp differs.
 # Env: NAVCHECK_BIN (knav_navcheck; default cpp/build beside this checkout), NAVCHECK_JOBS (default 4), NAVCHECK_THRESHOLDS (default
 #   cpp/tests/navcheck_thresholds.tsv), NAVCHECK_ROUTES_BIN (knav_navroutes beside the reader) and NAVCHECK_ROUTES (the named routes' list, default
-#   cpp/tests/navcheck_routes.tsv; kenshi-k16.7.340: no list or no binary = no route rows), NAVCHECK_NAVTILES (a shipped-tile directory in place of the game data's: the tree test).
+#   cpp/tests/navcheck_routes.tsv; kenshi-k16.7.340: no list or no binary = no route rows), NAVCHECK_NAVTILES (a shipped-tile directory in place of the game data's: the tree test),
+#   NAVCHECK_REF (a knav_refpack file: the original's regenerated meshes as the reference in place of the shipped tiles; kenshi-k16.7.337;
+#   point NAVCHECK_OUT elsewhere so the two reports do not share a rows stamp).
 # Runs the reader in bands of zone rows under nice -n 10; blocking, so run it in the background. Exit 0 whatever the verdict (verdict.txt), 1 / 2 on an error.
 set -e
 [ -d "$1" ] || { echo "usage: tools/navcheck.sh TREE [BASELINE_TREE]" >&2; exit 2; }
@@ -23,7 +25,7 @@ root="${NAVCHECK_OUT:-$here/navcheck_out}"
 rows() {
 	tree="$1"; out="$2"
 	mkdir -p "$out"
-	stamp="$(md5sum < "$bin" | cut -c1-32) $(ls "$tree" | grep -c '^zone_.*\.knav$') $(ls -t "$tree" | head -n 1) ${NAVCHECK_NAVTILES:-}"
+	stamp="$(md5sum < "$bin" | cut -c1-32) $(ls "$tree" | grep -c '^zone_.*\.knav$') $(ls -t "$tree" | head -n 1) ${NAVCHECK_NAVTILES:-} ${NAVCHECK_REF:-}"
 	[ -s "$out/rows.tsv" ] && [ "$(cat "$out/rows.stamp" 2>/dev/null)" = "$stamp" ] && return 0
 	part="$out/.part.$$"
 	mkdir -p "$part"
@@ -32,7 +34,9 @@ rows() {
 	while [ "$z0" -lt 64 ]
 	do
 		z1=$((z0 + band - 1)); [ "$z1" -le 63 ] || z1=63
-		if [ -n "$NAVCHECK_NAVTILES" ]
+		if [ -n "$NAVCHECK_REF" ]
+		then nice -n 10 "$bin" --ref "$NAVCHECK_REF" "$tree" 0 "$z0" 63 "$z1" > "$part/$(printf %02d $i).tsv" 2> "$part/$(printf %02d $i).err" &
+		elif [ -n "$NAVCHECK_NAVTILES" ]
 		then nice -n 10 "$bin" --navtiles "$NAVCHECK_NAVTILES" "$tree" 0 "$z0" 63 "$z1" > "$part/$(printf %02d $i).tsv" 2> "$part/$(printf %02d $i).err" &
 		else nice -n 10 "$bin" "$tree" 0 "$z0" 63 "$z1" > "$part/$(printf %02d $i).tsv" 2> "$part/$(printf %02d $i).err" &
 		fi

@@ -1422,6 +1422,14 @@ bool physicsOp(const Context& cx, const std::string& op, const std::vector<std::
 			cx.hm ? cx.hm->height(at[0], at[2]) : 0.0);
 		return true;
 	}
+	if (op == "physics" && a.size() == 4 && a[0] == "degenmesh")	// physics degenmesh X Y Z: a 40 u square floor mesh at the point (two triangles) plus one degenerate triangle; prints the mesh id (0 = no collider; kenshi-nw89s)
+	{
+		const double at[3] = { std::stod(a[1]), std::stod(a[2]), std::stod(a[3]) };
+		const float v[] = { at[0] - 20, at[1], at[2] - 20,  at[0] + 20, at[1], at[2] - 20,  at[0] + 20, at[1], at[2] + 20,  at[0] - 20, at[1], at[2] + 20 };
+		const uint32_t idx[] = { 0, 2, 1,  0, 3, 2,  0, 1, 1 };
+		printf("physics degenmesh id %u\n", cx.physics.addMesh(v, 4, idx, 9));
+		return true;
+	}
 	if (op == "physics" && a.size() == 4 && a[0] == "smoke")	// physics smoke X Y Z: the P0 smoke world: a flat static box with its top face at Y, a 2 u sphere 20 u above it (stdout)
 	{
 		const double at[3] = { std::stod(a[1]), std::stod(a[2]), std::stod(a[3]) };

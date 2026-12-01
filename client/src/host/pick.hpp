@@ -64,6 +64,7 @@ bool use_producer(uint64_t id, bool queue);	// main.cpp
 // and its functionality's `world resource mining`. A record the client has no BUILDING for (a wild deposit) is a mine to operate.
 bool producer_automatic(const simlink::Interactable& t);	// main.cpp: max operators 0
 const char* producer_cursor(const simlink::Interactable& t);	// main.cpp: "mine" (pickaxe 18) when mining != 0 or unknown, else "use" (gears 9)
+const char* producer_verb(const simlink::Interactable& t);	// main.cpp: the menu row verb "Mine" / "Man" / "Operate"; the progress bar says its gerund
 bool open_body(uint64_t id, bool queue);	// main.cpp
 bool ray_ground(const double origin[3], const double dir[3], double hit[3]);	// main.cpp
 bool see_through(const double p[3], double bottom = 1e30, std::string* why = nullptr, const WorldBuildings::DrawnPart* part = nullptr);	// main.cpp
@@ -94,6 +95,8 @@ Pick pick_screen(double mx, double my, std::vector<PickSkip>* skipped = nullptr,
 void pick_settle();	// the scripted click's wait (no-op for a hover pick, off by debug.pick_wait)
 void menu_query_frame();
 void rmb_hold_menu();
+void rmb_stream_begin();	// the right press on the ground sent its first order: start the stream
+void rmb_stream();	// per frame: the held button's next move order
 bool run_menu_action(const hints::Action& a);	// a picked hold-menu row: run, log `sim menu: <log>: sent`, the order sound
 
 std::string pick_owner_report(const Pick& p, double mx, double my, const std::vector<dev::PickSkip>& skipped);	// the F12 sidecar's owner / primitive / rule lines

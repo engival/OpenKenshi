@@ -73,4 +73,14 @@ std::vector<Mesh> loadTile(const std::string& dir, int i, int j, StoredHashes* s
 // centre. Throws std::runtime_error on a file that is not KNM1 or is truncated.
 std::vector<Mesh> loadKnm(const std::string& path);
 
+// The same from memory; `label` names the source in errors.
+std::vector<Mesh> parseKnm(const char* data, std::size_t size, const std::string& label);
+
+// A whole-world reference pack (docs/formats/NAVMESH_CACHE.md "Reference pack"): one file holding every zone's KNM1 blob
+// (the original's regenerated meshes, kenshi-rwh.362). `zoneBlobs` is 64 x 64 blobs in row order (z * 64 + x), empty = no zone.
+void writeRefPack(const std::string& path, const std::vector<std::string>& zoneBlobs);
+
+// The meshes of zone (i, j) from a pack; empty when the pack holds none for it. Throws std::runtime_error on a bad pack.
+std::vector<Mesh> loadRefPackZone(const std::string& path, int i, int j);
+
 } // namespace knav::native

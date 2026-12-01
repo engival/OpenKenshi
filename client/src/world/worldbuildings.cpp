@@ -304,6 +304,33 @@ int WorldBuildings::groundDrawn(double x, double z, double wireY, double up, dou
 		}
 	}
 	if (d || u) { y = d && (!u || tDown <= tUp) ? wireY - tDown : wireY + tUp; return 0; }	// kenshi-k16.2.412.1: the nearest drawn surface outside the window, for the caller's search
+	// kenshi-sq6zz: nothing drawn over x, z in the window, but a building's box is around the column: a crack between two drawn pieces (a stair tread's edge, the seam of
+	// two parts) lets the ray through for a frame or two, and the open-ground answer below put the body on the terrain a storey down (the Storm House flight, 1-2 frames
+	// at a time). Probe a ring round the point (the body is ~0.9 u wide); a hit there is the ground the body stands on.
+	{
+		refreshTopBoxes();
+		bool near = false;
+		for (const TopBox& tb : topBoxes_)
+		{
+			if (tb.lo[0] <= tb.hi[0] && !(tb.hi[0] < lo[0] || tb.lo[0] > hi[0] || tb.hi[1] < lo[1] || tb.lo[1] > hi[1] || tb.hi[2] < lo[2] || tb.lo[2] > hi[2])) { near = true; break; }
+		}
+		if (near)
+		{
+			constexpr double kRing[2] = { 0.25, 0.6 };	// MINE: units round the ray, inside the body's radius
+			for (const double r : kRing)
+			{
+				for (int k = 0; k < 8; k++)
+				{
+					const double a = k * 0.78539816339744831;
+					const double o2[3] = { x + r * std::cos(a), wireY, z + r * std::sin(a) };
+					const double lo2[3] = { o2[0] - 1, lo[1], o2[2] - 1 }, hi2[3] = { o2[0] + 1, hi[1], o2[2] + 1 };
+					double t2d = 0, t2u = 0;
+					const bool d2 = drawnHitIn(o2, dn, lo2, hi2, 0, reachDown, t2d, true) && t2d <= down, u2 = drawnHitIn(o2, upd, lo2, hi2, 0, reachUp, t2u, true) && t2u <= up;
+					if (d2 || u2) { y = d2 && (!u2 || t2d <= t2u) ? wireY - t2d : wireY + t2u; return 1; }
+				}
+			}
+		}
+	}
 	return 3;
 }
 

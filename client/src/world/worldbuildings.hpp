@@ -415,6 +415,10 @@ public:
 	// Returns the instance, -1 for none. The roof is the building's top floor (maxFloor): the wire's floor says nothing there (client rule, brief h2v.24.1 a).
 	int roofBuilding(const double p[3]);
 	int roofBuilding(const double p[3], uint64_t wireBuilding);	// plus: the wire still names a floorable building with its indoors bit clear (the stairs' top step, before the feet reach the roof test's box): that building's roof deck (kenshi-k16.2.266)
+	// The audio listener's building hand (original 1406b0140, kenshi-k3ef5): a vertical ray down through (x, z) from `top` (world y) over the drawn building
+	// shells; the first hit whose placement (a furniture piece resolves to its parent) has a BUILDING record that `wanted` accepts. Returns the placement's
+	// instance index, -1 none. The roof deck and the stairs are the building's own mesh, so they keep the hand.
+	int handAt(double x, double z, double top, const std::function<bool(const std::string&)>& wanted) const;
 	std::string recordOf(uint64_t key) const;	// the BUILDING record name of the placement with the wire's `building` key ("" none)
 	std::string nameOfInstance(int index) const;	// the instance's building name ("" bad index): the debug shot's clicked-building name (kenshi-k16.2.231.1)
 	int bedPiece(const double at[3], double slack = 2) const;	// the layout furniture piece holding a bed's sleeping spot (bedRay's search), -1 none: the F12 shot's pick report (k16.2.234.1)
@@ -827,6 +831,7 @@ private:
 	std::vector<StairHot>* stairHots(uint32_t building);
 	static bool stairTopStep(const MeshEntry& m, const float offset[3], StairHot& hot);	// measure one staircase's flight from its mesh
 	void updateFocus();
+	void logDrawn();	// one 'drawn:' line per change of the state the building pass draws (kenshi-sq6zz): the cuts' levels, the subject's indoors / roof / outside
 	int shownOf(uint32_t building) const;
 	bool aboveSlab(uint32_t building, int floor, const double p[3], double bottom);
 	bool cutAbove(uint32_t building, int floor, const double p[3], double bottom, const DrawnPart* part);	// part of this building: partCutHidden; else aboveSlab
@@ -896,6 +901,7 @@ private:
 	FloorStatus floor_;
 	int focus_ = -1;
 	std::vector<uint32_t> cuts_;		// the sliced buildings (an occupant inside)
+	std::string drawnLogged_;	// logDrawn's last line body (the change test)
 	int viewLogged_ = 3;	// the level the last "floor: view A -> B" line ended on (the session starts on 3, like visible_)
 	const char* viewWhy_ = "player";	// the floor model's reason for the level since (ff::reasonName)
 	int visible_ = 3;	// the visible floor: the floor model's level (view_), written by updateFocus each frame and by stepFloor / restoreView / resetFloors

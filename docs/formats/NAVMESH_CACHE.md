@@ -275,19 +275,51 @@ test is exactly 40 degrees on this triangle (40.0655 here): the shipped hole say
 | Offset | Type | Field |
 |---|---|---|
 | 0 | `char[4]` | `KNAV` |
-| 4 | u32 | cache version, 4 (3 has no door lists and is still read; 2 had no water fields and all polygons area 0) |
+| 4 | u32 | cache version, 5 (4 stored the raw Detour blob per tile, 3 had no door lists; both are still read; 2 had no water fields and all polygons area 0) |
 | 8 | u32 | `DT_NAVMESH_VERSION` of the Detour that wrote the tiles (7 for 1.6.0); load refuses a mismatch |
 | 12 | f32 x 10 | cellSize, cellHeight, agentHeight, agentRadius, agentClimb, agentMaxSlope, tileSize, waterLevel, wadeDepth, swimDepth |
 | 52 | f64 x 2 | originX, originZ: world min corner of tile (0, 0) |
 | 68 | i32 x 2 | tilesX, tilesZ: the whole grid |
 | 76 | i32 x 4 | window x0, z0, x1, z1 (inclusive): the tiles this file bakes; every record lies inside it |
 | 92 | u32 | tile count N |
-| 96 | N records | `i32 x, i32 z, u32 size, u8 data[size]`, then (version 4) `u32 doorCount` and `doorCount` x `u16 poly, u64 doorKey` (the tile's door polygons, ascending poly); ascending (z, x) |
+| 96 | version 5: f32 x 5 | the file's tile template: walkableHeight, walkableRadius, walkableClimb, bvQuantFactor (1 / cell size), cellHeight (0.125, the y quantum); versions 3-4 have no such field and the records start at 96 |
+| 96 / 116 | N records | `i32 x, i32 z, u32 size, u8 data[size]`, then (version 4+) `u32 doorCount` and `doorCount` x `u16 poly, u64 doorKey` (the tile's door polygons, ascending poly); ascending (z, x) |
 
-`data` is the raw `dtCreateNavMeshData` blob (native layout of Detour 1.6.0 on little-endian 64-bit;
-vertices are absolute world coordinates as f32). Tile (x, z) covers
+`data` (versions 3-4) is the raw `dtCreateNavMeshData` blob (native layout of Detour 1.6.0 on little-endian 64-bit;
+vertices are absolute world coordinates as f32). In **version 5** it is the compact tile of `knav/tile_codec.hpp` (kenshi-k16.7.380),
+which the loader expands to exactly that blob, byte for byte, so Detour, the resident trim and the in-memory layout are unchanged. Tile (x, z) covers
 `[origin + tile * tileSize, +tileSize)` on each axis, counted from the grid origin whatever the
 window. Tiles with no walkable surface are absent.
+
+### Compact tile (version 5, kenshi-k16.7.380)
+
+First byte 0 = the raw blob follows (a tile the compact form cannot reproduce byte-exactly: the encoder expands its own output and compares, so the file
+never holds a wrong tile; none of the 1,297,072 tiles of w123 took it), 1 = compact. Compact holds only what `dtCreateNavMeshData` cannot rebuild from it:
+
+- header: zigzag varints x, y; f32 bmin and bmax (24 B); varints polyCount, vertCount, maxLinkCount, ground polygon count, bvNodeCount, offMeshConCount. Everything else
+  in the Detour header is the file's template or a constant (magic, version, layer 0, userId 0, no detail verts, detail mesh count = ground polygons, bvQuantFactor = 1 / cs).
+- vertices: u16 x, y, z, the cells the blob was made from (`bmin + q * cs` in x and z, `bmin + q * 0.125` in y, the float arithmetic of dtCreateNavMeshData; so every
+  coordinate is the exact float, and the 1/64 u lattice and the per-tile y range need no extra check: a vertex off its cell makes the tile raw). The 2 x offMeshConCount
+  off-mesh end vertices are raw f32.
+- polygons, variable length: byte `vertCount | 8 if the detail triangles are not the fan 0, i + 1, i + 2`; byte areaAndtype; varint flags; vertex indices and neighbour
+  codes (u8 each when the tile has under 256 vertices and under 240 polygons: neis 0 none, 1..N polygon + 1, 248 + side a tile border; else u16 raw); when not a fan, the
+  detail triangles' corner indices (3 B each). Door polygons and off-mesh polygons are ordinary polygons; the door list stays beside the tile as in version 4.
+- off-mesh connections: the raw `dtOffMeshConnection` structs.
+- not stored, rebuilt on load: link slots (all zero in a cache blob; `maxLinkCount` is kept so the section has its size), the detail meshes (the polygon's own corners,
+  vertCount 0, triBase running), the detail triangle edge flags (boundary where the corners are neighbours on the polygon), and the BV tree (Detour's `createBVTree` over
+  each polygon's corners, copied into `tile_codec.cpp` with the same `qsort`; a libc whose qsort orders equal keys differently would build another valid tree, and
+  `knav_tile_codec` would show it).
+
+Measured (kenshi-k16.7.380, 2026-12-01): the w123 shared tree rewritten by `nav_recode IN OUT` (dev tool; each file re-read through the loader and every tile compared byte for byte with
+the original blob): 4,096 files, 1,297,072 tiles, **all compact, 0 mismatches; 3,389 MB -> 481 MB on disk (14.2 %)**, blobs 3,368 MB. Bytes by part: header 45.5 MB (35 B a tile),
+vertices 176.9 MB (29.5 M x 6 B), polygons 178.4 MB (11 B a polygon: flags, area, vertex indices and neighbour codes, one byte each), detail triangles of non-fan polygons 58.6 MB, off-mesh 0
+(no generated tile has a connection; `knav_tile_codec` builds one with `dtCreateNavMeshData` and checks it), file headers and 12-byte record heads the rest. Read and expand of the whole tree
+into memory, serial, warm page cache: 4.6 s (old raw files 2.5 s); the resident blobs are the same bytes, so RSS is unchanged (3.40 GB peak in that tool against 3.39 GB). The whole-world
+server load (169 s, dominated by the zone keys) is not measured here: it reads the same bytes after the expand. No recipe bump: nothing about the mesh changes, the loader reads versions 3, 4 and 5, so an old tree stays readable and is
+rewritten only when its zones are baked again.
+
+Whether a general compressor on top pays: `zstd -19` over a version 5 file takes it to about 60 % (`zstd -3` 64 %); not used: the tree is under the target without it, and
+it would add a link dependency and decode time to every resident start.
 
 ## Why not one mesh, and what the limit is
 
@@ -1041,7 +1073,48 @@ RUNBOOK "Navmesh that follows the players"). Without the option nothing changes 
   distance -1 is logged once per episode: TOWN_LIFE_SLICE 5.14 "Second NEW_GAME and off-mesh fights"). No thread pool: the load is synchronous (a bake thread is designed below, "Bake thread", kenshi-k16.24).
 - Related: SIMLINK.md section 12 (tile stream), ARCHITECTURE.md "Pathfinding", RUNBOOK.md "Navmesh that follows the players".
 
+## Per-save sidecar (`<save>.knavz`, kenshi-k16.24.20, user 2026-11-30)
+
+The baked nav tiles of the zones that hold player buildings, stored per save (user: "Does it get stored per-save? Maybe we do that for now, and
+decide if it needs a better cache reuse system later"). Today the only such bake is a loaded imported or constructed save: `Simulation::restandBuildings`
+-> `MeshNavigator::standBuildings` gathers and bakes each zone with a saved player building at every load; the sidecar keeps the result.
+
+- **File.** `<save path>.knavz`, beside the save, never inside it and not in the KSAV format or the state hash (a save without it is the same save; no save
+  bump). Little-endian: magic `KNVZ`, u32 version (1), u32 count; per entry i32 zone x, i32 zone z, u32 recipe (`kNativeCacheRecipe`), u64 key,
+  u64 size, then `size` bytes of a `.knav` file (the format above) holding the tiles the stood buildings' rects cover in that zone (the tiles `applyStood`
+  swaps in; not the whole zone).
+- **Key.** Recipe, and `zoneCacheKey(zone)` taken after the placements joined the gatherer: the zone hash, the heightmap's size and mtime, and the
+  digest of the gathered 3 x 3 area (`kworld::areaDigest`, the stood placements in it). So a moved, added or removed building, a data change or a recipe bump
+  changes it. (Not `bakedZoneDigest`, which hashes the baked output and needs the bake it is meant to skip.)
+- **Load.** `Simulation::loadGame` sets the path; `enableNavigation` -> `restandBuildings(true)` calls `loadSidecar` before `standBuildings` (init, before
+  the server listens). A stood zone with an entry of this recipe and key takes its tiles (`sidecarZoneHits`); any other bakes as before (`standRebakes`).
+  A missing, other-version, truncated, damaged or stale-recipe file is one log line and a rebake, never a load failure; an entry whose key differs is
+  silently a rebake.
+- **Save.** `Simulation::saveGame(path)` with a navmesh attached writes `path.knavz` (temp + rename) from every zone stood now; no stood building: the file
+  is removed. A zone dropped from `stood_` (building gone) is not written, so the file never keeps a dead zone.
+- **Hook for build mode (not built; design held on kenshi-k16.24.21).** A zone rebaked at runtime goes through `standBuildings` and so is a `stood_` entry
+  with its new key; the next `saveGame` writes it, at whatever tick it finished.
+- **Not built:** a shared reuse pool by digest across saves (the entry key is already a pure function of the inputs, so the pool is a directory of
+  entries named by it); a sidecar written by the SIMLINK stream save (`save(ostream)` has no path).
+
 ## Bake thread (kenshi-k16.24, design 2026-11-22; stage 1 built, kenshi-k16.24.1)
+
+**The world is filled before the server starts, never while it runs (user 2026-11-30, kenshi-k16.24.19; amends the same day's refusal).** A
+`ksim_server` start that wants the whole world (every `ksim_server` start but a ctest server or a `--nav-zones` one: the native navmesh is always the whole resident world, kenshi-k16.24.26) counts the world's
+zones missing from the cache at this recipe (private tree and shared tree, by file name; `MeshNavigator::worldCachePresent`; a stale key bakes
+that zone alone as always). None missing: it starts. **Under 10 %** missing: it bakes them during init, before it listens, logging progress
+(zones done / total, zones/s, ETA, every 10 s), then starts. **10 % or more**: it refuses, naming the count, the tree and the options, unless
+`--nav-bake-world`; with it a warning comes first (what it does, the zone count, the bake threads, the bytes), then the same pre-start fill, then
+the start. `--nav-bake blocking` (no world bake) and `--nav-zones` are not affected. Nothing queues the whole world after the start: the run-time
+bake pool serves the zones a player or a far order wants, a runtime rebake (player building, kenshi-k16.7.70) and the prune. ctest's own servers
+(`KSIM_NAV_BAKE_WORLD=1`) skip the fill and bake the zones they stand on. The fill uses the bake pool, sized to the host: the bake thread budget
+is `--bake-threads N`, else min(usable CPUs, free memory / 2 GB, zones missing) (a heavy region holds several GB per job), logged at the start; free memory is `kutil::availableMemoryBytes()` (Linux MemAvailable, macOS free + inactive pages, Windows GlobalMemoryStatusEx; 0 = unknown, then CPU-bound, logged; kenshi-k16.24.24).
+
+The fill is a library API, `ksim/nav/world_fill.hpp`, of which the CLI is one caller (the combo OpenKenshi binary's start-up popup, Download /
+Bake now / Exit, is the other): `surveyWorldFill(cache)` gives zones total / missing, the tree name `w<recipe>_<datahash>`, the private and shared
+tree directories, a byte estimate (about 1 MiB a zone) and a suggested job count; `planWorldFill(survey, permitted)` gives None / Fill / Ask /
+CacheOff; `WorldFill` runs the bake on its own thread (`start`, `cancel` keeps the zones written, `progress()` a thread-safe snapshot to poll each
+frame, `finished()`, `wait()`). The cache root is the caller's (`NativeCacheOptions::dir` / `sharedDir`). Test `ksim_world_fill`.
 
 User 2026-11-22: "A dedicated thread. The *entire* map gets queued on load (sorted by locations of interest, ie: where players are).
 And then cached to disk by hash (as discussed). So future loads are just a quick load." Today a region conversion (~1.8 s) and a stale
@@ -1059,10 +1132,11 @@ zone's rebake (Hub ~0.8 s) run on the tick, in `syncNavCoverage`, the first time
 - **The swap stays on the tick, at its boundary.** `syncNavCoverage` adds only zones whose job is done (`replaceTiles` with the
   ready tiles); residency rules (25 zones, `kMaxResidentTiles`) do not change: the cache holds the world, the mesh holds the
   wanted zones. A wanted zone that is not ready stays out of the mesh and jumps the queue; the server logs the wait (zone, ticks).
-- **A walker on a missing zone waits, the tick does not.** A route or far-order leg that needs a not-ready zone ends at the
-  resident edge (the far-order clamp already plans to the loaded zone's exit) and is re-planned when the zone joins; a character
-  that stands on a dropped or not-ready zone holds still (no off-mesh fall-back walk). UNSURE: the exe's behaviour at a not-yet-
-  loaded zone (it streams synchronously in the background loader; walkers at a missing tile stop).
+- **No walker waits on a zone (kenshi-k16.24.26).** The server's mesh is the whole world, resident before tick 0, so no walker stands on no mesh and
+  nothing waits for a zone. The wait code is gone (`MeshNavigator::zoneWaiting`, `Route::waiting`, `FarOrder::waitZone`, `Simulation::navWaitZones_`, the
+  heading prefetch and `setNavPrefetch`, test `ksim_far_wait`); it was runtime-only state, so no save bump. A runtime rebake of a zone (a stood player
+  building, `standBuildings`) replaces the affected tiles in one `NavMesh::replaceTiles` call (old tiles leave and new join together), so the old mesh is live up to the swap.
+  The non-resident library navigator (tests, `ksim_fight`: coverage follows the players' areas) has no wait: a walker outside its zones gets no route.
 - **Determinism.** When a zone joins now depends on wall time, so two live runs can differ. Headless tests, the soak and any run
   that compares hashes use **blocking mode** (the tick waits for its wanted zones, which is today's behaviour, with the same bytes):
   `NavBakeMode::Blocking` is the default for tests and tools, `Background` for the server. Saves never record coverage, so a save is
@@ -1072,7 +1146,7 @@ zone's rebake (Hub ~0.8 s) run on the tick, in `syncNavCoverage`, the first time
 - **Stage 1 as built (kenshi-k16.24.1).** `NativeCacheOptions::bakeMode` (`NavBakeMode::Blocking` default; `ksim_server` defaults to Background,
   `--nav-bake blocking|background`), `bakeThreads` (0 = min(4, cores / 2), nice 19). One pool job per zone: convert its region (once, under
   the region's lock), the stale check, mark ready. `setCoverage(wanted, offTick)`: in Background every zone goes through the pool; the per-tick
-  spread (`syncNavCoverage`) passes `offTick` and only takes ready zones (queued ahead of the prefetch, the wait logged: "wanted, not ready" /
+  spread (`syncNavCoverage`) passes `offTick` and only takes ready zones (queued, the wait logged: "wanted, not ready" /
   "joined after N ms in the bake queue"); loads, teleports, NEW_GAME and the open wait for their zones on the pool (stage 3 lifts that). The swap
   copies the region's tiles under its lock at the tick. Thread-safety: the gatherer and hash source (not thread safe, caches inside) sit behind
   `dataMutex_`; `cacheStats_`, `staleStats_`, `staleReports_` behind `statsMutex_`; the log callback is wrapped by a lock; `seedsDef_` is read at open;
@@ -1081,6 +1155,9 @@ zone's rebake (Hub ~0.8 s) run on the tick, in `syncNavCoverage`, the first time
   are temp + rename. Not changed: a zone stale-checked after a neighbour's interior tile landed in its square sees it only if the neighbour's job
   ran first (the order dependence Blocking has too). Far walk (`ksim_nav_bake_pool`, Hub east 8 zones, cold cache, coverage step per 50 ms tick,
   dev box): Blocking p50 0.009 / p99 499 / max 832 ms; Background p50 0.016 / p99 7.9 / max 8.1 ms (the swap, `replaceTiles`); same mesh hash.
+- **Stage 3 (kenshi-k16.24.3) was removed by kenshi-k16.24.26:** far orders waiting at the resident edge for a baking zone (`zoneWaiting`, `FarOrder::waitZone`, `Route::waiting`, test `ksim_far_wait`) existed only for the streaming server; the mesh is resident, see "No walker waits on a zone".
+- **Stage 4 (kenshi-k16.24.19): the world queue moved before the start.** `Simulation::queueWorldBake` is gone: `syncNavCoverage` no longer calls
+  `queueWorld` after the start; `queueWorld` is what `WorldFill` drives on a private navigator before the server's own opens.
 - **Stage 2 as built (kenshi-k16.24.2).** `MeshNavigator::queueWorld(order)` queues every zone of the order on the pool below the coverage tiers
   (pool priorities: wanted 2^30, prefetch 2^29, world 2^28 - rank); a second call re-ranks the zones still queued (a running job is never
   cancelled) and is taken at most once a second. `worldInterestOrder` is the order: player areas, the zones of far orders (goal zone, then the line
@@ -1111,7 +1188,7 @@ zone's rebake (Hub ~0.8 s) run on the tick, in `syncNavCoverage`, the first time
 
 ### Whole-world resident load: memory and start time (kenshi-k16.7.331, 2026-11-29, recipe 106 keys unchanged)
 
-`--nav-resident world` loads 4096 zones, 1,297,131 tiles, 21.6 M polys, 4.13 GB of tile bytes, region by region
+The resident start (the server's only mode since kenshi-k16.24.26; `--nav-resident world` is a deprecated no-op) loads 4096 zones, 1,297,131 tiles, 21.6 M polys, 4.13 GB of tile bytes, region by region
 (`MeshNavigator::makeResident`). Measured on the complete shared cache, all 4096 zones read from it, no bake:
 
 | | before (k16.7.331 off) | after |
@@ -1518,3 +1595,66 @@ per zone, `*` or `world`; `except` rows: zones an `abs` row skips, each with its
 **Trigger (proposed, not live until ksim installs it):** `tools/ci_navcheck.sh` is started detached by `tools/ci_full_ctest.lua` after every finished run. It does nothing unless
 `kNativeCacheRecipe` of the CI checkout differs from the last recipe checked; then it copies the bake and reader binaries aside, bakes the shared tree through `tools/wheavy.sh`, runs
 `tools/navcheck.sh` against the highest lower recipe's tree of the same world key, and files the bead. It prunes no old tree.
+
+### Reference pack: the original's regenerated meshes (kenshi-k16.7.337, user 2026-11-29: "scan every tile, extract its newly generated data, and make a big cache file")
+
+Kinspect's harvest (kenshi-rwh.362: a fresh new game, no player buildings; one `zone<I>.<J>.knm` per zone, KNM1, 4096 zones, 5335 meshes, 1239 interiors, about 780 MB) is the
+original's own regenerated mesh, stitched, interiors included. `knav_refpack HARVEST_DIR OUT.knrp` (cpp/tools/knav_refpack.cpp) packs it into one file; the harvest and the pack are
+game-derived and stay on the dev box (the standing pack, built from rwh.362's harvest, is `rwh362_world.knrp` in the dev box's `navref` scratch directory; ksim keeps it), never in a repo.
+
+**KNRP format** (little-endian): `'KNRP'`, u32 version (1), u32 zones per axis (64); then 4096 index entries in row order (`z * 64 + x`), each u64 offset + u64 size (0 / 0 = no zone); then the
+blobs, each one unchanged KNM1 file (format: the rwh.362 findings; `knav::native::loadKnm` reads it). Reading zone (x, z) is one seek: `knav::native::loadRefPackZone(pack, x, z)`
+returns the same `Mesh` list as `loadTile` (the world mesh, then the interiors; the `info` of an interior is its hex id), so every shipped-side figure of the check works on it unchanged.
+Zones with no land come out as 1-face stubs (the harvest keeps them). Regeneration repeats only to about 1 % of faces (rwh.362): a zone's figures are good to that.
+
+**Use:** `knav_navcheck --ref PACK TREE [...]` takes the pack as the shipped side in place of the navtiles (state / hash columns: no zone hash is checked, every zone is the reference);
+`NAVCHECK_REF=PACK tools/navcheck.sh TREE` does it for the whole world (set `NAVCHECK_OUT` apart from the navtile run: the reports are named by tree). Run the check both ways: against
+the shipped tiles for the 3025 current tiles, against the pack for the 970 stale zones and the tile-less ones, where the shipped tile is no reference.
+
+**First run** (w122 tree against the pack): PASS, 4096 zones, walkable area ours 78795.6 M u2 / reference 78672.0 M u2 = 1.0016; within 10 %: 4091, over 4, under 1; interiors 1239 of 1239 checked,
+ours covers 90 % or more of the reference faces in 756, less in 483; slivers ours 751878 vs 167263, near-straight vertices 125713 vs 243571 (the reference's, same as the navtile run's scale).
+
+### Publishing the world bake (kenshi-379.40.3, user 2026-11-30: "Create a new github repo to hold the world mesh ... Allow the windows client to use the world bake")
+
+`tools/navcache_publish.sh [-n] TREE` zips one finished shared tree (`w<recipe>_<datahash>`, all 4096 zones; a `_src12` tree is refused) as
+`navmesh-<tree>.zip` plus `navmesh-manifest.txt` (tree, recipe, data hash, file count, bytes, source hash, the zip's size and sha256), and
+uploads both to the one rolling release `navmesh` of github.com/engival/OpenKenshi-navmesh, deleting the previous tree's assets after; `-n`
+packs only. Run by hand only when the user asks for a new upload (user 2026-11-30: "Please don't upload 1 GiB daily to this."), never on a schedule or per recipe. Format: one plain zip, because Windows opens it natively and any zip library
+reads it (w122: 693 MB from 3.39 GB; zstd would give 637 MB). A zip of 1800 MiB or more stops the run until a split format is decided (GitHub's
+per-asset limit is 2 GiB). The zip holds the tree's directory, so it unzips into a cache root (what `KENSHI_NAV_CACHE_SHARED` names). A server
+whose data hash or recipe differs finds no tree there: a missing zone is baked when needed, a whole-world start is refused (section "Bake thread").
+
+### Resident mesh bytes by part (kenshi-k16.7.376, 2026-12-01, w122 shared tree; no w123 tree existed)
+
+`nav_mem_census TREE [PACK] [THREADS]` (dev tool, `cpp/src/ksim/dev/nav_mem_census.cpp`; run it through the heavy lane) reads every tile blob of a cache tree and sums
+Detour's sections. w122: 1,297,072 tiles, 16.17 M polys, 29.5 M verts, 3212 MB of blobs (the 21.6 M / 4.13 GB of the k16.7.331 measure is an older recipe).
+
+| part | count | MB | % | B/poly |
+|---|---|---|---|---|
+| link slots (16 B, `maxLinkCount`) | 96.0 M | 1465 | 45.6 | 95.0 |
+| polys (32 B) | 16.2 M | 494 | 15.4 | 32.0 |
+| BV nodes (16 B, 2 per poly) | 32.3 M | 494 | 15.4 | 32.0 |
+| verts (3 x f32) | 29.5 M | 337 | 10.5 | 21.9 |
+| detail meshes (12 B per poly) | 16.2 M | 185 | 5.8 | 12.0 |
+| detail tris (4 B) | 29.9 M | 114 | 3.5 | 7.4 |
+| tile headers (100 B) | 1.30 M | 124 | 3.9 | 8.0 |
+| detail verts | 0 | 0 | 0 | 0 |
+| `dtMeshTile` table (104 B; 2^21 slots allocated) | 1.30 M used | 129 used / 208 allocated | | |
+
+Findings: 12.5 polys and 22.7 verts per tile; verts per poly 3: 44 %, 4: 35 %, 5: 12 %, 6: 9 % (mean 3.85); polys per tile 1: 27 % of tiles, 16-31: 17 %, 256+: 434 tiles, 17 over 512.
+Link slots: edges are 9.95 M walls, 35.3 M internal, 16.9 M tile-border; used links are at least 52.3 M (one per non-wall edge; a border edge can hold several), so 54 % of the
+slots at best, 1465 MB for about 800 MB of links. **Every one of the 16.17 M detail meshes adds nothing**: no extra detail vertex, tris = verts - 2 (the poly's own fan), so the detail
+section (299 MB) is a fan the poly already says. Precision: all x / z / y vertex values lie on the 1/64 u grid (x, z also 90 % on 1/8); the world is |x|,|z| <= 147456, where a float32
+step is exactly 1/64 u (above 131072; finer below), so float32 holds what the bake makes and no more. Smallest distinct x or z gap inside a tile 1/64 u (80k tiles under 1/32 u).
+No vertex lies outside its tile's xz box. Vertical span inside a tile: max 1812 u, 1047 tiles over 512 u, 53 over 1024 u (y over the world -126..6843).
+
+Reference (rwh.362 pack, KNM1): 6.42 M faces (6.29 M world, 0.13 M interior), 11.58 M verts, 29.4 M half-edges, 744 MB (121 B/face on disk), 3.86 edges per face. Ours holds 2.5 x the faces
+and 2.5 x the verts (and 4.3 x the bytes) of the original's mesh; the shape per face is the same.
+
+Proposed compact tile (estimate, 16.17 M polys): tile-local u16 x, z (1/64 u over 256 u, 14 bits) and u16 y (1/64 u from the tile's lowest vertex; the 53 tiles over 1024 u take a
+1/32 u scale flag): 6 B a vert, 169 MB; polys as flags / area + count bytes then u16 verts and u16 neis (variable length): 268 MB; no detail section (the fan is implied; a relief
+flag keeps the door open if a later bake adds detail): 0; no BV tree (12.5 polys a tile, a linear scan): 0; links 8 B each (poly index u32 + edge / side bytes, sized to the used count
+plus slack for the border): 463 MB; 32 B headers 40 MB; a dense tile pointer table over the 1152 x 1152 grid, 10 MB. Total about 950 MB (61.6 B/poly), 28 % of
+the 3.4 GB now (3212 blob + 208 table), a 2.5 GB saving; links stay the biggest part (49 %), then polys (28 %). Cheapest first steps, no format change: drop the BV tree (494 MB, Detour
+queries run without `bvQuantFactor` only if its source is changed to scan), and trim `maxLinkCount` to the used count (up to about 600 MB). Not measured: the link counts after addTile
+(a border edge's several links), dynamic door and bake-thread rewrites of a tile's bytes.

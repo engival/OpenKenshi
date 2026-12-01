@@ -308,8 +308,14 @@ public:
 	std::string contactReport(size_t i) const;	// dump contacts: the lower clips' sole contact windows and stride
 	std::string idleLines() const;	// debug (dump idle): per character (scene and --character ones too) its weapon category, combat / stealth and the idle record held
 	// kenshi-t14h: whether the build drawn for character i is its own (not a `was` stand-in) and mounts the named tool ITEM; the operate-clip gate and its log
+	std::string frameState(size_t i) const;	// kenshi-jdrb5 (KTOOLLOG): what is drawn for character i this frame: build (own / was / none), stand-in stage, arrival cover, the action layer
+	// kenshi-jdrb5: character i's build is still standing in or inside the stand-in's switch. A rebuild now (a tool, a weapon) would restart the switch, so SimView waits.
+	bool switching(size_t i) const { return i < chars_.size() && standinLive(chars_[i]); }
 	bool actionNeedsHeld(const std::string& name) const;	// the named ANIMATION record has `has weapon R` set (an operate clip: it holds the producer's special tool)
 	bool toolShown(size_t i, const std::string& item) const;
+	bool setTool(size_t i, const std::string& item);	// kenshi-m2155: the special tool in or out of the hand of the live body, no rebuild (false: not possible, rebuild)
+	std::string liveTool(size_t i) const { return i < chars_.size() ? chars_[i].spec.tool : std::string(); }
+	bool actionLive(size_t i) const { return i < chars_.size() && chars_[i].action >= 0; }	// an action layer is still on the body (playing or fading out)
 	std::string animSummary(size_t i) const;	// debug (dump anim): the clips playing above 5% weight, "clip weight"
 	// debug (log feet): this frame's locomotion state — the stride warp and the stop steer applied, the stop latch, the get-up, the lying fade
 	struct LocoState { bool warped = false, steered = false, stop = false, rising = false; int lie = -1; int action = -1; bool done = false; int lock[2] = {}; float drop = 0; bool footLock = false, footTerrain = false, onTerrain = false; float simY = 0, drawnY = 0, soleLift = 0, rootShift = 0; double terrainY = 0; };	// lock: the foot lock per foot (0 none, 1 held, 2 released past its reach); drop: the pelvis offset this frame (footLift)
@@ -319,6 +325,11 @@ public:
 	// point (world x/z), the wire and the drawn body, the eased correction and the clip's own time over its length. False: not on the path.
 	struct ActionRoot { double path[2] = {}, wire[2] = {}, drawn[2] = {}, corr[2] = {}, root0[2] = {}; float clipTime = 0, length = 0; std::string clip; };
 	bool actionRoot(size_t i, ActionRoot& out) const;
+	// The ground-plane point a looping action's (a job at its post: mining, operating, first aid) bar and floating texts hang on: the wire position plus
+	// the drawn body's centre (the mean x / z of the head, pelvis and feet) in the clip's own first frame, turned by the body's yaw. It does not move while
+	// the clip plays, and it is the body's own centre at the clip's start, so a crouch's lean keeps the bar under the body at any camera yaw
+	// (kenshi-h2v.16.7.1). False: no looping action plays (the caller takes the drawn bones' mean).
+	bool postCentre(size_t i, double out[2]) const;
 	std::string clipReport(size_t i) const;	// debug (dump bones): each layer's clip name, time over its length, weight; the postures
 	const float* bloodColour(size_t i) const { return chars_[i].body ? chars_[i].body->bloodCol : nullptr; }	// RACE `blood colour` (RGBA), null: no body
 
@@ -709,6 +720,7 @@ private:
 	struct HairInfo { int slot = 2; std::string mesh[2], tex[2], head[2]; int diffuseCh = 0, alphaCh = 3, headCh[2] = {}, headAlphaCh[2] = { 1, 1 }; float threshold = 0.5f, spec = 1, mipBias = 0; };
 
 	const Body* body(const std::string& race, bool female, std::string& err, bool* notReady = nullptr);	// notReady as add()'s
+	void logClipSet(const std::string& race, const kworld::Skeleton& sk);	// kenshi-jdrb5: the clips resident with a skeleton, once at its load
 	void prewarm();	// every race's body mesh + skeleton queued on the workers (init)
 	// rigid >= 0: every vertex on that palette slot (a weapon), the body is not needed
 	const GpuMesh* mesh(const std::string& recordPath, const Body* body, std::string& err, int rigid = -1);

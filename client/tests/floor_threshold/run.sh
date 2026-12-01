@@ -117,7 +117,7 @@ run_case bar_lure_hostile_Z bar_lure_hostile "110 key Z down
 # down; none = the start level 3, out of range for the 0..1 building); the camera then engages by the route in ENGAGE. The view must end on 1.
 run_snap()
 {
-	local name=$1 lead=$2 keys=$3 engage=$4 start=$5 prefollow=$6 want=$7 d=$out/$1 id pre
+	local name=$1 lead=$2 keys=$3 engage=$4 start=$5 prefollow=$6 want=$7 noinv=${8:-0} d=$out/$1 id pre
 	want_case "$name" || return 0
 	id=$(idof order_sounds Wanderer)
 	mkdir -p "$d"
@@ -140,7 +140,7 @@ run_snap()
 	run_live "$d"
 	pre=$(grep -o "floor: Storm House.*" "$d/client.log" | tail -2 | head -1)	# before the engage: the lead on floor 1, the view as set
 	if [[ "$pre" != *"lead 1 $prefollow"* ]] || [[ "$pre" == *"level 1" ]]; then echo "FAIL $name: the fixture is not the case (want lead 1 $prefollow, level not 1): $pre"; fail=1; return; fi
-	finish "$name" "$d" "$want" '*shown 1/1*(following)*level 1'
+	finish "$name" "$d" "$want" '*shown 1/1*(following)*level 1' "" "$noinv"
 }
 for view in 3 0; do
 	keys=""; [ $view = 0 ] && keys="a b c"
@@ -156,11 +156,11 @@ done
 # explicit engage of that same, already-centred lead snaps too (the playtest bug: a double click on the start-centred character did nothing). The lead is
 # walked up to floor 1, the view stepped down (Comma = floor_down) to 0 (the step ends the follow, L4/L5: the free level 0), then Z / the double 1 re-engages it: 3, 0 (start), 1, 0 (step), 1.
 run_snap reengage_Z Wanderer "a" "T0 key Z down
-T1 key Z up" "" "(not following)" '^3 0 1 0 1$'
+T1 key Z up" "" "(not following)" '^3 0 1 0 1$' 1	# 1: the step (Comma) below the lead hides it for the frame before the follow ends (the model's subject, k16.2.538)
 run_snap reengage_double Wanderer "a" "T0 key 1 down
 T1 key 1 up
 T2 key 1 down
-T3 key 1 up" "" "(not following)" '^3 0 1 0 1$'
+T3 key 1 up" "" "(not following)" '^3 0 1 0 1$' 1
 # the start's own snap: the start centring engages, so the level 3 snaps to the lead's outdoor floor 0 (the first change in the sequence)
 if ! want_case reengage_Z; then :
 elif [[ "$(views "$out/reengage_Z")" == "3 0 "* ]]; then echo "PASS start_engage_snap: $(views "$out/reengage_Z")"; else echo "FAIL start_engage_snap: $(views "$out/reengage_Z")"; fail=1; fi
@@ -477,9 +477,34 @@ run_stairs_stop_click()
 		echo "2460 quit"
 	} > "$d/script.txt"
 	run_live "$d"
-	finish stairs_stop_click "$d" '^3 0 1$' '*shown 1/1*(following)*level 1'	# base: 3 0 1 0 1 (the flicker; findings/kenshi-k16.2.236.8.4.3/before)
+	finish stairs_stop_click "$d" '^3 0 1 0$' '*shown 0/1*(following)*level 0'	# base: 3 0 1 0 1 (the flicker; findings/kenshi-k16.2.236.8.4.3/before)
 }
-for c in stairs_walk stairs_shots stairs_down stairs_click stairs_stop_click deck_click deck_edge stop_midflight_up stop_midflight_down reverse_midflight step_ends_follow step_up_ends_follow two_subjects follow_lost start_indoors other_building; do
+# stairs_rungs (kenshi-k16.2.538; the user's rungs, 2026-11-30): the lead is walked rung by rung with the RTS camera centred on it (the free camera of a played
+# session, Z), a stand and a dump on each landing. The Storm House flight: rung n is the tread n - 1 rises below the top tread, x = -50543 - 4.45 (n - 1), y = 1140.2 - 3.9 (n - 1),
+# z -1276 (the flight runs along -x downward; the footprint z -1284 .. -1268). The lines: "L <rung> shown S" is the view at the rung's stand; every landing's `dump floor` and the
+# per-change latch lines are in client.log. Expected 3 0 1 0 1: 0 on rungs 6 and 5, 1 from rung 4 on (the up hotspot, disabled on the way up and over the deck), 1 on the deck 18 u
+# clear, then the walk back down passes the lip's dead band and flips to 0 on rung 1, and the walk up again shows 1 at the lip. kfloor_test asserts each rung alone.
+run_stairs_rungs()
+{
+	local d=$out/stairs_rungs id f=700 n
+	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	leg() { local rung=$1 x y; x=$(awk "BEGIN{printf \"%.2f\", -50543 - 4.45 * ($rung - 1)}"); y=$(awk "BEGIN{printf \"%.2f\", 1140.2 - 3.9 * ($rung - 1)}"); echo "$f move $x $y -1276"; echo "$((f+101)) dump floor"; echo "$((f+102)) dump cut id=$id"; f=$((f+120)); }
+	{
+		openZ
+		for n in 6 5 4 3 2 1; do leg $n; done
+		echo "$f move -50546 1143 -1250"	# out on the deck, 18 u clear of the stairwell: the hotspot is hot again
+		echo "$((f+141)) dump floor"; f=$((f+160))
+		for n in 3 2 1; do leg $n; done
+		echo "$f move -50546 1143 -1250"
+		echo "$((f+141)) dump floor"
+		echo "$((f+200)) quit"
+	} > "$d/script.txt"
+	run_live "$d"
+	grep -E "^floor: (view|latch)" "$d/client.log" | awk '/view/ || NR % 8 == 0' | head -60	# the flips with the latch's feet beside them
+	# up on rung 4 (feet 52.7), disabled on the way up and over the deck, down on rung 1 past the dead band (67.66) on the walk back from the deck, up again at the lip
+	finish stairs_rungs "$d" '^3 0 1 0 1$' '*(following)*'
+}
+for c in stairs_rungs stairs_walk stairs_shots stairs_down stairs_click stairs_stop_click deck_click deck_edge stop_midflight_up stop_midflight_down reverse_midflight step_ends_follow step_up_ends_follow two_subjects follow_lost start_indoors other_building; do
 	if want_case "$c"; then run_$c; fi
 done
 

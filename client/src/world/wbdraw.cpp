@@ -318,6 +318,7 @@ void WorldBuildings::update(const double cam[3], const float mvp[16], float fogD
 		active_.clear(); fitGround_.clear(); fitRel_.clear(); idDraws_.clear(); return;
 	}
 	updateFocus();	// first: findOccluders skips the sliced
+	logDrawn();
 	findOccluders(cam);
 	cursorBuildings_.clear();
 	if (cursorOn_)

@@ -1,4 +1,5 @@
 #include "knav/navmesh.hpp"
+#include "knav/tile_codec.hpp"
 #include "knav/query_filter.hpp"
 
 #include "kworld/error.hpp"
@@ -39,16 +40,22 @@ namespace knav {
 namespace
 {
 std::atomic<bool> gSlicedComponents{ false };
+std::atomic<int> gSlicePolys{ 1024 };
 }
 
-void setSlicedComponents(bool sliced) noexcept { gSlicedComponents.store(sliced, std::memory_order_relaxed); }
+void setSlicedComponents(bool sliced, int slicePolys) noexcept
+{
+	gSlicePolys.store(slicePolys, std::memory_order_relaxed);
+	gSlicedComponents.store(sliced, std::memory_order_relaxed);
+}
 
 namespace {
 
 static_assert(std::endian::native == std::endian::little, "cache files are little-endian");
 
 constexpr char kMagic[4] = { 'K', 'N', 'A', 'V' };
-constexpr std::uint32_t kCacheVersion = 4; // 4: tile records carry their door polygons; 3 is still read
+constexpr std::uint32_t kCacheVersion = 5; // 5: compact tile records (tile_codec.hpp); 4: raw Detour blobs with door polygons; 3 (no doors) is still read
+constexpr float kCodecCellHeight = 0.125f; // the y quantum of the generated tiles (native_tiles.cpp kCellY)
 constexpr int kMaxPathPolys = 4096;
 
 template <class T>
@@ -188,6 +195,68 @@ bool normalizeTileLayout(std::vector<unsigned char>& data)
 	return true;
 }
 
+
+// Resident trim (kenshi-k16.7.377): the tile's blob loses its BV tree (queryPolygonsInTile scans the polygons linearly when a tile has none; a tile holds
+// about 12 polygons) and its link pool shrinks to what addTile will make: one slot per internal edge, a few per tile-border edge, four per off-mesh
+// connection, and a spare. A pool that proves too small (NavMesh::regrowLinks) goes back to `fullLinks`. The detail section stays: Detour's
+// getPolyHeight and closestPointOnPoly read detailMeshes unconditionally. The cache files are not touched, only this copy of the bytes.
+constexpr int kBorderLinkSlots = 2;
+
+void layoutOf(const dtMeshHeader* h, std::size_t& polys, std::size_t& links, std::size_t& detail, std::size_t& bv, std::size_t& off)
+{
+	polys = dtAlign4(sizeof(dtMeshHeader)) + dtAlign4(sizeof(float) * 3 * static_cast<std::size_t>(h->vertCount));
+	links = polys + dtAlign4(sizeof(dtPoly) * static_cast<std::size_t>(h->polyCount));
+	detail = links + dtAlign4(sizeof(dtLink) * static_cast<std::size_t>(h->maxLinkCount));
+	bv = detail + dtAlign4(sizeof(dtPolyDetail) * static_cast<std::size_t>(h->detailMeshCount)) + dtAlign4(sizeof(float) * 3 * static_cast<std::size_t>(h->detailVertCount))
+		+ dtAlign4(4 * static_cast<std::size_t>(h->detailTriCount));
+	off = bv + dtAlign4(sizeof(dtBVNode) * static_cast<std::size_t>(h->bvNodeCount));
+}
+
+// Rewrites `data` with `newLinks` link slots and no BV tree.
+void resizeLinks(std::vector<std::uint8_t>& data, int newLinks)
+{
+	auto* h = reinterpret_cast<dtMeshHeader*>(data.data());
+	std::size_t polys, links, detail, bv, off;
+	layoutOf(h, polys, links, detail, bv, off);
+	const std::size_t newDetail = links + dtAlign4(sizeof(dtLink) * static_cast<std::size_t>(newLinks));
+	const std::size_t detailBytes = bv - detail;
+	const std::size_t offBytes = data.size() - off;
+	if (newDetail > detail)
+		data.resize(newDetail + detailBytes + offBytes);
+	std::memmove(data.data() + newDetail, data.data() + detail, detailBytes);
+	std::memmove(data.data() + newDetail + detailBytes, data.data() + off, offBytes);
+	data.resize(newDetail + detailBytes + offBytes);
+	data.shrink_to_fit();
+	h = reinterpret_cast<dtMeshHeader*>(data.data());
+	h->maxLinkCount = newLinks;
+	h->bvNodeCount = 0;
+}
+
+void trimResidentTile(BakedTile& tile)
+{
+	const auto* h = reinterpret_cast<const dtMeshHeader*>(tile.data.data());
+	if (tile.fullLinks != 0 || h->maxLinkCount <= 1)
+		return;
+	std::size_t polysAt, links, detail, bv, off;
+	layoutOf(h, polysAt, links, detail, bv, off);
+	const auto* polys = reinterpret_cast<const dtPoly*>(tile.data.data() + polysAt);
+	int need = 1 + 4 * h->offMeshConCount;
+	for (int i = 0; i < h->polyCount; ++i)
+	{
+		if (polys[i].getType() != DT_POLYTYPE_GROUND)
+			continue;
+		for (int j = 0; j < polys[i].vertCount; ++j)
+		{
+			if (polys[i].neis[j] & DT_EXT_LINK)
+				need += kBorderLinkSlots;
+			else if (polys[i].neis[j] != 0)
+				++need;
+		}
+	}
+	tile.fullLinks = h->maxLinkCount;
+	resizeLinks(tile.data, std::min(need, h->maxLinkCount));
+}
+
 // Detour owns the copy (DT_TILE_FREE_DATA), or, with `share`, borrows the tile's own bytes (the tile outlives its Detour entry: replaceTiles removes
 // it from Detour before it drops the BakedTile, and the vector's buffer does not move when the BakedTile does).
 void addToDetour(dtNavMesh& mesh, BakedTile& tile, bool share)
@@ -197,6 +266,7 @@ void addToDetour(dtNavMesh& mesh, BakedTile& tile, bool share)
 			+ std::to_string(header->polyCount) + " polygons, more than the poly id allows");
 	if (share)
 	{
+		trimResidentTile(tile);
 		repairDetailEdges(tile.data.data(), tile.data.size());
 		if (dtStatusFailed(mesh.addTile(tile.data.data(), static_cast<int>(tile.data.size()), 0, 0, nullptr)))
 			throw kworld::Error("dtNavMesh::addTile failed");
@@ -556,6 +626,8 @@ void NavMesh::replaceTiles(const std::vector<TileCoord>& removed, std::vector<Ba
 	}
 	std::sort(tiles_.begin(), tiles_.end(), [](const BakedTile& a, const BakedTile& b)
 		{ return TileCoord{ a.x, a.z } < TileCoord{ b.x, b.z }; });
+	if (shareTileData_)
+		regrowLinks(touched);
 	countPolys();
 	indexDoors();
 	// A rebuilt tile is a whole new tile: one version step, and no patch chain across it.
@@ -566,6 +638,37 @@ void NavMesh::replaceTiles(const std::vector<TileCoord>& removed, std::vector<Ba
 		TileLog& log = tileLogs_[{ at.x, at.z }];
 		++log.version;
 		log.patches.clear();
+	}
+}
+
+// A trimmed tile whose link pool ran dry (Detour drops a link silently when allocLink fails) goes back to its full pool and is added again; adding it
+// again rebuilds the links of its neighbours, so they are checked in turn. A pool not dry now never failed: slots are only ever taken from the free list.
+void NavMesh::regrowLinks(const std::vector<TileCoord>& touched)
+{
+	std::vector<TileCoord> work;
+	for (const TileCoord& at : touched)
+		for (int dz = -1; dz <= 1; ++dz)
+			for (int dx = -1; dx <= 1; ++dx)
+				work.push_back({ at.x + dx, at.z + dz });
+	while (!work.empty())
+	{
+		const TileCoord at = work.back();
+		work.pop_back();
+		const auto found = std::lower_bound(tiles_.begin(), tiles_.end(), at,
+			[](const BakedTile& t, const TileCoord& c) { return TileCoord{ t.x, t.z } < c; });
+		if (found == tiles_.end() || found->x != at.x || found->z != at.z || found->fullLinks == 0)
+			continue;
+		const dtMeshTile* loaded = std::as_const(*mesh_).getTileAt(at.x, at.z, 0);
+		if (loaded == nullptr || loaded->linksFreeList != DT_NULL_LINK)
+			continue;
+		mesh_->removeTile(mesh_->getTileRefAt(at.x, at.z, 0), nullptr, nullptr);
+		resizeLinks(found->data, found->fullLinks);
+		found->fullLinks = 0;
+		if (dtStatusFailed(mesh_->addTile(found->data.data(), static_cast<int>(found->data.size()), 0, 0, nullptr)))
+			throw kworld::Error("dtNavMesh::addTile failed");
+		for (int dz = -1; dz <= 1; ++dz)
+			for (int dx = -1; dx <= 1; ++dx)
+				work.push_back({ at.x + dx, at.z + dz });
 	}
 }
 
@@ -690,36 +793,49 @@ std::size_t NavMesh::cutUnreached(std::vector<dtPolyRef> roots, bool keepWindowE
 
 void NavMesh::save(const std::string& path) const
 {
+	writeTiles(path, config_, tiles_);
+}
+
+void NavMesh::writeTiles(const std::string& path, const NavConfig& config, const std::vector<BakedTile>& tiles)
+{
 	std::ofstream out(path, std::ios::binary | std::ios::trunc);
 	out.write(kMagic, sizeof(kMagic));
 	put<std::uint32_t>(out, kCacheVersion);
 	put<std::uint32_t>(out, DT_NAVMESH_VERSION);
-	put(out, config_.cellSize);
-	put(out, config_.cellHeight);
-	put(out, config_.agentHeight);
-	put(out, config_.agentRadius);
-	put(out, config_.agentClimb);
-	put(out, config_.agentMaxSlope);
-	put(out, config_.tileSize);
-	put(out, config_.waterLevel);
-	put(out, config_.wadeDepth);
-	put(out, config_.swimDepth);
-	put(out, config_.originX);
-	put(out, config_.originZ);
-	put<std::int32_t>(out, config_.tilesX);
-	put<std::int32_t>(out, config_.tilesZ);
-	put<std::int32_t>(out, config_.window.x0);
-	put<std::int32_t>(out, config_.window.z0);
-	put<std::int32_t>(out, config_.window.x1);
-	put<std::int32_t>(out, config_.window.z1);
-	put<std::uint32_t>(out, static_cast<std::uint32_t>(tiles_.size()));
-	for (const BakedTile& tile : tiles_)
+	put(out, config.cellSize);
+	put(out, config.cellHeight);
+	put(out, config.agentHeight);
+	put(out, config.agentRadius);
+	put(out, config.agentClimb);
+	put(out, config.agentMaxSlope);
+	put(out, config.tileSize);
+	put(out, config.waterLevel);
+	put(out, config.wadeDepth);
+	put(out, config.swimDepth);
+	put(out, config.originX);
+	put(out, config.originZ);
+	put<std::int32_t>(out, config.tilesX);
+	put<std::int32_t>(out, config.tilesZ);
+	put<std::int32_t>(out, config.window.x0);
+	put<std::int32_t>(out, config.window.z0);
+	put<std::int32_t>(out, config.window.x1);
+	put<std::int32_t>(out, config.window.z1);
+	put<std::uint32_t>(out, static_cast<std::uint32_t>(tiles.size()));
+	const TileTemplate tmpl = tiles.empty() ? TileTemplate{} : tileTemplateOf(tiles.front().data, kCodecCellHeight);
+	put(out, tmpl.walkableHeight);
+	put(out, tmpl.walkableRadius);
+	put(out, tmpl.walkableClimb);
+	put(out, tmpl.bvQuantFactor);
+	put(out, tmpl.cellHeight);
+	std::vector<std::uint8_t> packed;
+	for (const BakedTile& tile : tiles)
 	{
 		put<std::int32_t>(out, tile.x);
 		put<std::int32_t>(out, tile.z);
-		put<std::uint32_t>(out, static_cast<std::uint32_t>(tile.data.size()));
-		out.write(reinterpret_cast<const char*>(tile.data.data()),
-			static_cast<std::streamsize>(tile.data.size()));
+		packed.clear();
+		encodeTile(tile.data, tmpl, packed);
+		put<std::uint32_t>(out, static_cast<std::uint32_t>(packed.size()));
+		out.write(reinterpret_cast<const char*>(packed.data()), static_cast<std::streamsize>(packed.size()));
 		put<std::uint32_t>(out, static_cast<std::uint32_t>(tile.doors.size()));
 		for (const DoorPoly& door : tile.doors)
 		{
@@ -757,7 +873,7 @@ std::vector<BakedTile> NavMesh::readTiles(const std::vector<std::string>& paths,
 		if (!in || std::memcmp(magic, kMagic, sizeof(kMagic)) != 0)
 			throw kworld::Error("not a navmesh cache: " + path);
 		const auto version = get<std::uint32_t>(in);
-		if (version != kCacheVersion && version != 3)
+		if (version != kCacheVersion && version != 4 && version != 3)
 			throw kworld::Error("unsupported navmesh cache version");
 		if (get<std::uint32_t>(in) != DT_NAVMESH_VERSION)
 			throw kworld::Error("navmesh cache was baked with another Detour tile version");
@@ -779,6 +895,15 @@ std::vector<BakedTile> NavMesh::readTiles(const std::vector<std::string>& paths,
 		config.tilesZ = get<std::int32_t>(in);
 		config.window = { get<std::int32_t>(in), get<std::int32_t>(in), get<std::int32_t>(in), get<std::int32_t>(in) };
 		const auto count = get<std::uint32_t>(in);
+		TileTemplate tmpl;
+		if (version >= 5)
+		{
+			tmpl.walkableHeight = get<float>(in);
+			tmpl.walkableRadius = get<float>(in);
+			tmpl.walkableClimb = get<float>(in);
+			tmpl.bvQuantFactor = get<float>(in);
+			tmpl.cellHeight = get<float>(in);
+		}
 		if (config.tilesX <= 0 || config.tilesZ <= 0 || config.window.empty() || config.window.x0 < 0
 			|| config.window.z0 < 0 || config.window.x1 >= config.tilesX || config.window.z1 >= config.tilesZ
 			|| count > static_cast<std::uint64_t>(config.window.area()))
@@ -802,13 +927,20 @@ std::vector<BakedTile> NavMesh::readTiles(const std::vector<std::string>& paths,
 			tile.x = get<std::int32_t>(in);
 			tile.z = get<std::int32_t>(in);
 			const auto size = get<std::uint32_t>(in);
-			if (!window.contains(tile.x, tile.z) || size < sizeof(dtMeshHeader) || size > (64u << 20))
+			if (!window.contains(tile.x, tile.z) || size < (version >= 5 ? 1u : sizeof(dtMeshHeader)) || size > (64u << 20))
 				throw kworld::Error("navmesh cache has a bad tile record");
 			const bool wanted = keep.contains(tile.x, tile.z);
 			if (wanted)
 			{
 				tile.data.resize(size);
 				in.read(reinterpret_cast<char*>(tile.data.data()), size);
+				if (in && version >= 5)
+				{
+					std::vector<std::uint8_t> blob;
+					if (!decodeTile(tile.data.data(), size, tmpl, blob))
+						throw kworld::Error("navmesh cache tile " + std::to_string(tile.x) + " " + std::to_string(tile.z) + " does not decode: " + path);
+					tile.data = std::move(blob);
+				}
 				if (in && !normalizeTileLayout(tile.data))
 					throw kworld::Error("navmesh cache tile " + std::to_string(tile.x) + " " + std::to_string(tile.z) + " matches no Detour tile layout: " + path);
 			} else {
@@ -1286,6 +1418,7 @@ struct NavQuery::ClearanceCache
 	std::vector<SlotInfo> slots; // the tile slots the labels were computed on
 	bool offMesh = false; // the mesh has off-mesh links, whose hops the labels do not model: no refusals
 	std::map<float, RadiusLabels> labels;
+	std::set<float> wanted; // sliced mode: the radii queried, rebuilt in order (advanceComponents) after every change that drops labels
 	unsigned builds = 0, updates = 0, fallbacks = 0; // whole builds finished, window updates done, window updates that gave up (a radius rebuilt)
 	// The label build in progress, run in slices (kenshi-k16.6.699): a whole-mesh build is 200 ms at r 4 and 800 ms at r 22 on a streamed
 	// mesh, and every streamed-in region restarts it, so one call must not do it all. Until it is done the query answers "no refusal".
@@ -2305,7 +2438,9 @@ bool updateLabels(const Cache& cc, Labels& r, float radius, const std::vector<in
 	return true;
 }
 
-bool NavQuery::refusedByComponents(dtPolyRef startRef, dtPolyRef endRef, const Point& end, float radius, bool exemptFirst) const
+// Brings the labels for `radius` up to date: follows a mesh change (a window update, or every label dropped) and runs `budget` polygons of a
+// pending whole build. True when the labels for `radius` exist afterwards; an offMesh mesh never has any.
+bool NavQuery::buildComponents(float radius, int budget) const
 {
 	constexpr std::size_t kMaxRadiusClasses = 32;
 	ClearanceCache& cc = *clearance_;
@@ -2356,19 +2491,15 @@ bool NavQuery::refusedByComponents(dtPolyRef startRef, dtPolyRef endRef, const P
 	}
 	if (cc.offMesh)
 		return false;
-	const auto labelOf = [&](const ClearanceCache::RadiusLabels& r, dtPolyRef ref)
+	if (cc.labels.count(radius) == 0)
 	{
-		unsigned salt = 0;
-		unsigned tile = 0;
-		unsigned poly = 0;
-		nav.decodePolyId(ref, salt, tile, poly);
-		return r.slot[tile][poly];
-	};
-	auto found = cc.labels.find(radius);
-	if (found == cc.labels.end())
-	{
+		if (budget <= 0)
+			return false;
 		if (cc.labels.size() >= kMaxRadiusClasses)
+		{
 			cc.labels.clear();
+			cc.wanted.clear();
+		}
 		ClearanceCache::Build& build = cc.build;
 		if (build.active && build.radius != radius)
 			return false; // one build at a time: the other radius waits for it
@@ -2405,19 +2536,7 @@ bool NavQuery::refusedByComponents(dtPolyRef startRef, dtPolyRef endRef, const P
 			nav.decodePolyId(ref, salt, tile, poly);
 			return build.tileBase[tile] + poly;
 		};
-		// Off unless setSlicedComponents (live server). The slice is a polygon count, not wall time: the answer "no refusal" while a build is pending must not depend on the clock, or
-		// the sim's routes (and world hash) vary run to run. 1024 polys is ~3 ms.
-		int kSlicePolys = gSlicedComponents.load(std::memory_order_relaxed) ? 1024 : std::numeric_limits<int>::max();
-#if KSIM_PROFILE
-		// Dev: KSIM_COMPONENTS_SLICE_POLYS=<n> sets the slice, 0 builds whole.
-		static const int sliceEnv = std::getenv("KSIM_COMPONENTS_SLICE_POLYS") != nullptr ? std::atoi(std::getenv("KSIM_COMPONENTS_SLICE_POLYS")) : -1;
-		if (sliceEnv == 0)
-			kSlicePolys = std::numeric_limits<int>::max();
-		else if (sliceEnv > 0)
-			kSlicePolys = sliceEnv;
-#endif
 		ClearanceMap& cache = clearanceFor().known;
-		int budget = kSlicePolys;
 		bool paused = false;
 		for (; build.tile < nav.getMaxTiles() && !paused; ++build.tile, build.poly = 0)
 		{
@@ -2478,8 +2597,71 @@ bool NavQuery::refusedByComponents(dtPolyRef startRef, dtPolyRef endRef, const P
 #endif
 		cc.build = {};
 		++cc.builds;
-		found = cc.labels.emplace(radius, std::move(label)).first;
+		cc.labels.emplace(radius, std::move(label));
 	}
+	return true;
+}
+
+// One slice of the pending label build, called once per sim tick by the live server (sliced mode). A polygon count, never wall time.
+void NavQuery::advanceComponents() const
+{
+	if (!gSlicedComponents.load(std::memory_order_relaxed))
+		return;
+	ClearanceCache& cc = *clearance_;
+	buildComponents(0.0f, 0); // follow a mesh change: it drops the labels and keeps `wanted`
+	float target = -1.0f;
+	if (cc.build.active)
+		target = cc.build.radius;
+	else
+		for (const float wanted : cc.wanted)
+			if (cc.labels.count(wanted) == 0) { target = wanted; break; }
+	if (target < 0.0f)
+		return;
+	int slice = gSlicePolys.load(std::memory_order_relaxed);
+#if KSIM_PROFILE
+	// Dev: KSIM_COMPONENTS_SLICE_POLYS=<n> sets the slice, 0 builds whole.
+	static const int sliceEnv = std::getenv("KSIM_COMPONENTS_SLICE_POLYS") != nullptr ? std::atoi(std::getenv("KSIM_COMPONENTS_SLICE_POLYS")) : -1;
+	if (sliceEnv == 0)
+		slice = std::numeric_limits<int>::max();
+	else if (sliceEnv > 0)
+		slice = sliceEnv;
+#endif
+	buildComponents(target, slice);
+}
+
+bool NavQuery::refusedByComponents(dtPolyRef startRef, dtPolyRef endRef, const Point& end, float radius, bool exemptFirst) const
+{
+	ClearanceCache& cc = *clearance_;
+	const dtNavMesh& nav = mesh_.detour();
+	if (!buildComponents(radius, 0))
+	{
+		// Not labelled. Whole mode (tests, replays) builds at once. Sliced mode (live server, k16.24.5): a query never advances a build,
+		// advanceComponents does, once per sim tick, so the answer depends on the ticks since the mesh changed and not on query history.
+		// While a build is pending the fixed fallback is "no refusal". A radius never seen, with nothing pending, builds whole at once
+		// (one stall per radius, and a loaded save answers like a running game: labels there).
+		if (gSlicedComponents.load(std::memory_order_relaxed))
+		{
+			bool pending = cc.build.active;
+			for (const float wanted : cc.wanted)
+				pending = pending || cc.labels.count(wanted) == 0;
+			if (pending || !cc.wanted.insert(radius).second)
+			{
+				cc.wanted.insert(radius);
+				return false;
+			}
+		}
+		if (!buildComponents(radius, std::numeric_limits<int>::max()))
+			return false;
+	}
+	const auto labelOf = [&](const ClearanceCache::RadiusLabels& r, dtPolyRef ref)
+	{
+		unsigned salt = 0;
+		unsigned tile = 0;
+		unsigned poly = 0;
+		nav.decodePolyId(ref, salt, tile, poly);
+		return r.slot[tile][poly];
+	};
+	const auto found = cc.labels.find(radius);
 	const ClearanceCache::RadiusLabels& label = found->second;
 	// The comps a polygon's own is joined by an exempt hop: its neighbours' (the goal's last hop, the start's first).
 	const auto reachable = [&](dtPolyRef ref, bool withNeighbours, std::vector<std::uint32_t>& out)
@@ -2538,6 +2720,20 @@ bool NavQuery::refusedByComponents(dtPolyRef startRef, dtPolyRef endRef, const P
 	return true;
 }
 
+bool NavQuery::componentsRefuse(const Point& from, const Point& to, float radius) const
+{
+	PolyLoc a;
+	PolyLoc b;
+	const Point reach{ 40.0f, 400.0f, 40.0f };
+	if (!locate(from, reach, a) || !locate(to, reach, b))
+		return false;
+	const auto refOf = [&](const PolyLoc& loc)
+	{
+		return mesh_.detour().getPolyRefBase(mesh_.detour().getTileAt(loc.tileX, loc.tileZ, 0)) | static_cast<dtPolyRef>(loc.poly);
+	};
+	return refusedByComponents(refOf(a), refOf(b), to, radius, false);
+}
+
 std::uint64_t NavQuery::componentsDigest(float radius) const
 {
 	const dtNavMesh& nav = mesh_.detour();
@@ -2546,8 +2742,7 @@ std::uint64_t NavQuery::componentsDigest(float radius) const
 		const dtMeshTile* tile = nav.getTile(t);
 		if (tile->header == nullptr || tile->header->polyCount == 0)
 			continue;
-		const dtPolyRef ref = nav.getPolyRefBase(tile);
-		refusedByComponents(ref, ref, { 0.0f, 0.0f, 0.0f }, radius, false);
+		buildComponents(radius, std::numeric_limits<int>::max());
 		break;
 	}
 	const auto found = clearance_->labels.find(radius);

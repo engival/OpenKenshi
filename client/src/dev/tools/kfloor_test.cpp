@@ -4,6 +4,7 @@
 // from stairs_top_hotspot_timing/), its flight fitted to the measured tread 4.1 u and rise 3.9 u (11 treads over 44.5 u of run).
 //   kfloor_test   exit 0 and "kfloor_test: ok" when every trace holds
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -140,45 +141,71 @@ struct Trace
 	std::vector<Act> acts;
 };
 
+// The feet on the flight `u` rises below the top tread (rung n is u = n - 1; a negative u is beyond the top tread, toward the lip): the run is x, one tread 4.45 u
+// per rise 3.9 u. The deck's lip sits 0.8 rise over the top tread, inside the footprint.
+ff::Sample at(double u) { return on(-50543.0 - 4.45 * u, 1140.2 - 3.9 * u, -1276); }
+ff::Sample lip(double x = -50541.5) { return on(x, 1143.3, -1276); }	// the deck's edge over the top tread: in the dead band
+ff::Sample deckNear() { return onDeck(-50546, 1143.3, -1260); }		// on the deck 8 u from the footprint: not a few steps clear (3 treads = 13.35 u)
+ff::Sample deckFar() { return onDeck(-50546, 1143.3, -1250); }		// 18 u: clear of the stairwell
+ff::Sample door() { return on(-50580, 1098.3, -1276); }
+
 std::vector<Trace> traces()
 {
 	std::vector<Trace> t;
 	const ff::Reason kF = ff::Reason::kFlight, kR = ff::Reason::kRoof, kI = ff::Reason::kIndoors, kO = ff::Reason::kOutdoors;
-	// The walk up the Storm House stairs, from the ground floor (0) to the upper floor (1). The points that are on the flight: the
-	// foot (-50585, 1105), three treads up (-50565, 1121), 4 rises below the top (-50560, 1125.2: the up line 1124.6; the down line is 2 rises below, 1132.4), the top tread
-	// (-50542.8, 1137.7) and the deck.
+	// The user's rules (2026-11-30, kenshi-k16.2.538), rungs counted from the top tread, inclusive: from floor 0 a landing on rung 4, 3, 2 or 1 flips up; from floor 1
+	// a landing on rung 2 or 1 flips down, but not in the dead band at the lip; the fired hotspot is disabled for that character until it is a few steps clear.
+	// Storm House numbers: the up hotspot is above 1126.55 (rung 5 is 1124.6, rung 4 1128.5), the down hotspot 1134.35..1141.37 (rung 3 is 1132.4, rung 2 1136.3,
+	// rung 1 1140.2), the dead band above 1141.37.
 
-	// order_sounds_V / _Z (review section 5): a door, then the latch: 3, 0, 0 (door), 1; ends following.
+	// Each rung from floor 0 flips up: rungs 4, 3, 2, 1 (landing straight on it from the door).
+	static std::string upNames[4], downNames[2];
+	for (int rung = 1; rung <= 4; rung++)
+	{
+		upNames[rung - 1] = "up_rung_" + std::to_string(rung);
+		t.push_back({ upNames[rung - 1].c_str(), {
+			F(door(), 0, kI, "floor 0"),
+			F(at(9), 0, kF, "the foot of the flight"),
+			F(at(rung - 1), 1, kF, "a landing on the rung: floor 1"),
+			F(at(rung - 1), 1, kF, "a stand on it: one flip"),
+		} });
+	}
+	t.push_back({ "up_rung_5_no_flip", {
+		F(door(), 0, kI),
+		F(at(9), 0, kF),
+		F(at(4), 0, kF, "rung 5 (4 rises below the top) is not on the up hotspot"),
+		F(at(3.6), 0, kF, "still below its edge (3.5 rises)"),
+		F(at(3.4), 1, kF, "the edge: rung 4's band"),
+	} });
+	// The order_sounds climb (follow V / Z): a door, then rungs.
 	for (const char* route : { "order_sounds_V", "order_sounds_Z" })
 	{
 		t.push_back({ route, {
 			FreeCam(3, "free camera, the player's level 3"),
 			F(outdoors(), 0, kO, "engage outdoors: the subject's floor 0"),
-			F(on(-50580, 1098.3, -1276), 0, kI, "in through the door, floor 0: the pair moved, the level did not"),
-			F(on(-50585, 1105, -1276), 0, kF, "the foot of the flight: origin 0"),
-			F(on(-50565, 1121, -1276), 0, kF, "five rises below the top: still the origin floor"),
-			F(on(-50560, 1125.2, -1276), 1, kF, "4 rises below the top: the up line"),
-			F(onDeck(-50546, 1140.2, -1260), 1, kR, "the deck: the building's top floor"),
+			F(door(), 0, kI, "in through the door, floor 0"),
+			F(at(8), 0, kF), F(at(5), 0, kF), F(at(4), 0, kF, "rung 5"),
+			F(at(3), 1, kF, "rung 4: floor 1"),
+			F(at(1), 1, kF), F(at(0), 1, kF, "the top tread"),
+			F(onDeck(-50546, 1143.3, -1260), 1, kR, "the deck: the building's top floor"),
 			FreeCam(1, "the follow ends: the player keeps the last shown level"),
 		} });
 	}
-
-	// bar_lure_hostile_V / _Z: a fight, a loose walk in and out: 0 at least once, 1 at most once.
+	// bar_lure_hostile: a loose walk in and out: 0 at least once, 1 at most once.
 	for (const char* route : { "bar_lure_hostile_V", "bar_lure_hostile_Z" })
 	{
 		t.push_back({ route, {
 			FreeCam(3),
 			F(outdoors(), 0, kO, "engage outdoors"),
-			F(on(-50580, 1098.3, -1276), 0, kI, "the door"),
-			F(on(-50565, 1121, -1276), 0, kF, "up the flight"),
-			F(on(-50560, 1125.2, -1276), 1, kF, "over the up line"),
-			F(on(-50542.8, 1137.7, -1275.3), 1, kF, "the top tread"),
-			F(on(-50552, 1131, -1276), 0, kF, "back down: the descent flips at 2 rises below the top"),
-			F(on(-50570, 1116.5, -1276), 0, kF, "further down: still 0"),
-			F(on(-50580, 1098.3, -1276), 0, kI, "back through the door"),
+			F(door(), 0, kI, "the door"),
+			F(at(5), 0, kF, "up the flight"),
+			F(at(3), 1, kF, "rung 4"),
+			F(at(0), 1, kF, "the top tread"),
+			F(at(2), 1, kF, "back down without clearing the stairwell: the hotspot is disabled, 1"),
+			F(at(7), 0, kF, "a few steps back down from the hotspot: walked away, 0"),
+			F(door(), 0, kI, "back through the door"),
 		} });
 	}
-
 	// snap_{V,Z,double}_{3,0}: following takes the subject's floor at once: a free camera at 3 or 0, then the subject's floor.
 	static std::string snapNames[6];	// stable storage: Trace::name points into these
 	int sn = 0;
@@ -195,9 +222,7 @@ std::vector<Trace> traces()
 			sn++;
 		}
 	}
-
 	// step_ends_follow (L4/L5): a floor step while following ends the follow; the stepped level is the free one and stays whatever the subject does.
-	// The host drops the camera lock first, so the frame after the step is a free-camera frame.
 	t.push_back({ "step_ends_follow", {
 		F(on(-50560, 1140.2, -1276), 1, kI, "following, the subject on floor 1"),
 		Step(-1, 1, 0),
@@ -205,41 +230,82 @@ std::vector<Trace> traces()
 		FreeCam(0, "the subject moves on; nothing writes"),
 		F(on(-50560, 1140.2, -1276), 1, kI, "a new follow shows the subject's floor again (L2/L3)"),
 	} });
-
-	// start_engage_snap: a start centring follows at once: 3, 0.
 	t.push_back({ "start_engage_snap", {
 		FreeCam(3),
-		F(on(-50580, 1098.3, -1276), 0, kI, "the camera starts centred: following sets floor 0"),
+		F(door(), 0, kI, "the camera starts centred: following sets floor 0"),
 	} });
 
-	// stairs_walk: the latch up; the deck and the stand are off the flight: 0, 1, no further change.
-	t.push_back({ "stairs_walk", {
-		F(on(-50580, 1098.3, -1276), 0, kI, "on the ground floor"),
-		F(on(-50585, 1105, -1276), 0, kF),
-		F(on(-50565, 1121, -1276), 0, kF),
-		F(on(-50560, 1125.2, -1276), 1, kF, "the up line"),
-		F(onDeck(-50546, 1140.2, -1260), 1, kR),
-		F(onDeck(-50546, 1140.2, -1260), 1, kR, "a stand on the deck changes nothing"),
+	// The latch: after the flip up it is disabled; the roof a few steps clear re-arms it; then rungs 2 and 1 flip down.
+	t.push_back({ "latch_and_rearm_on_the_roof", {
+		F(door(), 0, kI),
+		F(at(3), 1, kF, "rung 4: up, the hotspot is latched"),
+		F(at(0), 1, kF, "the top tread"),
+		F(deckNear(), 1, kR, "out on the deck, 8 u from the stairwell: not yet a few steps"),
+		F(at(1), 1, kF, "back on rung 2 before clearing: the hotspot is still disabled"),
+		F(at(0), 1, kF, "rung 1: still"),
+		F(deckFar(), 1, kR, "18 u clear of the stairwell: re-enabled"),
+		F(at(1), 0, kF, "rung 2 from floor 1: down"),
+		F(at(0), 0, kF, "rung 1: the hotspot is disabled again, no flicker"),
+		F(at(3), 0, kF, "down the flight: 0"),
+		F(door(), 0, kI),
 	} });
-
-	// stairs_down: the latch both ways: 0, 1, 0, stays 0 to the foot.
-	t.push_back({ "stairs_down", {
-		F(on(-50580, 1098.3, -1276), 0, kI),
-		F(on(-50552, 1134, -1276), 1, kF, "up"),
-		F(onDeck(-50546, 1140.2, -1260), 1, kR),
-		F(on(-50542.8, 1137.7, -1275.3), 1, kF, "the top tread: still the upper floor"),
-		F(on(-50552, 1131.5, -1276), 0, kF, "1 rise below the top: down"),
-		F(on(-50585, 1105, -1276), 0, kF, "the foot: stays down"),
-		F(on(-50580, 1098.3, -1276), 0, kI),
+	// Down from floor 1, each landing rung.
+	for (int rung = 1; rung <= 2; rung++)
+	{
+		downNames[rung - 1] = "down_rung_" + std::to_string(rung);
+		t.push_back({ downNames[rung - 1].c_str(), {
+			F(deckFar(), 1, kR, "on the deck, floor 1"),
+			F(at(rung - 1 + (rung == 1 ? 0.2 : 0)), 0, kF, "a landing on the rung (past the dead band): floor 0"),
+			F(at(rung), 0, kF),
+			F(door(), 0, kI),
+		} });
+	}
+	t.push_back({ "down_rung_3_no_flip", {
+		F(deckFar(), 1, kR),
+		F(at(2), 1, kF, "rung 3 from floor 1: not on the down hotspot"),
+		F(at(1.6), 1, kF, "still above rung 2's band (1.5 rises)"),
+		F(at(1.4), 0, kF, "rung 2: down"),
 	} });
-
-	// stairs_click: the click writes nothing; the walk does: 1 held through the click, 0 on arrival.
-	t.push_back({ "stairs_click", {
-		F(on(-50560, 1140.2, -1276), 1, kI, "following on floor 1"),
-		F(on(-50560, 1140.2, -1276), 1, kI, "the order arrives on the stairs: no level input from a click"),
-		F(on(-50542.8, 1137.7, -1275.3), 1, kF, "the walk reaches the top tread: above the down line"),
-		F(on(-50552, 1131.5, -1276), 0, kF, "the walk crosses the line: down"),
-		F(on(-50560, 1125.2, -1276), 0, kF, "and stays down"),
+	// The lip: grazing the top of the stairwell does not flip; the top tread itself does.
+	t.push_back({ "lip_graze_no_flip", {
+		F(deckFar(), 1, kR),
+		F(lip(-50540.9), 1, kF, "on the lip, in the footprint: the dead band"),
+		F(lip(-50541.5), 1, kF),
+		F(lip(-50542.5), 1, kF, "along the lip"),
+		F(on(-50543.0, 1141.5, -1276), 1, kF, "just over the dead band's edge (top + 0.3 rise: 1141.37)"),
+		F(on(-50543.0, 1141.2, -1276), 0, kF, "the top tread's own band: rung 1"),
+	} });
+	t.push_back({ "lip_graze_then_rung_1", {
+		F(deckFar(), 1, kR),
+		F(lip(), 1, kF, "grazing the lip"),
+		F(deckFar(), 1, kR, "away again"),
+		F(at(0), 0, kF, "landing on rung 1"),
+	} });
+	// A disabled down hotspot: a walk back up to the lip shows the deck's floor, no flicker.
+	t.push_back({ "down_then_back_up_to_the_lip", {
+		F(deckFar(), 1, kR),
+		F(at(1), 0, kF, "rung 2: down"),
+		F(at(0), 0, kF),
+		F(lip(), 1, kF, "up on the lip, above the dead band's edge: the deck's floor"),
+		F(at(0), 1, kF, "back on rung 1: still disabled, no flicker"),
+		F(at(1), 1, kF),
+	} });
+	// First seen mid-flight: the wire floor is the origin; a landing then is read the same way.
+	t.push_back({ "first_seen_on_rung_2_wire_1", { F(at(1), 0, kF, "wire floor 1, on rung 2: floor 0") } });
+	t.push_back({ "first_seen_on_rung_3_wire_1", { F(at(2), 1, kF, "wire floor 1, on rung 3: stays 1") } });
+	// A free camera: the player's level is not written; the follow's own samples (the RTS camera centred on the lead) run the same rules.
+	t.push_back({ "free_camera_then_follow", {
+		FreeCam(3),
+		F(at(3), 1, kF, "followed on rung 4: 1"),
+		FreeCam(1, "free: kept"),
+		F(at(1), 0, kF, "followed again on rung 2 (wire floor 1): 0"),
+	} });
+	// The 395.2 miss (kenshi-k16.2.538): feet 1 rise below the top (rung 2), wire floor 1: the view is 0 and the body is not hidden (the model's floor is not above the view).
+	t.push_back({ "rung_2_with_wire_floor_1", {
+		F(deckFar(), 1, kR),
+		F(at(0.6), 0, kF, "on rung 2 (feet y 1137.9): 0"),
+		F(at(1.0), 0, kF, "y 1136.3: 0 (the old line at 2 rises below the top kept 1)"),
+		F(at(1.2), 0, kF),
 	} });
 
 	// roof_open_ground: a character on the roof of a one-floor building: unchanged; the model's roof floor is the building's top.
@@ -247,148 +313,76 @@ std::vector<Trace> traces()
 		F(onDeck(-50540, 1140.5, -1240), 1, kR),
 		F(onDeck(-50530, 1140.5, -1240), 1, kR),
 	} });
-
-	// deck_click: the 222316 run (goal -50550 1140 -1266 from the deck; the feet at 1139.4-1140.2): the view stays 1, the lead drawn.
 	t.push_back({ "deck_click_222316", {
 		F(onDeck(-50545.1, 1139.4, -1266.3), 1, kR, "the stand on the deck (the 222310 hidden body)"),
 		F(onDeck(-50549.2, 1140.2, -1263.4), 1, kR, "the shot's stand: beside the flight, not on it"),
 		F(onDeck(-50550, 1140, -1266), 1, kR, "the move goal, still the deck"),
 	} });
-
-	// deck_edge: a walk along the deck edge beside the flight; the top tread's own footprint stays at 1 too: no change.
 	t.push_back({ "deck_edge", {
 		F(onDeck(-50550, 1140.2, -1267), 1, kR, "just beside the flight's footprint"),
 		F(onDeck(-50556, 1140.2, -1267), 1, kR),
-		F(onDeck(-50543, 1140.2, -1270), 1, kF, "just inside the top tread: the upper floor, no flip"),
+		F(onDeck(-50543, 1143.3, -1270), 1, kF, "just inside the top tread, on the lip: the upper floor, no flip"),
 		F(onDeck(-50545, 1140.2, -1266), 1, kR),
 	} });
-
-	// stop_midflight_up: an order whose goal is mid-flight, a stand: one change at most (the lead drawn).
-	t.push_back({ "stop_midflight_up", {
-		F(on(-50580, 1098.3, -1276), 0, kI, "the order starts on floor 0"),
-		F(on(-50563, 1121, -1276), 0, kF, "a stand below the up line"),
-		F(on(-50560, 1126, -1276), 1, kF, "the goal above the line"),
-		F(on(-50560, 1126, -1276), 1, kF, "the stand: one change"),
-	} });
-
-	// stop_midflight_down: from the upper floor, a goal mid-flight, a stand: one change at most.
-	t.push_back({ "stop_midflight_down", {
-		F(on(-50560, 1140.2, -1276), 1, kI, "floor 1"),
-		F(on(-50542.8, 1137.7, -1275.3), 1, kF, "the top tread"),
-		F(on(-50552, 1131.5, -1276), 0, kF, "mid-flight: down"),
-		F(on(-50552, 1131.5, -1276), 0, kF, "the stand: one change"),
-	} });
-
-	// reverse_midflight: up past the line, then back down: 0, 1, 0.
-	t.push_back({ "reverse_midflight", {
-		F(on(-50580, 1098.3, -1276), 0, kI),
-		F(on(-50560, 1126, -1276), 1, kF, "up past the line"),
-		F(on(-50561, 1123, -1276), 1, kF, "back below it: the fired hotspot is consumed, still 1"),
-		F(on(-50570, 1116.5, -1276), 0, kF, "two rises past the line: re-armed, 0"),
-	} });
-
-	// step_up_ends_follow: R to 1 while the lead is on floor 0: the follow ends and the free camera keeps 1 (no hold under a later follow).
-	t.push_back({ "step_up_ends_follow", {
-		F(on(-50580, 1098.3, -1276), 0, kI),
-		Step(1, 1, 1),
-		FreeCam(1, "ended: the free level 1"),
-		F(on(-50585, 1105, -1276), 0, kF, "followed again: the subject's own floor, no manual hold"),
-	} });
-
-	// two_subjects: A on the deck, B on the ground; follow B, A, B: 0, 1, 0, with B standing near the stair top (the stairwell).
+	// two_subjects: the subject change resets the latch.
 	t.push_back({ "two_subjects", {
 		F([&] { ff::Sample s = on(-50580, 1098.3, -1280); s.subject = kSubjB; return s; }(), 0, kI, "B on the ground"),
 		F(onDeck(-50546, 1140.2, -1260), 1, kR, "A on the deck"),
 		F([&] { ff::Sample s = on(-50580, 1098.3, -1280); s.subject = kSubjB; return s; }(), 0, kI, "back to B: the subject change resets the latch"),
 	} });
-
-	// follow_lost: free camera while the lead is on floor 1, the lead walks down: the view stays 1.
 	t.push_back({ "follow_lost", {
 		F(on(-50560, 1140.2, -1276), 1, kI),
 		FreeCam(1, "the follow ends on floor 1"),
 		FreeCam(1, "the lead walks down; nothing writes"),
 		FreeCam(1),
 	} });
-
-	// other_building: out of the Storm House and into a second floorable building: one write each way.
 	t.push_back({ "other_building", {
 		F(on(-50560, 1140.2, -1276), 1, kI),
 		F(outdoors(), 0, kO, "out: 0"),
 		F(inOther(), 1, kI, "into the second building's floor 1: 1"),
 	} });
-
-	// start_indoors: a session that starts with the lead inside (sunshafts_bar): the engage gives its floor.
-	t.push_back({ "start_indoors", {
-		FreeCam(3),
-		F(on(-50560, 1140.2, -1276), 1, kI, "the start centring gives floor 1"),
+	t.push_back({ "step_up_ends_follow", {
+		F(door(), 0, kI),
+		Step(1, 1, 1),
+		FreeCam(1, "ended: the free level 1"),
+		F(at(9), 0, kF, "followed again: the subject's own floor, no manual hold"),
 	} });
-
-	// The user's five shots (stairs_top_hotspot_timing/): the captured feet positions, the model's view beside the old shot's.
-	// 203511: on the deck at 1140.3, the top of the stairs beside it: the view is 1 (the shot's own).
-	t.push_back({ "shot_203511", {
-		F(onDeck(-50547.8, 1140.3, -1244.0), 1, kR),
-	} });
-	// 203515: the failing follow to a waypoint on the flight: the shot's deck stand is 1, the waypoint 0 (the shot shows 0 there).
-	t.push_back({ "shot_203515", {
-		F(onDeck(-50544.2, 1139.9, -1253.3), 1, kR, "the deck stand (the old view 0 came from the hotspot)"),
-		F(on(-50552.16, 1131.39, -1277.86), 0, kF, "the order's waypoint on the flight, below the line: 0"),
-	} });
-	// 203516: the mid-flight stand the old rules left at 1 while the lead was on the flight, below the line: 0 here.
-	t.push_back({ "shot_203516", {
-		F(onDeck(-50547.73, 1140.25, -1244.08), 1, kR),
-		F(on(-50552.08, 1131.93, -1277.90), 0, kF, "the stand 1 rise below the top: 0 (the old view 1)"),
-	} });
-	// 203816: floor 1, down over the top tread to the mid-flight stand: 1, 0, 0 (the shot's 0).
-	t.push_back({ "shot_203816", {
-		F(on(-50560, 1140.2, -1276), 1, kI),
-		F(on(-50542.8, 1137.7, -1275.3), 1, kF),
-		F(on(-50552.16, 1131.39, -1277.86), 0, kF),
-		F(on(-50559.74, 1125.87, -1273.61), 0, kF),
-	} });
-	// 203819: the climb from the foot (the order's goal, before the first tread) to a stand 5 rises below the top: the origin floor
-	// (0) until the line, then 1.
-	t.push_back({ "shot_203819", {
-		F(on(-50594.2, 1098.32, -1281.0), 0, kI, "the order's goal at the foot, 4 u before the first tread"),
-		F(on(-50563, 1121, -1276), 0, kF, "the stand: below the 4-rise line (the old wire floor said 1)"),
-		F(on(-50560, 1125.2, -1276), 1, kF, "the same climb over the line: 1"),
-	} });
-
-	// The latch's own checks, outside a trace: a character under the stairwell and one on the deck beside the flight are not on it,
-	// and a stand on the switch line does not flicker.
 	return t;
 }
 
 void directChecks()
 {
-	// First seen mid-flight: the wire floor is the origin (1), so the level is the floor it is heading to (0).
+	// A stand at the rung's band edge: one flip, no flicker as the samples jitter a tenth of a rise either side.
 	{
 		ff::FloorFollow m;
-		ff::View v = m.update(on(-50560, 1125.2, -1276));
-		check(v.level == 0 && v.reason == ff::Reason::kFlight, "first seen mid-flight: the wire floor is the origin");
+		m.update(door());
+		check(m.update(at(3.4)).level == 1, "the up edge crossed: 1");
+		check(m.update(at(3.6)).level == 1, "jitter below it: still 1 (the hotspot is disabled)");
+		check(m.update(at(3.4)).level == 1, "again: still 1");
+		check(m.update(at(5.0)).level == 1, "a rise and more below: still 1");
 	}
-	// A stand on the up line: one flip up, no flicker as the samples jitter a tenth of a metre either side.
+	// The latch info: disabled after the fire, the hotspots' edges in local y.
 	{
 		ff::FloorFollow m;
-		m.update(on(-50580, 1098.3, -1276));
-		const float x = -50560.0f;	// the up line, top - 4 rises (1124.6)
-		check(m.update(on(x, 1124.7, -1276)).level == 1, "the up line crossed: 1");
-		check(m.update(on(x, 1124.5, -1276)).level == 1, "a tenth of jitter below it: still 1");
-		check(m.update(on(x, 1124.5, -1276)).level == 1, "again: still 1");
-		check(m.update(on(x, 1122.0, -1276)).level == 1, "more than half a rise below it: the fired hotspot is consumed, still 1");
-		check(m.update(on(-50570.0f, 1116.5, -1276)).level == 0, "two rises below the line: re-armed, back to 0");
+		m.update(door());
+		m.update(at(5));
+		check(!m.latchInfo().fired, "armed on rung 6");
+		m.update(at(3));
+		const auto& li = m.latchInfo();
+		check(li.on && li.fired && li.side == 1 && li.origin == 0, "fired on rung 4");
+		check(std::fabs(li.lowerLine - 1126.55) < 0.01 && std::fabs(li.downBottom - 1134.35) < 0.01 && std::fabs(li.upperLine - 1141.37) < 0.01, "the hotspots' edges");
 	}
 	// The follow ends while on the flight: the player keeps the level, and no later sample writes.
 	{
 		ff::FloorFollow m;
-		m.update(on(-50580, 1098.3, -1276));
-		m.update(on(-50552, 1134, -1276));
+		m.update(door());
+		m.update(at(3));
 		ff::Sample free;
 		check(m.update(free).level == 1, "the follow ends on the flight: 1 kept");
 		ff::Sample free2;
 		free2.following = false;
 		check(m.update(free2).level == 1, "a later free-camera frame writes nothing");
 	}
-	// The subject is lost mid-follow: the same hold.
 	{
 		ff::FloorFollow m;
 		m.update(on(-50560, 1140.2, -1276));
@@ -396,7 +390,6 @@ void directChecks()
 		lost.known = false;
 		check(m.update(lost).level == 1, "the subject lost: the last shown level");
 	}
-	// A load: the saved level is the player's; a restored subject that is followed shows its own floor (L3), no manual hold.
 	{
 		ff::FloorFollow m;
 		m.load(0, kSubjA);
@@ -405,11 +398,31 @@ void directChecks()
 		n.load(0, 0);
 		check(n.update(FreeCam(0).s).level == 0, "load: the free camera keeps the saved level");
 	}
-	// Two treads' slope: under the stairwell the feet are a storey off the slope and the flight is not entered.
+	// Under the stairwell the feet are a storey off the slope and the flight is not entered.
 	{
 		ff::FloorFollow m;
-		const ff::View v = m.update(on(-50580, 1098.3, -1276));	// inside the footprint, the ground floor
+		const ff::View v = m.update(door());
 		check(v.level == 0 && v.reason == ff::Reason::kIndoors, "under the stairwell: not on the flight");
+	}
+	// A hotspot disabled by a fire clears by walking off the bottom of the flight, too: up to rung 4, back down off the foot, up again: rung 4 fires again.
+	{
+		ff::FloorFollow m;
+		m.update(door());
+		m.update(at(3));
+		check(m.update(at(9)).level == 0, "back at the foot: 0");
+		check(m.update(door()).level == 0, "off the bottom");
+		m.update(at(9));
+		check(m.update(at(3)).level == 1, "up again: the hotspot is hot");
+	}
+	// Re-entering the stairwell before clearing it boards disabled; the deck 18 u away clears it.
+	{
+		ff::FloorFollow m;
+		m.update(door());
+		m.update(at(3));
+		m.update(deckNear());
+		check(m.update(at(1)).level == 1, "not yet clear: no flip on rung 2");
+		m.update(deckFar());
+		check(m.update(at(1)).level == 0, "clear: rung 2 flips");
 	}
 }
 

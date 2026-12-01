@@ -35,6 +35,7 @@ void leave_follow();
 bool floor_step(int dir);	// R / F / the diamond: ignored in drive (D2); ends a follow (L4, L5) and steps the free floor; true when the level changed
 void update_follow(double dt);
 void update_rts(double dt);
+void apply_look_ease(double dt);	// the middle-drag / mouse-look counts reach the camera by an exponential approach (kenshi-mth05)
 
 Pick force_pick_thing(Pick p);	// script `mouse force ID`: p becomes that thing; p unchanged when none is forced (always in a dev-off build)
 

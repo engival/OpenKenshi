@@ -607,8 +607,8 @@ void update_follow(double dt)
 		// kenshi-k16.2.237.4: with mouse look held (the right button), A / D strafe (order 20's strafe, facing = the camera heading) and do not turn
 		const double ad = (held("camera_right") ? 1 : 0) - (held("camera_left") ? 1 : 0);
 		// SIMLINK sign as is (A = -1, D = +1). The sim's lateral is mirrored on screen until kenshi-k16.8.38 lands; the prediction's knav::Walker follows it.
-		const int strafe = app.look ? (int)ad : 0;
-		const double turn = app.look ? 0.0 : ad;
+		const int strafe = app.look || app.orbit ? (int)ad : 0;
+		const double turn = app.look || app.orbit ? 0.0 : ad;
 		app.yaw += turn * kTurnRate * dt;
 		// kenshi-k16.2.237.1 (MINE): a backpedal keeps the body's facing and walks along -heading (SIMLINK "Direct drive"), so the heading sent for S is the body's
 		// own yaw, not the camera's: A / D with S turn the camera while the body backs away straight (a turning heading walked it sideways across its facing,
@@ -741,6 +741,25 @@ void leave_follow()
 // Floating camera (kinspect findings/camera_rts.md): WASD pans the focus at 500 d / 600 u/s and ends the auto-center, Q/E orbit, , / . tilt,
 // Home / End zoom (MINE rate). The focus floats on the ground (MINE smoothing), leashed within kTether of the nearest selected character (else squad
 // member); the camera keeps min(0.2 d, 20) + 10 over the ground by lifting the focus. Auto-center: the focus is the character + kCenterLift, no lag.
+// The mouse look's ease (kenshi-mth05): the camera chases the pointer's counts by a frame-rate-independent exponential approach, time constant
+// kLookTau, so a burst of mouse motion (or a first move after a pause) is a few frames' glide, never a one-frame jump. Per frame, before the camera update.
+void apply_look_ease(double dt)
+{
+	constexpr double kLookTau = 0.04;	// MINE: seconds; 60 fps eats 34% of what is left a frame, 30 fps 57%, 95% within 0.12 s
+	if (dev::mirrorLocked()) { app.lookPend[0] = app.lookPend[1] = 0; return; }
+	double* const pend = app.lookPend;
+	if (pend[0] == 0 && pend[1] == 0) { return; }
+	const double f = dt > 0 ? 1 - std::exp(-dt / kLookTau) : 0;
+	double dx = pend[0] * f, dy = pend[1] * f;
+	pend[0] -= dx;
+	pend[1] -= dy;
+	if (std::fabs(pend[0]) + std::fabs(pend[1]) < 0.05) { dx += pend[0]; dy += pend[1]; pend[0] = pend[1] = 0; }
+	if (app.follow && !driving()) { app.followOffset += dx * 0.0025; }	// orbit; while driving, mouse look steers
+	else { app.yaw += dx * 0.0025; }
+	app.lookDx += dx;
+	app.pitch = std::fmax(-1.55, std::fmin(1.55, app.pitch - dy * 0.0025));
+}
+
 void update_rts(double dt)
 {
 	const bool mirror = dev::mirrorLocked();	// side-by-side follow mode: the stream moves the camera, the keys do not (kenshi-cym.40.2.5)

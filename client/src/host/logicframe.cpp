@@ -459,6 +459,7 @@ static void logic_paths(FramePacket& pk)
 	// the load ring is created (session.loading_screen: 1 live runs only, 2 scripted too; kenshi-k16.2.258.3)
 	if (!app.offlineGateDone && !app.sim.active() && !dev::viewing() && app.hm && app.buildings.hasData()) { app.offlineGateDone = true; begin_session_load(); }
 	camera_restore_frame();	// a load's camera sidecar, at its first snapshot (k16.2.134.1)
+	apply_look_ease(dt);
 	if (app.follow) { update_follow(dt); }
 	else if (app.rts) { update_rts(dt); }
 	else { update_camera(dt); }
@@ -468,7 +469,7 @@ static void logic_paths(FramePacket& pk)
 		double dp[3] = {}, sp[3] = {}; float hull[3];
 		const bool have = sub && app.sim.placed(sub, dp, hull);
 		if (have) { app.sim.simPos(sub, sp); }
-		printf("camtrace: frame %llu mode %s id %llu eye %.3f %.3f %.3f drawn %.3f %.3f sim %.3f %.3f slack %.3f\n", (unsigned long long)app.frames, app.follow ? "follow" : app.rts ? "rts" : "free", (unsigned long long)sub, app.pos[0], app.pos[1], app.pos[2], dp[0], dp[2], sp[0], sp[2], std::hypot(app.slackResid[0], app.slackResid[1]));
+		printf("camtrace: frame %llu mode %s id %llu eye %.3f %.3f %.3f drawn %.3f %.3f sim %.3f %.3f slack %.3f yaw %.5f pitch %.5f pend %.2f\n", (unsigned long long)app.frames, app.follow ? "follow" : app.rts ? "rts" : "free", (unsigned long long)sub, app.pos[0], app.pos[1], app.pos[2], dp[0], dp[2], sp[0], sp[2], std::hypot(app.slackResid[0], app.slackResid[1]), app.yaw, app.pitch, std::hypot(app.lookPend[0], app.lookPend[1]));
 	}
 	app.sim.setDriven(app.follow && app.sim.isPlayer(app.followId) ? app.followId : 0);	// direct drive: the drawn body's travel facing (kenshi-k16.2.237.10)
 	CPUSTAGE("camera");
@@ -820,12 +821,20 @@ static void logic_paths(FramePacket& pk)
 			}
 		}
 #endif
-		{	// Enter_Building / Leave_Building (audio_sfx_triggers.md 3): the lead character's interior state; Indoors = the record's `interior ambience` (1 Metal, 2 Stone, 3 Wicker: UNSURE order)
-			const bool inside = lead && leadCh != app.sim.decoder().chars.end() && (leadCh->second.cur.flags & simlink::kIndoors);
+		{	// Enter_Building / Leave_Building from the building hand under the camera FOCUS point, not the character (original 1406b0140, kenshi-k3ef5, k16.2.538
+			// item 4): a ray down through the focus finds the building placement; it counts as a hand only if its BUILDING record has interior data. The
+			// audio hook posts only when the hand changes, so a roof deck or stairs of the same building post nothing. Focus: the RTS pivot, the followed
+			// character, else (the free camera) the point under the camera. `interior ambience` 1 Metal, 2 Stone, 3 Wicker: UNSURE order
+			double fp[2] = { app.pos[0], app.pos[2] };
+			double feet[3];
+			float fh[3];
+			if (app.follow && app.followId) { if (app.sim.placed(app.followId, feet, fh)) { fp[0] = feet[0]; fp[1] = feet[2]; } }
+			else if (app.rts) { fp[0] = app.focus[0]; fp[1] = app.focus[2]; }
+			const int hi = app.buildings.handAt(fp[0], fp[1], ground + 1500, [](const std::string& rec) { return app.interiorSounds.count(rec) != 0; });
 			App::InteriorSound is;
-			if (inside) { if (const auto r = app.interiorSounds.find(app.buildings.recordOf(leadCh->second.cur.building)); r != app.interiorSounds.end()) { is = r->second; } }
+			if (hi >= 0) { is = app.interiorSounds[app.buildings.nameOfInstance(hi)]; }
 			static const char* const kIndoors[] = { "", "Metal", "Stone", "Wicker" };
-			audiohook_indoors(inside, is.cavernous, kIndoors[std::clamp(is.ambience, 0, 3)], is.integrity);
+			audiohook_indoors(hi >= 0 ? (uint32_t)hi + 1 : 0, is.ambience != 0, is.cavernous, kIndoors[std::clamp(is.ambience, 0, 3)], is.integrity);
 		}		// the occluder fade: buildings between the camera and the character go to glass, or a see-through cone (ours; the original has none, kinspect
 		// camera_rts.md 7): the followed or auto-centred one, else in the RTS camera the first selected (user 2026-11-05: not only when centred)
 		const uint64_t seen = tracked ? tracked : !app.rts ? 0 : sel.empty() ? 0 : sel[0];
@@ -1282,10 +1291,14 @@ static void record_debug_views(const FramePacket& pk, ovl::List& out, ovl::List&
 		bands.at[1] = bands.ref;
 		if (!freeCam && !app.sim.selected().empty() && app.sim.placed(app.sim.selected().front(), at, hull)) { bands.ref = at[1]; std::copy(at, at + 3, bands.at); }
 		bands.cut = [](const double p[3]) { return app.buildings.cutAway(p); };
+		CPUSTAGE("nav.bands");
 		const Pick hp = pick_screen(app.mouseX, app.mouseY, nullptr, true);
+		CPUSTAGE("nav.pick");
 		bands.hover = hp.kind == Pick::Ground && app.nav.walkable(hp.hit) == ClientNav::Reach::kYes;	// the cursor's own test: no highlight where it says invalidmove
 		std::copy(hp.hit, hp.hit + 3, bands.hoverAt);
+		CPUSTAGE("nav.walkable");
 		draw_navmesh(*app.nav.mesh(), mvp, cam.pos, centre, view::widthf(), view::heightf(), bands);
+		CPUSTAGE("nav.draw");
 	}
 	if (app.opt.debug)	// debug.collision, the flip partner of the navmesh overlay (dev/colloverlay.cpp: off by default, and off in an OFF build)
 	{

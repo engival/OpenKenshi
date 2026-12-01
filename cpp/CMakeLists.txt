@@ -49,6 +49,14 @@ else()
 	add_compile_definitions(KSIM_PROFILE=0)
 endif()
 
+# AddressSanitizer build of the tests and the libs they link (dev-only, kenshi-k16.6.831): finds stale references into moved storage
+# (a test holding a state::Fighter& across ticks). OFF by default; use a separate build dir. Slow: give tests 3x their timeout.
+option(KSIM_TEST_ASAN "Build everything with -fsanitize=address (dev-only, finds use-after-free in tests)" OFF)
+if(KSIM_TEST_ASAN)
+	add_compile_options(-fsanitize=address -fno-omit-frame-pointer -g1 -Wno-error=maybe-uninitialized)
+	add_link_options(-fsanitize=address)
+endif()
+
 # The checkout's source/binary/scenario directories live in ONE generated file (never a -D define), so ccache hits across trees
 # (kenshi-k16.15.18). Tests and tools read them through ksim/dev/build_paths.hpp; the scenario path is dev-only (kenshi-379.13.3).
 set(KSIM_PATHS_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -235,6 +243,7 @@ add_library(kworld
 target_include_directories(kworld PUBLIC include)
 # The source tree's road fixup table (docs/formats/ROAD_FIXUPS.md), the default of kworld::defaultRoadFixupsPath.
 target_compile_definitions(kworld PRIVATE KSIM_ROAD_FIXUPS_DEFAULT="${CMAKE_CURRENT_SOURCE_DIR}/../data/fixups/roads.tsv")
+target_compile_definitions(kworld PRIVATE KSIM_ROAD_NORMALIZED_DEFAULT="${CMAKE_CURRENT_SOURCE_DIR}/../data/fixups/roads_normalized.tsv")
 # stb_image (PNG only) decodes biomemap.png; vendored, public domain / MIT.
 target_include_directories(kworld SYSTEM PRIVATE third_party/stb)
 target_link_libraries(kworld PUBLIC kdata kutil)
@@ -538,6 +547,7 @@ add_library(ksim
 	src/ksim/economy/shopping.cpp
 	src/ksim/economy/shopping_sim.cpp
 	src/ksim/nav/navcoverage.cpp
+	src/ksim/nav/world_fill.cpp
 	src/ksim/world/prospect.cpp
 	src/ksim/economy/machines.cpp
 	src/ksim/economy/producers.cpp
@@ -1000,14 +1010,14 @@ add_test(NAME ksim_combat_armed COMMAND ksim_combat_armed)
 # The squad scenario must start: navmesh bake, spawn of the players and the real bandits, the first ticks
 # (it broke silently once when the snap went 3D). WORKING_DIRECTORY keeps the dump out of the source tree.
 add_test(NAME ksim_server_squad
-	COMMAND ksim_server --scenario squad --dump-snapshot ksim_server_squad.txt --dump-ticks 6
+	COMMAND ksim_server --seed 1 --scenario squad --dump-snapshot ksim_server_squad.txt --dump-ticks 6
 	WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(ksim_server_squad PROPERTIES PASS_REGULAR_EXPRESSION "squad: players .* enemies .*dumped 6 ticks")
 
 # --give-item (task BR2): the flag is parsed, checked against the data and configured for every new game's player characters
 # (the inventory itself is covered by ksim_newgame's --give-item block).
 add_test(NAME ksim_server_give_item
-	COMMAND ksim_server --scenario newgame --give-item 1946-gamedata.base 3 --dump-snapshot ksim_server_give_item.txt --dump-ticks 6
+	COMMAND ksim_server --seed 1 --scenario newgame --give-item 1946-gamedata.base 3 --dump-snapshot ksim_server_give_item.txt --dump-ticks 6
 	WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(ksim_server_give_item PROPERTIES PASS_REGULAR_EXPRESSION
 	"every new game's player characters get 3 x 'Bread' .*dumped 6 ticks")
@@ -1020,7 +1030,7 @@ add_test(NAME ksim_server_native_default
 
 # duel_armour: the servant is dressed in one plate piece per slot (hat, body, legs, boots) picked from the data by fields.
 add_test(NAME ksim_server_duel_armour
-	COMMAND ksim_server --scenario duel_armour --dump-snapshot ksim_server_duel_armour.txt --dump-ticks 6
+	COMMAND ksim_server --seed 1 --scenario duel_armour --dump-snapshot ksim_server_duel_armour.txt --dump-ticks 6
 	WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(ksim_server_duel_armour PROPERTIES PASS_REGULAR_EXPRESSION
 	"duel_armour: slot 3 .*duel_armour: slot 5 .*duel_armour: slot 6 .*duel_armour: slot 9 .*dumped 6 ticks")
@@ -1028,7 +1038,7 @@ set_tests_properties(ksim_server_duel_armour PROPERTIES PASS_REGULAR_EXPRESSION
 # Scenario files (docs/reference/SCENARIO_IMPORT.md): the synthetic hand-written file through the server and through the N-seed fight runner.
 # ksim_fight and the server run on the default runtime mesh (no --navworld; kenshi-k16.6.252); the real, game-derived fixture lives in kenshi-inspect and its test skips when absent.
 add_test(NAME ksim_server_scenario_file
-	COMMAND ksim_server --scenario-file ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/scenario_synthetic.kscen
+	COMMAND ksim_server --seed 1 --scenario-file ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/scenario_synthetic.kscen
 		--dump-snapshot ksim_server_scenario_file.txt --dump-ticks 6
 	WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(ksim_server_scenario_file PROPERTIES PASS_REGULAR_EXPRESSION "scenario file .* 3 characters \\(1 player-controlled\\).*dumped 6 ticks")
@@ -1395,7 +1405,7 @@ target_compile_definitions(ksim_simlink PRIVATE
 	KENSHI_DATA="${KENSHI_DATA}"
 )
 kdata_warnings(ksim_simlink)
-add_test(NAME ksim_simlink_sample COMMAND ksim_server --no-world
+add_test(NAME ksim_simlink_sample COMMAND ksim_server --seed 1 --no-world
 	--dump-snapshot ${CMAKE_CURRENT_BINARY_DIR}/simlink_sample.txt --dump-bin ${CMAKE_CURRENT_BINARY_DIR}/simlink_sample.bin
 	--dump-ticks 400 --dump-script ${CMAKE_CURRENT_SOURCE_DIR}/../docs/formats/simlink_sample_script.txt)
 set_tests_properties(ksim_simlink_sample PROPERTIES FIXTURES_SETUP simlink_sample)
@@ -1715,6 +1725,13 @@ target_compile_definitions(ksim_discovery PRIVATE
 	KENSHI_DATA="${KENSHI_DATA}"
 )
 kdata_warnings(ksim_discovery)
+add_executable(ksim_discovery_start tests/ksim_discovery_start.cpp)
+target_include_directories(ksim_discovery_start PRIVATE tests)
+target_link_libraries(ksim_discovery_start PRIVATE ksim)
+target_compile_definitions(ksim_discovery_start PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_discovery_start)
+add_test(NAME ksim_discovery_start COMMAND ksim_discovery_start ${KSIM_NAVWORLD})
+set_tests_properties(ksim_discovery_start PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME ksim_discovery COMMAND ksim_discovery ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 set_tests_properties(ksim_discovery PROPERTIES FIXTURES_REQUIRED knav_cache)
 
@@ -1825,6 +1842,7 @@ target_include_directories(clipper2 SYSTEM PUBLIC third_party/clipper2-2.0.1/inc
 add_library(knav
 	src/knav/config.cpp
 	src/knav/navmesh.cpp
+	src/knav/tile_codec.cpp
 	src/knav/door.cpp
 	src/knav/coarse.cpp
 	src/knav/walk.cpp
@@ -1904,6 +1922,14 @@ if(KSIM_DEV)
 	target_link_libraries(knav_area_table PRIVATE knav clipper2 RecastNavigation::Detour)
 	target_compile_definitions(knav_area_table PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 	kdata_warnings(knav_area_table)
+	# kenshi-k16.7.376: the resident navmesh's bytes by part over a cache tree, against the original's reference pack
+	add_executable(nav_mem_census src/ksim/dev/nav_mem_census.cpp)
+	target_link_libraries(nav_mem_census PRIVATE knav RecastNavigation::Detour)
+	kdata_warnings(nav_mem_census)
+	# kenshi-k16.7.380: rewrites a cache tree in the current .knav version (compact tiles), checking each tile's expansion byte for byte
+	add_executable(nav_recode src/ksim/dev/nav_recode.cpp)
+	target_link_libraries(nav_recode PRIVATE knav RecastNavigation::Detour)
+	kdata_warnings(nav_recode)
 endif()
 add_executable(knav_diag_check tools/knav_diag_check.cpp)
 target_link_libraries(knav_diag_check PRIVATE knav)
@@ -1918,6 +1944,10 @@ add_executable(knav_navcheck tools/knav_navcheck.cpp)
 target_link_libraries(knav_navcheck PRIVATE knav kworld)
 target_compile_definitions(knav_navcheck PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_navcheck)
+# kenshi-k16.7.337: the original's regenerated meshes (kinspect harvest) packed into one whole-world reference file for knav_navcheck --ref
+add_executable(knav_refpack tools/knav_refpack.cpp)
+target_link_libraries(knav_refpack PRIVATE knav)
+kdata_warnings(knav_refpack)
 add_executable(knav_navroutes tools/knav_navroutes.cpp)
 target_link_libraries(knav_navroutes PRIVATE knav kworld)
 kdata_warnings(knav_navroutes)
@@ -2018,11 +2048,10 @@ add_test(NAME knav_hub COMMAND knav_hub ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 add_test(NAME knav_door COMMAND knav_door ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 add_test(NAME knav_door_occupied COMMAND knav_door_occupied ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 add_executable(knav_storm_house tests/knav_storm_house.cpp)
-target_link_libraries(knav_storm_house PRIVATE knav)
+target_link_libraries(knav_storm_house PRIVATE ksim)
 target_compile_definitions(knav_storm_house PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_storm_house)
-add_test(NAME knav_storm_house COMMAND knav_storm_house ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
-set_tests_properties(knav_storm_house PROPERTIES FIXTURES_REQUIRED knav_cache)
+add_test(NAME knav_storm_house COMMAND knav_storm_house ${KSIM_NAVWORLD})
 add_executable(knav_interior_walk tests/knav_interior_walk.cpp)
 target_link_libraries(knav_interior_walk PRIVATE ksim)
 target_compile_definitions(knav_interior_walk PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -2084,6 +2113,16 @@ target_link_libraries(knav_outpost_floor2_bake PRIVATE knav)
 target_compile_definitions(knav_outpost_floor2_bake PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_outpost_floor2_bake)
 add_test(NAME knav_outpost_floor2_bake COMMAND knav_outpost_floor2_bake)
+add_executable(knav_tile_codec tests/knav_tile_codec.cpp)
+target_link_libraries(knav_tile_codec PRIVATE knav RecastNavigation::Detour)
+kdata_warnings(knav_tile_codec)
+add_test(NAME knav_tile_codec COMMAND knav_tile_codec ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
+set_tests_properties(knav_tile_codec PROPERTIES FIXTURES_REQUIRED knav_cache)
+add_executable(knav_resident_trim tests/knav_resident_trim.cpp)
+target_link_libraries(knav_resident_trim PRIVATE knav RecastNavigation::Detour)
+kdata_warnings(knav_resident_trim)
+add_test(NAME knav_resident_trim COMMAND knav_resident_trim ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
+set_tests_properties(knav_resident_trim PROPERTIES FIXTURES_REQUIRED knav_cache)
 add_test(NAME knav_snap COMMAND knav_snap ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 add_executable(knav_walk tests/knav_walk.cpp)
 target_link_libraries(knav_walk PRIVATE knav)
@@ -2134,6 +2173,12 @@ target_compile_definitions(ksim_stand_building PRIVATE KENSHI_DATA="${KENSHI_DAT
 kdata_warnings(ksim_stand_building)
 add_test(NAME ksim_stand_building COMMAND ksim_stand_building)
 set_tests_properties(ksim_stand_building PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(knav_sidecar tests/knav_sidecar.cpp)
+target_link_libraries(knav_sidecar PRIVATE ksim)
+target_compile_definitions(knav_sidecar PRIVATE KENSHI_DATA="${KENSHI_DATA}" KSIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+kdata_warnings(knav_sidecar)
+add_test(NAME knav_sidecar COMMAND knav_sidecar)
+set_tests_properties(knav_sidecar PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(ksim_native_nav tests/ksim_native_nav.cpp)
 target_link_libraries(ksim_native_nav PRIVATE ksim)
@@ -2162,6 +2207,12 @@ target_compile_definitions(knav_components_incremental PRIVATE KENSHI_DATA="${KE
 kdata_warnings(knav_components_incremental)
 add_test(NAME knav_components_incremental COMMAND knav_components_incremental)
 set_tests_properties(knav_components_incremental PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(knav_components_sliced tests/knav_components_sliced.cpp)
+target_link_libraries(knav_components_sliced PRIVATE ksim)
+target_compile_definitions(knav_components_sliced PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_components_sliced)
+add_test(NAME knav_components_sliced COMMAND knav_components_sliced)
+set_tests_properties(knav_components_sliced PROPERTIES SKIP_RETURN_CODE 77)
 
 # A heightless goal prefers the start's connected set; a walker off the mesh or in a smaller set is re-seated (PATHFINDING_STATIC 1.11).
 
@@ -2200,6 +2251,13 @@ target_compile_definitions(ksim_bake_queue PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(ksim_bake_queue)
 add_test(NAME ksim_bake_queue COMMAND ksim_bake_queue)
 set_tests_properties(ksim_bake_queue PROPERTIES SKIP_RETURN_CODE 77)
+# The pre-start world fill (kenshi-k16.24.19): the plan on fake trees, then a real fill of one region's 16 zones.
+add_executable(ksim_world_fill tests/ksim_world_fill.cpp)
+target_link_libraries(ksim_world_fill PRIVATE ksim)
+target_compile_definitions(ksim_world_fill PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_world_fill)
+add_test(NAME ksim_world_fill COMMAND ksim_world_fill)
+set_tests_properties(ksim_world_fill PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(ksim_nav_bake_pool tests/ksim_nav_bake_pool.cpp)
 target_link_libraries(ksim_nav_bake_pool PRIVATE ksim)
 target_compile_definitions(ksim_nav_bake_pool PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -2817,6 +2875,13 @@ add_test(NAME ksim_home_sit COMMAND ksim_home_sit ${KSIM_NAVWORLD})
 set_tests_properties(ksim_home_sit PROPERTIES SKIP_RETURN_CODE 77)
 
 # NEW_GAME twice on one server process, after a load, and a load after a NEW_GAME (TOWN_LIFE_SLICE 5.14 "second NEW_GAME").
+# A seedless server rolls a new seed per new game; a pinned seed keeps the squad; a save keeps its seed (kenshi-zj3k).
+add_executable(ksim_newgame_seed tests/ksim_newgame_seed.cpp)
+target_link_libraries(ksim_newgame_seed PRIVATE ksim)
+target_compile_definitions(ksim_newgame_seed PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_newgame_seed)
+add_test(NAME ksim_newgame_seed COMMAND ksim_newgame_seed)
+
 add_executable(ksim_new_game_twice tests/ksim_new_game_twice.cpp)
 target_link_libraries(ksim_new_game_twice PRIVATE ksim)
 target_compile_definitions(ksim_new_game_twice PRIVATE
@@ -3713,6 +3778,20 @@ target_compile_definitions(ksim_road_fixups PRIVATE KENSHI_DATA="${KENSHI_DATA}"
 kdata_warnings(ksim_road_fixups)
 add_test(NAME ksim_road_fixups COMMAND ksim_road_fixups)
 
+# Road fixup format v2 (kenshi-k16.6.718): the generated roads_normalized.tsv, derived sids, veto, the stamp warning.
+add_executable(kworld_road_fixups_v2 tests/kworld_road_fixups_v2.cpp)
+target_link_libraries(kworld_road_fixups_v2 PRIVATE ksim)
+target_compile_definitions(kworld_road_fixups_v2 PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(kworld_road_fixups_v2)
+add_test(NAME kworld_road_fixups_v2 COMMAND kworld_road_fixups_v2)
+
+# The walked trail across the 1601 / 1886F fork on the normalized roads (kenshi-k16.6.718); needs the shipped navtiles.
+add_executable(ksim_road_normalized_walk tests/ksim_road_normalized_walk.cpp)
+target_link_libraries(ksim_road_normalized_walk PRIVATE ksim)
+target_compile_definitions(ksim_road_normalized_walk PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_road_normalized_walk)
+add_test(NAME ksim_road_normalized_walk COMMAND ksim_road_normalized_walk)
+
 add_executable(ksim_retarget_hold tests/ksim_retarget_hold.cpp)
 target_link_libraries(ksim_retarget_hold PRIVATE ksim)
 target_compile_definitions(ksim_retarget_hold PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -4158,6 +4237,7 @@ add_test(NAME ksim_stand_at_node COMMAND ksim_stand_at_node)
 # long tests"). Workers run `ctest -LE slow` plus the slow tests their change touches; the sim lead runs the full suite on each ksim head
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
+	knav_sidecar
 	knav_ground_objects
 	knav_dropin
 	knav_cutover
@@ -4290,6 +4370,7 @@ set(KSIM_SLOW_TESTS
 	ksim_native_nav
 	ksim_nav_bake_pool
 	ksim_bake_queue
+	ksim_world_fill
 	ksim_nav_regions
 	ksim_new_game_twice
 	ksim_newgame
@@ -4506,7 +4587,7 @@ option(KSIM_NAV_TESTS "run the navmesh tests (off while the navmesh rework lands
 if(NOT KSIM_NAV_TESTS)
 	foreach(test IN LISTS allTests)
 		if(test MATCHES "^(knav_|ksim_nav_|ksim_native_|ksim_door_(sweep|plan)$|ksim_foyer_route$|ksim_storm_door$|ksim_route_|ksim_path_walk$|ksim_walk_kinematics$|ksim_stair_|ksim_move_(detour|no_route)$|ksim_offmesh_travel$|ksim_siv_|ksim_stand_building$)"
-			AND NOT test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|hub|native_tiles|door)$")
+			AND NOT test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|hub|native_tiles|door|storm_house|sidecar|resident_trim|tile_codec|components_sliced)$")
 			set_tests_properties(${test} PROPERTIES DISABLED TRUE)
 		endif()
 	endforeach()
@@ -4570,7 +4651,7 @@ if(NOT KSIM_NAV_TESTS)
 	foreach(test IN LISTS fenceTests)
 		get_test_property(${test} FIXTURES_REQUIRED testFixtures)
 		get_test_property(${test} DISABLED testDisabled)
-		if(testDisabled OR test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|native_tiles|door)$")
+		if(testDisabled OR test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|native_tiles|door|storm_house|sidecar|resident_trim|tile_codec|components_sliced)$")
 			continue()
 		endif()
 		if(testFixtures MATCHES "knav_" OR test MATCHES "^(knav_hub|ksim_(bw_orders|empty_machine|gate_crew|medic|self_aid|mine_node_cut|newgame_settled|reload_hygiene|road_exe_rule|road_lookahead|server_import|server_native_default|simlink|world_hub|cheat_slavers|shackle_orders))$" OR test MATCHES "(fight|combat|brawl|melee|duel|chase|aggro|attack|raid|army|squad|patrol|offscreen|off_screen|wild|hunt|caravan|travel|walk|route|move|follow|crowd|scen|town|guard|arrest|capture|slave|cage|carry|bar_|door|stair|nav|interact|path|stride|detail|token|promot|spawn|resident|home|bed|sleep)")
@@ -4591,6 +4672,8 @@ foreach(any_test IN LISTS all_tests)
 		set_property(TEST ${any_test} APPEND PROPERTY ENVIRONMENT KENSHI_NAV_CACHE_SHARED=${KSIM_NAV_CACHE_SHARED})
 	endif()
 	set_property(TEST ${any_test} APPEND PROPERTY ENVIRONMENT KENSHI_NAV_CACHE=${CMAKE_BINARY_DIR}/navcache)
+	# ctest's test servers keep the background world bake without a world cache (ksim_server refuses it otherwise; user 2026-11-30)
+	set_property(TEST ${any_test} APPEND PROPERTY ENVIRONMENT KSIM_NAV_BAKE_WORLD=1)
 endforeach()
 
 # Launcher-run workers do not run tests; the test queue does (user 2026-11-17; tests/worker_guard.cmake). Every test requires the guard,

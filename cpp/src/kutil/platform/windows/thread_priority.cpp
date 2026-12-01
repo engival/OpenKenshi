@@ -49,4 +49,11 @@ unsigned usableCpus()
 	return std::max(1u, std::thread::hardware_concurrency());
 }
 
+std::uint64_t availableMemoryBytes()
+{
+	MEMORYSTATUSEX status = {};
+	status.dwLength = sizeof status;
+	return ::GlobalMemoryStatusEx(&status) ? static_cast<std::uint64_t>(status.ullAvailPhys) : 0;
+}
+
 } // namespace kutil

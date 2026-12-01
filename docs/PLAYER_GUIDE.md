@@ -472,7 +472,7 @@ that need `--debug` or a script.
   bar itself is not reorderable for this.
 - A click on a character in the world selects them (Shift adds) but does not move the follow (a default; the lead may change it).
 - The following ends with a camera move: the pan keys, a jump on the minimap or the world map, a go-to. It does not end with the wheel zoom, the rotation
-  keys (`Q` / `E`), the tilt keys, or an orbit / look drag.
+  keys (`Q` / `E`), the tilt keys, or a middle-drag.
 - Direct drive (`V`, or a double right click on your character) has its own rules and is not changed by any of this.
 
 ### 3.3 Orders
@@ -558,13 +558,14 @@ asks first says so), ticks (Battery, Power) and its bars (Condition, Power, cons
   floor. Before you step it, the peek follows the floor under the cursor. Step the level before a move order: a right click on a building lands on
   the highest floor at or below the level (the roof deck at the roof's level, inside on the ground floor at 0); open
   ground ignores the level. The level starts at the top (roofs are clickable until you lower it).
-- With the camera following one of your characters (`V`, or a double click on it), the floor follows the character:
-  the view always shows the floor the character is on: through a building's doorway it becomes that building's
-  floor (the ground floor at the front door), on a roof deck the top floor, outdoors floor 0. On a staircase it
-  stays on the floor the character came from until a switch line, then shows the floor it is heading to: walking up the
-  view switches four steps below the top, walking down two steps below the top, and turning round on the stairs
-  switches it back. Stopping on the stairs shows whichever side of the line the feet are on. Where you click never
-  changes the level, only the character's own position does. The character you follow is always drawn.
+- With the camera following one of your characters (`V`, or a double click on it), or the camera centred on one, the floor
+  follows the character: the view always shows the floor the character is on: through a building's doorway it becomes that
+  building's floor (the ground floor at the front door), on a roof deck the top floor, outdoors floor 0. A staircase has
+  two hotspots, counted in steps from the top: coming up from the lower floor, reaching the 4th, 3rd, 2nd or top step shows
+  the upper floor; coming down from the upper floor, reaching the 2nd or top step shows the lower floor. Just grazing the
+  top edge of the stairwell switches nothing. Once a hotspot has switched the view, it stays off for that character until
+  it has walked a few steps clear of the stairwell (out on the deck, or off the bottom). Where you click never changes the
+  level, only the character's own position does. The character you follow is always drawn.
   `R` / `F` (or the floor diamond) step the level and end the follow: the camera stays exactly where it is, in the free
   camera, and the stepped level is yours alone (a pan key, `W` `A` `S` `D`, ends the follow the same way; rotating and zooming do not).
   A double click on the character, or `V` / `Z`, follows it again and puts the view back on its floor. In direct drive `R` / `F` and the
@@ -686,7 +687,7 @@ use `O` (centre), `-` and `+` (zoom); a touchpad or a fine-stepped wheel zooms b
 steadily as you zoom in, from half size at the whole-map view to full size near the closest zoom. Options `ui.map_icons_stepped`
 brings back the original's way: icons keep their size on screen and grow in two steps (at about 5x and 9x the whole-map view).
 A right click on the map sends the selection there as a move order. The map always opens centred on your camera (the squad you follow or have selected), at an area overview zoom on a new game (a deviation from the original, which starts on the whole world); the zoom is remembered, across closing and reopening the map and through saving and loading a game, the place you were looking at is not.
-Hovering a town you have visited shows its tooltip, as the original: the name, `Faction:` (its current owner), `Relations:` (that faction's relation to you, the number the FACTION page shows), then `Residents max`, `Actual Num Residents`, the roaming rows, a `Residents:` list of the factions living there and, when someone holds the town against its owner, `Hostile Occupiers:`. A value the game does not know yet reads `???` (today `Residents max` and `Roaming currentMax/desiredMax` always do: the server does not model them). A place you have only discovered has no tooltip, and a town's marker colour follows the owner's relation to you.
+Hovering a town you have visited shows its tooltip, as the original: the name, `Faction:` (its current owner), `Relations:` (that faction's relation to you, the number the FACTION page shows), then `Residents max`, `Actual Num Residents`, the roaming rows, a `Residents:` list of the factions living there and, when someone holds the town against its owner, `Hostile Occupiers:`. A value the game does not know yet reads `???` (today `Residents max` and `Roaming currentMax/desiredMax` always do: the server does not model them). A place you have only discovered has no tooltip, and a town's marker colour follows the owner's relation to you. The tooltip follows the cursor in the default style; in the original style it sits in the map's top-left corner, as in the original game, with the section headers in pale gold.
 
 ### 4.2 Squads page
 
@@ -891,8 +892,17 @@ follows the selection; pin it (the caption's pin) and it stays on the character 
 - **Machine cursors**: over a machine that mines a world resource (a mine, a deposit) the cursor is the **pickaxe**; over any other
   machine it is the **gears**.
 - **Your own buildings** (anything your faction owns, built or still a site) are drawn where the sim puts them. A site starts as a pale dithered blue ghost and fills in from the ground up as the work progresses; a finished building is solid. The cursor over one is the **build** hammer while it is a site, the spanner when it is damaged, else the plain use cursor.
-- **Camera**: right-drag looks around, middle-drag orbits, the wheel zooms (and sets the fly speed of
-  the free camera). The keyboard camera keys are in section 7.
+- **Camera**: middle-drag turns and tilts the camera (the original's; right-drag does only when **Right-drag** is set to `camera`, below), the wheel zooms (and sets the fly speed of
+  the free camera). The keyboard camera keys are in section 7. Every mouse camera move eases after the pointer (about 40 ms: the view
+  covers 95% of the distance in 0.12 s), so a fast flick glides in a few frames instead of jumping.
+- **Right-drag** (Options / Camera, `input.right_drag`: `orders` by default, or `camera`). With `orders`, it is non-stop move orders, as in the original: press on open ground and hold, and the selection is sent to the
+  ground point under the pointer at the press, then again whenever the pointer's ground point has moved 4 units or more from the
+  last order, at most five times a second. Release ends it (no extra order). The camera does not move. A plain right click is one order,
+  and a press on a target (character, item, door...) is the click or the hold menu, never a stream. Shift + right press on the
+  ground is one queued order on release (no stream of waypoints).
+  With `camera`, a right-drag turns and tilts the camera as the middle button does (the pre-mth05 look): the press holds the camera still and locks the
+  cursor, the drag starts at 6 counts after a quarter second or at 60 counts at once, and the held-back counts ease in with the rest, so there is no jump at
+  the threshold. A right click (released before that) is still the one move order, a drag's release sends none, and the hold menu on a target works as before.
   The floating camera tilts up past the horizon, to about 80 degrees, so you can look at the sky: the original stops at 11.5. The
   ground (indoors the floor, walls and ceiling) comes between the focus and the camera as it tilts, so the camera moves in toward the
   focus, and eases back out to your zoom as you tilt down again. It stops short of the followed character rather than going into it:
@@ -900,7 +910,7 @@ follows the selection; pin it (the caption's pin) and it stays on the character 
   with the character below the frame. The distance also eases when hills or a wall swing in behind you, instead of jumping.
 - **Direct drive**: `V`, or a double right click on one of your own characters, puts the camera behind that character
   at the default close distance, whatever the floating camera's zoom was (leaving and re-entering starts there again).
-  `W` / `S` walk forward / back, `A` / `D` steer (stopped, they turn the character in place); with the right button held
+  `W` / `S` walk forward / back, `A` / `D` steer (stopped, they turn the character in place); with the middle button held
   (mouse look) `A` / `D` strafe instead, sideways at half the walk speed with the body keeping its facing, and `W` / `S` + `A` / `D`
   walk the diagonals (the forward walk / run clips play). The mouse looks. Option `drive.facing` (Options, Game: Direct drive; default `travel`): `travel` turns the drawn body to the way it is moving and plays the plain forward walk / run, so strafe, backpedal and the mouse are all camera-relative; `camera` keeps the body facing the camera heading with the strafe / backpedal clips, which still look off (it needs animation work); in a fight the body faces the enemy in both modes. Where you go on screen is unchanged (only the animation). Any wheel step, `Home` or `End` leaves the drive (the floating camera on the same character, `W` `A` `S` `D` move the camera again) and zooms it that step. The camera never hides the character: a wall or the ground behind it pulls the camera in at once and it eases back
   out slowly; thin props (signs, rails, poles) fade to a see-through dither instead. Leave it with `V`, `Escape`, or a double right click on the character being driven: the camera returns to the
@@ -1127,7 +1137,9 @@ marked *inert* is bound today but the client does not act on it yet: **not built
 | Camera | `Q` / `E` | Rotate the camera left / right |
 | Camera | `,` / `.` | Tilt the camera up / down |
 | Camera | `Home` / `End` | Zoom in / out |
-| Camera | Right-drag / Middle-drag | Look around / orbit |
+| Camera | Middle-drag | Turn / tilt the camera |
+| Orders | Right-drag (on the ground; Options `input.right_drag` = orders, the default) | Non-stop move orders to the pointer |
+| Camera | Right-drag (Options `input.right_drag` = camera) | Turn / tilt the camera; a plain right click is still the move order |
 | Camera | `Left Ctrl` (held) + mouse | Rotate the camera with the mouse |
 | Camera | `Z` | Focus the camera on the selection |
 | Camera | `Semicolon` | First-person camera — *inert* |

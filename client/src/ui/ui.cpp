@@ -194,28 +194,57 @@ namespace ui
 			return false;
 		}
 
-		// Plain text wraps in Main. A rich tip (any "{" or tab) is layoutRich's markup (widget.hpp) in the game's tooltip font, one width.
-		void drawTooltip()
+		struct TipLayout
+		{
+			std::string text;	// the rows point into it
+			RichLayout rows;
+			const Font* font = nullptr;
+			Rect box;
+			float padX = 0, padY = 0, textW = 0;
+			bool pinned = false;
+		};
+
+		// Plain text wraps in Main. A rich tip (any "{" or tab) is layoutRich's markup (widget.hpp) in the game's tooltip font, one width, at the
+		// pointer; a widget's tipBox pins it instead: the original's map town tip (screenshot_90, 1440 lines: 622 px wide, 27 px rows, the text
+		// 14 px in and the rows 20 px down, StandardFont_Medium, an opaque #1d1d1d box; kenshi-05rbi). Empty box: no tip this frame.
+		void tooltipLayout(TipLayout& l)
 		{
 			Widget* w = c_.hover;
 			for (const Widget* a : c_.claimed) { if (under(w, a)) { return; } }	// its screen shows it in a fixed box
-			const std::string tip = w ? w->tip() : std::string();
-			if (!w || c_.press || tip.empty() || c_.time - c_.hoverSince < kTooltipDelay || !c_.tipFont) { return; }
-			const bool rich = tip.find_first_of("{\t") != std::string::npos && c_.richTipFont;
-			const Font& f = rich ? *c_.richTipFont : *c_.tipFont;
-			const float s = c_.scale, rowH = rich ? std::max(f.lineHeight(), std::round(20 * s)) : f.lineHeight();	// the game's rows: 27 px at 1440
-			const float pad = std::round((rich ? 13 : 6) * s), wrapW = (rich ? 300 : 320) * s, gap = 24 * s;
-			const Color ink = res::colour(rich ? "TipText" : "Main");
-			const RichLayout t = layoutRich(tip, f, wrapW, rowH, gap, ink);
-			const float tw = rich ? std::max(t.w, wrapW) : t.w;	// the game's tooltips are one width; the values line up on its right
-			const float bh = t.h + 2 * pad, bw = tw + 2 * pad;
+			l.text = w ? w->tip() : std::string();
+			if (!w || c_.press || l.text.empty() || c_.time - c_.hoverSince < kTooltipDelay || !c_.tipFont) { return; }
+			const bool rich = l.text.find_first_of("{\t") != std::string::npos && c_.richTipFont;
+			const Widget::TipBox pin = rich ? w->tipBox() : Widget::TipBox();
+			l.pinned = pin.w > 0;
+			l.font = rich && !l.pinned ? c_.richTipFont : c_.tipFont;
+			const Font& f = *l.font;
+			const float s = c_.scale, rowH = l.pinned ? std::round(20 * s) : rich ? std::max(f.lineHeight(), std::round(20 * s)) : f.lineHeight();	// the game's rows: 27 px at 1440
+			l.padX = std::round((l.pinned ? 10 : rich ? 13 : 6) * s);
+			l.padY = l.pinned ? std::round(15 * s) : l.padX;
+			const float wrapW = l.pinned ? pin.w - 2 * l.padX : (rich ? 300 : 320) * s, gap = 24 * s;
+			l.rows = layoutRich(l.text, f, wrapW, rowH, gap, res::colour(rich ? "TipText" : "Main"));
+			l.textW = l.pinned ? wrapW : rich ? std::max(l.rows.w, wrapW) : l.rows.w;	// the game's tooltips are one width; the values line up on its right
+			const float bh = l.rows.h + 2 * l.padY, bw = l.textW + 2 * l.padX;
+			if (l.pinned)
+			{
+				l.box = { std::round(pin.x), std::round(pin.y), std::round(bw), std::round(bh) };
+				return;
+			}
 			const Rect screen = c_.root->screen();
 			float x = c_.mx + 16 * s, y = c_.my + 22 * s;
 			if (x + bw > screen.right()) { x = screen.right() - bw; }
 			if (y + bh > screen.bottom()) { y = c_.my - bh - 4 * s; }
-			const Rect box = { std::round(std::max(0.0f, x)), std::round(std::max(0.0f, y)), std::round(bw), std::round(bh) };
-			style().draw(Look::kTooltip, box, s, State::kNormal, false);
-			drawRich(t, f, box.x + pad, box.y + pad, tw);
+			l.box = { std::round(std::max(0.0f, x)), std::round(std::max(0.0f, y)), std::round(bw), std::round(bh) };
+		}
+
+		void drawTooltip()
+		{
+			TipLayout l;
+			tooltipLayout(l);
+			if (l.box.w <= 0) { return; }
+			if (l.pinned) { gfx::fill(l.box, style().colour("MapTipBack", {})); }
+			else { style().draw(Look::kTooltip, l.box, c_.scale, State::kNormal, false); }
+			drawRich(l.rows, *l.font, l.box.x + l.padX, l.box.y + l.padY, l.textW);
 		}
 
 		std::string hintTitle(const Widget* w)
@@ -515,6 +544,14 @@ namespace ui
 	bool hintsShown() { return c_.ready && !currentHints().lines.empty(); }
 	HintBlock shownHints() { return c_.ready ? currentHints() : HintBlock(); }
 	void dockHints(std::function<Rect(float w, float h)> dock) { c_.hintsDock = std::move(dock); }
+
+	Rect tooltipRect()
+	{
+		if (!c_.ready) { return {}; }
+		TipLayout l;
+		tooltipLayout(l);
+		return l.box;
+	}
 
 	Rect hintsRect()
 	{

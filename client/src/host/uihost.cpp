@@ -683,7 +683,7 @@ void update_ui(double dt)
 				printf(" \"%s\"%s:", d.str(s.startoff).c_str(), s.ready ? "" : " (not ready)");
 				for (const simlink::SimLinkDecoder::Member& m : s.members)
 				{
-					printf(" [%s armour:", d.str(m.character).c_str());
+					printf(" [%s \"%s\" armour:", d.str(m.character).c_str(), m.name.c_str());
 					for (uint32_t a : m.armour) { printf(" %s", app.chars.nameOf(d.str(a)).c_str()); }
 					printf(" weapon:%s]", m.weapon != 0 ? app.chars.nameOf(d.str(m.weapon)).c_str() : "-");
 				}
@@ -1272,6 +1272,7 @@ void update_ui(double dt)
 		app.items->update(iws);
 		menu_query_frame();
 		rmb_hold_menu();
+		rmb_stream();
 		// A refusal the original words goes to the HUD message box (FUN_14070f7e0's texts, kinspect inv_click10_static.md 2.6); the rest stay toasts
 		const auto ends = [](const std::string& s, const char* tail) { const size_t n = strlen(tail); return s.size() >= n && s.compare(s.size() - n, n, tail) == 0; };
 		for (const std::string& r : app.sim.takeReplies())

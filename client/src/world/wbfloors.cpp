@@ -219,7 +219,7 @@ void WorldBuildings::updateFocus()
 			if (std::fabs(li.y - lastY) >= 0.5 || li.side != lastSide || li.fired != lastFired)
 			{
 				lastY = li.y; lastSide = li.side; lastFired = li.fired;
-				printf("floor: latch y %.2f up %.2f low %.2f origin %d side %d %s rearm %.2f\n", li.y, li.upperLine, li.lowerLine, li.origin, li.side, li.fired ? "fired" : "armed", li.rearmY);
+				printf("floor: latch y %.2f up %.2f down %.2f..%.2f origin %d side %d %s\n", li.y, li.lowerLine, li.downBottom, li.upperLine, li.origin, li.side, li.fired ? "disabled" : "armed");
 			}
 		}
 #endif
@@ -241,6 +241,35 @@ void WorldBuildings::updateFocus()
 	floor_ = { true, data_.names[data_.instances[focus_].nameId], std::min(visible_, top), top, autoFloor, false, leadFloor, following };
 }
 
+// kenshi-sq6zz (k16.2.537): every change of what the building pass draws logs one line with the frame, in every build (a play log shows it, the floor view's own
+// line is dev-only): each cut building with the level shown against its top, each peeked one, and the camera subject's own state (wire indoors / the roof deck / outside).
+void WorldBuildings::logDrawn()
+{
+	std::string body;
+	char row[192];
+	for (const uint32_t bi : cuts_)
+	{
+		snprintf(row, sizeof row, "%scut %s#%u level %d/%d", body.empty() ? "" : ", ", nameOfInstance((int)bi).c_str(), bi, shownOf(bi), data_.instances[bi].maxFloor);
+		body += row;
+	}
+	for (const auto& [bi, pk] : peeks)
+	{
+		if (!pk.on || sliced((int)bi)) { continue; }
+		snprintf(row, sizeof row, "%speek %s#%u level %d/%d", body.empty() ? "" : ", ", nameOfInstance((int)bi).c_str(), bi, std::min(pk.floor, topFloor((int)bi)), topFloor((int)bi));
+		body += row;
+	}
+	if (body.empty()) { body = "no cut"; }
+	if (subjectKnown)
+	{
+		const int roof = !subjectIndoors ? subjectRoof : -1;
+		snprintf(row, sizeof row, "; subject %llu %s", (unsigned long long)subjectId, subjectIndoors ? "indoors" : roof >= 0 ? "on a roof deck" : "outside");
+		body += row;
+		if (subjectIndoors || roof >= 0) { snprintf(row, sizeof row, " (%s#%d)", nameOfInstance(subjectIndoors ? floorableOf(subjectBuilding) : roof).c_str(), subjectIndoors ? floorableOf(subjectBuilding) : roof); body += row; }
+	}
+	if (body == drawnLogged_) { return; }
+	drawnLogged_ = body;
+	printf("drawn: frame %llu %s\n", (unsigned long long)frame_, body.c_str());
+}
 
 
 int WorldBuildings::rayBuilding(const double origin[3], const double dir[3], double far, const double* at)
@@ -542,6 +571,22 @@ int WorldBuildings::roofBuilding(const double p[3])
 		const int top = std::min<int>(b.maxFloor, 3);
 		if (l[0] >= info->outerMn[0] && l[0] <= info->outerMx[0] && l[2] >= info->outerMn[2] && l[2] <= info->outerMx[2]
 			&& l[1] >= info->floorY[top] && l[1] <= info->outerMx[1] + kReach) { return (int)bi; }
+	}
+	return -1;
+}
+
+int WorldBuildings::handAt(double x, double z, double top, const std::function<bool(const std::string&)>& wanted) const
+{
+	const double origin[3] = { x, top, z }, dir[3] = { 0, -1, 0 };
+	for (double from = 0; from < 20000;)
+	{
+		double t;
+		uint32_t i;
+		if (!drawnPickRay(origin, dir, from, 20000, t, i)) { return -1; }
+		int root = (int)i;
+		for (int n = 0; n < 8 && (size_t)root < data_.instances.size() && data_.instances[(size_t)root].parent >= 0; n++) { root = data_.instances[(size_t)root].parent; }
+		if ((size_t)root < data_.instances.size() && wanted(data_.names[data_.instances[(size_t)root].nameId])) { return root; }
+		from = t + 0.05;
 	}
 	return -1;
 }

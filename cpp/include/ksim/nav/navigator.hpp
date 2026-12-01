@@ -251,6 +251,9 @@ struct NativeCacheOptions
 	// bakeNativeZone shares each zone's ground window with its neighbours (knav::GroundWindows): for a bake that walks zones in row order
 	// (ksim_navcache_bake); a streaming server bakes zones in any order and leaves it off (kenshi-k16.7.215).
 	bool shareGroundWindows = false;
+	// TEST ONLY (kenshi-k16.24.3): called on the pool thread at the start of every zone job, before it does any work. A test blocks in it to hold a
+	// zone back (a slow bake) and releases it later. Unset in every server and tool.
+	std::function<void(kworld::ZoneCell)> jobHook;
 };
 // The default cache root from an environment lookup (getenv-like, null = unset): KENSHI_NAV_CACHE, else
 // $XDG_CACHE_HOME/kenshi-sim/navmesh, else %LOCALAPPDATA%/kenshi-sim/navmesh, else %APPDATA%/..., else
@@ -551,6 +554,8 @@ public:
 	std::size_t bakeBacklog() const;
 	// Blocks until the pool has nothing queued or running (tests, tools).
 	void waitBakeIdle() const;
+	// Sliced clearance labels (knav::setSlicedComponents): one slice of the pending build, once per sim tick, after setCoverage.
+	void advanceLabels() const { query_.advanceComponents(); }
 	// The resident zones, ascending by zone index.
 	std::vector<kworld::ZoneCell> coveredZones() const;
 	// A region file exists for the zone: it can be covered.
@@ -561,6 +566,12 @@ public:
 	// ---- The resident world (kenshi-k16.7.204: "a character position must never be out of bounds; the navmesh is those bounds") ----
 	// Every zone of the world (the 64 x 64 grid, row by row), for makeResident.
 	static std::vector<kworld::ZoneCell> worldZones();
+	// The cache these options name holds an entry for every world zone at this recipe, in the private tree or the shared one (by file name, the
+	// key not checked: a stale entry is a cache miss, which bakes that zone alone). False with the cache off. `missing` gets the count of zones
+	// with no entry. ksim/nav/world_fill.hpp builds the pre-start fill on it.
+	// `zones` (null: the whole world) is the zone set to check, for a test with a small world; `treesOut` gets the tree directories read (private, then shared).
+	static bool worldCachePresent(const NativeCacheOptions& cache, std::size_t* missing = nullptr, const std::vector<kworld::ZoneCell>* zones = nullptr,
+		std::vector<std::string>* treesOut = nullptr);
 	// Loads exactly `zones` (a region at a time, so the converted tiles are not held twice at once), builds the connected sets the planner uses,
 	// and from then on the mesh is resident: setCoverage changes nothing (no zone streaming, no prefetch) and Simulation::syncNavCoverage only
 	// furnishes. The server passes worldZones(); a test passes a small named set. Tiles of a stood or changed building still swap
@@ -591,13 +602,35 @@ public:
 	std::size_t standBuildings(const std::vector<kworld::PlacedInstance>& placed, std::size_t* tiles = nullptr) const;
 	std::size_t stoodBuildings() const noexcept { return stood_.size(); }
 
+	// ---- The per-save sidecar `<save>.knavz` (docs/formats/NAVMESH_CACHE.md "Per-save sidecar", kenshi-k16.24.20) ----
+	// The baked tiles of every zone that holds a stood building, keyed by recipe + zoneCacheKey (data hash and the gathered area's digest, the
+	// stood placements in it). loadSidecar before standBuildings: a zone whose key matches takes its tiles from the file, any other zone bakes.
+	// A missing, stale or corrupt file is one log line and a rebake. saveSidecar writes every zone stood now (temp + rename); a zone with no
+	// stood building left is not written. Not part of the save.
+	void loadSidecar(const std::string& path) const;
+	bool saveSidecar(const std::string& path) const;
+	// Zones stood from the sidecar / baked since this navigator opened. A zone baked at runtime (build mode, later) is a stood_ entry too, so the
+	// next saveSidecar writes it: no separate mark.
+	std::size_t sidecarZoneHits() const noexcept { return sidecarHits_; }
+	std::size_t standRebakes() const noexcept { return standRebakes_; }
+
 private:
 	struct StoodBuilding
 	{
 		kworld::ZoneCell zone;
 		std::vector<knav::TileRect> rects;
 		std::vector<knav::BakedTile> tiles;
+		std::uint64_t key = 0; // zoneCacheKey when stood (0: unknown, never written to the sidecar)
 	};
+	struct SidecarEntry
+	{
+		kworld::ZoneCell zone;
+		std::uint32_t recipe = 0;
+		std::uint64_t key = 0;
+		std::vector<knav::BakedTile> tiles;
+	};
+	mutable std::vector<SidecarEntry> sidecar_;
+	mutable std::size_t sidecarHits_ = 0, standRebakes_ = 0;
 	void applyStood(const std::vector<kworld::ZoneCell>& zones) const;
 	mutable std::vector<StoodBuilding> stood_;
 	mutable std::uint64_t tileEpoch_ = 0;
