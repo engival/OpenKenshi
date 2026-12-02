@@ -132,7 +132,7 @@ void simulation()
 	test::require(!nav->routeFrom({ me.x, me.y, me.z }, goalX, goalZ, std::nullopt, true, 4.0).found, "the far goal must have no route");
 	for (int ask = 1; ask <= 25; ++ask)
 	{
-		const Route route = sim.routeRetry(id, me, goalX, goalZ, std::nullopt, true);
+		const Route route = sim.routeRetry(id, me, knav::WorldPoint{ goalX, spot->y, goalZ }, true);
 		test::require(ask < 19 || route.failure == state::AiReason::NoRoute, "ask " + std::to_string(ask) + ": the stuck ask answers NoRoute");
 		test::require(!route.found, "ask " + std::to_string(ask) + ": found a route to nowhere");
 		// Asks 1-18 are the goal, 16 sideways retries and the road net; the 19th and later are not made and the ladder is used up.
@@ -141,7 +141,7 @@ void simulation()
 	// The ladder used up on the far goal is reset by a door book (a door or gate changed state: routability changed, C57's invalidate).
 	test::require(sim.routeStuck(id), "the far goal's ladder is used up");
 	nav->applyDoors(knav::DoorBook{});
-	sim.routeRetry(id, me, goalX, goalZ, std::nullopt, true);
+	sim.routeRetry(id, me, knav::WorldPoint{ goalX, spot->y, goalZ }, true);
 	test::require(!sim.routeStuck(id), "a door book applied: the next ask starts the ladder over");
 	// A door changes routability: a goal behind a locked door ladders up to stuck; the door opens (a new door book on the navigator) and the next
 	// ask is Direct and finds the route. The door: the first of the mesh's doors whose two sides (60 u either way across it) route to each other
@@ -188,15 +188,15 @@ void simulation()
 		nav->applyDoors(locked);
 		// A retry's sideways goal may well be reachable (the door's own side), so the locked door fails the first ask and the second is a retry; the
 		// door opening before the second makes it the goal itself again, not a retry offset 120 u.
-		test::require(!sim.routeRetry(gid, walker, pair.bx, pair.bz, pair.by, false).found, "the locked door's far side has a route");
+		test::require(!sim.routeRetry(gid, walker, knav::WorldPoint{ pair.bx, pair.by, pair.bz }, false).found, "the locked door's far side has a route");
 		nav->applyDoors(none); // the door opens
-		const Route through = sim.routeRetry(gid, walker, pair.bx, pair.bz, pair.by, false);
+		const Route through = sim.routeRetry(gid, walker, knav::WorldPoint{ pair.bx, pair.by, pair.bz }, false);
 		test::require(through.found, "the door opened: the next ask finds the route");
 		test::require(std::hypot(through.points.back().x - pair.bx, through.points.back().z - pair.bz) < 2.0, "the route through the open door ends at the goal, not at an offset");
 	}
 	// The owner's act on the failure: a new goal asks again at once. Find the walker again: the second spawn above may have moved the arena's
 	// members, so `me` can dangle (it did, k16.6.235's hashed race() read its raceSid).
-	sim.routeRetry(id, *sim.combat()->find(id), spot->x + 100.0, spot->z, std::nullopt, true);
+	sim.routeRetry(id, *sim.combat()->find(id), knav::WorldPoint{ spot->x + 100.0, spot->y, spot->z }, true);
 	test::require(!sim.routeStuck(id), "a new goal clears the stuck ladder");
 }
 

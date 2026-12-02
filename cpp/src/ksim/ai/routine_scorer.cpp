@@ -540,6 +540,7 @@ void addLayoutFurniture(ResidentData& data, const World& world, flecs::world& ec
 				}
 			}
 			pieces.push_back({kind, x, z, piece.y});
+			pieces.back().record = record->stringID; // the cage piece's BUILDING record: its `use range` is the put-in reach (rwh.321); empty = a furniture cage placement
 			pieces.back().hasIn = true;
 			pieces.back().inX = piece.x;
 			pieces.back().inZ = piece.z;
@@ -2031,7 +2032,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 			// 209 / 210 / 212 / 211 / 204 (crime_goals.cpp): the task handler's registry finder names the alarm or the character; the walk
 			// point is the handler's (30 u off an alarm, the body itself otherwise); its step runs the rest.
 			const std::uint64_t target = crimeFinder(candidate.task, id);
-			skip = target == 0 || !crimeWalkPoint(candidate.task, id, target, e.x, e.z);
+			skip = target == 0 || !crimeWalkPoint(candidate.task, id, target, e.x, e.z, e.y);
 			if (skip)
 				break;
 			e.spot = true;
@@ -2550,8 +2551,8 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 		r.since = now;
 		// A peaceful goal whose row needs hasWeaponEquipped = 0 gets the planner's 7 in front (task ds/sheathe): the weapon goes into the
 		// pack as the goal is taken, and a fight or the wake of 208 draws it again (stepRearm).
-		if (!same)
-			runWeaponPrefix(id, goal);
+		if (!same && !runWeaponPrefix(id, goal))
+			runWeaponDraw(id, goal);
 		const routines::Hold hold = routines::holdOf(goal);
 		r.holdUntil = hold.base > 0.0 || hold.span > 0.0
 			? now + static_cast<std::uint64_t>((hold.base + holdRoll * hold.span) * static_cast<double>(kTicksPerGameHour))
@@ -2656,7 +2657,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 	if ((!bedGoal || best->doorStep) && f.asleep)
 	{
 		f.asleep = false;
-		f.leaveBed();
+		leaveBedSnapped(f);
 		mirrorFighter(id);
 	}
 	if (goal == routines::task::ShooStrangers || goal == routines::task::ShooStrangersPrivate || (best->chainTarget != 0 && !best->plan.empty() && best->doorStep == false
@@ -2718,12 +2719,13 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 	if (placement)
 	{
 		double x = toX;
-		double y = best->y ? *best->y : groundHeight(x, toZ).value_or(f.y);
+		const std::optional<double> floor = siteFloor(best->y, x, toZ); // none: no floor to stand on, so the snap below is skipped and it stays put
+		double y = floor.value_or(f.y);
 		double z = toZ;
 		bool ok = true;
 		if (navigation_ != nullptr)
 		{
-			const std::optional<knav::Position> spot = navigation_->walker().snap({x, y, z}, 100.0);
+			const std::optional<knav::Position> spot = floor ? navigation_->walker().snap({x, y, z}, 100.0) : std::nullopt;
 			if (spot)
 			{
 				x = spot->x;
@@ -2761,7 +2763,16 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 			runWeaponPrefix(id, goal); // lying down needs hasWeaponEquipped = 0 (a placed sleeper arrives past the adoption's sheathe)
 			f.asleep = true;
 			if (const routines::SiteEntry* bed = residentData_ != nullptr ? residentData_->sites.siteAt(best->site) : nullptr; bed != nullptr && !bed->synthetic)
+			{
+				// Contained in the bed (ARCHITECTURE rule 9): the one reference point is the bed's slot point from data, the target for sight and shots.
+				if (const std::optional<double> y = siteHeight(*bed))
+				{
+					f.x = bed->x;
+					f.y = *y;
+					f.z = bed->z;
+				}
 				f.enterMachine(bed->site.object, bed->piece);
+			}
 			r.lastSleep = gameHoursNow;
 			mirrorFighter(id);
 		}
@@ -2788,7 +2799,16 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 			runWeaponPrefix(id, goal);
 			f.asleep = true;
 			if (const routines::SiteEntry* bed = residentData_ != nullptr ? residentData_->sites.siteAt(best->site) : nullptr; bed != nullptr && !bed->synthetic)
+			{
+				// Contained in the bed (ARCHITECTURE rule 9): the one reference point is the bed's slot point from data, the target for sight and shots.
+				if (const std::optional<double> y = siteHeight(*bed))
+				{
+					f.x = bed->x;
+					f.y = *y;
+					f.z = bed->z;
+				}
 				f.enterMachine(bed->site.object, bed->piece);
+			}
 			++townStats_.slept;
 			f.clearRoute();
 			mirrorFighter(id);
@@ -2803,8 +2823,8 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 		bool approach = false;
 		if (navigation_ != nullptr)
 		{
-			const double y = best->y ? *best->y : groundHeight(toX, toZ).value_or(f.y);
-			const Route route = routeRetry(id, f, toX, toZ, y, true);
+			const std::optional<double> y = siteFloor(best->y, toX, toZ);
+			const Route route = y ? routeRetry(id, f, {toX, *y, toZ}, true) : Route{};
 			if (route.found && !route.points.empty())
 			{
 				const state::GroundPoint& end = route.points.back();
@@ -3230,6 +3250,27 @@ const routines::SiteEntry* Simulation::cageOf(std::uint64_t key) const
 	return first;
 }
 
+double Simulation::cageUseRange(const routines::SiteEntry& cage, const BuildingSite& building) const
+{
+	// The cage piece's own BUILDING record, else the placement's (a furniture cage is the placement); 25 only when the field is missing.
+	if (gameData_ == nullptr)
+		return kCageUseRangeFallback;
+	return functionalityReach(*gameData_, cage.record.empty() ? std::string_view(building.buildingSid) : std::string_view(cage.record),
+		routines::kFunctionCage, false, kCageUseRangeFallback);
+}
+
+Simulation::CagePutSpot Simulation::cagePutSpot(const routines::SiteEntry& cage, bool stopped) const
+{
+	const double scale = stopped ? 2.0 : 1.0;
+	const BuildingSite* building = cage.record.empty() ? world_.buildingSite(cage.site.object) : nullptr;
+	if (building != nullptr)
+		return {building->originX, building->originY, building->originZ, scale * cageUseRange(cage, *building), building};
+	// A layout piece: the shop's origin is not the cage's. UNSURE height: the piece's own floor, else the shop's.
+	const BuildingSite* shop = world_.buildingSite(cage.site.object);
+	const double range = gameData_ != nullptr ? functionalityReach(*gameData_, cage.record, routines::kFunctionCage, false, kCageUseRangeFallback) : kCageUseRangeFallback;
+	return {cage.x, cage.hasY ? cage.y : (shop != nullptr ? shop->originY : cage.y), cage.z, scale * range, nullptr};
+}
+
 bool Simulation::cageTaken(const routines::SiteEntry& cage) const
 {
 	for (const CombatArena::Member& m : combat_->members())
@@ -3251,9 +3292,10 @@ std::string Simulation::putInCageRefusal(std::uint64_t actor, std::uint64_t key)
 	const routines::SiteEntry* cage = cageOf(key);
 	if (cage == nullptr)
 		return "bad_target";
+	// Capacity 1 per cage entry (rwh.321 section 2: cap 1 per function-8 cage piece; a shop with N cage pieces takes N): cageOf is the first free one.
 	if (cageTaken(*cage))
 		return "occupied";
-	// No lock test (UNSURE, deferred: playtesting): the lock is per building and the AI's put-in ignores it (a free slot of a locked cage building is fine).
+	// No lock test: a locked empty cage accepts the put-in (rwh.321 section 3; imprison locks it after).
 	return std::string();
 }
 
@@ -3697,7 +3739,7 @@ void Simulation::getOutOfBed(flecs::entity member, std::uint64_t id)
 	if (f == nullptr)
 		return;
 	f->asleep = false;
-	f->leaveBed();
+	leaveBedSnapped(*f);
 	routineBook_.release(id); // the bed's occupancy (140345620: the building's release of my slot)
 	if (const state::Routine* routine = member.get<state::Routine>())
 	{
@@ -3882,7 +3924,7 @@ std::optional<Simulation::SiteChoice> Simulation::pickSite(const state::Routine&
 			if (!finderGoal)
 			{
 				if (std::hypot(producer.x - anchorX, producer.z - anchorZ) <= kWorkReach)
-					offer({routines::SiteKind::Work, producer.id, 0}, producer.x, producer.z);
+					offer({routines::SiteKind::Work, producer.id, 0}, producer.x, producer.z, producer.y);
 				continue;
 			}
 			const kworld::ZoneCell cell = kworld::zoneCellOf(producer.x, producer.z);
@@ -3902,15 +3944,17 @@ std::optional<Simulation::SiteChoice> Simulation::pickSite(const state::Routine&
 				continue;
 			if (!ownerPermits(id, producer.ownerFaction))
 				continue;
-			offer({routines::SiteKind::Work, producer.id, 0}, producer.x, producer.z);
+			offer({routines::SiteKind::Work, producer.id, 0}, producer.x, producer.z, producer.y);
 		}
 	} else {
 		// The shopkeeper stands at the layout's Node Shopkeeper marker, behind the counter; the counter piece itself is the customers' side
 		// (kenshi-k16.6.106). A building with no marker keeps the counter slots.
 		if (kind == routines::SiteKind::Counter && !residentData_->sites.sitesOf(key, routines::SiteKind::ShopkeeperNode).empty())
 			kind = routines::SiteKind::ShopkeeperNode;
+		// A piece with no floor of its own (a table, a counter, a synthetic bed, a home point) stands on its building's floor (BuildingSite::groundY).
+		const BuildingSite* building = world_.buildingSite(key);
 		for (const routines::SiteEntry* entry : residentData_->sites.sitesOf(key, kind))
-			offer(entry->site, entry->x, entry->z, entry->hasY ? std::optional<double>(entry->y) : std::nullopt, entry->synthetic);
+			offer(entry->site, entry->x, entry->z, entry->hasY ? std::optional<double>(entry->y) : building != nullptr ? std::optional<double>(building->groundY) : std::nullopt, entry->synthetic);
 	}
 	if (free.empty())
 		return std::nullopt;
@@ -3982,9 +4026,10 @@ void Simulation::stepRoutines()
 			}
 			if (gunner.mount.mounted() && (post == nullptr || post->key != gunner.mount.building) && !(gunner.playerControlled && entity.has<state::InteractTask>()))
 				combat_->dismountTurret(members[i].id);
-			else if (post != nullptr && !gunner.mount.mounted() && !gunner.walking() && std::hypot(gunner.x - post->x, gunner.z - post->z) <= kMountReach)
+			else if (post != nullptr && !gunner.mount.mounted() && !gunner.walking() && std::hypot(gunner.x - post->x, gunner.z - post->z) <= kMountReach
+				&& std::fabs(gunner.y - post->y) <= kInteractReachY)
 				if (const kdata::Record* gun = gameData_->find(post->gunSid); gun != nullptr)
-					combat_->mountTurret(members[i].id, post->key, post->x, post->z, post->yaw, combat_->data().makeTurretGun(*gameData_, *gun));
+					combat_->mountTurret(members[i].id, post->key, post->x, post->y, post->z, post->yaw, combat_->data().makeTurretGun(*gameData_, *gun));
 		}
 		// The running routine's preconditions are rechecked every look (kinspect s63: a goal's task ends when its preconditions fail), not
 		// when the routine's own timer comes round - a bed holds that timer for hours. The bed is the one goal with a recheck so far:

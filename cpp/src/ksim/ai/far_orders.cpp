@@ -146,7 +146,7 @@ bool Simulation::planRoadLookahead(const state::Fighter& f, FarOrder& order, con
 		const double shift = std::min(kRoadZone, d);
 		const double gx = d > 0.0 ? p.x + (from.x - p.x) * shift / d : p.x;
 		const double gz = d > 0.0 ? p.z + (from.z - p.z) * shift / d : p.z;
-		Route r = navigation_->routeFarFrom(from, gx, gz, std::nullopt, false, traveller, true, false);
+		Route r = navigation_->routeFarFrom(from, gx, gz, std::nullopt, false, traveller, true);
 		if (!r.found || r.points.empty())
 			continue;
 		// A goal the mesh cannot reach (the path ends short of the zone): not a target, whatever the arc.
@@ -203,7 +203,7 @@ bool Simulation::planFarLeg(const state::Fighter& f, FarOrder& order, const knav
 			continue;
 		}
 		// A player's order is not planned: a locked door is a wall to it. The goal keeps its click height; a marker has none.
-		leg = navigation_->routeFarFrom(from, tx, tz, atGoal ? order.goalY : std::nullopt, false, traveller, true, atGoal && !order.goalY);
+		leg = navigation_->routeFarFrom(from, tx, tz, atGoal ? order.goalY : std::nullopt, false, traveller, true);
 		if (!leg.found || leg.points.empty() || (!atGoal && leg.approach && !leg.clamped))
 		{
 			if (atGoal)

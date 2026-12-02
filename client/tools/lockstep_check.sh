@@ -122,8 +122,9 @@ fi
 # 3. a new game in lockstep with the logic half owning no sokol
 . "$HERE/server_bin.sh"
 pick_server "$TREE" "$BUILD/cpp/OpenKenshi-server"
+nav_zones_args hub5	# the new game stays at the Hub for 300 frames (kenshi-4mmy4)
 [ -x "$SERVER" ] || { echo "lockstep_check: no $SERVER (build target ksim_server)" >&2; exit 2; }
-START_PORT=$PORT start_server_on_free_port "$OUT/server.log" env -C "$TREE" "$SERVER" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen "127.0.0.1:@PORT@" --seed 1 --scenario newgame
+START_PORT=$PORT start_server_on_free_port "$OUT/server.log" env -C "$TREE" "$SERVER" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} ${NAVZ[@]+"${NAVZ[@]}"} --listen "127.0.0.1:@PORT@" --seed 1 --scenario newgame
 SPID=$SERVER_PID; PORT=$SERVER_PORT
 trap 'kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null' EXIT
 # `wait world 300`: the script clock holds until first_world_frame (a cold nav cache makes the server start take ~100 s), bounded at 300 s; then 300 frames, then quit

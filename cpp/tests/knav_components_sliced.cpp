@@ -47,9 +47,26 @@ int main()
 
 		knav::NavQuery busy(mesh);
 		knav::NavQuery quiet(mesh);
-		ask(busy);
+		for (int i = 0; i < 8; ++i)
+			ask(busy);
 		ask(quiet);
-		test::require(busy.componentStat(0) == 1 && quiet.componentStat(0) == 1, "a radius never seen builds whole at once, whichever navigator asks");
+		test::require(busy.componentStat(0) == 0 && quiet.componentStat(0) == 0, "a radius never seen is not built by a query (k16.24.28)");
+		// The ticks build it, in the same count whatever the queries.
+		int firstBusy = 0;
+		int firstQuiet = 0;
+		while (busy.componentStat(0) < 1 && firstBusy < 100000)
+		{
+			busy.advanceComponents();
+			++firstBusy;
+			ask(busy);
+		}
+		while (quiet.componentStat(0) < 1 && firstQuiet < 100000)
+		{
+			quiet.advanceComponents();
+			++firstQuiet;
+		}
+		std::cout << "first labels after " << firstBusy << " / " << firstQuiet << " ticks\n";
+		test::require(firstBusy > 1 && firstBusy == firstQuiet, "the first build is sliced and depends on the tick count only");
 
 		// Drop most tiles (non-incremental: every label goes), put them back: a rebuild is pending.
 		std::vector<knav::TileCoord> gone;
@@ -80,7 +97,7 @@ int main()
 		test::require(busyTicks == quietTicks, "readiness depends on the tick count, not on the queries");
 		knav::NavQuery loaded(mesh);
 		ask(loaded);
-		test::require(loaded.componentStat(0) == 1, "a fresh navigator has its labels at once");
+		test::require(loaded.componentStat(0) == 0, "a fresh navigator has no labels until its ticks build them");
 		knav::setSlicedComponents(false);
 	}
 	catch (const std::exception& error)

@@ -425,7 +425,8 @@ public:
 	// MeshNavigator::routeFrom for a walker whose owner asks again when it fails (LOCOMOTION.md 9, D8): after a failed ask for the same goal the
 	// next ask is offset sideways, then the road-network hook, then not made at all (path_retry.hpp). `routeStuck`: every rung is used up, the
 	// failure an owner acts on (drops the goal, picks another). The first ask is plain routeFrom.
-	Route routeRetry(std::uint64_t id, const state::Fighter& f, double toX, double toZ, std::optional<double> toY, bool planned);
+	// The goal is a 3D point (positions rule 2): a caller with a 2D source makes it with MeshNavigator::outdoorMesh, explicitly.
+	Route routeRetry(std::uint64_t id, const state::Fighter& f, const knav::WorldPoint& to, bool planned);
 	// The leg-by-leg order of a walker, or null (tests: far_orders).
 	const FarOrder* farOrder(std::uint64_t id) const { const auto it = farOrders_.find(id); return it == farOrders_.end() ? nullptr : &it->second; }
 	bool routeStuck(std::uint64_t id) const { return pathRetries_.stuck(id); }
@@ -788,6 +789,10 @@ public:
 	void farFigures(const std::function<bool(double, double)>& wanted, std::vector<FarFigure>& out);
 	// The ground height under a point (the full map's terrain), nullopt without game data or the heightmap.
 	std::optional<double> groundHeight(double x, double z) const;
+	// A zone building's absolute y (kworld::zoneBuildingY: node y + max(sea plane, the zone's 36 u height cache bilinear)); nullopt as groundHeight.
+	std::optional<double> buildingY(double x, double z, double nodeY, bool doorBuilding) const;
+	// A routine site's floor: its own y (data), else the outdoor rule's (terrain seed, then the snap; positions rule 6), else none. Never the walker's level.
+	std::optional<double> siteFloor(std::optional<double> y, double x, double z) const;
 	// ---- new game (newgame.hpp, newgame.cpp; SIMLINK NEW_GAME 111 / STARTS 33 / order 84) ----
 	// The NEW_GAME_STARTOFF records of the game data, read on first use; null without game data.
 	const StartCatalog* startCatalog() const;
@@ -863,6 +868,7 @@ public:
 		std::string owner; // the live owner's FACTION sid, empty = none
 		std::uint8_t flags = 0;
 		std::uint16_t live = 0;
+		std::int32_t residentsMax = 0; // stats row 1 current = desired: the sum of the building crews (kenshi-rwh.372 s3)
 		std::int32_t residentsActual = 0;
 		std::int32_t roamingPop = 0;
 		std::int32_t roamingSquads = 0;
@@ -1072,7 +1078,7 @@ public:
 	// Task dt27 (176 HUNTING_BLOODSMELL): the platoon Blackboard's smell position (Blackboard+0xf8 -> the first ZoneSmell, dt27 section 4.2).
 	// The exe's writer is unknown (U); this is the hook a smell system calls. `clear` withdraws it. A squad with no built Blackboard
 	// yet gets one. Derived state, never saved. False for an entity that is not a world squad.
-	bool setSquadSmell(flecs::entity squad, double x, double z);
+	bool setSquadSmell(flecs::entity squad, double x, double y, double z);
 	void clearSquadSmell(flecs::entity squad);
 	// The world task log (ksim_server, tasks BR2 / slaver-crime, so a live run can confirm what the client cannot see): one line
 	// when a member starts and ends the capture chain (167, from world_tasks), at each phase of stepSlaveTrade - the strip 181, the
@@ -1546,7 +1552,9 @@ public:
 	// the point stands in, raised by `raiser` (its building and faction are the record's); null when the point is in no town. pickAlarm is the
 	// selection 14092a810 for `id` (the 209 / 210 tick's and ALARMS_IN_THE_VICINITY's): the nearest alarm of its town within 375 u;
 	// `alliesOnly` is 210's filter (UNSURE: the raiser is an ally of `id`).
+	// The 5-argument form takes the raiser's own height; the 6-argument form the event's (positions 6, C2).
 	const alarm::Alarm* raiseAlarm(std::uint8_t kind, double x, double z, std::uint64_t raiser, std::uint64_t criminal = 0);
+	const alarm::Alarm* raiseAlarm(std::uint8_t kind, double x, double y, double z, std::uint64_t raiser, std::uint64_t criminal);
 	const alarm::Alarm* pickAlarm(std::uint64_t id, bool alliesOnly) const;
 	std::size_t alarmCount() const noexcept { return alarms_.size(); }
 	// The crime goals' finders (crime_goals.cpp): 211's prisoner (1408cf3c0), 212's looted prisoner (1408cf6a0), 204's bounty target
@@ -1560,7 +1568,7 @@ public:
 	// or a character id, 0 = none) and the point the scorer walks to. isCrimeGoal is the table's membership test.
 	static bool isCrimeGoal(std::uint16_t task);
 	std::uint64_t crimeFinder(std::uint16_t task, std::uint64_t id) const;
-	bool crimeWalkPoint(std::uint16_t task, std::uint64_t id, std::uint64_t target, double& x, double& z) const;
+	bool crimeWalkPoint(std::uint16_t task, std::uint64_t id, std::uint64_t target, double& x, double& z, std::optional<double>& y) const;
 	// 272 SMASH_BUILDING: the actor walks to the player building and bashes it down (Task_BashDoor's blow through removeHp). False for an
 	// unknown actor or a building that is not a live player building.
 	bool orderSmash(std::uint64_t id, std::uint64_t building);
@@ -1650,6 +1658,13 @@ public:
 	// Task_GetOutOfCage's shared action 1403554b0 (dt24_207 section 2): the occupant slot is released; `escape` is mode 1 (207 / 256:
 	// a chained slave becomes ESCAPING), mode 0 the plain leave of 133 and of a released prisoner.
 	void leaveCage(std::uint64_t id, std::uint16_t goal, bool escape);
+	// Leaving a cage or bed: the 3D snap from the object's slot point to the mesh (rule 3), reach kLeaveObjectSnap.
+	static constexpr double kLeaveObjectSnap = 40.0;
+	void snapFromObject(state::Fighter& f);
+	// The data height of a cage / bed site (rule 5): its layout y (a bed: the use node), else the building placement's own y; none = no data.
+	std::optional<double> siteHeight(const routines::SiteEntry& site) const;
+	void leaveBedSnapped(state::Fighter& f); // Fighter::leaveBed plus the snap when it was in a bed
+
 	// The lock records (state::LockStates, saved): null when nobody touched that lock. ensure makes one; erase forgets it.
 	const LockRecord* lockFind(bool shackles, std::uint64_t id) const;
 	LockRecord* lockFind(bool shackles, std::uint64_t id);
@@ -1890,9 +1905,17 @@ public:
 	// Order 60 on a cage building's key (kenshi-k16.6.739): the building's first free cage slot, else its first slot (taken), else nullptr
 	// (no cage there). `cageTaken` says whether a character is caged in that slot.
 	const routines::SiteEntry* cageOf(std::uint64_t key) const;
+	// The cage building's `use range` (moving; x2 stopped), the put-in's reach (rwh.321).
+	double cageUseRange(const routines::SiteEntry& cage, const BuildingSite& building) const;
+	// Where and how near a put-in works (rwh.321 section 1): the building's origin XZ and its use range (x2 stopped); the player's order and the AI's
+	// 108 share it. A cage that is its own placement (record empty) uses the building's origin and footprint (`building` set); a cage piece in a
+	// shop layout (record set) stands in for the cage building itself: its own spot and the piece record's use range, reach only (no footprint pass).
+	struct CagePutSpot { double x; double y; double z; double reach; const BuildingSite* building; };
+	CagePutSpot cagePutSpot(const routines::SiteEntry& cage, bool stopped) const;
 	bool cageTaken(const routines::SiteEntry& cage) const;
-	// The carrier's put-in order on a cage key: "" yes, else an event 10 word (not_allowed: not carrying a live body, or down; occupied: no free slot;
-	// bad_target: no cage there). The lock is not tested (per building; the AI's put-in ignores it).
+	// The carrier's put-in order on a cage key: "" yes, else an event 10 word (not_allowed: not carrying a live body, or down; occupied: no free cage
+	// entry in the building (one body per cage piece; the exe's cap 1 is per function-8 building); bad_target: no cage there). The lock is not tested
+	// (rwh.321 section 3: a locked empty cage accepts, imprison locks it after).
 	std::string putInCageRefusal(std::uint64_t actor, std::uint64_t key) const;
 	// Whether `actor` may lie in the bed `id` names now: "" yes, else an event 10 word, "occupied" / "bad_target" / "not_allowed"
 	// (UNSURE: the exe's own words). A bed is occupied while any other character's routine targets it, asleep or walking to it.
@@ -1965,8 +1988,13 @@ public:
 	static bool inFightNow(const state::Fighter& f); // inFight minus a finished clip's stale technique
 	std::string drawWeapon(std::uint64_t id);
 	bool weaponInHands(std::uint64_t id) const;
+	// The head step 6 EQUIP_WEAPON of a goal row that needs hasWeaponEquipped = 1 (kenshi-k16.6.654); true when it drew.
+	bool runWeaponDraw(std::uint64_t id, std::uint16_t goal);
+	bool fistsDrawn(std::uint64_t id) const { const state::Fighter* f = combat_ != nullptr ? combat_->find(id) : nullptr; return f != nullptr && f->fistsDrawn; }
 	// The WEAPON record sid of the sheathed weapon (Inventory::kSheathed), "" = none: CHAR_APPEARANCE shows it on the back while kFlagDrawn is clear.
 	std::string sheathedWeaponOf(std::uint64_t id) const;
+	// The melee WEAPON record plan step 6 EQUIP_WEAPON would put in hand: carried or sheathed, "" = nothing to equip (fists, rwh.242).
+	std::string weaponFor6(std::uint64_t id) const;
 private:
 	// Builds the site index of every placed building with an interior layout (and notes the ruins): a function of the data alone, so a
 	// save and a load list the same sites, whatever the scorer happened to index before. A no-op after the first call.
@@ -2000,6 +2028,8 @@ private:
 	// The doors and containers of the zones the mesh holds and has not furnished yet get their entities (never twice: spawnMeshDoors skips a key
 	// that has one). `furnishedZones_` is reset by a load, whose entities come from the save.
 	void furnishNavCoverage();
+	// Containers and item nodes made with no use point (nothing walkable within the interact reach) since the start (kenshi-k16.7.399); a count, not saved.
+	std::size_t unusableSpawned() const noexcept { return unusableSpawned_; }
 	// Before the combat step (residents.cpp): a fighter whose entity was destroyed (its squad was removed) leaves the arena and the
 	// reservation book. Free when no resident is promoted.
 	void dropGoneFighters();
@@ -2097,6 +2127,10 @@ private:
 	std::string judgeBuild(const BuildOrder& order, struct BuildJudge& judge) const;
 	// The derived footprint data the placement tests read, built on first use (null without game data).
 	std::shared_ptr<struct BuildingGeometry> buildingGeometry() const;
+public:
+	// The larger half extent (xz) of the BUILDING record's collision footprint, 0 = no collision or no geometry: how far a container's side lies from its origin (kenshi-k16.7.399).
+	double footprintHalf(const kdata::Record& record) const;
+private:
 	// Applies a NewGame command (newgame.cpp): checks it again, builds the faction and the squad, tells the observers.
 	void runNewGame(const Command& command);
 	// Stores a settled inventory on its entity; what fit nowhere is put on the ground at the character's feet (a container's is lost, logged).
@@ -2440,7 +2474,7 @@ private:
 	void stepDialogue(std::uint64_t now, TalkProbe* probe = nullptr);
 	// stepIndividualGoals carries out the individual goals (individual_goals.cpp) and ends them.
 	void stepIndividualGoals();
-	bool walkGoal(std::uint64_t id, state::Fighter& f, double x, double z);
+	bool walkGoal(std::uint64_t id, state::Fighter& f, double x, double z, std::optional<double> y = std::nullopt);
 	bool rerollFlee(std::uint64_t id, state::Fighter& f, double& outX, double& outZ);
 	bool fleePoint(std::uint64_t id, const state::Fighter& f, const state::Fighter& from, double& x, double& z) const;
 	void stepRunAwayGoals(); // individual_goals.cpp: 35 RUN_AWAY / 280 RUN_AWAY_FORCED (a Routine named by orderRunAwayGoal)
@@ -2511,6 +2545,7 @@ private:
 	};
 	PromotionSaved promotionSaved_;
 	void readPromotionSaved();
+	std::size_t unusableSpawned_ = 0;
 	std::set<int> furnishedZones_; // zone indices whose doors and containers were spawned (furnishNavCoverage); derived
 	std::shared_ptr<const CombatData> combatData_;
 	std::vector<flecs::entity_t> combatEntities_; // parallel to the arena's members

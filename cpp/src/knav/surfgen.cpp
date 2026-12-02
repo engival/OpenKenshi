@@ -552,13 +552,15 @@ struct Link
 
 // Links between edges that face each other (antiparallel, B outside A by -0.05 .. matchSeparationMax), over the part where the height step is at
 // most matchStep and nothing solid stands on the path between them (footprints rising more than cutBase above the plane through both edges:
-// a bevelled riser lies on that path, a wall does not). Nearest first, then the smaller step; each part of an edge links once, both ways.
+// a bevelled riser lies on that path, a wall does not; across a crack under kCrack the shapes that supplied either edge's own surface never count (`owners`: a floor slab's
+// own top beside a ramp that starts a hair under it is no wall between them), kenshi-k16.7.351). Nearest first, then the smaller step; each part of an edge links once, both ways.
 // `allowed`: when set, the parts of edge i that may link to edge j.
 std::vector<Link> matchEdges(const std::vector<Seg>& segs, const std::vector<Solid>& solids, const Settings& cfg,
-	const std::function<Intervals(std::size_t, std::size_t)>& allowed)
+	const std::function<Intervals(std::size_t, std::size_t)>& allowed, const std::vector<std::vector<std::size_t>>* owners = nullptr)
 {
 	constexpr double kSlack = 0.05; // B may overlap A this much (snap noise)
 	constexpr double kAntiparallel = -0.985;
+	constexpr double kCrack = 0.25; // two surfaces this near are one floor with a crack in it, not a stretch with a riser or a wall between
 	constexpr double kCell = 4.0;
 	const auto cellOf = [&](double v) { return static_cast<std::int64_t>(std::floor(v / kCell)); };
 	std::map<Key, std::vector<std::size_t>> grid;
@@ -642,8 +644,13 @@ std::vector<Link> matchEdges(const std::vector<Seg>& segs, const std::vector<Sol
 							hi[k] = std::max(hi[k], v[k]);
 						}
 					std::vector<Poly> cut;
-					for (const Solid& s : solids)
+					for (std::size_t si = 0; si < solids.size(); ++si)
+					{
+						const Solid& s = solids[si];
+						if (owners != nullptr && std::max(gapAt(s0), gapAt(s1)) <= kCrack && (std::binary_search((*owners)[A.surface].begin(), (*owners)[A.surface].end(), si) || std::binary_search((*owners)[B.surface].begin(), (*owners)[B.surface].end(), si)))
+							continue;
 						footprints(s, path, cfg.cutBase, cfg.characterHeight, lo, hi, cfg.barrierHalfWidth, cut);
+					}
 					for (const Poly& c : cut)
 					{
 						const Poly over = intersect(quad, c);
@@ -1561,12 +1568,19 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 	stage("merge+weld");
 
 	// 4. links between the regions (whole building, before the hull): what is not linked is a wall
+	std::vector<std::vector<std::size_t>> owners(surfaces.size()); // per surface: the solids that supplied its pieces
+	for (std::size_t si = 0; si < surfaces.size(); ++si)
+	{
+		for (const std::size_t pi : surfaces[si].pieces)
+			owners[si].push_back(pieces[pi].shape);
+		std::sort(owners[si].begin(), owners[si].end());
+	}
 	std::vector<Seg> regionSegs;
 	for (std::size_t si = 0; si < surfaces.size(); ++si)
 		for (const c2::Path64& path : surfaces[si].region)
 			for (std::size_t k = 0; k < path.size(); ++k)
 				regionSegs.push_back({ grid.from(path[k]), grid.from(path[(k + 1) % path.size()]), &surfaces[si].plane, si });
-	std::vector<Link> regionLinks = matchEdges(regionSegs, solids, cfg, nullptr);
+	std::vector<Link> regionLinks = matchEdges(regionSegs, solids, cfg, nullptr, &owners);
 	if (cfg.minPassage > 0.0)
 	{
 		// A passage between two surfaces is as wide as its run of links: links of one surface pair whose ends touch chain into a run, and a run
@@ -2044,7 +2058,7 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			std::sort(out.begin(), out.end());
 			return out;
 		};
-		for (const Link& l : matchEdges(segs, solids, cfg, allowed))
+		for (const Link& l : matchEdges(segs, solids, cfg, allowed, &owners))
 		{
 			const auto [f, k] = segEdge[l.i];
 			const auto [g, h] = segEdge[l.j];

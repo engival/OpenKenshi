@@ -22,7 +22,7 @@ std::string Simulation::orderStealthKo(std::uint64_t actor, std::uint64_t victim
 		if (f->asleep)
 		{
 			f->asleep = false;
-			f->leaveBed();
+			leaveBedSnapped(*f); // rule 3: out of the bed through the one snap from its use point, not the combat correction
 		}
 	}
 	mirrorFighter(actor);

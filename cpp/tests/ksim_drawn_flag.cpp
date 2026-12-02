@@ -97,6 +97,7 @@ int main(int argc, char** argv)
 		test::require(session.onFrame(ks::kHello, helloBytes.data() + 6, helloBytes.size() - 6, hello), "hello refused");
 		session.sendTick(hello, true);
 		std::map<std::uint64_t, WireLook> wire;
+		std::map<std::uint64_t, std::vector<std::pair<std::uint32_t, std::uint8_t>>> wireInventory;
 		const auto decode = [&]()
 		{
 			for (std::size_t at = 0; at + 6 <= bytes.size();)
@@ -107,6 +108,23 @@ int main(int argc, char** argv)
 				std::memcpy(&type, &bytes[at + 4], 2);
 				if (type == ks::kAppearance)
 					decodeAppearance(&bytes[at + 6], len - 2, wire);
+				else if (type == ks::kInventory)
+				{
+					// INVENTORY: tick u64, id u64, version u32, n u16, n x {item strid u32, count u32, slot u8}.
+					const std::uint8_t* body = &bytes[at + 6];
+					std::uint64_t who = 0;
+					std::uint16_t n = 0;
+					std::memcpy(&who, body + 8, 8);
+					std::memcpy(&n, body + 20, 2);
+					std::vector<std::pair<std::uint32_t, std::uint8_t>> entries;
+					for (std::uint16_t i = 0; i < n; ++i)
+					{
+						std::uint32_t sidId = 0;
+						std::memcpy(&sidId, body + 22 + 9 * i, 4);
+						entries.push_back({sidId, body[30 + 9 * i]});
+					}
+					wireInventory[who] = std::move(entries);
+				}
 				at += 4 + len;
 			}
 		};
@@ -188,8 +206,50 @@ int main(int argc, char** argv)
 			// Drawn, or the same record sheathed by the stand-down once the fight was over (k16.6.288: the follow no longer keeps swords out).
 			test::require((drawn(id) && sim.sheathedWeaponOf(id).empty()) || sim.sheathedWeaponOf(id) == carried[id], "a slaver's weapon is drawn or the same record sheathed (" + std::to_string(id) + ")");
 		}
+		test::require(sim.weaponFor6(sheathedId) == carried[sheathedId], "a character that fought and sheathed: the door plan's step 6 finds its sheathed weapon");
+		// kenshi-k16.6.621: a sheathed weapon is INVENTORY slot 1 for every character (client decision 0rmb), and each draw / sheathe bumps appearanceVersion.
+		// INVENTORY goes to player characters only, so the sheathed slaver is marked as one for the wire.
+		const_cast<state::Fighter*>(sim.combat()->find(sheathedId))->playerControlled = true;
+		encode();
+		const auto slotOfWeapon = [&]() -> int
+		{
+			for (const auto& [sidId, slot] : wireInventory[sheathedId])
+			{
+				if (session.strings().text(sidId) == carried[sheathedId])
+					return slot;
+			}
+			return -1;
+		};
+		test::require(slotOfWeapon() == 1, "a sheathed weapon goes out as INVENTORY slot 1, not slot 15");
+		const std::uint32_t sheathedVersion = wire.at(sheathedId).version;
 		sim.drawWeapon(sheathedId);
 		test::require(drawn(sheathedId) && sim.sheathedWeaponOf(sheathedId).empty(), "drawing puts it back in the hand: flag set, nothing sheathed");
+		encode();
+		const std::uint32_t drawnVersion = wire.at(sheathedId).version;
+		test::require(drawnVersion != sheathedVersion, "a draw bumps appearanceVersion");
+		sim.sheatheWeapon(sheathedId, true);
+		test::require(!drawn(sheathedId), "the sheathe took");
+		encode();
+		test::require(wire.at(sheathedId).version != drawnVersion, "a sheathe bumps appearanceVersion");
+		test::require(slotOfWeapon() == 1, "the weapon is slot 1 drawn or sheathed");
+		// Order 67 unequip of the sheathed weapon (the gear window's slot-1 entry): it goes to the pack and the fighter is unarmed.
+		InventoryOrder unequip;
+		unequip.kind = 67;
+		unequip.id = sheathedId;
+		unequip.version = InventoryOrder::kAnyVersion;
+		unequip.flag = 0;
+		const state::Inventory pack = sim.settledInventory(sheathedId);
+		for (std::size_t i = 0; i < pack.items.size(); ++i)
+		{
+			if (pack.items[i].slot == state::Inventory::kSheathed)
+				unequip.index = static_cast<std::uint16_t>(i);
+		}
+		test::require(pack.items.at(unequip.index).slot == state::Inventory::kSheathed, "the sheathed weapon has an entry");
+		test::require(sim.checkInventoryOrder(unequip).empty(), "order 67 accepts the unequip of a sheathed weapon");
+		sim.enqueue(Command::inventoryOrder(unequip));
+		sim.run(2);
+		test::require(sim.sheathedWeaponOf(sheathedId).empty(), "the unequipped weapon left the back");
+		test::require(fighterOf(sim, sheathedId)->weapon.weaponType == 5, "the unequipped sheathed weapon is in the pack, fists in hand");
 		std::cout << "ksim_drawn_flag ok\n";
 		return 0;
 	} catch (const std::exception& e) {

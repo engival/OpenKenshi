@@ -484,12 +484,12 @@ const std::vector<TaskRow>& table()
 		}
 		{
 			TaskRow row;
+			// rwh.242: a crossbow in hand reads false for hasWeaponEquipped, so 264 provides no modelled symbol (it was a second provider that
+			// stood in for 6); the shot rows read the arena's HoldsCrossbow.
 			row.task = kEquipCrossbow;
 			row.name = "EQUIP_CROSSBOW";
 			row.pre[0] = {Sym::HasOneWorkingArm, true};
 			row.preCount = 1;
-			row.eff[0] = {Sym::HasWeaponEquipped, true};
-			row.effCount = 1;
 			out.push_back(row);
 		}
 		// 146 USE_TURRET / 235 SHOOT_AT_TARGET are Task_UseTurret (dt24_stalk_turret section 3, dt41_B): the mount, then the shot state machine bound
@@ -906,6 +906,19 @@ const std::vector<TaskRow>& table()
 		// 7 UNEQUIP_WEAPON is the planner's sheathe (GATES_CARRY_STATIC: a peaceful row needs hasWeaponEquipped = 0, so the planner
 		// puts the unequip in front of it). 275 SIT_AROUND is the first such row the native selector carries; the sheathe itself is
 		// the table's executor (the ritual step in world_tasks.cpp), as 190's pretend is.
+		// 6 EQUIP_WEAPON (rwh.242): the only provider of hasWeaponEquipped = 1 besides 264. It needs one working arm (swim = 0 is not a
+		// symbol here, nobody plans a swim); with nothing to equip it puts the default FISTS in hand, which count as held (the symbol is a
+		// held Sword-class item), so an unarmed NPC satisfies every hasWeaponEquipped = 1 row. The executor draws the carried weapon, else fists.
+		{
+			TaskRow row;
+			row.task = kEquipWeapon;
+			row.name = "EQUIP_WEAPON";
+			row.pre[0] = {Sym::HasOneWorkingArm, true};
+			row.preCount = 1;
+			row.eff[0] = {Sym::HasWeaponEquipped, true};
+			row.effCount = 1;
+			out.push_back(row);
+		}
 		{
 			TaskRow row;
 			row.task = routines::task::UnequipWeapon;
@@ -1625,6 +1638,17 @@ bool needsFreeHands(std::uint16_t task) noexcept
 		return false;
 	for (std::uint8_t i = 0; i < row->preCount; ++i)
 		if (row->pre[i].sym == Sym::IsCarryingSomething && !row->pre[i].value)
+			return true;
+	return false;
+}
+
+bool needsArmed(std::uint16_t task) noexcept
+{
+	const TaskRow* row = rowOf(task);
+	if (row == nullptr)
+		return false;
+	for (std::uint8_t i = 0; i < row->preCount; ++i)
+		if (row->pre[i].sym == Sym::HasWeaponEquipped && row->pre[i].value)
 			return true;
 	return false;
 }

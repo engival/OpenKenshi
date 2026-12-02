@@ -184,6 +184,28 @@ int main()
 			test::require(rig.giveUpChase >= 5.0 * kGameMinuteSeconds, "not before 5 game minutes of chase");
 			std::printf("ok  near the record: gave up %.2f game minutes into the chase\n", minutes);
 		}
+		// ---- the record keeps the target's height (positions rule 1, G13): a chaser that stands under the record on another floor has not arrived ----
+		{
+			Rig rig(gd, data, 1000.0);
+			state::Fighter& q = rig.me(rig.quarry);
+			state::Fighter& h = rig.me(rig.hunter);
+			q.building = 7;
+			h.target = rig.quarry;
+			perception::notice(h, rig.quarry);
+			rig.sim.run(1);
+			const double start = rig.sim.combat()->time();
+			for (int i = 0; i < 20 * 120 && rig.giveUps == 0 && rig.sim.combat()->time() - start < 8.0 * kGameMinuteSeconds; ++i)
+			{
+				q.x = 1000.0;
+				q.y = h.y + 400.0; // a floor above the hunter's walk
+				q.z = 0.0;
+				q.building = 7;
+				q.target = 0;
+				rig.sim.run(1);
+			}
+			test::require(rig.giveUps == 0, "a chaser under its target's record, a floor below, did not give up by the radius rule");
+			std::printf("ok  a floor below the record: no give-up by the radius rule\n");
+		}
 		std::printf("ksim_chase_giveup: ok\n");
 		return 0;
 	} catch (const std::exception& e) {

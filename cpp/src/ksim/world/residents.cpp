@@ -1296,18 +1296,19 @@ void Simulation::stepWorldSquads()
 			// would pick a disconnected island under it), and when it cannot be reached or the nearest mesh point is where the leader
 			// already stands, the carrot further along the route is tried (the way round the obstacle), up to the route's end.
 			Route route;
-			double carrotY = leader->y;
+			std::optional<double> carrotY; // the mesh surface near the leader's level; none = the carrot goes through the outdoor rule, never the leader's own level
 			bool away = false; // some carrot on the route is more than 4 units off (else the leader is at the route's end)
 			for (const double lookahead : {kCarryLookahead, 2.0 * kCarryLookahead, 4.0 * kCarryLookahead, 8.0 * kCarryLookahead, 16.0 * kCarryLookahead})
 			{
 				if (!AiSystem::carrot(*group, lookahead, toX, toZ) || std::hypot(leader->x - toX, leader->z - toZ) <= 4.0)
 					continue;
 				away = true;
-				carrotY = navigation_->walker().surfaceY(toX, leader->y, toZ, kCarryReachY).value_or(leader->y);
-				route = navigation_->routeFrom({leader->x, leader->y, leader->z}, toX, toZ, carrotY, true, body(*leader));
+				carrotY = navigation_->walker().surfaceY(toX, leader->y, toZ, kCarryReachY);
+				if (carrotY)
+					route = navigation_->routeFrom({leader->x, leader->y, leader->z}, toX, toZ, carrotY, true, body(*leader));
 				if (!route.found)
 					route = navigation_->routeFrom({leader->x, leader->y, leader->z}, toX, toZ, std::nullopt, true,
-						body(*leader)); // any height counts
+						body(*leader)); // a 2D carrot: the one outdoor rule (terrain seed, then the snap)
 				if (route.found && route.approach && !route.points.empty())
 				{
 					// An approach route ends at the mesh point nearest the carrot the walker can reach: where the leader stands, or a point
@@ -1332,7 +1333,10 @@ void Simulation::stepWorldSquads()
 					continue;
 				waited = 0;
 				AiSystem::carrot(*group, group->length, toX, toZ);
-				if (const std::optional<knav::Position> spot = navigation_->walker().snap({toX, carrotY, toZ}, kCarryReachY * 2.0))
+				const std::optional<knav::MeshPoint> end = carrotY ? std::nullopt : navigation_->outdoorMesh(toX, toZ);
+				const std::optional<knav::Position> spot = carrotY ? navigation_->walker().snap({toX, *carrotY, toZ}, kCarryReachY * 2.0)
+					: end ? std::optional<knav::Position>(knav::Position{end->x(), end->y(), end->z()}) : std::nullopt;
+				if (spot)
 				{
 					std::cerr << "leader " << carried.leader << " could not route along its group route for " << kCarryNoRouteTicks / 20 << " s from "
 						<< leader->x << "," << leader->z << ": placed at its end " << spot->x << "," << spot->z << "\n";

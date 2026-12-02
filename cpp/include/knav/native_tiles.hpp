@@ -47,8 +47,10 @@ struct NativeTileStats
 	double repairStep = 0.0; // worst height of a repaired corner minus that of its nearest original corner (u)
 	std::size_t overfull = 0; // tiles past kMaxPolysPerTile, left out
 	std::size_t duplicates = 0; // coincident polygons merged into one
+	std::size_t joined = 0; // polygons of different faces joined into one inside the tile (generated meshes; kenshi-ffmi.31)
 	std::size_t openLinks = 0; // streaming-link edges with no partner in their tile and not on its border
 	std::size_t stepsAcrossLine = 0; // shared edges of a generated mesh whose opposite lies in another tile: borders in their tile, not open shared (kenshi-k16.7.313)
+	std::size_t oneWayLinked = 0, oneWayDropped = 0; // one-way neighbours made two-way / dropped (kenshi-k16.7.393)
 	std::size_t openShared = 0; // edges with an opposite face that found no partner (welding or clipping lost it)
 	// every open shared edge (kenshi-k16.7.307): its ends (world), source mesh / face / the face its opposite names, and why no partner was found:
 	// 0 the mesh edge names no opposite, 1 its opposite left no polygon edge in this tile, 2 it did, but none runs along this edge

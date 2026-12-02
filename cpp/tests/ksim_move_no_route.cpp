@@ -66,7 +66,7 @@ int main(int argc, char** argv)
 			{-50670.098, 1093.815, -1111.672}, {-50672.477, 1092.960, -1116.023}};
 		for (std::size_t i = 0; i < std::size(kClicks); ++i)
 		{
-			const Route r = nav->routeFrom(starts[i], kClicks[i].x, kClicks[i].z, kClicks[i].y, false, 4.0, true, true);
+			const Route r = nav->routeFrom(starts[i], kClicks[i].x, kClicks[i].z, kClicks[i].y, false, 4.0, true);
 			test::require(r.found, "mesh alone: click " + std::to_string(i) + " of the capture has no route from the Wanderer's trail position");
 		}
 		// The same clicks in a live simulation: the bar_lure scenario, the doors and the crowd in place, the Wanderer at the capture's spot.
@@ -98,7 +98,7 @@ int main(int argc, char** argv)
 		const state::Fighter& after = find();
 		for (const Click& c : kClicks)
 		{
-			const Route r = sim.navigation()->routeFrom({after.x, after.y, after.z}, c.x, c.z, c.y, false, sim.combat()->data().pathRadius(after.raceSid), true, true);
+			const Route r = sim.navigation()->routeFrom({after.x, after.y, after.z}, c.x, c.z, c.y, false, sim.combat()->data().pathRadius(after.raceSid), true);
 			test::require(r.found, "live sim: the click (" + std::to_string(c.x) + " " + std::to_string(c.z) + ") has no route from the doorway");
 		}
 		std::cout << "move_no_route: the capture's nine clicks route at radius 4 on the mesh alone and in the bar_lure sim\n";

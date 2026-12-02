@@ -8,6 +8,7 @@
 #include "kworld/coords.hpp"
 #include "kworld/gamedata.hpp"
 #include "kworld/heightmap.hpp"
+#include "kworld/zones.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -235,6 +236,24 @@ std::optional<double> Simulation::groundHeight(double x, double z) const
 	if (data == nullptr || std::fabs(x) > kworld::kWorldExtent || std::fabs(z) > kworld::kWorldExtent)
 		return std::nullopt;
 	return data->terrain.terrainHeight(x, z);
+}
+
+std::optional<double> Simulation::buildingY(double x, double z, double nodeY, bool doorBuilding) const
+{
+	const std::shared_ptr<const ProspectData> data = prospectData();
+	if (data == nullptr || std::fabs(x) > kworld::kWorldExtent || std::fabs(z) > kworld::kWorldExtent)
+		return std::nullopt;
+	return kworld::zoneBuildingY(data->terrain, x, z, nodeY, doorBuilding);
+}
+
+std::optional<double> Simulation::siteFloor(std::optional<double> y, double x, double z) const
+{
+	if (y)
+		return y;
+	if (navigation_ == nullptr)
+		return groundHeight(x, z);
+	const std::optional<knav::MeshPoint> spot = navigation_->outdoorMesh(x, z);
+	return spot ? std::optional<double>(spot->y()) : std::nullopt;
 }
 
 double Simulation::placementRichness(double x, double z, std::int32_t resource) const

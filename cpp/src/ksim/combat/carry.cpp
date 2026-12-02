@@ -137,7 +137,6 @@ void Simulation::captiveNoticesCarrier(std::uint64_t captiveId, std::uint64_t ca
 void Simulation::putInBed(std::uint64_t carrierId, std::uint64_t bodyId, const routines::SiteEntry& bed)
 {
 	const state::Fighter* carrier = combat_->find(carrierId);
-	const double carrierY = carrier != nullptr ? carrier->y : bed.hasY ? bed.y : 0.0; // the carrier's own floor: the machine tail places the drawing (k16.6.731)
 	const double carrierYaw = carrier != nullptr ? carrier->yaw : 0.0;
 	const double carrierX = carrier != nullptr ? carrier->x : bed.x;
 	const double carrierZ = carrier != nullptr ? carrier->z : bed.z;
@@ -147,7 +146,7 @@ void Simulation::putInBed(std::uint64_t carrierId, std::uint64_t bodyId, const r
 		// The nearest use node to the carrier (bed_seat_pose.md 2); the pose tail re-reads it from this position.
 		const routines::BedNode node = routines::bedNodeNear(bed, carrierX, carrierZ);
 		put->x = node.x;
-		put->y = carrierY;
+		put->y = bed.hasY ? node.y : siteHeight(bed).value_or(put->y); // contained in the bed (rule 9): its slot point from data
 		put->z = node.z;
 		put->yaw = carrierYaw;
 		put->velX = 0.0;
@@ -754,7 +753,7 @@ void Simulation::stepIntruders()
 		f.clearRoute();
 		if (navigation_ == nullptr)
 			return false;
-		const Route route = routeRetry(id, f, tx, tz, ty, true);
+		const Route route = routeRetry(id, f, {tx, ty, tz}, true);
 		if (!route.found || route.points.empty())
 			return false;
 		std::vector<state::RoutePoint> points;
@@ -1234,7 +1233,7 @@ void Simulation::stepSlaveTrade()
 	// The move request failed (Task_Move::onMoveFailedOrGiveUp, move_unreachable.md: no route at the goal -> addBlockedTarget 20 s + the task is
 	// impossible): set by runTo, read by the chain's walk step, which ends the chain and blocks the body (re-armed at expiry while unreachable).
 	bool moveFailed = false;
-	const auto runTo = [&](std::uint64_t id, double tx, double tz)
+	const auto runTo = [&](std::uint64_t id, double tx, double ty, double tz)
 	{
 		state::Fighter& f = *combat_->find(id);
 		if (f.walking() || navigation_ == nullptr)
@@ -1242,7 +1241,7 @@ void Simulation::stepSlaveTrade()
 		if (pathRetries_.askedRecently(id, tx, tz, clockTick(), kSquadIntervalTicks))
 			return false; // asked this second already (a standing walker is not re-planned every tick)
 		f.clearRoute();
-		const Route route = routeRetry(id, f, tx, tz, std::nullopt, true);
+		const Route route = routeRetry(id, f, {tx, ty, tz}, true);
 		if (!route.found || route.points.empty())
 		{
 			moveFailed = true;
@@ -1468,10 +1467,12 @@ void Simulation::stepSlaveTrade()
 				// The walk goes where the next step works: to the cage only once the body is in the member's arms (the plan runs
 				// 67 at the body -> 168 lift -> 67 at the cage -> 108), otherwise to the body.
 				const bool toCage = cage != nullptr && f.carrying == bodyId;
-				const double tx = toCage ? cage->x : body->x;
-				const double tz = toCage ? cage->z : body->z;
+				const Simulation::CagePutSpot caged = toCage && !bedGoal ? cagePutSpot(*cage, true) : Simulation::CagePutSpot{0.0, 0.0, 0.0};
+				const double tx = toCage ? (bedGoal ? cage->x : caged.x) : body->x;
+				const double tz = toCage ? (bedGoal ? cage->z : caged.z) : body->z;
+				const double ty = toCage ? cage->y : body->y;
 				const double reach = toCage && gameData_ != nullptr
-					? functionalityReach(*gameData_, cage->record, putFunction, true) : (body->unconscious ? kChainReach : kAwakeBodyReach);
+					? (bedGoal ? functionalityReach(*gameData_, cage->record, putFunction, true) : caged.reach) : (body->unconscious ? kChainReach : kAwakeBodyReach);
 				// The vertical gate applies to the body (rwh127 s2), not to the cage's own reach.
 				const bool sameLevel = toCage || std::fabs(f.y - body->y) < kBodyReachY;
 				if (!f.walking() && sameLevel && std::hypot(f.x - tx, f.z - tz) <= reach)
@@ -1485,7 +1486,7 @@ void Simulation::stepSlaveTrade()
 				changed = true;
 				// Standing at the end of the only route there is, within a conscious body's stand-off of the body: arrived (the mesh gives no closer).
 				moveFailed = false;
-				const bool noCloser = runTo(id, tx, tz);
+				const bool noCloser = runTo(id, tx, ty, tz);
 				// A route that ends where the member stands, short of the body (the goal is over no ground: a partial path), is the exe's failed
 				// request too (it accepts only "goal reached", move_unreachable.md): not a wait of the 600 s give-up.
 				if (noCloser && !toCage && (!sameLevel || std::hypot(f.x - tx, f.z - tz) > kAwakeBodyReach))
@@ -1712,8 +1713,8 @@ void Simulation::stepSlaveTrade()
 				// cage's own spot, xz of the carrier's floor (OURS, 5.19).
 				if (cage == nullptr || f.carrying != bodyId)
 					break;
-				if (f.walking() || gameData_ == nullptr || std::hypot(f.x - cage->x, f.z - cage->z)
-						> functionalityReach(*gameData_, cage->record, putFunction, !f.walking()))
+				const Simulation::CagePutSpot spot = cagePutSpot(*cage, true);
+				if (f.walking() || gameData_ == nullptr || std::hypot(f.x - spot.x, f.z - spot.z) > spot.reach)
 					break;
 				imprison(id, bodyId, *cage);
 				{
@@ -1845,7 +1846,7 @@ void Simulation::stepCorpsePot()
 	// 67 "Running": a route to the step's position, installed only when the member is not already walking (its own scorer walk is the
 	// same route). No navmesh: the straight legs the scorer's own walk uses (a test world; the server has a navigator). No route: it
 	// stands and the give-up bounds it.
-	const auto runTo = [&](std::uint64_t id, double tx, double tz)
+	const auto runTo = [&](std::uint64_t id, double tx, double ty, double tz)
 	{
 		state::Fighter& f = *combat_->find(id);
 		if (f.walking())
@@ -1867,7 +1868,7 @@ void Simulation::stepCorpsePot()
 			mirrorFighter(id);
 			return;
 		}
-		const Route route = routeRetry(id, f, tx, tz, std::nullopt, true);
+		const Route route = routeRetry(id, f, {tx, ty, tz}, true);
 		if (!route.found || route.points.empty())
 			return;
 		std::vector<state::RoutePoint> points;
@@ -1979,6 +1980,7 @@ void Simulation::stepCorpsePot()
 				const bool toPot = f.carrying == bodyId;
 				const double tx = toPot ? pot->x : body->x;
 				const double tz = toPot ? pot->z : body->z;
+				const double ty = toPot ? pot->y : body->y;
 				const double reach = toPot ? potReach : kBodyReach;
 				if (!f.walking() && std::hypot(f.x - tx, f.z - tz) <= reach)
 				{
@@ -1988,7 +1990,7 @@ void Simulation::stepCorpsePot()
 				}
 				r.chainElapsed = r.chainElapsed < 0.0 ? 0.0 : r.chainElapsed + kTickSeconds;
 				changed = true;
-				runTo(id, tx, tz);
+				runTo(id, tx, ty, tz);
 				break; // walking, or standing until the next tick
 			}
 			if (goap::isLiftTask(task))

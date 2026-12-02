@@ -953,7 +953,7 @@ The review found staleness resting on a hand-bumped constant (`kNativeCacheRecip
 parts with no bump) and a narrow key. Now:
 
 - **Zone key** (`zoneCacheKey`) = recipe, the recomputed zone hash (integer position + destroyed), the interiors' hashes,
-  plus `kworld::areaDigest(gatherer.gather(zone, zone))` and the heightmap file's size + mtime. The digest folds, for the
+  plus `kworld::areaDigest(gatherer.gather(zone, zone))` and the heightmap file's content digest (kenshi-k16.7.388: not its size or mtime, so a copy of the tree on another host keys the same; a 4-lane multiply-mix over the file's bytes, taken once per process). The digest folds, for the
   3 x 3 zones the bake gathers, each building's id, full-precision pose (the rotation, scale), its nav fields and every
   shape's vertices, indices, use and frame (so a swapped collision mesh, a rotated building, other furniture or foliage moves
   it), and the foliage shapes. The heightmap is a whole-world file, so a change to it invalidates every zone entry. Cost: a
@@ -1083,7 +1083,7 @@ decide if it needs a better cache reuse system later"). Today the only such bake
   bump). Little-endian: magic `KNVZ`, u32 version (1), u32 count; per entry i32 zone x, i32 zone z, u32 recipe (`kNativeCacheRecipe`), u64 key,
   u64 size, then `size` bytes of a `.knav` file (the format above) holding the tiles the stood buildings' rects cover in that zone (the tiles `applyStood`
   swaps in; not the whole zone).
-- **Key.** Recipe, and `zoneCacheKey(zone)` taken after the placements joined the gatherer: the zone hash, the heightmap's size and mtime, and the
+- **Key.** Recipe, and `zoneCacheKey(zone)` taken after the placements joined the gatherer: the zone hash, the heightmap's content digest (not its size or mtime), and the
   digest of the gathered 3 x 3 area (`kworld::areaDigest`, the stood placements in it). So a moved, added or removed building, a data change or a recipe bump
   changes it. (Not `bakedZoneDigest`, which hashes the baked output and needs the bake it is meant to skip.)
 - **Load.** `Simulation::loadGame` sets the path; `enableNavigation` -> `restandBuildings(true)` calls `loadSidecar` before `standBuildings` (init, before
@@ -1540,8 +1540,13 @@ the CI result beads are; without the key the two files are the `bd create` title
 - open shared edges (`open_edges`): boundary edges whose reverse, on the same 1/64 u lattice points and heights within 0.3 u, is a boundary edge too; and tile-line edges Detour left
   unlinked though the neighbour tile is in the zone (`tile_open`). From the cache these are the mesh-side counterpart of the bake's `NativeTileStats::openShared`, not the same count:
   on w103 every `open_edges` pair looked at (zone 52,52) is an edge 0.1-0.2 u long and every `tile_open` edge a 0.01 u stub on the tile line, where the bake reports 0;
-- sliver polygons (`slivers`: under 0.5 u2 or a corner under 1 degree) and near-straight boundary vertices (`straight`: both edges walls, the corner within 0.05 u of its
-  neighbours' chord; a vertex a wall could do without), with the shipped mesh's own counts by the same rule beside them (`ship_slivers`, `ship_straight`) (coordinator, user 2026-11-29:
+- one-way neighbours (`one_way`, kenshi-k16.7.393; last column): internal polygon edges whose neighbour has no edge back to the polygon. The far side is then a wall to the clearance search
+  (wallDistance 0 along the edge), so a body of any radius cannot cross. `nativeTiles` makes every neighbour two-way or drops it (the far edge takes the link when it runs along this one and
+  is not a source wall, or this edge is a streaming link: the ground's wall beside an interior seam; w123 had 908 in 164 zones, Hub 20,32 24). Threshold: `abs one_way * max=0`;
+- sliver polygons (`slivers`: under 0.5 u2 or a corner under 1 degree) and near-straight wall vertices (`straight`: one wall edge in and one out, the corner within 0.05 u of its
+  neighbours' chord; a vertex a wall could do without). Since kenshi-k16.7.390 the edges are joined along the wall outline across polygons and tile lines (per class, per
+  shipped interior; a vertex where three or more wall edges meet is no chain vertex), so a polygon merge or a different split leaves the count alone. The old in-polygon count (both
+  edges in one polygon) stays as `straight_poly` / `ship_straight_poly`, last columns, for comparison; it measured the partition (w122: ours 125713 -> 1471070 by the chain, shipped 242422 -> 642057), with the shipped mesh's own counts by the same rule beside them (`ship_slivers`, `ship_straight`) (coordinator, user 2026-11-29:
   both seen at a Squin stair foot);
 - the same two counts by class (kenshi-k16.7.348): `sl_ground` `sl_top` `sl_int` and `st_ground` `st_top` `st_int`, with `ship_` copies. Shipped: ground = face data -1 (terrain material: ground, features, foliage), top = any other data
   of a zone mesh (1 / 4: building faces and doors), int = an interior's mesh. Ours: the bake tags each Detour polygon with poly flag `kTopFlag` (1<<9, from an object top) or `kInteriorFlag` (1<<10, from an interior mesh);
@@ -1564,6 +1569,15 @@ the CI result beads are; without the key the two files are the `bd create` title
     point nearest the object, so the nearest polygon in reach decides: `ok` on the ground's component, `island`, or `none` in reach (`use_none`, `use_island`; `uses.tsv` lists each with
     its record, place and the shipped mesh's answer by the same rule). `use_off`: ours not ok where shipped is: the figure that fails. Shipped's own misses (`ship_use_off`: the original's
     hard-to-reach boxes, the fallen towers) are counted and never fail. `use_sealed`: reached with the doors open, cut off with every keyed door shut (gates included);
+    **Heights come from the detail triangles** (kenshi-k16.7.392): the check's polygon height (the use-reach test, the interior floor band, the fold pairs' 0.3 u test) is read from the
+    polygon's detail triangles in the tile's detail mesh, as Detour's `getPolyHeight` does, not from the outline's plane: a merged polygon is not planar (heights 259..281 in one hexagon at
+    Riceweed Farm L) and the sim reads the detail. A tile with no detail mesh, or a point no detail triangle holds, falls back to the outline's fan triangles. Tree test: `wN_nonplanar`
+    (`NAVCHECK_USE_SITES` / `--use-sites FILE`, lines `x y z range`: a fixed interactable for the data-free test);
+    A point on a polygon's border (the use test's nearest point) takes the nearest detail triangle. Check: `NAVCHECK_HEIGHT_CHECK=1 knav_navcheck TREE ...` compares `heightAt` with
+    `dtNavMeshQuery::getPolyHeight` at 20 points per polygon (slivers under 4 u2 skipped: the float position picks the triangle); the selftest asserts 0 differences over 0.01 u on the fixture
+    trees (the world: a few seam points of 0.05-0.25 u in 100k samples).
+    UNSURE (kenshi-k16.7.392): a use that sits more than `kUseHeight` (symmetric, 20 u) *under* a flat polygon (Riceweed Farm L, 22,45: use y 88.5, ground 110.9) is `none` here, while the
+    shipped side reaches it through its face band (`y0 - kUseHeight`). Which side the original's gate is on is not settled; no code change.
   - limits: a zone is read alone (an object within its range of the zone edge is `use_edge`, not judged; a building joined only through a neighbour zone reads as cut); a shipped interior is
     taken as joined to its zone (its streaming links are not followed); furniture of a layout the game does not spawn (a ruin's) is not told apart; named place-to-place routes are
     the next block (kenshi-k16.7.340);
@@ -1581,6 +1595,19 @@ rows) for the tree and the baseline; the report gets `routes.tsv` (one row per r
 rows, 13 fail): the places of the returned asks (Heft Longhouse floor 0, Outpost s-IV floor 0 and 2, Storm House ramp, the Hub barman, gate_heft south), the Squin stair foot (18,35), the three
 Metal Arch Bridge sites rim to rim, the 21 Hub 20,32 interiors from a street point (the door-step guess of `ksim_verify_interiors`; the list's rows that fail today are the ones that
 probe found), shut-door rows (Hub 600815, Heft Longhouse, the Hub bar). Test: `ksim_navcheck_trees` (a cross-zone, a one-zone, a wall and a report row on hand-made trees).
+
+**Doodad class** (kenshi-k16.7.387, user 2026-12-01: workers chased "linkage regressions" on a fallen tree the original does not let you climb; "put them in a classification to relax the strict checks ... some judgement needs to be made if it even matters"):
+`cpp/tests/navcheck_doodads.tsv`, written by `knav_object_census OUT_DIR [DATA_DIR [DOODADS_TSV]]` (rerunnable; the `override` / `override_reason` columns survive a rerun), lists one row per record of
+FOLIAGE_MESH, MAP_FEATURES and zone-placed BUILDING with kind, placements, collision xz extent (`ext_u`, the bbox's longer side), `reach_u` (farthest bbox corner from the origin), height over the ground (`height_u`), `in` and the rule.
+IN = no exclusion rule fits and `ext_u <= 200` and `height_u <= 60` (largest over the measured placements; TreeFall03-05, over 200 u long, are IN by the override column: the original walks through them, no climbable top). Exclusions, by rule never by hand: interior mask, wall / gate / ramp, a use node (functionality,
+turret, inventory, or the foliage `building type` of an ore), walkable decks (path mode 3: bridges, walkboards), furniture (interior / exterior), building and mine categories, feature names that are a wall, bridge, walkway, deck, ramp, gate, stair or arch,
+a record name with house / hut / shack / ruin / wreck / tower, no collision, size, and a placement inside an interior-masked building's bbox circle (furniture in a building). `knav_navcheck --doodads TSV` places every IN record (foliage from `generateFoliage`, features by their cell, zone buildings from the nav zone file)
+as a circle of `reach_u` + 2 u. Only tops count: a polygon lies on a doodad when it is a top (kTopFlag, not interior) and its centre is in a circle; ground polygons inside a footprint stay rest, so the ground round standing trees, plants and boulders (cutter-only records, no tops) stays strict, and cut area (a cut polygon has no class) stays rest. A link, fold pair or open edge is doodad when one of its polygons is such a top; a component: more than half its area on circles, never the zone's largest.
+The counts of that part are the `dd_` columns (`dd_slivers dd_straight dd_sl_* dd_st_* dd_fold_pairs dd_fold_area dd_open_edges dd_tile_open dd_steps dd_links dd_comps dd_island_area dd_cut_area`) and the same-named plain columns become the rest
+(rest + dd = the old total; every other column is unchanged). Rows: `D x z source name px pz <dd_ counts>` per placement that holds any (the report names them). The ratchet rows fail a zone on the rest only; the same row read on `dd_<metric>` puts the zone
+under **JUDGE** (summary.md section "JUDGE: doodad counts worse", report.tsv column `judge`, the title gets `(JUDGE n doodad zones)`): not a failure, someone decides whether it matters. A `ratchet dd_<metric> world` row is the sanity row:
+a class-wide jump still fails. Interiors, furniture, use_off / int_cut and the abs rows are not split. A doodad-only delta inside the tolerance on both sides can pass where the sum of the two would have failed (the tolerance is applied to each part).
+Test: `ksim_navcheck_trees` (`knav_navcheck --doodad-sites FILE`, lines `x z r name`: a fixed footprint without game data): the same wall is JUDGE as a top on a footprint, and FAIL as ground on it or off it.
 
 **What it cannot see** (the user's basic look, kenshi-9gbh, is for these): whether a walker gets through (doors, stairs, risers, narrow gaps: the route tests and live play); whether the
 mesh lines up with what the client draws (collision against render), and floating or sunk faces where the shipped mesh is off too; places where shipped is stale or wrong, so "equal to

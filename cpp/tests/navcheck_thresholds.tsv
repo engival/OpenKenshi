@@ -1,7 +1,7 @@
 # Thresholds of the whole-world navmesh check (tools/navcheck_report.py; kenshi-k16.7.329). Owned by ksim: tabs; # lines are comments.
 # kind	metric	scope	limit	note
 #   ratchet: no zone worse than the baseline tree (the previous recipe's) in `metric` by more than abs + rel * baseline value. Worse = larger for
-#            slivers straight fold_* open_edges tile_open steps comps island_area cut_area int_off int_cut use_none use_island use_off area_dev, smaller for every
+#            slivers straight fold_* open_edges tile_open one_way steps comps island_area cut_area int_off int_cut use_none use_island use_off area_dev, smaller for every
 #            other column (int_sealed, use_sealed: what a shut door cuts off must stay cut off). It compares
 #            two bakes of one zone: a zone the baseline did not bake has none. A zone baked in the baseline and not now is worse without any row.
 #            scope `world`: the same on the sum over the zones baked in both trees (area_ratio / area_dev: of the summed areas of the zones with a reference).
@@ -10,6 +10,10 @@
 #   except:  the zones (scope) that the abs rows of `metric` skip, the item in the note.
 #   routes_bad (world scope only): the named routes (cpp/tests/navcheck_routes.tsv, knav_navroutes) that break their expectation: an expect-route row that does not
 #            reach its goal, a shut-door row that does. A ratchet row also fails a route that passed on the baseline and fails now (world row text `route NAME`).
+#   Doodads (kenshi-k16.7.387): the plain columns of the split metrics (slivers straight sl_* st_* fold_* open_edges tile_open steps links comps island_area cut_area) are the rest, off the footprints of the small wilderness
+#            objects of navcheck_doodads.tsv; a ratchet row on one of them also reads dd_<metric> (the part on the footprints) with the same tolerance and puts the zone under JUDGE, not FAIL. `ratchet dd_<metric> world`
+#            rows are the sanity rows on the doodad sums over the world (FAIL: a class-wide break cannot hide). Every dd_ metric can have such a row; the first-guess tolerances below are for ksim to set.
+# `straight` counts corners on the wall outline across polygons and tiles (kenshi-k16.7.390), not inside one polygon: a polygon merge does not move it. Ratchets from before that change need a baseline of the same definition.
 # Metrics: the columns of report.tsv (docs/formats/NAVMESH_CACHE.md "Whole-world navmesh check"), plus area_dev = abs(area_ratio - 1).
 # Seeded 2026-11-29 from the w103 run: the tolerances are first guesses for ksim to set; the area exceptions are the 20 zones that stood outside 0.9-1.1
 # on w103 (all but 37,15 over: 1.10-1.74), none of them looked at yet.
@@ -45,3 +49,12 @@ except	area_ratio	37,15 25,16 26,30 53,33 20,37 11,44 11,49 38,50 15,51 37,51 14
 abs	fold_pairs	46,16 20,33 18,35 52,52 21,41 55,54	max=0	knav_cutover zones: fold 0
 ratchet	routes_bad	world	abs=0	named routes: none may pass on the baseline and fail now (kenshi-k16.7.340)
 abs	routes_bad	world	max=11	named routes: the 11 that fail on the tip (w106 had 13; the two Metal Arch decks pass since kenshi-k16.7.350) (Hub interiors from a guessed street point, Storm House ramp, 6c0815 stops short); lower it as they are fixed
+ratchet	dd_slivers	world	rel=0.10	doodad sanity rows (kenshi-k16.7.387): the doodad part of the world sums may not jump; recipes w118-w123 moved dd_slivers -6 %, dd_steps +6 %, dd_straight -8 %, dd_open_edges -3 % at most
+ratchet	dd_straight	world	rel=0.15	
+ratchet	dd_steps	world	rel=0.10	
+ratchet	dd_open_edges	world	rel=0.10	
+ratchet	dd_fold_pairs	world	abs=10	
+ratchet	dd_comps	world	rel=0.05	
+ratchet	dd_island_area	world	rel=0.05	
+ratchet	dd_cut_area	world	rel=0.05	
+abs	one_way	*	max=0	kenshi-k16.7.393: every internal neighbour points back (a one-way edge is a wall from the far side)

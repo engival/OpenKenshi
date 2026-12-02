@@ -71,4 +71,32 @@ pick_server()
 		SRV_ARGS+=(${SRV_SIMDATA[@]+"${SRV_SIMDATA[@]}"})
 		echo "server: args ${SRV_ARGS[*]:-(none)}" >&2
 	fi
+	require_nav_cache
+}
+
+# require_nav_cache: every server loads the whole world's navmesh before tick 0 (ksim k16.24.26) and refuses to start when its recipe tree is
+# not baked ("missing 4096 of 4096 zones"). Export KENSHI_NAV_CACHE_SHARED (a set value wins; default ~/.cache/kenshi/navcache_shared) so every server
+# a script starts, or a client's --local-server, inherits it; a missing dir stops the script loudly (kenshi-4mmy4).
+require_nav_cache()
+{
+	local d=${KENSHI_NAV_CACHE_SHARED:-$HOME/.cache/kenshi/navcache_shared}
+	if [ ! -d "$d" ]
+	then
+		echo "server_bin.sh: missing navmesh cache dir $d (KENSHI_NAV_CACHE_SHARED): every server needs the baked world navmesh; nothing started" >&2
+		exit 3
+	fi
+	export KENSHI_NAV_CACHE_SHARED=$d
+}
+
+# nav_zones_args SET (kenshi-4mmy4): sets NAVZ to `--nav-zones SET` for a check that drives one small fixed area (the server then holds only those
+# zones resident and starts in seconds instead of ~1 min), else empty. Dev builds only: a release or dev-off server refuses the option, so it is
+# passed only when KSIM_DEV is ON in the server's build (KSIM_NAV_FULL=1 forces the whole world). SET: hub, hub5 or a box x0,z0,x1,z1.
+# Not for the real-start checks (demo.sh, play.sh, mouse_orders_check): they keep the full world.
+nav_zones_args()
+{
+	NAVZ=()
+	[ "${KSIM_NAV_FULL:-0}" = 1 ] && return 0
+	local b=${BUILD:-${build:-${tree:-${TREE:-}}/client/build}}
+	grep -q '^KSIM_DEV:BOOL=ON' "$b/CMakeCache.txt" 2>/dev/null && NAVZ=(--nav-zones "$1")
+	return 0
 }

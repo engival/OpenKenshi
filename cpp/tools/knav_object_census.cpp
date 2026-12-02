@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <tuple>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -66,6 +67,7 @@ struct Meas
 	double minY = 0, maxY = 0, height = 0;
 	double footprint = 0, cutArea = 0, coverArea = 0;	// bbox xz area, the area the ground cut drops, the xz area any shape covers
 	double originDelta = 0;	// the placement's y minus the ground at its x, z
+	double ext = 0, reach = 0, topOver = 0;	// the xz bbox's longer side; its farthest corner from the placement's origin; the highest surface over the ground at the origin (the doodad class)
 	// per covered sample (a vertical line through the object): its lowest / highest surface minus the ground there; the median over samples
 	double baseRel = 0, topRel = 0;
 	double pUnder = 0, pThrough = 0, pOver = 0;	// share of samples: whole object below the ground / the ground inside it / the whole object above it
@@ -106,6 +108,11 @@ Meas measure(const std::vector<WorldShape>& shapes, const Ground& ground, double
 	m.maxY = y1;
 	m.height = y1 - y0;
 	m.footprint = (x1 - x0) * (z1 - z0);
+	m.ext = std::max(x1 - x0, z1 - z0);
+	for (const double cx : { x0, x1 })
+		for (const double cz : { z0, z1 })
+			m.reach = std::max(m.reach, std::hypot(cx - ox, cz - oz));
+	m.topOver = y1 - ground.at(ox, oz);
 	std::vector<std::pair<double, double>> upH;	// height over the ground, area
 	for (const WorldShape* s : use)
 	{
@@ -290,6 +297,7 @@ struct Agg
 	std::vector<double> upArea, upAreaLow, upAreaWalk, cutArea, coverArea, baseMean, originDelta, height, footprint, baseRel, topRel, pUnder, pThrough, pOver, upHmed;
 	double upHmin = 1e30, upHmax = -1e30, baseMin = 1e30, baseMax = -1e30;
 	std::vector<std::string> sites;
+	double extMax = 0, reachMax = 0, topMax = -1e30;	// the doodad class: the largest over the measured placements
 
 	void add(const Meas& m)
 	{
@@ -299,6 +307,9 @@ struct Agg
 			++empty;
 			return;
 		}
+		extMax = std::max(extMax, m.ext);
+		reachMax = std::max(reachMax, m.reach);
+		topMax = std::max(topMax, m.topOver);
 		if (measured - empty == 1)
 			first = m;
 		upArea.push_back(m.upArea);
@@ -462,14 +473,122 @@ std::string buildingType(const kdata::GameData& gd, const kdata::Record* r)
 	return out;
 }
 
+// ---- the doodad class (kenshi-k16.7.387): small wilderness objects whose navmesh deltas the whole-world check judges instead of failing ----
+// Size limits, from the census distribution (README of this change): an object's collision xz bbox longer side and its highest surface over
+// the ground at its origin, the largest over the measured placements. TreeFall03-05 (over 200 u long) are IN through the override column.
+constexpr double kMaxExt = 200.0, kMaxHeight = 60.0;
+
+struct Doodad
+{
+	std::string source, id, name;
+	std::size_t count = 0;
+	Agg agg;
+	std::vector<std::array<double, 2>> at;	// zone-placed buildings: the placements, for the interior-volume rule
+	std::string noRule;	// the first exclusion rule that fits, or empty
+	Doodad(std::string source_, std::string id_, std::string name_, std::size_t count_, Agg agg_) : source(std::move(source_)), id(std::move(id_)), name(std::move(name_)), count(count_), agg(std::move(agg_)) {}
+};
+
+std::string kindOf(const std::string& name)
+{
+	std::string n;
+	for (const char c : name)
+		n += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	const auto has = [&](std::initializer_list<const char*> words)
+	{
+		for (const char* w : words)
+			if (n.find(w) != std::string::npos)
+				return true;
+		return false;
+	};
+	if (has({ "treefall", "fallen", "log" }))
+		return "fallen tree";
+	if (has({ "stump" }))
+		return "stump";
+	if (has({ "junk", "wreck", "drone", "scrap", "debris" }))
+		return "junk";
+	if (has({ "rock", "boulder", "stone", "menhir", "outcrop", "nodule", "gravel", "pile" }))
+		return "rock";
+	if (has({ "tree", "palm", "cact", "plant", "brush", "grass", "lichen", "yucka", "trumpet", "clover", "flower", "urchin", "hydra", "stem", "spindle" }))
+		return "plant";
+	return "prop";
+}
+
+// navcheck_doodads.tsv: one row per record. A hand override (columns override / override_reason) survives a regeneration.
+void writeDoodads(const std::string& path, std::vector<Doodad>& doodads, const std::vector<std::array<double, 3>>& interiorVolumes)
+{
+	std::map<std::string, std::pair<std::string, std::string>> overrides;	// source/id -> override, reason
+	{
+		std::ifstream old(path);
+		std::string line;
+		while (std::getline(old, line))
+		{
+			if (line.empty() || line[0] == '#' || line.starts_with("source	"))
+				continue;
+			std::vector<std::string> f;
+			std::istringstream in(line);
+			for (std::string v; std::getline(in, v, '\t');)
+				f.push_back(v);
+			if (f.size() >= 13 && !f[11].empty())
+				overrides[f[0] + "/" + f[1]] = { f[11], f[12] };
+		}
+	}
+	std::sort(doodads.begin(), doodads.end(), [](const Doodad& a, const Doodad& b) { return std::tie(a.source, a.name, a.id) < std::tie(b.source, b.name, b.id); });
+	std::ofstream f(path);
+	f << "# Small wilderness doodads for the whole-world navmesh check (kenshi-k16.7.387): written by knav_object_census (rerun it; the override columns are kept).\n"
+		"# One row per record of FOLIAGE_MESH (foliage), MAP_FEATURES (feature) and zone-placed BUILDING (building). A record is IN when no exclusion rule fits and\n"
+		"# its collision is small: ext_u (xz bbox, longer side) <= " << num(kMaxExt) << " and height_u (highest surface over the ground at the origin) <= " << num(kMaxHeight)
+		<< ", the largest over the measured placements.\n"
+		"# Exclusion rules, first fit: interior mask / wall, gate, ramp / use node (functionality, turret, inventory, ore: building type) / walkable deck (path mode 3) / furniture /\n"
+		"# building, mine / name is a wall, bridge, walkway, deck, ramp, gate, stair, arch (features) / no collision / size / inside an interior volume (a placement within an\n"
+		"# interior-masked building's bbox circle). reach_u = the farthest bbox corner from the origin: the footprint radius knav_navcheck attributes polygons by.\n"
+		"# override: in | out, with a reason, decides over the rule.\n"
+		"source\trecord_id\tname\tkind\tplacements\tmeasured\text_u\treach_u\theight_u\tin\trule\toverride\toverride_reason\n";
+	for (Doodad& d : doodads)
+	{
+		const std::size_t geometry = d.agg.measured - d.agg.empty;
+		std::string rule = d.noRule;
+		{
+			std::string lower;
+			for (const char c : d.name)
+				lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			for (const char* w : { "house", "hut", "shack", "ruin", "wreck", "tower" })
+				if (rule.empty() && lower.find(w) != std::string::npos)
+					rule = "name: house, hut, shack, ruin, wreck or tower";
+		}
+		if (rule.empty() && geometry == 0)
+			rule = "no collision";
+		if (rule.empty() && (d.agg.extMax > kMaxExt || d.agg.topMax > kMaxHeight))
+			rule = "size";
+		std::size_t inside = 0;
+		for (const auto& a : d.at)
+			for (const auto& v : interiorVolumes)
+				if (std::hypot(a[0] - v[0], a[1] - v[1]) <= v[2])
+				{
+					++inside;
+					break;
+				}
+		if (rule.empty() && inside > 0)
+			rule = "inside an interior volume (" + std::to_string(inside) + ")";
+		bool in = rule.empty();
+		const auto o = overrides.find(d.source + "/" + d.id);
+		if (o != overrides.end())
+			in = o->second.first == "in";
+		f << d.source << '\t' << d.id << '\t' << d.name << '\t' << kindOf(d.name) << '\t' << d.count << '\t' << geometry << '\t' << (geometry ? num(d.agg.extMax) : "-") << '\t'
+			<< (geometry ? num(d.agg.reachMax) : "-") << '\t' << (geometry ? num(d.agg.topMax) : "-") << '\t' << in << '\t' << (rule.empty() ? "in: small" : "out: " + rule)
+			<< '\t' << (o != overrides.end() ? o->second.first : "") << '\t' << (o != overrides.end() ? o->second.second : "") << '\n';
+	}
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
+	std::vector<Doodad> doodads;
+	std::vector<std::array<double, 3>> interiorVolumes;	// x, z, reach of every placement with an interior mask
 	std::vector<std::array<double, 4>> orePlacements;	// x, z, y, record index of the zone-placed ore nodes (class "ore node")
 	if (argc < 2)
 	{
-		std::fprintf(stderr, "usage: knav_object_census OUT_DIR [DATA_DIR]\n");
+		std::fprintf(stderr, "usage: knav_object_census OUT_DIR [DATA_DIR [DOODADS_TSV]]\n");
 		return 2;
 	}
 	const std::string out = argv[1];
@@ -530,7 +649,15 @@ int main(int argc, char** argv)
 				for (const auto* p : list)
 					orePlacements.push_back({ p->x, p->z, p->y, r->stringOr("building group") == "Copper Resource" ? 1.0 : 0.0 });
 			const bool skip = cls.starts_with("building with interior mask");
-			if (!skip)
+			if (skip)
+				for (const auto* p : list)
+				{
+					std::vector<WorldShape> shapes;
+					lib.addBuilding(*p, shapes, cov);
+					if (const Meas m = measure(shapes, ground, p->x, p->y, p->z); m.any)
+						interiorVolumes.push_back({ p->x, p->z, m.reach });
+				}
+			else
 				for (const auto* p : list)
 				{
 					std::vector<WorldShape> shapes;
@@ -550,6 +677,20 @@ int main(int argc, char** argv)
 					if (std::find(agg.sites.begin(), agg.sites.end(), s) == agg.sites.end())
 						agg.sites.push_back(s);
 				}
+			{
+				Doodad d{ "building", id, r->name, list.size(), agg };
+				std::string no;
+				if (skip) no = "interior mask";
+				else if (cls.starts_with("wall")) no = "wall / gate / ramp";
+				else if (!functions.empty() || turret || r->boolOr("has inventory", false)) no = "use node (functionality, turret or inventory)";
+				else if (r->intOr("path mode", 2) == 3) no = "walkable deck (path mode 3)";
+				else if (r->boolOr("is interior furniture", false) || r->boolOr("is exterior furniture", false) || r->stringOr("building category") == "INTERIOR") no = "furniture";
+				else if (cls.starts_with("ore node") || cls.starts_with("mine") || r->stringOr("building category") == "BUILDINGS") no = "building / mine";
+				for (const auto* p : list)
+					d.at.push_back({ p->x, p->z });
+				d.noRule = no;
+				doodads.push_back(std::move(d));
+			}
 			f << cls << '\t' << list.size() << '\t' << r->name << '\t' << id << '\t' << r->stringOr("building group") << '\t' << r->stringOr("building category")
 				<< '\t' << r->intOr("path mode", 2) << '\t' << mask << '\t' << flags << '\t' << fn << '\t' << turret << '\t' << collisionParts << "/" << parts
 				<< '\t' << agg.row() << '\t' << joinSites(agg.sites) << '\n';
@@ -628,6 +769,16 @@ int main(int argc, char** argv)
 				if (std::find(a.sites.begin(), a.sites.end(), s) == a.sites.end())
 					a.sites.push_back(s);
 			}
+			{
+				Doodad d{ "feature", id, r ? r->name : "(missing)", list.size(), a };
+				std::string lower;
+				for (const char c : d.name)
+					lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+				for (const char* w : { "wall", "bridge", "walkway", "deck", "ramp", "gate", "stair", "arch" })
+					if (lower.find(w) != std::string::npos)
+						d.noRule = "name: wall, bridge, walkway, deck, ramp, gate, stair or arch";
+				doodads.push_back(std::move(d));
+			}
 			f << id << '\t' << (r ? r->name : "(missing)") << '\t' << list.size() << '\t' << coll << '\t' << nonuniform << '\t' << (model == nullptr) << '\t' << a.row() << '\t' << joinSites(a.sites) << '\n';
 		}
 		std::printf("features %zu placements, %zu records\n", features.placements().size(), byRecord.size());
@@ -689,10 +840,17 @@ int main(int argc, char** argv)
 					if (std::find(a.sites.begin(), a.sites.end(), s) == a.sites.end())
 						a.sites.push_back(s);
 				}
+			{
+				Doodad d{ "foliage", id, r ? r->name : "(missing)", e.count, a };
+				if (!buildingType(gd, r).empty())
+					d.noRule = "use node (ore: building type)";
+				doodads.push_back(std::move(d));
+			}
 			f << id << '\t' << (r ? r->name : "(missing)") << '\t' << e.count << '\t' << coll << '\t' << (r && r->boolOr("walkable", false)) << '\t'
 				<< (r ? num(r->floatOr("navmesh cutter", 0.0f)) : "0") << '\t' << buildingType(gd, r) << '\t' << a.row() << '\t' << joinSites(a.sites) << '\n';
 		}
 		std::printf("foliage records %zu\n", fol.size());
+		writeDoodads(argc > 3 ? argv[3] : out + "/navcheck_doodads.tsv", doodads, interiorVolumes);
 		// the zone-placed Iron / Copper Resource records against the foliage rocks that carry a `building type`: nearest rock in xz
 		std::vector<double> dist, dy;
 		for (const auto& o : orePlacements)

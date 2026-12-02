@@ -23,6 +23,7 @@ intended feature ahead of the decided floor under it.
 | AI packages: faithful native runtime + optional Lua override (2026-11-07) | Decided |
 | Three AI layers and their techniques | Decided in outline; techniques intended |
 | Per-traveller path cost (squad min-stat profile) | Decided |
+| Positions: characters on the navmesh, 3D targets, one snap, contained-in-object (2026-12-01) | Decided |
 | Direct drive protocol (drive state, heading, resend) | Intended |
 | Gate portals with access policies | Mechanism decided and implemented (nav); first town rules implemented (PROVISIONAL, "Town gates, first slice"); guards, queues, opening state intended |
 | Living towns: posts, escalation | Intended |
@@ -1231,6 +1232,42 @@ half-turn-per-second yaw.
   resort against a terminal stall: counted in `ResidentStats::leaderWarps`, logged to stderr, and printed by `ksim_soak` (should be 0).
 - **Turn in place** (drive 0 in the drive hold) and **operator facing** use the same turn: SIMLINK.md section 12,
   `docs/reference/MINE_SELL_SLICE.md` MQ16.
+
+### Positions: the navmesh is the world (decided 2026-12-01, user; review kenshi-k16.7.394)
+
+The inventory of today's height-less goals and the migration order are on kenshi-k16.7.394 and its follow-up items.
+1. **A character stands on the navmesh.** Its position is a mesh point (x, y, z with the mesh's y). Only the walker and the snap
+   write it.
+2. **Everything else is a 3D world point** from game data or the player: objects, sites, doors, clicks. Nothing at Full detail is 2D.
+3. **One conversion:** the nearest mesh point in 3D within a named reach (one table of reaches). The result replaces the goal. No
+   result means unreachable, reported, never guessed.
+4. **Using an object is standing on the mesh within its interact distance** (a horizontal reach and a vertical band). An object
+   need not be on or near the mesh to exist.
+5. **Heights come from three places only:** the navmesh (characters), game data (objects and sites), the terrain heightmap (placing a
+   building, the seed for an outdoor point). Never a render mesh, never zero, never the walker's own height for a goal.
+6. **2D is for what has no mesh character:** squad tokens, the map, the camera; and for offsets (a dodge, a scatter, a formation
+   slot). An honest 2D source reaches the mesh through one named outdoor rule (terrain seed, then the snap), not "any height",
+   "nearest y = 0" or "the walker's level".
+7. **Collision is for sight, shots and the bake.** It is never the ground.
+8. **The client draws; the server decides.** The wire carries the mesh point; where the feet appear is the client's ray.
+9. **Contained in an object** (a cage, a bed; user 2026-12-01): the character's place is the object, not a mesh point. The sim holds
+   which object (and slot), the client animates it there (standing or sitting in a cage, lying on a bed). It keeps one reference
+   point, the object's slot point from data, for visibility only: sight, line of sight, shots and blows aim at it ("You can still
+   shoot someone in a bed", user 2026-12-01). It is no mesh point: no walker, no snap, no off-mesh correction while contained.
+   Leaving goes through rule 3 from the object's use point.
+
+Types: `MeshPoint` (rule 1: made only by the walker and the snap; a polygon ref may be cached beside it, never saved), `WorldPoint`
+(rule 2), the existing `GroundPoint` (rule 6). Polygon ids are not a saved position: they change on every rebake. Combat is already
+2D displacement on the mesh (a dodge up a ramp works) and stays so.
+
+In code (kenshi-k16.7.400): `knav/points.hpp` holds `MeshPoint`, `WorldPoint`, the reach table (`knav::reach`), `toMesh` (the one conversion) and
+`outdoorMesh` (terrain seed, then the snap; `MeshNavigator::outdoorMesh` supplies the heightmap). `planRoute` and `Simulation::routeRetry` take a
+`WorldPoint` goal; a 2D source (a map click, a far-leg marker, a token start) goes through `outdoorMesh` first. The walker's level, "nearest y = 0"
+and "any height" are gone as goal heights.
+
+Positions 6 (kenshi-k16.7.410): the chase / follow last-seen point, a gate crew post, a turret post and an alarm point carry a height (save v142);
+`walkToPoint` is the outdoor rule (`outdoorMesh`, no mesh point = no walk); a scenario container's use point goes through the same snap; a
+building's search spots and a victim's walk take their own y. Patrol / wander / town / home points stay on the outdoor rule (rwh.376).
 
 ### Talk approach goal (decided 2026-11-02)
 

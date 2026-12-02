@@ -27,7 +27,7 @@ int main(int argc, char** argv)
 	knav::TravelFilter t4; t4.radius = 4.0f;
 	test::require(query.walkLeg({66470.f, 970.f, -53110.f}, {66471.f, 970.f, -53110.f}, 4.0f, t4), "ground east of the hole");
 	// The leg whose line clears the hole is near-straight on either mesh (native 641.5 u of 639.9).
-	const Route r = nav->routeFrom({(float)sx, 970.f, (float)sz}, gx, gz, std::nullopt, false, 4.0, true, false);
+	const Route r = nav->routeFrom({(float)sx, 970.f, (float)sz}, gx, gz, std::nullopt, false, 4.0, true);
 	test::require(r.found, "route found");
 	double len = 0, px = sx, pz = sz;
 	for (const auto& p : r.points) { len += std::hypot(p.x - px, p.z - pz); px = p.x; pz = p.z; }

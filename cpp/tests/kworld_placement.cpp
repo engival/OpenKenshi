@@ -90,10 +90,9 @@ int main()
 				+ entry.qy * entry.qy + entry.qz * entry.qz);
 			if (std::abs(norm - 1.0) > 2e-3)
 				++nonUnit;
-			// zoneBuildingY: node y + max(sea plane, terrain), or node y + terrain for a door building.
-			const double terrain = heightmap.height(entry.x, entry.z);
-			worstRecompute = std::max(worstRecompute, std::min(std::abs(entry.relativeY + std::max(kworld::kSeaPlane, terrain) - entry.y),
-				std::abs(entry.relativeY + terrain - entry.y)));
+			// zoneBuildingY: node y + max(sea plane, ground on the zone's 36 u cache), or node y + ground for a door building.
+			worstRecompute = std::max(worstRecompute, std::min(std::abs(kworld::zoneBuildingY(heightmap, entry.x, entry.z, entry.relativeY) - entry.y),
+				std::abs(kworld::zoneBuildingY(heightmap, entry.x, entry.z, entry.relativeY, true) - entry.y)));
 		}
 		test::require(withScale == static_cast<std::size_t>(number(expected, "resolved")),
 			"resolved scale count mismatch");
@@ -104,7 +103,7 @@ int main()
 		test::require(outsideCell == 0,
 			std::to_string(outsideCell) + " placements outside their file's cell");
 		test::require(nonUnit == 0, std::to_string(nonUnit) + " non-unit quaternions");
-		test::require(worstRecompute < 1e-9, "absolute y is not relative y + max(100, terrain)");
+		test::require(worstRecompute < 1e-9, "absolute y is not relative y + max(100, ground)");
 
 		// COLLISION_FORMAT.md section 4 worked example.
 		const kworld::PlacedInstance* example = nullptr;

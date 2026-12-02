@@ -12,6 +12,7 @@
 #include "ksim/economy/trade.hpp"
 
 #include "kdata/gamedata.hpp"
+#include "kworld/coords.hpp"
 #include "kworld/gamedata.hpp"
 
 #include <algorithm>
@@ -75,7 +76,7 @@ InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* ar
 		return target;
 	ecs.each([&](flecs::entity entity, const state::Id& instance, const state::GroundItem& item)
 	{
-		if (instance.value != id)
+		if (instance.value != id || !item.usable())
 			return;
 		target = {InteractKind::GroundItem, entity.id(), id, item.useX, item.useY, item.useZ};
 		target.reach = kReachGroundItem;
@@ -85,7 +86,7 @@ InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* ar
 		return target;
 	ecs.each([&](flecs::entity entity, const state::Id& instance, const state::Container& container)
 	{
-		if (instance.value != id)
+		if (instance.value != id || !container.usable())
 			return;
 		target = {InteractKind::Container, entity.id(), id, container.useX, container.useY, container.useZ};
 		target.reach = kReachStorage;
@@ -109,16 +110,28 @@ InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* ar
 	});
 	if (target.kind == InteractKind::None && sim != nullptr)
 	{
-		// A cage building's key (order 60 by a carrier, kenshi-k16.6.739): the walk goes to the cage's walk spot.
-		if (const routines::SiteEntry* cage = sim->cageOf(id))
+		// A cage building's key (order 60 by a carrier, kenshi-k16.6.739): rwh.321 section 1, the walk and the reach are to the cage building's
+		// (Simulation::cagePutSpot: the placement's origin, or the piece's own spot inside a shop) origin (XZ), its `use range` moving and twice that stopped; inside the footprint x 1.2 passes at once.
+		if (const routines::SiteEntry* cage = sim->cageOf(id); cage != nullptr)
 		{
+			const Simulation::CagePutSpot spot = sim->cagePutSpot(*cage, false);
 			target.kind = InteractKind::Cage;
 			target.id = id;
-			target.x = cage->x;
-			target.y = cage->hasY ? cage->y : 0.0;
-			target.z = cage->z;
-			target.reach = kReachCage;
-			target.reachStopped = 2.0 * kReachCage;
+			target.x = spot.x;
+			target.y = spot.y;
+			target.z = spot.z;
+			target.reach = spot.reach;
+			target.reachStopped = 2.0 * spot.reach;
+			if (const BuildingSite* building = spot.building) // its own placement: the footprint x 1.2 passes; a layout piece has reach only
+			{
+				const double spanX = std::fabs(building->halfA * building->axisX) + std::fabs(building->halfB * building->axisZ);
+				const double spanZ = std::fabs(building->halfA * building->axisZ) + std::fabs(building->halfB * building->axisX);
+				target.boxMinX = building->cx - spanX;
+				target.boxMaxX = building->cx + spanX;
+				target.boxMinZ = building->cz - spanZ;
+				target.boxMaxZ = building->cz + spanZ;
+			}
+			target.reachY = kProducerReachY; // UNSURE: the s69 vertical gate (same floor, or dy < 15 / 45 / 130) is not modelled; the producer's band stands in
 		}
 		// A kind 12 machine (converter, turret): no entity, so last; a furnace's container entity and a producer answered above.
 		if (const MachineSite* site = sim->machineSiteOf(id))
@@ -139,11 +152,11 @@ InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* ar
 	return target;
 }
 
-double functionalityReach(const kdata::GameData& data, std::string_view pieceSid, std::int32_t function, bool stopped) noexcept
+double functionalityReach(const kdata::GameData& data, std::string_view pieceSid, std::int32_t function, bool stopped, double missing) noexcept
 {
 	// dt22 (the s69 pre-task gate): the fitting functionality record's `use range`, the producer's field (producers.cpp). 20 when
 	// the piece's record or the field is missing (UNSURE: no data hits that path; the producer default stands in).
-	double range = 20.0;
+	double range = missing;
 	const kdata::Record* piece = pieceSid.empty() ? nullptr : data.find(std::string(pieceSid));
 	if (const kdata::RefCategory* functions = piece != nullptr ? piece->findRefs("functionality") : nullptr)
 		for (const kdata::RefEntry& entry : functions->entries)
@@ -151,7 +164,7 @@ double functionalityReach(const kdata::GameData& data, std::string_view pieceSid
 			const kdata::Record* record = entry.v0 == kdata::kReferenceRemoved ? nullptr : data.find(entry.targetID);
 			if (record == nullptr || record->intOr("function", 0) != function)
 				continue;
-			range = static_cast<double>(record->floatOr("use range", 20.0f));
+			range = static_cast<double>(record->floatOr("use range", static_cast<float>(missing)));
 			break;
 		}
 	return stopped ? 2.0 * range : range;
@@ -700,9 +713,36 @@ double layoutFurnishHand(const routines::Layout& layout, const kdata::GameData& 
 	return layoutHand(building, furniture);
 }
 
+// A thing is furnished when its zone's mesh is loaded: it is not made before (a streaming mesh brings the zone later), and from then on
+// it exists whether or not the mesh reaches it.
+bool zoneFurnished(const MeshNavigator& navigation, double x, double z)
+{
+	return navigation.zoneLoaded(kworld::zoneCellOf(x, z));
+}
+
+// The use point of a container or node: the mesh point nearest its origin within the interact reach of its footprint (kInteractReach xz past
+// the footprint's larger half extent `half`, kInteractReachY vertical), so a big chest whose origin is off the mesh but whose side is
+// reachable stays usable. None in reach: the thing exists with no use point (setNoUse) and is counted in `unusable`, never skipped
+// (kenshi-k16.7.399). The footprint is a disc here (the rotation is not applied): it over-reaches along a long piece's short side.
+template <typename Thing>
+void placeUse(const MeshNavigator& navigation, Thing& thing, double half, std::size_t* unusable)
+{
+	const auto spot = navigation.walker().snap({thing.x, thing.y, thing.z}, kInteractReach + half, nullptr, kInteractReachY);
+	if (spot)
+	{
+		thing.useX = spot->x;
+		thing.useY = spot->y;
+		thing.useZ = spot->z;
+	} else {
+		thing.setNoUse();
+		if (unusable != nullptr)
+			++*unusable;
+	}
+}
+
 } // namespace
 
-std::size_t spawnMeshContainers(Simulation& sim, const MeshNavigator& navigation, const kdata::Record* contents)
+std::size_t spawnMeshContainers(Simulation& sim, const MeshNavigator& navigation, const kdata::Record* contents, std::size_t* unusable)
 {
 	std::size_t count = 0;
 	const std::vector<OwnedTown> towns = ownedTowns(sim.world().ecs());
@@ -745,8 +785,7 @@ std::size_t spawnMeshContainers(Simulation& sim, const MeshNavigator& navigation
 		}
 		if (const kdata::Record* record = gd != nullptr ? gd->find(site.recordSid) : nullptr; record != nullptr && !isItemContainer(*gd, *record))
 			continue;
-		const auto spot = navigation.walker().snap({site.x, site.y, site.z}, kContainerSnap);
-		if (!spot)
+		if (!zoneFurnished(navigation, site.x, site.z))
 			continue;
 		state::Container box;
 		box.key = site.key;
@@ -755,14 +794,12 @@ std::size_t spawnMeshContainers(Simulation& sim, const MeshNavigator& navigation
 		box.x = site.x;
 		box.y = site.y;
 		box.z = site.z;
-		box.useX = spot->x;
-		box.useY = spot->y;
-		box.useZ = spot->z;
+		const kdata::Record* siteRecord = gd != nullptr ? gd->find(site.recordSid) : nullptr;
+		placeUse(navigation, box, siteRecord != nullptr ? sim.footprintHalf(*siteRecord) : 0.0, unusable);
 		// The building's faction, as for its doors (GATES_CARRY_LIVE.md b): the instance's own `owner faction ID`, else the town's.
 		box.ownerSid = !site.ownerFaction.empty() ? site.ownerFaction : nearestOwner(towns, site.x, site.z);
 		box.locked = site.locked;
 		box.lockLevel = doorLockLevel(gd.get(), box.ownerSid, site.recordSid, site.key);
-		const kdata::Record* siteRecord = gd != nullptr ? gd->find(site.recordSid) : nullptr;
 		sim.spawnContainer(std::move(box), list.draw(sim, site.key, siteRecord));
 		haveKeys.insert(site.key);
 		++count;
@@ -798,8 +835,7 @@ std::size_t spawnMeshContainers(Simulation& sim, const MeshNavigator& navigation
 					continue;
 				}
 				const std::array<double, 3> at = layoutToWorld(building, hand, piece.x, piece.y, piece.z);
-				const auto spot = navigation.walker().snap({at[0], at[1], at[2]}, kContainerSnap);
-				if (!spot)
+				if (!zoneFurnished(navigation, at[0], at[2]))
 					continue;
 				state::Container box;
 				box.key = key;
@@ -809,9 +845,7 @@ std::size_t spawnMeshContainers(Simulation& sim, const MeshNavigator& navigation
 				box.x = at[0];
 				box.y = at[1];
 				box.z = at[2];
-				box.useX = spot->x;
-				box.useY = spot->y;
-				box.useZ = spot->z;
+				placeUse(navigation, box, sim.footprintHalf(*record), unusable);
 				const auto owner = owners.find(building.key);
 				box.ownerSid = owner != owners.end() ? owner->second : nearestOwner(towns, at[0], at[2]);
 				box.locked = record->boolOr("has lock", false);
@@ -904,6 +938,7 @@ bool fillItemNode(Simulation& sim, state::ItemNode& node)
 		item.useX = node.useX;
 		item.useY = node.useY;
 		item.useZ = node.useZ;
+		item.hasUse = node.hasUse; // a node with no use point puts out an item nobody can reach (kenshi-k16.7.399)
 		item.ownerSid = node.ownerSid;
 		node.item = sim.spawnGroundItem(std::move(item)).get<state::Id>()->value;
 		node.refillTick = 0;
@@ -914,7 +949,7 @@ bool fillItemNode(Simulation& sim, state::ItemNode& node)
 
 } // namespace
 
-std::size_t spawnMeshItemNodes(Simulation& sim, const MeshNavigator& navigation)
+std::size_t spawnMeshItemNodes(Simulation& sim, const MeshNavigator& navigation, std::size_t* unusable)
 {
 	const routines::LayoutLibrary* layouts = sim.interiorLayouts();
 	if (layouts == nullptr || sim.gameData() == nullptr)
@@ -941,8 +976,7 @@ std::size_t spawnMeshItemNodes(Simulation& sim, const MeshNavigator& navigation)
 			if (have.count(key) != 0)
 				continue;
 			const std::array<double, 3> at = layoutToWorld(building, hand, piece.x, piece.y, piece.z);
-			const auto spot = navigation.walker().snap({at[0], at[1], at[2]}, kContainerSnap);
-			if (!spot)
+			if (!zoneFurnished(navigation, at[0], at[2]))
 				continue;
 			state::ItemNode node;
 			node.key = key;
@@ -950,9 +984,7 @@ std::size_t spawnMeshItemNodes(Simulation& sim, const MeshNavigator& navigation)
 			node.x = at[0];
 			node.y = at[1];
 			node.z = at[2];
-			node.useX = spot->x;
-			node.useY = spot->y;
-			node.useZ = spot->z;
+			placeUse(navigation, node, 0.0, unusable);
 			const auto owner = buildingOwner.find(building.key);
 			// The original hands it to the building's owning squad (its leader), else nobody (itemgroup_static.md c); ours is that
 			// squad's faction, the placement's owner faction.
@@ -1003,19 +1035,15 @@ void Simulation::stepItemNodes(std::uint64_t now)
 flecs::entity spawnContainerAt(Simulation& sim, const MeshNavigator& navigation, const kdata::Record* contents,
 	const std::string& recordSid, double x, double y, double z, std::uint64_t key)
 {
-	const auto spot = navigation.walker().snap({x, y, z}, kContainerSnap * 5.0);
-	if (!spot)
-		return {};
 	state::Container box;
 	box.recordSid = recordSid;
 	box.x = x;
 	box.y = y;
 	box.z = z;
-	box.useX = spot->x;
-	box.useY = spot->y;
-	box.useZ = spot->z;
+	const kdata::Record* record = sim.gameData() != nullptr ? sim.gameData()->find(recordSid) : nullptr;
+	placeUse(navigation, box, record != nullptr ? sim.footprintHalf(*record) : 0.0, nullptr);
 	box.ownerSid = nearestOwner(ownedTowns(sim.world().ecs()), x, z);
-	return sim.spawnContainer(std::move(box), ContentsList(contents).draw(sim, key, sim.gameData() != nullptr ? sim.gameData()->find(recordSid) : nullptr));
+	return sim.spawnContainer(std::move(box), ContentsList(contents).draw(sim, key, record));
 }
 
 flecs::entity Simulation::spawnDoor(state::Door door)
@@ -1911,23 +1939,6 @@ void Simulation::stepDoorSteps()
 	flecs::world& ecs = ecsMutable();
 	const auto& members = combat_->members();
 	const kdata::GameData* gd = gameData_.get();
-	const std::int32_t weaponType = gd != nullptr ? kworld::itemTypeByName("WEAPON") : -1;
-	// The carried melee weapon the planner would equip: the first carried WEAPON record.
-	const auto carriedWeapon = [&](std::uint64_t actorId) -> std::string
-	{
-		if (gd == nullptr)
-			return {};
-		const state::Inventory* held = fighterEntity(actorId).get<state::Inventory>();
-		if (held == nullptr)
-			return {};
-		for (const state::Inventory::Entry& entry : held->items)
-		{
-			const kdata::Record* record = entry.slot == state::Inventory::kCarried ? gd->find(entry.itemSid) : nullptr;
-			if (record != nullptr && record->type == weaponType)
-				return entry.itemSid;
-		}
-		return {};
-	};
 	// The planner's facts for `actorId` at a door it may not open (DOORS.md section 6, door_plan.hpp). The relation is the owner
 	// faction's view of the actor; a factionless actor counts as hostile, a door nobody owns has no kind.
 	const auto decide = [&](std::uint64_t actorId, const state::Fighter& actor, const state::Door& door, std::uint64_t doorId)
@@ -1949,8 +1960,8 @@ void Simulation::stepDoorSteps()
 			wholeArm = wholeArm || !part.severed();
 		}
 		facts.workingArm = !anyArm || wholeArm;
-		facts.weaponInHand = actor.weapon.weaponType != 5;
-		facts.weaponCarried = !facts.weaponInHand && !carriedWeapon(actorId).empty();
+		facts.weaponInHand = actor.weapon.weaponType != 5 || weaponInHands(actorId); // wielded, or fists drawn by an earlier 6
+		facts.weaponCarried = !facts.weaponInHand && !weaponFor6(actorId).empty();
 		std::string actorSid;
 		if (const state::Allegiance* allegiance = fighterEntity(actorId).get<state::Allegiance>())
 			actorSid = allegiance->factionSid;
@@ -2125,7 +2136,7 @@ void Simulation::stepDoorSteps()
 					break;
 				case DoorPlan::Bash:
 					if (decision.equipFirst)
-						equipItem(id, carriedWeapon(id), true); // UNSURE: instant
+						drawWeapon(id); // 6: the sheathed or carried weapon, else nothing to equip and the fists stay (rwh.242); UNSURE: instant
 					toPhase(2);
 					break;
 				case DoorPlan::Pick:
@@ -2345,7 +2356,7 @@ void Simulation::stepDoorSteps()
 					break;
 				case DoorPlan::Bash:
 					if (decision.equipFirst)
-						equipItem(id, carriedWeapon(id), true); // UNSURE: instant
+						drawWeapon(id); // 6: the sheathed or carried weapon, else nothing to equip and the fists stay (rwh.242); UNSURE: instant
 					step.phase = 2;
 					step.remaining = doorPhaseSeconds(2, *door);
 					break;
@@ -2571,7 +2582,7 @@ void Simulation::stepInteractions()
 			carrier->clearRoute();
 			carrier->forwardSpeed = 0.0;
 			carrier->lateralSpeed = 0.0;
-			imprison(members[i].id, carrier->carrying, *cage);
+			imprison(members[i].id, carrier->carrying, *cage); // places the body in the cage machine itself
 			mirrorFighter(members[i].id);
 			finish(InteractEvent::kDone);
 			continue;
@@ -2704,7 +2715,7 @@ void Simulation::stepInteractions()
 					if (!body->mount.mounted())
 					{
 						sheatheWeapon(members[i].id, true);
-						if (gun == nullptr || !combat_->mountTurret(members[i].id, site->key, post->x, post->z, post->yaw, combat_->data().makeTurretGun(*gameData_, *gun)))
+						if (gun == nullptr || !combat_->mountTurret(members[i].id, site->key, post->x, post->y, post->z, post->yaw, combat_->data().makeTurretGun(*gameData_, *gun)))
 							finish(InteractEvent::kRefused);
 					}
 					continue;

@@ -167,9 +167,8 @@ int main(int argc, char** argv)
 				world.doors(r.doors == "shut");
 				knav::RouteRequest req;
 				req.from = { r.sx, r.sy, r.sz };
-				req.toX = r.gx; req.toZ = r.gz;
-				if (!r.anyY)
-					req.toY = r.gy;
+				const std::optional<knav::MeshPoint> outdoor = r.anyY ? knav::outdoorMesh(*world.query, r.gx, r.gz, std::nullopt) : std::nullopt;
+				req.to = { r.gx, r.anyY ? (outdoor ? outdoor->y() : r.gy) : r.gy, r.gz };
 				req.radius = r.radius;
 				const knav::RoutePlan plan = knav::planRoute(*world.mesh, *world.query, world.sets, req);
 				found = plan.found;
@@ -188,6 +187,23 @@ int main(int argc, char** argv)
 			}
 			const bool pass = r.expect == "route" ? reached : !reached;
 			failed += pass ? 0 : 1;
+			if (!pass && r.expect == "route" && world.mesh)
+			{
+				// Dev aid: where the search closed. The partial path's last point at the route's radius and at 0, so a clearance refusal shows.
+				const knav::Point from{ static_cast<float>(r.sx), static_cast<float>(r.sy), static_cast<float>(r.sz) };
+				const knav::Point to{ static_cast<float>(r.gx), static_cast<float>(r.anyY ? r.sy : r.gy), static_cast<float>(r.gz) };
+				const knav::Point ext{ 340.0f, r.anyY ? 1.0e5f : 340.0f, 340.0f };
+				for (const double radius : { r.radius, 0.0 })
+				{
+					knav::TravelFilter travel;
+					travel.radius = static_cast<float>(radius);
+					const knav::PathResult pr = world.query->findPath(from, to, ext, travel);
+					const knav::Point stop = pr.points.empty() ? knav::Point{ 0, 0, 0 } : pr.points.back();
+					std::fprintf(stderr, "stop %s r=%.1f: found %d complete %d failure %d points %zu last (%.1f %.1f %.1f) to goal %.1f\n", r.name.c_str(), radius,
+						pr.found ? 1 : 0, pr.complete ? 1 : 0, static_cast<int>(pr.failure), pr.points.size(), stop[0], stop[1], stop[2],
+						std::hypot(stop[0] - r.gx, stop[2] - r.gz));
+				}
+			}
 			std::printf("R\t%s\t%s\t%s\t%s\t%d\t%.1f\t%.1f\t%zu\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%s\t%s\t%s\n", r.name.c_str(), r.doors.c_str(), r.expect.c_str(), pass ? "pass" : "FAIL",
 				found ? 1 : 0, length, straight, points, dxz, dy, stopX, stopY, stopZ, zones.c_str(), check.c_str(), r.note.c_str());
 			std::fflush(stdout);

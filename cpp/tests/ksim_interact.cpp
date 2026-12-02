@@ -1140,11 +1140,11 @@ int main(int argc, char** argv)
 						const state::Fighter& live = rig.player();
 						// The server's own click goal (simlink move_to: clickGoal, kenshi-k16.8.10), so the test expects what the server routes.
 						const knav::Position from{live.x, live.y, live.z};
-						const Route closed = nav->routeFrom(from, gx, gz, std::nullopt, false, clearance, true, true);
+						const Route closed = nav->routeFrom(from, gx, gz, std::nullopt, false, clearance, true);
 						if (!closed.found || !through(closed, d))
 							continue;
 						setState(d, 2);
-						const Route shut = nav->routeFrom(from, gx, gz, std::nullopt, false, clearance, true, true);
+						const Route shut = nav->routeFrom(from, gx, gz, std::nullopt, false, clearance, true);
 						if (!shut.found)
 						{
 							++blocked;
@@ -1166,11 +1166,11 @@ int main(int argc, char** argv)
 						// Open again: the route is not much longer than the closed one (open costs less than a closed door; Detour costs
 						// polygon to polygon, so the string-pulled lengths are not strictly ordered: 10 % + 5 units of slack).
 						setState(d, 0);
-						const Route open = nav->routeFrom(from, gx, gz, std::nullopt, false, clearance, true, true);
+						const Route open = nav->routeFrom(from, gx, gz, std::nullopt, false, clearance, true);
 						test::require(open.found && length(open) <= length(closed) * 1.10 + 5.0, "an open door made the route longer");
 						// Closed: the walker takes it and opens the door on the way.
 						setState(d, 1);
-						if (!walkedThrough && through(nav->routeFrom(from, gx, gz, std::nullopt, false, clearance, true, true), d))
+						if (!walkedThrough && through(nav->routeFrom(from, gx, gz, std::nullopt, false, clearance, true), d))
 						{
 							rig.expectApplied(rig.moveTo(self, gx, gz));
 							int walk = 0;

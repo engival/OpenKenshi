@@ -232,14 +232,14 @@ void simulation()
 	};
 	// Before: no road, the walk is the plain route and misses M.
 	sim.setRoadNetwork(std::make_shared<const RoadNetwork>());
-	const Route plain = sim.routeRetry(id, me, gx, gz, std::nullopt, true);
+	const Route plain = sim.routeRetry(id, me, knav::WorldPoint{ gx, spot->y, gz }, true);
 	test::require(plain.found && !passes(plain), "without roads the route is the plain search");
 	// A road from beside the walker through M to beside the goal.
 	const auto net = std::make_shared<const RoadNetwork>(RoadNetwork::fromRoads({
 		road(1, 2, { { spot->x + 5.0, 0, spot->z + 5.0 }, { mx, 0, mz }, { gx - 5.0, 0, gz - 5.0 } }) }));
 	sim.setRoadNetwork(net);
 	sim.forgetPathRetries();
-	const Route viaRoad = sim.routeRetry(id, me, gx, gz, std::nullopt, true);
+	const Route viaRoad = sim.routeRetry(id, me, knav::WorldPoint{ gx, spot->y, gz }, true);
 	test::require(viaRoad.found && passes(viaRoad), "a move over 1000 u takes the road: the route passes the marker");
 	test::require(std::hypot(viaRoad.points.back().x - gx, viaRoad.points.back().z - gz) < 2.0, "and still ends on the goal");
 	// Under 1000 u the road is not asked for: the same road, a goal 600 u along it.
@@ -248,7 +248,7 @@ void simulation()
 	if (shortGoal)
 	{
 		sim.forgetPathRetries();
-		const Route shortRoute = sim.routeRetry(id, me, shortGoal->x, shortGoal->z, std::nullopt, true);
+		const Route shortRoute = sim.routeRetry(id, me, knav::WorldPoint{ shortGoal->x, shortGoal->y, shortGoal->z }, true);
 		test::require(shortRoute.found && !passes(shortRoute), "a move under 1000 u does not take the road");
 	}
 	// The ladder's road rung: the call itself, at the stuck fallback's factor, walks the markers; with no roads it is not found.

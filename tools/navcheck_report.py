@@ -9,17 +9,24 @@ rows of the thresholds file are checked; with it the ratchet rows too: no zone w
 Thresholds (cpp/tests/navcheck_thresholds.tsv, owned by the sim lead; format in its header). A `ratchet` row compares two bakes of one zone, so a zone the baseline did not bake has none; a zone baked in the baseline and not now is
 worse. Exit 0 whatever the verdict (the verdict is in
 verdict.txt and the bead files); exit 2 on a usage or input error.
+
+Doodad class (kenshi-k16.7.387): the reader splits the top-related counts DD_SPLIT into the plain columns (the rest: off the footprints of the small
+wilderness objects of cpp/tests/navcheck_doodads.tsv) and dd_<metric> (on them). Every ratchet row on a split metric fails the zone on the rest only; the same
+row read on dd_<metric> puts the zone under JUDGE (listed with the doodad records and sites, not a FAIL). A `ratchet dd_<metric> world` row is the sanity row: a
+class-wide jump still fails. D rows (one per doodad placement holding counts) name the doodads.
 """
 import os
 import sys
 
 CLASSES = "sl_ground sl_top sl_int st_ground st_top st_int".split()  # slivers / straight corners by class (kenshi-k16.7.348); ship_<name> = the shipped side
-INTS = set(CLASSES + ["ship_" + c for c in CLASSES]) | {"slivers", "ship_slivers", "straight", "ship_straight", "fold_pairs", "open_edges", "tile_open", "steps", "links", "comps", "ship_comps", "int_n", "int_ref", "int_off", "offmesh",
+DD_SPLIT = "slivers straight sl_ground sl_top sl_int st_ground st_top st_int fold_pairs fold_area open_edges tile_open steps links comps island_area cut_area".split()
+DD_INTS = set(DD_SPLIT) - {"fold_area", "island_area", "cut_area"}
+INTS = set(CLASSES + ["ship_" + c for c in CLASSES]) | {"dd_" + c for c in DD_INTS} | {"slivers", "ship_slivers", "straight", "ship_straight", "fold_pairs", "open_edges", "tile_open", "steps", "links", "comps", "ship_comps", "int_n", "int_ref", "int_off", "offmesh", "straight_poly", "ship_straight_poly", "one_way",
 	"int_cut", "int_sealed", "use_n", "use_edge", "use_none", "use_island", "use_off", "use_sealed", "ship_use_off"}
 # lower is better for these (the ratchet reads "worse" as "larger"); every other metric is worse when smaller
-LOWER = set("sl_ground sl_top sl_int st_ground st_top st_int slivers straight fold_pairs fold_area fold_worst open_edges tile_open steps comps island_area cut_area int_off area_dev int_cut use_none use_island use_off routes_bad".split())
+LOWER = {"dd_" + c for c in DD_SPLIT} | set("sl_ground sl_top sl_int st_ground st_top st_int slivers straight fold_pairs fold_area fold_worst open_edges tile_open steps comps island_area cut_area int_off area_dev int_cut use_none use_island use_off routes_bad one_way".split())
 # a world row sums these over the zones baked in both trees; area_ratio / area_dev are then taken from the summed areas of the live zones
-SUMS = "sl_ground sl_top sl_int st_ground st_top st_int ours ours_int ours_sea ours_shallow ours_swim cut_area fold_pairs fold_area slivers straight open_edges tile_open steps links island_area int_ref int_off offmesh int_cut int_sealed use_n use_edge use_none use_island use_off use_sealed ship_use_off".split()
+SUMS = ["dd_" + c for c in DD_SPLIT] + "sl_ground sl_top sl_int st_ground st_top st_int ours ours_int ours_sea ours_shallow ours_swim cut_area fold_pairs fold_area slivers straight open_edges tile_open steps links island_area int_ref int_off offmesh int_cut int_sealed use_n use_edge use_none use_island use_off use_sealed ship_use_off one_way".split()
 BAKED = ("ok", "noship")  # states with a mesh of ours
 
 
@@ -28,12 +35,16 @@ class Bad(Exception):
 
 
 def read_rows(path):
-	"""(columns, {(x, z): zone}, [interior], [unreached interactable]) of a knav_navcheck rows file; Bad when it is not this reader's format."""
-	cols, zones, interiors, uses = None, {}, [], []
+	"""(columns, {(x, z): zone}, [interior], [unreached interactable], [doodad placement]) of a knav_navcheck rows file; Bad when it is not this reader's format."""
+	cols, zones, interiors, uses, doodads = None, {}, [], [], []
 	for line in open(path):
 		f = line.rstrip("\n").split("\t")
 		if f[0] == "#Z":
 			cols = f[5:]
+		elif f[0] == "D":
+			if len(f) != 7 + len(DD_SPLIT):
+				raise Bad("%s: a D row of %d fields does not fit the doodad columns (rows of another reader version?)" % (path, len(f)))
+			doodads.append(dict(x=int(f[1]), z=int(f[2]), source=f[3], name=f[4], px=f[5], pz=f[6], counts={c: float(v) for c, v in zip(DD_SPLIT, f[7:])}))
 		elif f[0] == "Z":
 			if cols is None or len(f) != 5 + len(cols):
 				raise Bad("%s: a Z row of %d fields does not fit its header (rows of another reader version?)" % (path, len(f)))
@@ -47,7 +58,7 @@ def read_rows(path):
 			uses.append(f[1:])
 	if cols is None:
 		raise Bad("%s: no #Z header" % path)
-	return cols, zones, interiors, uses
+	return cols, zones, interiors, uses, doodads
 
 
 def read_routes(path):
@@ -123,8 +134,9 @@ def over(r, m, v, b):
 
 
 def check(zones, base, rows, routes=None, base_routes=None):
-	"""({(x,z): [reason, ...]} for every zone worse than its thresholds, [reason, ...] of the world rows)."""
-	bad, world_bad, skip = {}, [], {}
+	"""({(x,z): [reason, ...]} for every zone worse than its thresholds, [reason, ...] of the world rows, {(x,z): [reason, ...]} of the zones whose doodad counts
+	are worse by a ratchet row (JUDGE: not a failure))."""
+	bad, world_bad, skip, judge = {}, [], {}, {}
 	for r in rows:
 		if r["kind"] == "except":
 			skip.setdefault(r["metric"], set()).update(r["zones"] or ())
@@ -164,7 +176,11 @@ def check(zones, base, rows, routes=None, base_routes=None):
 			why = over(r, m, z.get(m), b.get(m) if b is not None and b["state"] in BAKED else None)
 			if why:
 				bad.setdefault(key, []).append(why)
-	return bad, world_bad
+			if r["kind"] == "ratchet" and m in DD_SPLIT and b is not None and b["state"] in BAKED:
+				why = over(r, "dd_" + m, z.get("dd_" + m), b.get("dd_" + m))
+				if why:
+					judge.setdefault(key, []).append(why)
+	return bad, world_bad, judge
 
 
 def fmt(v):
@@ -174,22 +190,23 @@ def fmt(v):
 BASE_COLS = ["area_ratio", "fold_area", "open_edges", "steps", "slivers", "int_off", "int_cut", "use_off"]
 
 
-def write_report(out, label, cols, zones, interiors, uses, base, base_label, rows, routes=None, base_routes=None):
+def write_report(out, label, cols, zones, interiors, uses, base, base_label, rows, routes=None, base_routes=None, doodads=None, base_doodads=None):
 	os.makedirs(out, exist_ok=True)
 	for z in zones.values():
 		derive(z)
 	for z in (base or {}).values():
 		derive(z)
-	bad, world_bad = check(zones, base, rows, routes, base_routes)
+	bad, world_bad, judge = check(zones, base, rows, routes, base_routes)
 	own = ["x", "z", "state", "hash"] + cols + ["area_ratio"]
 	with open(os.path.join(out, "report.tsv"), "w") as f:
-		f.write("\t".join(own + (["base_" + c for c in BASE_COLS] if base else []) + ["worse"]) + "\n")
+		f.write("\t".join(own + (["base_" + c for c in BASE_COLS] if base else []) + ["worse", "judge"]) + "\n")
 		for key in sorted(set(zones) | set(bad), key=lambda k: (k[1], k[0])):
 			z, b = zones.get(key), (base or {}).get(key)
 			vals = [fmt(z.get(c)) for c in own] if z else [str(key[0]), str(key[1]), "norow"] + [""] * (len(own) - 3)
 			if base:
 				vals += [fmt(b.get(c)) if b else "" for c in BASE_COLS]
 			vals.append("; ".join(bad.get(key, [])))
+			vals.append("; ".join(judge.get(key, [])))
 			f.write("\t".join(vals) + "\n")
 	ref = [i for i in interiors if i["ship"] >= 50.0 and i["hash"] != "STALE"]
 	with open(os.path.join(out, "interiors.tsv"), "w") as f:
@@ -203,6 +220,8 @@ def write_report(out, label, cols, zones, interiors, uses, base, base_label, row
 
 	n = len(bad)
 	title = "NAVCHECK %s: %s" % (label, "PASS" if n == 0 and not world_bad else "FAIL (%d zones worse)" % n)
+	if judge:
+		title += " (JUDGE %d doodad zones)" % len(judge)
 	every = list(zones.values())
 	baked = [z for z in every if z["state"] in BAKED]
 	live = [z for z in every if z["live"]]
@@ -228,10 +247,17 @@ def write_report(out, label, cols, zones, interiors, uses, base, base_label, row
 		md.append("STALE zones (the original rebakes them on load: the shipped tile is no reference, no area row applies): %d; ours %.1f M u2 against the stale tiles' %.1f M u2 (%.4f), for the record.\n" % (len(stale), so / 1e6, ss / 1e6, so / ss if ss else 0))
 	md.append("Interiors: %d shipped, %d checked (50 u2 or more, hash not STALE); our mesh covers 90 %% or more of the shipped faces in %d, less in %d.\n" % (
 		len(interiors), len(ref), sum(i["ratio"] >= 0.9 for i in ref), sum(i["ratio"] < 0.9 for i in ref)))
-	md.append("Our totals over baked zones: fold pairs %d (%.0f u2), open shared edges %d, tile-line edges unlinked %d, riser steps %d of %d links, slivers %d (shipped %d), near-straight boundary vertices %d (shipped %d), "
+	md.append("Our totals over baked zones: fold pairs %d (%.0f u2), open shared edges %d, tile-line edges unlinked %d, riser steps %d of %d links, slivers %d (shipped %d), near-straight wall-chain vertices %d (shipped %d; the old in-polygon count: ours %d, shipped %d), "
 		"area the bake cut %.2f M u2, area outside each zone's largest component %.1f M u2 (shipped %.1f), off-mesh use nodes %s.\n" % (
 		w["fold_pairs"], w["fold_area"], w["open_edges"], w["tile_open"], w["steps"], w["links"], w["slivers"], sum(z["ship_slivers"] for z in baked), w["straight"], sum(z["ship_straight"] for z in baked),
+		sum(z.get("straight_poly", 0) for z in baked), sum(z.get("ship_straight_poly", 0) for z in baked),
 		w["cut_area"] / 1e6, w["island_area"] / 1e6, sum(z["ship_island"] for z in baked) / 1e6, w["offmesh"] if w["offmesh"] else "n/a (none baked: kenshi-k16.7.316)"))
+	if "dd_slivers" in cols:
+		md.append("Doodad class (small wilderness objects, cpp/tests/navcheck_doodads.tsv; their counts are the dd_ columns and the columns above are the rest, off their footprints): "
+			"%d zones hold any, riser steps %d of %d links, slivers %d, near-straight vertices %d, open shared edges %d, fold pairs %d, components %d (%.2f M u2 off the ground's), area the bake cut %.2f M u2. "
+			"A ratchet row that trips on these puts the zone under JUDGE, not FAIL; the world sanity rows (`ratchet dd_<metric> world`) still fail.\n" % (
+			sum(any(z.get("dd_" + c) for c in DD_SPLIT if c != "links") for z in baked), w["dd_steps"], w["dd_links"], w["dd_slivers"], w["dd_straight"], w["dd_open_edges"], w["dd_fold_pairs"],
+			w["dd_comps"], w["dd_island_area"] / 1e6, w["dd_cut_area"] / 1e6))
 	if "sl_ground" in cols:
 		md.append("Slivers / straight boundary vertices by class (ours: the bake's polygon tags, a door counts as a top, a cache baked before kenshi-k16.7.348 reads all ground; shipped: face data -1 = ground, other = top, an interior's mesh = interior):\n")
 		md.append("| class | slivers ours | slivers shipped | straight ours | straight shipped |\n|---|---|---|---|---|")
@@ -281,6 +307,29 @@ def write_report(out, label, cols, zones, interiors, uses, base, base_label, row
 			md.append("| %d,%d | %s |%s %s |" % (z["x"], z["z"], fmt(z[key]), "".join(" %s |" % fmt(z.get(e)) for e in extra), z["hash"]))
 		md.append("")
 
+	if judge:
+		md.append("## JUDGE: doodad counts worse (%d zones)\n" % len(judge))
+		md.append("Small wilderness objects (cpp/tests/navcheck_doodads.tsv) hold these counts; the ratchet rows read them as dd_<metric>. Not a failure: someone decides whether it matters "
+			"(a fallen tree you cannot climb is not a regression). Doodads named are the placements whose count rose, with the baseline's.\n")
+		md.append("| zone | reasons | doodads (record, site: count now / baseline) |\n|---|---|---|")
+		before = {}
+		for d in base_doodads or []:
+			before[(d["x"], d["z"], d["source"], d["name"], d["px"], d["pz"])] = d["counts"]
+		for key in sorted(judge, key=lambda k: (k[1], k[0]))[:60]:
+			tripped = [why.split()[0][3:] for why in judge[key]]
+			named = []
+			for d in doodads or []:
+				if (d["x"], d["z"]) != key:
+					continue
+				was = before.get((d["x"], d["z"], d["source"], d["name"], d["px"], d["pz"]), {})
+				rise = sum(d["counts"][c] - was.get(c, 0) for c in tripped)
+				if rise > 0:
+					named.append((rise, "%s %s (%s, %s): %s" % (d["source"], d["name"], d["px"], d["pz"], ", ".join("%s %g / %g" % (c, d["counts"][c], was.get(c, 0)) for c in tripped if d["counts"][c] != was.get(c, 0)))))
+			named.sort(key=lambda t: -t[0])
+			md.append("| %d,%d | %s | %s%s |" % (key[0], key[1], "; ".join(judge[key]), "; ".join(t for _, t in named[:4]) or "(counts moved with no single placement: the footprint set changed)", " (+%d more)" % (len(named) - 4) if len(named) > 4 else ""))
+		if len(judge) > 60:
+			md.append("\n... and %d more in report.tsv (column judge)." % (len(judge) - 60))
+		md.append("")
 	md.append("## Worst zones per metric\n")
 	worst("area off shipped (abs(ours/shipped - 1))", live, "area_dev", ("ours", "ship"))
 	worst("fold area u2", baked, "fold_area", ("fold_pairs",))
@@ -356,17 +405,17 @@ def main():
 		print(__doc__)
 		return 2
 	try:
-		cols, zones, interiors, uses = read_rows(rows_path)
+		cols, zones, interiors, uses, doodads = read_rows(rows_path)
 		if not zones:
 			raise Bad("no zone rows in %s" % rows_path)
-		base = None
+		base, base_doodads = None, None
 		if opt("--base"):
-			base_cols, base, _, _ = read_rows(opt("--base"))
+			base_cols, base, _, _, base_doodads = read_rows(opt("--base"))
 			if base_cols != cols:
 				raise Bad("%s and %s have different columns (rows of two reader versions)" % (rows_path, opt("--base")))
 		routes = read_routes(opt("--routes")) if opt("--routes") else None
 		base_routes = read_routes(opt("--base-routes")) if opt("--base-routes") else None
-		title, n = write_report(out, label, cols, zones, interiors, uses, base, opt("--base-label", "baseline"), read_thresholds(opt("--thresholds")), routes, base_routes)
+		title, n = write_report(out, label, cols, zones, interiors, uses, base, opt("--base-label", "baseline"), read_thresholds(opt("--thresholds")), routes, base_routes, doodads, base_doodads)
 	except (Bad, OSError) as e:
 		print("navcheck_report: %s" % e, file=sys.stderr)
 		return 2

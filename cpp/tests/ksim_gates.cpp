@@ -185,6 +185,8 @@ int main()
 				&& std::fabs(std::hypot(site.inX - site.x, site.inZ - site.z) - 15.0) < 1e-6,
 				"a gate's inside and outside points are not 15 from its door");
 			test::require((site.outX - site.x) * site.nx + (site.outZ - site.z) * site.nz > 14.9, "the outside point is not outside");
+			// The post has a floor from game data (positions 6, G8): the stand points and a crew's post carry the gate's height, not a walker's.
+			test::require(gateStandPoint(site, 0)->y == site.y && gateStandPoint(site, 1)->y == site.y, "a gate's stand points are not at the gate's floor");
 			// The member slots (GATE_CREWS_LIVE.md section 2): outside + 33 n, across -34, -19, +19, +34, all on the plane.
 			for (int slot = 1; slot <= kGateMemberSlots; ++slot)
 			{
@@ -211,6 +213,7 @@ int main()
 						std::cerr << "  crew " << other.id << " " << other.squad.templateSid << " " << gd->find(other.squad.templateSid)->name << " town " << other.squad.homeTown.id << " faction " << other.squad.faction.id << "\n";
 			test::require(gates.insert(crew.crew.gate).second, "a gate has two crews: " + crew.squad.templateSid + " id " + std::to_string(crew.id) + " ent " + std::to_string(crew.entity) + " at " + std::to_string(crew.position.x) + " " + std::to_string(crew.position.z));
 			const GateSite* site = siteOf(simulation, crew.crew.gate);
+			test::require(site != nullptr && crew.crew.postY == site->y, "a new crew's post is not at the gate's floor");
 			test::require(site != nullptr, "a crew's gate has no site");
 			test::require(std::hypot(crew.position.x - site->outX, crew.position.z - site->outZ) < 0.5,
 				"a crew did not spawn on the outside point");
@@ -525,6 +528,7 @@ int main()
 				test::require(gateOf(homeCrew)->gate == homeCrew.crew.home && gateOf(homeCrew)->home == homeCrew.crew.home, "a stale own gate did not fall back to the home gate");
 				const GateSite& site = *siteOf(simulation, homeCrew.crew.home);
 				test::require(std::hypot(gateOf(homeCrew)->postX - site.outX, gateOf(homeCrew)->postZ - site.outZ) < 1e-9, "the rebound post is not the outside point");
+				test::require(gateOf(homeCrew)->postY == site.y, "the rebound post is not at the gate's floor");
 				allDistinct("after the home fallback");
 			}
 			// (b) the gate is removed (own and home both gone): the town's nearest free gateway, nobody doubled. The crew is the one with the

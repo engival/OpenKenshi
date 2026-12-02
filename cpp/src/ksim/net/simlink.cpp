@@ -1059,9 +1059,11 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 			Route route;
 			// A goal in a zone that is not loaded is never refused here (kenshi-k16.6.481, rwh208): the walk goes by legs along the line
 			// and the roads, and the goal is routed when the walker's zone is its own (Simulation::startMoveOrder).
-			if (nav != nullptr && nav->farGoal(arena->find(id)->x, arena->find(id)->z, goalX, goalZ))
+			// A far click with no height (the map) is an outdoor point: the terrain height seeds it (positions rule 6), never the walker's level.
+			const std::optional<double> farY = yValid ? std::optional<double>(y) : sim_.groundHeight(goalX, goalZ);
+			if (nav != nullptr && farY && nav->farGoal(arena->find(id)->x, arena->find(id)->z, goalX, goalZ))
 			{
-				commands.push_back(Command::fighterMoveFar(state::Id{id}, goalX, goalZ, yValid ? y : arena->find(id)->y, seq, queue));
+				commands.push_back(Command::fighterMoveFar(state::Id{id}, goalX, goalZ, *farY, seq, queue));
 				continue;
 			}
 			if (nav != nullptr)
@@ -1070,7 +1072,7 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 				// The character's own clearance (NAVMESH_CACHE.md "Clearance"): a click through a gap narrower than
 				// its body is no_route, as the original refuses it.
 				route = nav->routeFrom({fighter.x, fighter.y, fighter.z}, goalX, goalZ,
-					yValid ? std::optional<double>(y) : std::nullopt, false, arena->data().body(fighter), true, true);
+					yValid ? std::optional<double>(y) : std::nullopt, false, arena->data().body(fighter), true);
 			}
 			if (!route.found)
 			{
@@ -2341,7 +2343,9 @@ void Session::writeInventory(RecordWriter& out, std::uint64_t tick, const InvRec
 		out.item();
 		out.strid("item", sid(entry->itemSid));
 		out.u32("count", entry->count);
-		out.u8("slot", entry->slot);
+		// A sheathed weapon (kSheathed) stays slot 1, the equip location, for every character (client decision kenshi-0rmb): the hand state
+		// is kFlagDrawn and CHAR_APPEARANCE sections 0 / 9, never the slot.
+		out.u8("slot", entry->slot == state::Inventory::kSheathed ? state::Inventory::kWeapon : entry->slot);
 	}
 	out.listEnd();
 	out.end();
@@ -2969,8 +2973,8 @@ void Session::writeTownState(RecordWriter& out, std::uint64_t tick, const std::v
 		out.strid("owner", strid(row.owner));
 		out.u8("flags", row.flags);
 		out.u16("live", row.live);
-		out.u32("residentsMaxCur", 0);
-		out.u32("residentsMaxDes", 0);
+		out.u32("residentsMaxCur", static_cast<std::uint32_t>(row.residentsMax));
+		out.u32("residentsMaxDes", static_cast<std::uint32_t>(row.residentsMax));
 		out.u32("residentsActual", static_cast<std::uint32_t>(row.residentsActual));
 		out.u32("roamingMaxCur", 0);
 		out.u32("roamingMaxDes", 0);
@@ -4890,7 +4894,7 @@ void Session::sendTick(RecordWriter& out, bool initial)
 				r.pos[1] = navigation ? f(item.y) : 0.0f;
 				r.pos[2] = f(item.z);
 				r.use[0] = f(item.useX);
-				r.use[1] = navigation ? f(item.useY) : 0.0f;
+				r.use[1] = navigation ? f(item.usable() ? item.useY : item.y) : 0.0f;
 				r.use[2] = f(item.useZ);
 				r.count = static_cast<std::uint16_t>(std::min<std::uint32_t>(item.count, 65535));
 				r.version = item.version;
@@ -4928,7 +4932,7 @@ void Session::sendTick(RecordWriter& out, bool initial)
 				r.pos[1] = navigation ? f(box.y) : 0.0f;
 				r.pos[2] = f(box.z);
 				r.use[0] = f(box.useX);
-				r.use[1] = navigation ? f(box.useY) : 0.0f;
+				r.use[1] = navigation ? f(box.usable() ? box.useY : box.y) : 0.0f;
 				r.use[2] = f(box.useZ);
 				// The door's lock encoding: state 2 when the box is locked (its lockLevel follows), 0 when not (SIMLINK.md section 13).
 				r.state = box.locked ? 2 : 0;

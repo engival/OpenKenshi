@@ -580,6 +580,13 @@ static void classify_drawn(Pick& p, uint32_t inst)
 		if (d < bestD) { bestD = d; p.kind = kind; p.id = id; }
 	}
 	if (p.id) { return; }
+	if (bi->cageKey)	// a cage: a carrier's right click puts the body in (the sim's put-in takes the placement's key)
+	{
+		p.cage = bi->cageKey;
+		p.cageName = app.buildings.cageNameOf(*bi);
+		p.cageSlots = app.buildings.cageSlotsOf(bi->cageKey);
+		return;
+	}
 	if (bi->parent < 0) { return; }	// only a layout furniture piece is a bed
 	// beds (INTERACTABLE kind 5) are layout furniture: the piece holding the sleeping spot is the bed. The piece depends on the spot only, kept while the
 	// instance set and the Ready meshes stand.
@@ -684,6 +691,19 @@ Pick pick_at(const double dir[3], std::vector<PickSkip>* skipped)
 	}
 	app.buildings.levelCuts = prevCuts;
 	if (p.kind == Pick::Ground && inst < 0 && worldBox[3] > worldBox[0]) { set_scenery(p, worldBox); }
+	// A cage's bars are thin: a ray between them lands on the terrain inside the cage. While a selected character carries someone, a ground hit inside a cage's
+	// building box is the cage too (the building box the F12 shot names), so a click anywhere in the cage is the put-in.
+	if (p.kind == Pick::Ground && !p.cage && !p.id && std::any_of(app.sim.selected().begin(), app.sim.selected().end(), [](uint64_t id) { return app.sim.carries(id); }))
+	{
+		const double far = std::hypot(p.hit[0] - from[0], p.hit[1] - from[1], p.hit[2] - from[2]) + 1.0;
+		const int piece = app.buildings.cagePieceAt(p.hit, 9.0);
+		if (const BuildingInstance* bi = app.buildings.instanceAt((uint32_t)(piece >= 0 ? piece : std::max(0, app.buildings.rayBuilding(from, dir, far, p.hit)))); bi && bi->cageKey)
+		{
+			p.cage = bi->cageKey;
+			p.cageName = app.buildings.cageNameOf(*bi);
+			p.cageSlots = app.buildings.cageSlotsOf(bi->cageKey);
+		}
+	}
 #ifdef KCLIENT_DEV_TOOLS
 	if (app.opt.debug && kPickLog)	// the whole pick's cost (kenshi-l5dx, the hover cost): median / p99 over 300 picks, one line each (pickmem is the evlog line at the BVH loads)
 	{

@@ -3374,6 +3374,7 @@ struct CombatArena::Ctx
 			f.chaseAge = 0.0;
 			f.chaseUnseen = 0.0;
 			f.chaseX = t.x;
+			f.chaseY = t.y;
 			f.chaseZ = t.z;
 		}
 		f.chaseAge += dt;
@@ -3392,6 +3393,7 @@ struct CombatArena::Ctx
 		{
 			f.chaseUnseen = 0.0;
 			f.chaseX = t.x;
+			f.chaseY = t.y;
 			f.chaseZ = t.z;
 			return false;
 		}
@@ -3399,10 +3401,11 @@ struct CombatArena::Ctx
 		if (f.chaseUnseen <= (arena.environment_.inWalls(t.x, t.z) ? kChaseTrackTown : kChaseTrackOpen))
 		{
 			f.chaseX = t.x;
+			f.chaseY = t.y;
 			f.chaseZ = t.z;
 		}
 		if (f.chaseAge < kChaseMonitorStart
-			|| (f.chaseUnseen <= kChaseGiveUpAge && std::hypot(f.x - f.chaseX, f.z - f.chaseZ) >= kChaseGiveUpRadius))
+			|| (f.chaseUnseen <= kChaseGiveUpAge && std::hypot(f.x - f.chaseX, f.y - f.chaseY, f.z - f.chaseZ) >= kChaseGiveUpRadius))
 			return false;
 		emit(CombatEvent::Kind::GiveUpChase, m.id, target.id, 0, 0, -1, f.chaseAge, f.chaseUnseen);
 		perception::forget(f, target.id);
@@ -4417,12 +4420,13 @@ struct CombatArena::Ctx
 		{
 			f.followUnseen = 0.0;
 			f.followSeenX = lead.x;
+			f.followSeenY = lead.y;
 			f.followSeenZ = lead.z;
 		} else {
 			f.followUnseen += dt;
 			if (f.followAge >= kFollowMonitorStart
 				&& (f.followUnseen > kFollowGiveUpAge
-					|| std::hypot(f.x - f.followSeenX, f.z - f.followSeenZ) < kFollowGiveUpRadius))
+					|| std::hypot(f.x - f.followSeenX, f.y - f.followSeenY, f.z - f.followSeenZ) < kFollowGiveUpRadius))
 			{
 				endFollow(f);
 				f.forwardSpeed = 0.0;
@@ -4665,7 +4669,8 @@ struct CombatArena::Ctx
 		const MeshNavigator* n = nav();
 		Fighter& f = m.fighter;
 		// A caged character stands in its cage, a hole in the mesh: the snap would put it back on the walkable edge beside the bars (k16.6.370).
-		if (n == nullptr || f.dead || f.cageBuilding != 0)
+		// A sleeper in a bed is contained too (rule 9): its place is the bed's slot point, not a mesh point.
+		if (n == nullptr || f.dead || f.cageBuilding != 0 || (f.asleep && f.machineUse.in()))
 			return;
 		const knav::Position at{f.x, f.y, f.z};
 		if (n->walker().inside(at))
@@ -5050,7 +5055,7 @@ struct CombatArena::Ctx
 		// target out of range, out of the arc or behind a wall is simply not shot. Knocked down or carried off the post it lets go of the turret.
 		if (f.mount.mounted())
 		{
-			if (f.down || f.unconscious || f.carriedBy != 0 || std::hypot(f.x - f.mount.x, f.z - f.mount.z) > kPostSlack)
+			if (f.down || f.unconscious || f.carriedBy != 0 || std::hypot(f.x - f.mount.x, std::isnan(f.mount.y) ? 0.0 : f.y - f.mount.y, f.z - f.mount.z) > kPostSlack)
 			{
 				f.mount = {};
 				f.leaveMachine();
@@ -5835,6 +5840,7 @@ void CombatArena::endFollow(state::Fighter& f) noexcept
 	f.followAge = 0.0;
 	f.followUnseen = 0.0;
 	f.followSeenX = 0.0;
+	f.followSeenY = 0.0;
 	f.followSeenZ = 0.0;
 	clearSneak(f, SneakClear::FollowStop); // Task_Follow stop: 1405ca9a0(char, 0)
 	if (f.routeChase)
@@ -6303,12 +6309,12 @@ bool CombatArena::inTurretArc(const state::Fighter& shooter, const state::Fighte
 	return std::fabs(turn) <= kTurretArcHalf;
 }
 
-bool CombatArena::mountTurret(std::uint64_t id, std::uint64_t building, double x, double z, double yaw, const state::FighterRanged& gun)
+bool CombatArena::mountTurret(std::uint64_t id, std::uint64_t building, double x, double y, double z, double yaw, const state::FighterRanged& gun)
 {
 	Member* m = memberOf(id);
 	if (m == nullptr || building == 0 || m->fighter.dead || m->fighter.mount.mounted())
 		return false;
-	m->fighter.mount = {building, x, z, yaw, gun};
+	m->fighter.mount = {building, x, z, yaw, gun, y};
 	m->fighter.enterMachine(building); // the turret is the machine itself (piece 0xFFFF)
 	return true;
 }

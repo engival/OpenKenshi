@@ -139,6 +139,36 @@ void Simulation::removeShackles(std::uint64_t wearer)
 	mirrorFighter(wearer);
 }
 
+void Simulation::snapFromObject(state::Fighter& f)
+{
+	// Rule 3 (ARCHITECTURE "Positions"): leaving an object is the 3D snap from its use point (the slot point the occupant held), within a named reach.
+	// No result leaves the point as it is: the combat correction reports the character as uncorrectable.
+	if (navigation_ == nullptr)
+		return;
+	if (const std::optional<knav::Position> spot = navigation_->walker().snap({f.x, f.y, f.z}, kLeaveObjectSnap))
+	{
+		f.x = spot->x;
+		f.y = spot->y;
+		f.z = spot->z;
+	}
+}
+
+std::optional<double> Simulation::siteHeight(const routines::SiteEntry& site) const
+{
+	if (site.hasY)
+		return site.hasNodeY ? site.nodeY : site.y;
+	const BuildingSite* building = world_.buildingSite(site.site.object);
+	return building != nullptr ? std::optional<double>(building->originY) : std::nullopt;
+}
+
+void Simulation::leaveBedSnapped(state::Fighter& f)
+{
+	const bool contained = f.machineUse.in() && f.cageBuilding == 0 && !f.mount.mounted();
+	f.leaveBed();
+	if (contained)
+		snapFromObject(f);
+}
+
 void Simulation::leaveCage(std::uint64_t id, std::uint16_t goal, bool escape)
 {
 	state::Fighter* f = combat_ != nullptr ? combat_->find(id) : nullptr;
@@ -152,6 +182,7 @@ void Simulation::leaveCage(std::uint64_t id, std::uint16_t goal, bool escape)
 	}
 	f->cageBuilding = 0;
 	f->leaveMachine();
+	snapFromObject(*f);
 	f->cageSlot = 0;
 	if (escape && f->slaveState == 1)
 		setSlaveState(id, 2);
@@ -487,7 +518,7 @@ std::string Simulation::orderShackleAction(std::uint64_t actor, std::uint64_t we
 	state::Fighter* f = combat_->find(actor);
 	CombatArena::endFollow(*f);
 	f->asleep = false;
-	f->leaveBed();
+	leaveBedSnapped(*f);
 	const bool cage = action >= kPickCageAction;
 	const std::uint8_t shackleAction = cage ? static_cast<std::uint8_t>(action - kPickCageAction + kPickShacklesAction) : action;
 	const std::uint16_t task = cage

@@ -152,7 +152,7 @@ struct Game
 	bool walkTo(double x, double z)
 	{
 		const state::Fighter& f = me();
-		Route route = sim->navigation()->routeFrom({f.x, f.y, f.z}, x, z, std::nullopt, false, {}, true, true);
+		Route route = sim->navigation()->routeFrom({f.x, f.y, f.z}, x, z, std::nullopt, false, {}, true);
 		if (!route.found)
 			return false;
 		sim->enqueue(Command::fighterMoveTo(state::Id{player}, std::move(route.points), std::move(route.heights), 1, false, route.approach));

@@ -1578,11 +1578,12 @@ Kits kitsOf(std::uint64_t selfId, const state::Fighter& self, Kit&& kit)
 	return kits;
 }
 
-// A player-owned medic counts only the categories its kit flags allow; every other medic counts both (dt24 step 3). OURS: the
-// exe's "or my squad's / carried" exemption for a player's character is not modelled (a player-owned medic of a world squad is rare).
-inline bool bothCategories(const state::Fighter& self) noexcept
+// First aid is gated per kit function (rwh.226 section 2), except for an NPC medic treating a patient in a bed (+0x2f8 == 2: ours, UNSURE: any
+// machineUse, so a cage or a turret counts too) or its own faction's charge (14032e2a0, `charge`): that one counts both categories. Self-aid stays kit-gated. The one
+// place the bypass lives (k16.6.608); planMedicChain and the 58 scorer both read it.
+inline bool bothCategories(const state::Fighter& medic, const state::Fighter& patient, bool charge) noexcept
 {
-	return !self.playerControlled;
+	return !medic.playerControlled && &medic != &patient && (charge || patient.machineUse.in());
 }
 
 // A part healed to the bit leaves a rounding residue in (max - wear) - health - pool (~1e-11, task CG: nine medics kept a healed
@@ -1680,9 +1681,11 @@ MedicPick medic58(std::uint64_t selfId, const state::Fighter& self, const sensor
 	Blocked&& blocked, Kit&& kit, SameTown&& sameTown, bool healsStrangers, std::span<const std::uint64_t> owned = {})
 {
 	const Kits kits = kitsOf(selfId, self, kit);
-	const bool both = bothCategories(self);
 	// No kit, no aid on the kit path; the kit-less path (my faction's slave, an NPC medic: rwh.223 section 1, Simulation::treatBodies) needs none.
-	const auto injury = [&](const state::Fighter& body, bool kitless) { return kitless || kits.any() ? treatableInjury(body, kits, both) : 0.0; };
+	const auto injury = [&](const state::Fighter& body, bool kitless)
+	{
+		return kitless || kits.any() ? treatableInjury(body, kits, bothCategories(self, body, kitless)) : 0.0;
+	};
 
 	MedicPick best;
 	// dt24 step 4: the self case is scored too (its distance term is the curve at 0 = 1).

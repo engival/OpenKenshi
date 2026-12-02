@@ -68,15 +68,20 @@ int main(int argc, char** argv)
 		{
 			const auto spot = nav->walker().snap({ c.fromX, c.fromY, c.fromZ }, 40.0);
 			const knav::Position from{ c.fromX, spot ? spot->y : c.fromY, c.fromZ };
-			const Route viaNav = nav->routeFrom(from, c.toX, c.toZ, c.toY, c.planned, Body{ c.radius }, true, c.clickGoal);
+			const Route viaNav = nav->routeFrom(from, c.toX, c.toZ, c.toY, c.planned, Body{ c.radius }, true);
 			knav::RouteRequest request;
 			request.from = from;
-			request.toX = c.toX;
-			request.toZ = c.toZ;
-			request.toY = c.toY;
+			// A case with no height is a 2D source: the navigator resolves it with the outdoor rule, so does the direct call.
+			const auto outdoor = c.toY ? std::nullopt : nav->outdoorMesh(c.toX, c.toZ);
+			if (!c.toY && !outdoor)
+			{
+				test::require(!viaNav.found, std::string(c.name) + ": a goal off the mesh found a route");
+				++compared;
+				continue;
+			}
+			request.to = { c.toX, c.toY ? *c.toY : outdoor->y(), c.toZ };
 			request.planned = c.planned;
 			request.radius = c.radius;
-			request.clickGoal = c.clickGoal;
 			const knav::RoutePlan direct = knav::planRoute(nav->mesh(), query, sets, request);
 			const std::string what = std::string(c.name) + ": ";
 			test::require(direct.found == viaNav.found, what + "found differs");

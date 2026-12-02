@@ -33,7 +33,7 @@ int main()
 		constexpr double kBody = 4.0; // the Greenlander's pathfind footprint radius
 
 		// The playtest's case: the Wanderer inside s-IV at floor 0, the goal (67724, 1246.29, -71480) in the floor-2 bunk room.
-		const ksim::Route up = nav->routeFrom({ 67772.7, 1203.4, -71427.9 }, 67724.0, -71480.0, 1246.29, false, kBody, true, false);
+		const ksim::Route up = nav->routeFrom({ 67772.7, 1203.4, -71427.9 }, 67724.0, -71480.0, 1246.29, false, kBody, true);
 		test::require(up.found, std::string("floor 0 -> floor 2 refused: ") + std::string(up.check));
 		test::require(!up.approach, "the route ends short of the bunk room");
 		test::require(up.heights.back() > 1240.0 && up.heights.back() < 1252.0, "the route does not end on floor 2");
@@ -43,13 +43,13 @@ int main()
 			top = std::max(top, h);
 		test::require(top < 1262.0, "the route climbs past floor 2 (onto the roof slab)");
 		// ... and back down.
-		const ksim::Route down = nav->routeFrom({ 67724.0, 1246.3, -71480.0 }, 67772.7, -71427.9, 1203.4, false, kBody, true, false);
+		const ksim::Route down = nav->routeFrom({ 67724.0, 1246.3, -71480.0 }, 67772.7, -71427.9, 1203.4, false, kBody, true);
 		test::require(down.found && down.heights.back() < 1210.0, "floor 2 -> floor 0 has no route");
 
 		// A refused route says which check refused it. The goal is high over every layer: a goal at y 1500 was refused only
 		// because an unpruned pocket sat there; the pruned runtime mesh (NAVMESH_CACHE.md "Native source") has none, and the
 		// click snaps to the roof slab instead.
-		const ksim::Route none = nav->routeFrom({ 67772.7, 1203.4, -71427.9 }, 67724.0, -71480.0, 5000.0, false, kBody, true, false);
+		const ksim::Route none = nav->routeFrom({ 67772.7, 1203.4, -71427.9 }, 67724.0, -71480.0, 5000.0, false, kBody, true);
 		test::require(!none.found && !none.check.empty(), "a refused route names no check");
 		std::cout << "knav_outpost_floor2: up " << up.points.size() << " points, top y " << top << "; refused goal: " << none.check << "\n";
 		return 0;

@@ -635,6 +635,15 @@ std::shared_ptr<BuildingGeometry> Simulation::buildingGeometry() const
 	return buildingGeometry_;
 }
 
+double Simulation::footprintHalf(const kdata::Record& record) const
+{
+	const std::shared_ptr<BuildingGeometry> geometry = buildingGeometry();
+	if (geometry == nullptr)
+		return 0.0;
+	const Footprint& footprint = geometry->of(record);
+	return footprint.valid ? 0.5 * std::max(footprint.maxX - footprint.minX, footprint.maxZ - footprint.minZ) : 0.0;
+}
+
 void Simulation::setGameSpeed(double speed) noexcept
 {
 	gameSpeed_ = speed;

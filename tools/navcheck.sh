@@ -10,6 +10,8 @@
 #   cpp/tests/navcheck_routes.tsv; kenshi-k16.7.340: no list or no binary = no route rows), NAVCHECK_NAVTILES (a shipped-tile directory in place of the game data's: the tree test),
 #   NAVCHECK_REF (a knav_refpack file: the original's regenerated meshes as the reference in place of the shipped tiles; kenshi-k16.7.337;
 #   point NAVCHECK_OUT elsewhere so the two reports do not share a rows stamp).
+# NAVCHECK_DOODADS: the doodad class's records (default cpp/tests/navcheck_doodads.tsv, kenshi-k16.7.387; a missing file = no doodads, every dd_ column 0), NAVCHECK_DOODAD_SITES: extra
+#   footprints "x z r name" for the data-free tree test, NAVCHECK_USE_SITES: extra interactables "x y z range" (same).
 # Runs the reader in bands of zone rows under nice -n 10; blocking, so run it in the background. Exit 0 whatever the verdict (verdict.txt), 1 / 2 on an error.
 set -e
 [ -d "$1" ] || { echo "usage: tools/navcheck.sh TREE [BASELINE_TREE]" >&2; exit 2; }
@@ -19,13 +21,18 @@ jobs="${NAVCHECK_JOBS:-4}"
 thr="${NAVCHECK_THRESHOLDS:-$here/cpp/tests/navcheck_thresholds.tsv}"
 root="${NAVCHECK_OUT:-$here/navcheck_out}"
 [ -x "$bin" ] || { echo "navcheck: no $bin (build target knav_navcheck)" >&2; exit 2; }
+dds="${NAVCHECK_DOODADS-$here/cpp/tests/navcheck_doodads.tsv}"
+ddopt=""
+[ -n "$dds" ] && [ -f "$dds" ] && ddopt="--doodads $dds"
+[ -n "$NAVCHECK_DOODAD_SITES" ] && ddopt="$ddopt --doodad-sites $NAVCHECK_DOODAD_SITES"
+[ -n "$NAVCHECK_USE_SITES" ] && ddopt="$ddopt --use-sites $NAVCHECK_USE_SITES"
 [ -f "$thr" ] || { echo "navcheck: no thresholds file $thr" >&2; exit 2; }
 
 # rows TREE OUTDIR: the reader over the whole world in $jobs bands (zone rows), merged in row order into OUTDIR/rows.tsv
 rows() {
 	tree="$1"; out="$2"
 	mkdir -p "$out"
-	stamp="$(md5sum < "$bin" | cut -c1-32) $(ls "$tree" | grep -c '^zone_.*\.knav$') $(ls -t "$tree" | head -n 1) ${NAVCHECK_NAVTILES:-} ${NAVCHECK_REF:-}"
+	stamp="$(md5sum < "$bin" | cut -c1-32) $(ls "$tree" | grep -c '^zone_.*\.knav$') $(ls -t "$tree" | head -n 1) ${NAVCHECK_NAVTILES:-} ${NAVCHECK_REF:-} $ddopt $(cat /dev/null ${dds:+"$dds"} ${NAVCHECK_DOODAD_SITES:+"$NAVCHECK_DOODAD_SITES"} ${NAVCHECK_USE_SITES:+"$NAVCHECK_USE_SITES"} 2>/dev/null | md5sum | cut -c1-8)"
 	[ -s "$out/rows.tsv" ] && [ "$(cat "$out/rows.stamp" 2>/dev/null)" = "$stamp" ] && return 0
 	part="$out/.part.$$"
 	mkdir -p "$part"
@@ -35,10 +42,10 @@ rows() {
 	do
 		z1=$((z0 + band - 1)); [ "$z1" -le 63 ] || z1=63
 		if [ -n "$NAVCHECK_REF" ]
-		then nice -n 10 "$bin" --ref "$NAVCHECK_REF" "$tree" 0 "$z0" 63 "$z1" > "$part/$(printf %02d $i).tsv" 2> "$part/$(printf %02d $i).err" &
+		then nice -n 10 "$bin" --ref "$NAVCHECK_REF" $ddopt "$tree" 0 "$z0" 63 "$z1" > "$part/$(printf %02d $i).tsv" 2> "$part/$(printf %02d $i).err" &
 		elif [ -n "$NAVCHECK_NAVTILES" ]
-		then nice -n 10 "$bin" --navtiles "$NAVCHECK_NAVTILES" "$tree" 0 "$z0" 63 "$z1" > "$part/$(printf %02d $i).tsv" 2> "$part/$(printf %02d $i).err" &
-		else nice -n 10 "$bin" "$tree" 0 "$z0" 63 "$z1" > "$part/$(printf %02d $i).tsv" 2> "$part/$(printf %02d $i).err" &
+		then nice -n 10 "$bin" --navtiles "$NAVCHECK_NAVTILES" $ddopt "$tree" 0 "$z0" 63 "$z1" > "$part/$(printf %02d $i).tsv" 2> "$part/$(printf %02d $i).err" &
+		else nice -n 10 "$bin" $ddopt "$tree" 0 "$z0" 63 "$z1" > "$part/$(printf %02d $i).tsv" 2> "$part/$(printf %02d $i).err" &
 		fi
 		pids="$pids $!"
 		i=$((i + 1)); z0=$((z1 + 1))

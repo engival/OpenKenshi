@@ -136,7 +136,6 @@ void Simulation::imprison(std::uint64_t carrierId, std::uint64_t bodyId, const r
 	state::Fighter* carrier = combat_->find(carrierId);
 	if (carrier == nullptr)
 		return;
-	const double carrierY = carrier->y;
 	const double carrierYaw = carrier->yaw;
 	dropCarried(carrierId);
 	if (state::Fighter* put = combat_->find(bodyId))
@@ -144,7 +143,7 @@ void Simulation::imprison(std::uint64_t carrierId, std::uint64_t bodyId, const r
 		// The plain stand point: the cage's walk spot on the carrier's floor. The machine tail (enterMachine below) carries the slot and
 		// the client draws the prisoner from it (k16.6.731): no cage centre, no cage floor height here.
 		put->x = cage.x;
-		put->y = carrierY;
+		put->y = siteHeight(cage).value_or(put->y); // contained in the cage (rule 9): its slot point from data (layout y, else the placement's y)
 		put->z = cage.z;
 		put->yaw = carrierYaw;
 		put->velX = 0.0;

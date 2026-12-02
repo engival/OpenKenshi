@@ -59,7 +59,7 @@ int main(int argc, char** argv)
 		int leg = 0;
 		for (const auto& goal : legs)
 		{
-			const Route route = sim.navigation()->routeFrom({f->x, f->y, f->z}, goal[0], goal[1], std::nullopt, false, 4.0, true, true);
+			const Route route = sim.navigation()->routeFrom({f->x, f->y, f->z}, goal[0], goal[1], std::nullopt, false, 4.0, true);
 			test::require(route.found, "a route to leg " + std::to_string(leg));
 			sim.enqueue(Command::fighterMoveTo(state::Id{walker}, route.points, route.heights, 1 + leg, false, route.approach));
 			double lowest = 1.0e9;

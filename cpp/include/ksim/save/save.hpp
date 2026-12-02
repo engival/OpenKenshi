@@ -117,7 +117,11 @@ namespace ksim {
 // 137: ArrestStates removed (task ds/k16.6.842): see save_version.hpp.
 // 138: Fighter::scaleMin / scaleMax / lifespan (task ds/k16.17.13.18, rwh.248; coded as 137, renumbered at the ksim merge): see save_version.hpp.
 // 140: RunStates::runAways (task ds/k16.6.12.15): see save_version.hpp.
-inline constexpr std::uint32_t kSaveVersion = kRunAwayVersion; // the newest gate: a later bump adds its own constant there and points this at it
+// 141: hasUse on GroundItem / Container / ItemNode (task ds/k16.7.399): see save_version.hpp.
+// 142: chaseY / followSeenY / mount y / gate post y (task ds/k16.7.410): see save_version.hpp.
+// 143: BoardStates::Entry::smellY (task ds/k16.7.413): see save_version.hpp.
+// 144: Fighter::fistsDrawn (task ds/k16.6.654): see save_version.hpp.
+inline constexpr std::uint32_t kSaveVersion = kFistsVersion; // the newest gate: a later bump adds its own constant there and points this at it
 
 class SaveError : public std::runtime_error
 {

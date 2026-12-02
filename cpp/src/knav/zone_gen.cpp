@@ -641,6 +641,7 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	}
 	ground::Params params;
 	params.topOverlapCensus = wantWelded;
+	params.slopeRefine = std::getenv("KSIM_NAV_SLOPE_REFINE_OFF") == nullptr;	// a trial switch
 	const bool logWindows = std::getenv("KSIM_NAV_GEN_LOG") != nullptr;
 	const double wx0 = config.originX + config.window.x0 * config.tileSize, wx1 = config.originX + (config.window.x1 + 1) * config.tileSize;
 	const double wz0 = config.originZ + config.window.z0 * config.tileSize, wz1 = config.originZ + (config.window.z1 + 1) * config.tileSize;
@@ -654,6 +655,9 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		for (const GeneratedBuilding& one : generated)
 			if (!one.zoneSide.faces.empty() && one.max[0] >= x0 - 16.0 && one.min[0] <= x1 + 16.0 && one.max[1] >= z0 - 16.0 && one.min[1] <= z1 + 16.0)
 				cutters.push_back(ground::zoneSideCutter(one.zoneSide, one.building->id));
+		for (const GeneratedBuilding& one : generated)
+			if (!one.interior.faces.empty() && one.max[0] >= x0 - 16.0 && one.min[0] <= x1 + 16.0 && one.max[1] >= z0 - 16.0 && one.min[1] <= z1 + 16.0)
+				cutters.push_back(ground::interiorFloorCutter(one.interior, one.building->id, 0.3));
 		if (!logWindows)
 			return ground::generate(grid, seeds, cutters, params, stats);
 		// one stderr line per window: what it was given and where its time went (kenshi-k16.7.212: finds the slow window and its phase)
@@ -686,10 +690,12 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 				worst = &dropped;
 		std::fprintf(stderr, "knav: ground window %.0f,%.0f: %zu cutters, %zu triangles (largest %zu: %s), %zu top shapes (%zu by surfgen), %zu top pieces, %zu faces"
 			" (%zu under 1 u2, %zu under 10 u2), area %.0f u2 (tops %.0f; %zu top faces pruned, %.0f u2, most %.0f: %s), %zu links;"
-			" ms grid %.0f, cut %.0f, trim %.0f, simplify %.0f (%zu corners put on seams), tops %.0f, link %.0f, merge %.0f, prune %.0f\n", x0, z0, cutters.size(), tris,
+			" ms grid %.0f, cut %.0f, trim %.0f, simplify %.0f (%zu corners put on seams), tops %.0f, link %.0f, merge %.0f, prune %.0f;"
+			" slope refined %zu (%.0f u2), walkable cut %zu (%.0f u2 lost)\n", x0, z0, cutters.size(), tris,
 			cutters.empty() ? 0 : cutters[biggest].tris.size() / 3, cutters.empty() ? "" : cutters[biggest].label.c_str(), stats->topShapes, stats->topSurfgen,
 			stats->topPieces, mesh.faces.size(), under1, under10, area, stats->topArea, stats->topDroppedFaces, stats->topDroppedArea, worst ? worst->second : 0.0,
-			worst ? worst->first.c_str() : "", stats->topLinks, stats->msGrid, stats->msCut, stats->msTrim, stats->msSimplify, stats->conformed, stats->msTops, stats->msLink, stats->msMerge - stats->msLink, stats->msPrune);
+			worst ? worst->first.c_str() : "", stats->topLinks, stats->msGrid, stats->msCut, stats->msTrim, stats->msSimplify, stats->conformed, stats->msTops, stats->msLink, stats->msMerge - stats->msLink, stats->msPrune,
+			stats->slopeRefined, stats->slopeRefinedArea, stats->slopeRefinedWalkable, stats->slopeRefinedLost);
 		return mesh;
 	};
 	const auto groundStart = std::chrono::steady_clock::now();
@@ -898,6 +904,21 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	local.doorFaces = painted[0];
 	local.doorFacesPainted = painted[1];
 	local.doorsUnkeyed = painted[2];
+	// the vertices that walkable faces surround on every side (kenshi-ffmi.31): after the doors are painted, so a door face is a class of its own.
+	// The faces it makes have new inner edges; where one crosses a tile line the lattice pass gives it its corner, and the weld pairs the parts.
+	ground::SurroundedParams surroundedParams;
+	surroundedParams.tiles = tileLines;
+	if (const char* nudge = std::getenv("KSIM_NAV_NUDGE"))
+		surroundedParams.nudge = std::atof(nudge);	// a trial switch: 0 is off
+	if (!std::getenv("KSIM_NAV_SURROUNDED_OFF"))
+		local.surrounded = ground::removeSurroundedVertices(world, surroundedParams);
+	if (local.surrounded.removed > 0 || local.surrounded.merged > 0 || local.surrounded.nudged > 0)
+	{
+		local.surroundedLattice = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04);
+		ground::weldMesh(world);
+		local.surrounded.facesAfter = world.faces.size();
+		local.groundFaces = world.faces.size();
+	}
 	// one nativeTiles call over the world mesh and the interiors
 	const auto tileStart = std::chrono::steady_clock::now();
 	local.topsUnlinkedFinal = unlinkedTops(world);

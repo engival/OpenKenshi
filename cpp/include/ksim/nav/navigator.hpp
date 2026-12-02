@@ -19,6 +19,7 @@
 
 #include "knav/door.hpp"
 #include "knav/navmesh.hpp"
+#include "knav/points.hpp"
 #include "knav/route.hpp"
 #include "knav/walk.hpp"
 #include "knav/zone_gen.hpp"
@@ -330,10 +331,13 @@ public:
 	// `straighten`: a short route (under 300 u) keeps to the straight line over big polygons instead of Detour's portal middles
 	// (TravelFilter::straighten; NAVMESH_CACHE.md "Node placement"). On by default: the player's click, AI, follow and chase routes alike;
 	// a route over 300 u keeps Detour's placement (speed), radius 0 has none.
-	// `clickGoal`: the player's click without a height (the client sends one only from its heightmap): the goal is the ground nearest the click in xz at
-	// ITS height, not the floor level with the walker; internal callers that know the height leave it off (kenshi-k16.8.10).
+	// `toY` empty = a 2D source (a map click, a far leg): the goal's height is outdoorMesh's (terrain seed, then the snap), never the walker's level
+	// or "any height".
+	// The one outdoor rule (positions rule 6): the terrain height seeds (x, z), then the 3D snap within knav::reach::kClick. A navigator with no
+	// heightmap (a hand-built test mesh) seeds with the ground nearest in xz. Empty = off the mesh.
+	std::optional<knav::MeshPoint> outdoorMesh(double x, double z) const;
 	Route routeFrom(const knav::Position& from, double toX, double toZ, std::optional<double> toY = std::nullopt,
-		bool planned = false, Body body = {}, bool straighten = true, bool clickGoal = false) const;
+		bool planned = false, Body body = {}, bool straighten = true) const;
 	// Far goals (LOCOMOTION.md D9, rwh208 section 2). A zone is loaded when the mesh holds tiles of it (a streaming mesh: it is in the coverage).
 	bool zoneLoaded(kworld::ZoneCell zone) const;
 	// True when the goal lies in another zone than (fromX, fromZ) and that zone is not loaded: routeFarFrom clamps it.
@@ -344,7 +348,7 @@ public:
 	// to the mesh like any goal), `clamped` set on the route. The exit that gives no progress (a snap back over the border, no ground) widens the
 	// margin and tries sideways offsets along the crossed axis (the exe's ladder). Not found only when no exit has ground.
 	Route routeFarFrom(const knav::Position& from, double toX, double toZ, std::optional<double> toY = std::nullopt,
-		bool planned = false, Body body = {}, bool straighten = true, bool clickGoal = false) const;
+		bool planned = false, Body body = {}, bool straighten = true) const;
 	// The talk / trade approach (docs/FEATURES.md "Talk / trade approach stops on the near side of a counter"): picks the GOAL first.
 	// Candidates are navmesh points on rings round the target (tx, ty, tz) within `reach` (xz; the stopped reach) that have a clear
 	// line to it (lineClear), each pathed with routeFrom; the one with the shortest path from `from` wins. Not found (found false)
@@ -407,6 +411,8 @@ public:
 	// `dataDir` is unused by the walker now (no terrain snap: the navmesh point is the y, k16.8.31).
 	static std::shared_ptr<MeshNavigator> openWorld(const std::string& dir, const std::vector<kworld::ZoneCell>& initial,
 		const std::string& dataDir = {});
+	// A digest of a file's bytes, what the zone key mixes in for the heightmap (never its size or mtime); 0 if unreadable.
+	static std::uint64_t fileContentDigest(const std::string& path);
 	const NativeCacheStats& nativeCacheStats() const noexcept { return cacheStats_; }
 	// openNative: the resolved cache tree (empty = off).
 	const std::string& nativeCacheDir() const noexcept { return cacheTree_; }
@@ -601,6 +607,14 @@ public:
 	// Several at once: one zone gather and one bake per zone they fall in. Returns how many had collision; `tiles` the tiles replaced.
 	std::size_t standBuildings(const std::vector<kworld::PlacedInstance>& placed, std::size_t* tiles = nullptr) const;
 	std::size_t stoodBuildings() const noexcept { return stood_.size(); }
+	// A save import's start path (kenshi-k16.24.29): with a focus set, a zone further than one cell from every focus zone is not baked inside
+	// standBuildings; its stood tiles stay the shipped ones until the bake pool's result is taken by pollStood (a tick, main thread), nearest
+	// the focus first. An empty focus (the default, and after the import) bakes inline as before.
+	void setStandFocus(std::vector<kworld::ZoneCell> zones) const { standFocus_ = std::move(zones); }
+	// Takes the finished deferred bakes and patches their zones in. Returns how many zones it patched. Main thread.
+	std::size_t pollStood() const;
+	std::size_t standPending() const noexcept { return standPending_; }
+	std::size_t standDeferred() const noexcept { return standDeferred_; }
 
 	// ---- The per-save sidecar `<save>.knavz` (docs/formats/NAVMESH_CACHE.md "Per-save sidecar", kenshi-k16.24.20) ----
 	// The baked tiles of every zone that holds a stood building, keyed by recipe + zoneCacheKey (data hash and the gathered area's digest, the
@@ -621,7 +635,20 @@ private:
 		std::vector<knav::TileRect> rects;
 		std::vector<knav::BakedTile> tiles;
 		std::uint64_t key = 0; // zoneCacheKey when stood (0: unknown, never written to the sidecar)
+		bool pending = false; // its zone bakes on the pool: no tiles yet, the mesh keeps the shipped ones (applyStood skips it)
 	};
+	struct StandDone
+	{
+		kworld::ZoneCell zone;
+		std::uint64_t gen = 0;
+		std::vector<knav::BakedTile> tiles;
+	};
+	mutable std::vector<kworld::ZoneCell> standFocus_;
+	mutable std::size_t standPending_ = 0, standDeferred_ = 0;
+	mutable std::mutex standMutex_;
+	mutable std::vector<StandDone> standDone_; // guarded by standMutex_
+	mutable std::map<int, std::uint64_t> standGen_; // per zone index: bumped by every standBuildings that touches it (main thread)
+	void fillStood(kworld::ZoneCell zone, const StoodBuilding* fresh, std::vector<knav::BakedTile>& candidates) const;
 	struct SidecarEntry
 	{
 		kworld::ZoneCell zone;
@@ -671,6 +698,7 @@ private:
 	void openNativeCache(const NativeCacheOptions& cache);
 	std::uint64_t regionCacheKey(int rx, int rz) const;
 	std::uint64_t zoneCacheKey(kworld::ZoneCell zone, const std::vector<std::uint64_t>& interiorUids) const;
+	static std::uint64_t heightmapDigest(const std::string& path);
 	std::string cacheEntryPath(const char* kind, int x, int z, std::uint64_t key) const;
 	std::optional<std::vector<knav::BakedTile>> readCacheEntry(const std::string& path, const knav::NavConfig& expected,
 		const knav::TileRect& keep) const;
@@ -726,7 +754,7 @@ private:
 	mutable std::uint64_t doorPaints_ = 0;
 	mutable NavStats stats_; // routeFrom's calls and time, for the tick profiler; the failure counters run in every build
 	Route routeFromUntimed(const knav::Position& from, double toX, double toZ, std::optional<double> toY, bool planned, Body body,
-		bool straighten, bool clickGoal) const;
+		bool straighten) const;
 	// The no-route cache (routeFromUntimed): failed NoRoute plans by start poly, goal poly and body, dropped when the mesh revision changes.
 	struct NoRouteKey
 	{

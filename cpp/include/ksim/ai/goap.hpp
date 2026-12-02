@@ -123,9 +123,10 @@ inline constexpr std::uint16_t kMoveToBuildingDoor = 82; // Task_MoveToDoor (dt2
 inline constexpr std::uint16_t kMoveToCurrentDoor = 83; // Task_MoveToDoor_CurrentLocation
 inline constexpr std::uint16_t kMoveToDoorInside = 163; // Task_MoveToDoor_Inside
 inline constexpr std::uint16_t kMoveToDoorOutside = 199; // Task_MoveToDoor_Outside
-inline constexpr std::uint16_t kEquipWeapon = 6;
+inline constexpr std::uint16_t kEquipWeapon = 6; // EQUIP_WEAPON: registry row (rwh.242): one working arm; nothing to equip puts fists in hand. Drawn fists count as hasWeaponEquipped: Simulation::weaponInHands (saved: Fighter::fistsDrawn). UNSURE: rwh.242 does not say what an unarmed NPC holds at spawn; the fists start sheathed (read 0) until a 6 runs
+// is the one world read (drawWeapon draws them when there is nothing to equip, task 7 puts them away; kenshi-k16.6.654)
 inline constexpr std::uint16_t kUseBed = 98;
-inline constexpr std::uint16_t kPlayerSleep = 258; // EQUIP_WEAPON (the door plans' local row: pre hasWeaponCarried, effect hasWeaponEquipped)
+inline constexpr std::uint16_t kPlayerSleep = 258; // PLAYER_SLEEP (a sleep order; not an equip row)
 inline constexpr std::uint16_t kStayAtShopkeeperNode = 20; // STAND_AT_SHOPKEEPER_NODE: goal atNode (dt24_20)
 inline constexpr std::uint16_t kRelaxInTownPackage = 214; // RELAX_IN_TOWN_PACKAGE: goal IS_WORKING (dt24_emptymachine_source)
 inline constexpr std::uint16_t kAutoLabouringMines = 189; // AUTO_LABOURING_MINES: goal IS_WORKING
@@ -277,6 +278,8 @@ struct TaskRow
 const TaskRow* rowOf(std::uint16_t task) noexcept;
 // Whether the task row has the precondition hasWeaponEquipped = 0 (a peaceful goal): the planner puts 7 UNEQUIP_WEAPON in front of it.
 bool needsUnarmed(std::uint16_t task) noexcept;
+// The row has hasWeaponEquipped = 1 as a precondition: an actor with empty hands is planned [6, task] (rwh.242).
+bool needsArmed(std::uint16_t task) noexcept;
 // Whether the task row has the precondition IS_CARRYING_SOMETHING = 0 (rwh.345: the exe's only carry rule, per goal): a carrier
 // that picks it plans 69 PUT_DOWN_OBJECT first, which the world selector does not run, so it does not offer it.
 bool needsFreeHands(std::uint16_t task) noexcept;

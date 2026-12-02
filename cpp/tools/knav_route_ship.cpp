@@ -36,10 +36,14 @@ void report(const char* side, const knav::NavMesh& mesh, double radius, double s
 		return;
 	}
 	request.from = { sx, nearest[1], sz };
-	request.toX = gx;
-	request.toZ = gz;
+	const std::optional<knav::MeshPoint> goal = knav::outdoorMesh(query, gx, gz, std::nullopt); // a 2D goal: the outdoor rule
+	if (!goal)
+	{
+		std::printf("  %-7s goal off mesh\n", side);
+		return;
+	}
+	request.to = { gx, goal->y(), gz };
 	request.radius = radius;
-	request.clickGoal = true;
 	const knav::RoutePlan plan = knav::planRoute(mesh, query, sets, request);
 	double len = 0.0;
 	for (std::size_t i = 1; i < plan.points.size(); ++i)

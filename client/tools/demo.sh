@@ -13,9 +13,9 @@
 #   --server-arg  one extra OpenKenshi-server argument, repeatable (e.g. --server-arg --log-world-squads --server-arg 30)
 #   KENSHI_NAV_CACHE_SHARED=<dir>  every run gives the server this shared world nav cache (read-through: baked zones are read, not rebuilt
 #                 live; default $HOME/.cache/kenshi/navcache_shared, a set value wins; a missing dir is one stderr note) (kenshi-udal).
-#   --world-nav   the whole-world navmesh resident in the server (kenshi-8u0o, kenshi-4m9h): OpenKenshi-server --nav-resident world, on that
-#                 cache (a missing dir is an error and nothing starts). Opt-in, never the default: ~280 s to start, ~21 GB RAM. The navmesh round a far camera
-#                 and attacks on far squads work. The server wait allows 400 s without output (900 s overall) with it.
+#   --world-nav   deprecated no-op (prints a note): the server always holds the whole world's navmesh resident (ksim k16.24.26, user 2026-12-01),
+#                 so a run takes about a minute to listen-ready (~63 s warm cache) and ~5.3 GB RAM, each server its own copy. A missing
+#                 navmesh cache dir is an error and nothing starts (every run). --server-arg --nav-zones SET restricts it for dev (seconds).
 #   --dry-run     print the server command line and its extra environment, start nothing
 #   --port        TCP port on 127.0.0.1 (default: a free port)
 #   --build       build kclient, and OpenKenshi-server when this tree must build it, first (under flock client/build/.build.lock)
@@ -73,29 +73,16 @@ case "$PORT" in *[!0-9]*) echo "demo.sh: bad port '$PORT'" >&2; exit 2 ;; esac
 NAVARGS=()
 if [ "$WORLDNAV" = 1 ]
 then
-	if [ "$NAVWORLD" != none ]
-	then
-		echo "demo.sh: --world-nav and --navworld are alternatives" >&2
-		exit 2
-	fi
-	NAVCACHE=${KENSHI_NAV_CACHE_SHARED:-$HOME/.cache/kenshi/navcache_shared}
-	if [ ! -d "$NAVCACHE" ]
-	then
-		echo "demo.sh: --world-nav: missing navmesh cache dir $NAVCACHE (the baked world navmesh, kenshi-k16.7.209; set KENSHI_NAV_CACHE_SHARED): nothing started" >&2
-		exit 1
-	fi
-	NAVARGS=(--nav-resident world)	# two words: the server takes no --opt=value form
-	STALL=400 OVERALL=900	# the resident load can log nothing for most of its ~280 s
-	echo "world navmesh: ~280 s to start, ~21 GB RAM"
-else
-	NAVCACHE=${KENSHI_NAV_CACHE_SHARED:-$HOME/.cache/kenshi/navcache_shared}
-	if [ ! -d "$NAVCACHE" ]
-	then
-		echo "demo.sh: note: no shared navmesh cache dir $NAVCACHE (KENSHI_NAV_CACHE_SHARED): a server missing 10% or more of the world's zones refuses to start; pass --nav-bake-world to bake them first, then start" >&2
-		NAVCACHE=
-	fi
+	echo "demo.sh: note: --world-nav is a no-op, the server always holds the whole world's navmesh (ksim k16.24.26); stop passing it (and --nav-resident)" >&2
 fi
-# Every run: the server reads the baked zones from the shared tree (read-through; --world-nav adds the resident load), kenshi-udal.
+NAVCACHE=${KENSHI_NAV_CACHE_SHARED:-$HOME/.cache/kenshi/navcache_shared}
+if [ ! -d "$NAVCACHE" ]
+then
+	echo "demo.sh: missing navmesh cache dir $NAVCACHE (the baked world navmesh, kenshi-k16.7.209; set KENSHI_NAV_CACHE_SHARED): nothing started" >&2
+	exit 1
+fi
+echo "world navmesh: always resident, ~1 min to start (listen-ready ~63 s warm), ~5.3 GB RAM per server"
+# Every run: the server reads the baked zones from the shared tree (read-through) and loads all of it resident, kenshi-udal.
 [ -z "$NAVCACHE" ] || SRVENV=("KENSHI_NAV_CACHE_SHARED=$NAVCACHE")
 _NAV_CACHE_DONE=1	# decided above (and noted once); launch_server's nav_cache_shared (ports.sh) must not repeat it
 WANT_PORT=$PORT	# --port N: kept or fails; unset: picked at each server start (retried on a bind failure, kenshi-k16.2.417.1)
@@ -236,7 +223,7 @@ do
 	SPID=$SERVER_PID; PORT=$SERVER_PORT
 	echo "demo.sh: server pid $SPID (${SCENFILE:-$SCENARIO}, port $PORT, navworld $NAVWORLD, AI bake $AI), waiting for world + navmesh bake..."
 	# A cold nav cache makes the start slow (one zone's ground takes 10-100 s; kenshi-oi32): keep waiting while the server is alive and still printing.
-	# Any new log output (a `nav zone` or stage line) resets the stall timer (150 s: a zone's line comes only when it finishes, and one took 102 s); 600 s is the overall bound (--world-nav: 400 s / 900 s).
+	# Any new log output (a `nav zone` or stage line) resets the stall timer (150 s: a zone's line comes only when it finishes, and one took 102 s); 600 s is the overall bound (the 63 s silent resident load fits).
 	WAIT_START=$SECONDS WAIT_PROGRESS=$SECONDS WAIT_SIZE=0 WAIT_WHY=
 	while :
 	do

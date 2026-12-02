@@ -10,6 +10,7 @@
 #include "ksim/dev/build_paths.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -47,6 +48,25 @@ static bool runRaid(const scenario::File& file, const std::string& world, const 
 			if (std::find(raid.squads.begin(), raid.squads.end(), c.squad) != raid.squads.end())
 				raiders.push_back(placed.idOf.at(c.id));
 	test::require(!raiders.empty(), "the file's raid has no characters");
+	// A scenario container's use point is a mesh point (positions rule 3, O2): the outdoor rule's, not the file's x, z at terrain height.
+	if (const MeshNavigator* nav = sim.navigation(); nav != nullptr)
+	{
+		std::size_t seen = 0;
+		ecsOf(sim).each([&](const state::Container& box)
+		{
+			for (const scenario::Container& c : file.containers)
+			{
+				if (box.x != c.x || box.z != c.z)
+					continue;
+				const std::optional<knav::MeshPoint> mesh = nav->outdoorMesh(box.x, box.z);
+				test::require(box.hasUse == mesh.has_value(), "a scenario container's hasUse is not the snap's answer");
+				if (mesh)
+					test::require(std::hypot(mesh->x() - box.useX, mesh->z() - box.useZ) < 1.0e-6 && std::fabs(mesh->y() - box.useY) < 1.0e-6, "a scenario container's use point is not the snapped mesh point");
+				++seen;
+			}
+		});
+		test::require(seen >= file.containers.size(), "a scenario container went missing");
+	}
 
 	flecs::world& ecs = ecsOf(sim);
 	const auto breadCarried = [&]()

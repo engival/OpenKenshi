@@ -118,6 +118,7 @@ void addGateSite(kworld::CollisionLibrary& library, const kdata::Record* door, c
 	site.x = 0.5 * (static_cast<double>(slab->min[0]) + static_cast<double>(slab->max[0]));
 	site.z = 0.5 * (static_cast<double>(slab->min[2]) + static_cast<double>(slab->max[2]));
 	constexpr double kSide = 15.0; // FUN_14029cc90: centre -/+ 15 n
+	site.y = static_cast<double>(slab->min[1]);
 	site.outX = site.x + kSide * site.nx;
 	site.outZ = site.z + kSide * site.nz;
 	site.inX = site.x - kSide * site.nx;
@@ -1147,6 +1148,8 @@ bool World::addPlacedBuilding(const kdata::GameData& gameData, const kworld::Pla
 			child != nullptr ? static_cast<double>(child->floatOr("door move speed", 0.5f)) : 0.5,
 			kworld::doorKey(kworld::placementId(instance)), instance.ownerFaction});
 	}
+	if (index == 0 && routines::classifyPiece(gameData, *record) == routines::SiteKind::Cage) // as the zone loader: a door-less function 8 (a prisoner post) is a one-point cage site
+		addFurnitureCageSite(instance, furnitureCages_);
 	if (index > 0 && !parent.isWallGate && !parent.isGateway)
 	{
 		kworld::CollisionLibrary library(dataDir_, gameData);

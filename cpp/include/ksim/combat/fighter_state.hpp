@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -377,6 +378,7 @@ struct FighterMount
 	double z = 0.0;
 	double yaw = 0.0; // the turret's facing: the middle of its firing arc (OURS, UNSURE)
 	FighterRanged gun; // `armed()` once mounted; its timer is the turret's cycle
+	double y = std::numeric_limits<double>::quiet_NaN(); // the post's height from the turret site's data (positions 6, G9); NaN = an older save: no height test
 
 	bool mounted() const noexcept { return building != 0; }
 
@@ -388,6 +390,8 @@ struct FighterMount
 		ar(self.z);
 		ar(self.yaw);
 		ar(self.gun);
+		if (ar.version >= kPositionsYVersion)
+			ar(self.y);
 	}
 };
 
@@ -675,6 +679,7 @@ struct Fighter
 	bool blockMode = false; // CharStats+0x128 (the player's "defensive" mode)
 	bool passive = false; // CharStats+0x12c: PROTECT_ALLIES is utility 0 (rwh.148 3a); the rest of the AI runs. Saved, v112
 	bool holdPosition = false; // the HOLD POSITION toggle: joins an ally's fight but never leaves the anchor: crossbow in reach, melee in close range only (rwh.148 3b, rwh.179; UNSURE, not measured as the toggle). Saved, v112
+	bool fistsDrawn = false; // 6 EQUIP_WEAPON with nothing to equip put the fists in hand (rwh.242: reads hasWeaponEquipped = 1); 7 clears it. Saved, kFistsVersion. UNSURE: rwh.242 does not say what an unarmed NPC holds at spawn; here the fists start sheathed
 	bool fought = false; // had a target at least once (Simulation::stepRearm): only such a member stands down when the squad is quiet (k16.6.361). Saved, v118
 	// An animal's age (0 baby .. 1 adult), rolled at spawn by makeFighter from the squad template's animals / animals2 entry (rwh.193 section 5:
 	// rand * `animal age random` - 0.1 + entry v2 * 0.01, clamped >= 0). 1 for everything else. Only stored: no size-by-age scale or aging is
@@ -966,6 +971,7 @@ struct Fighter
 	double followAge = 0.0;
 	double followUnseen = 0.0;
 	double followSeenX = 0.0;
+	double followSeenY = 0.0; // the leader's mesh y where it was last seen (positions 6, G13)
 	double followSeenZ = 0.0;
 
 	// Perception (perception.hpp). The inputs the sensor reads of a character: whether it is an animal (immune to the weather
@@ -1038,6 +1044,7 @@ struct Fighter
 	double chaseAge = 0.0;
 	double chaseUnseen = 0.0;
 	double chaseX = 0.0;
+	double chaseY = 0.0; // the target's mesh y where it was last seen (positions 6, G13)
 	double chaseZ = 0.0;
 	// MQ14 path 2: the squad goal ATTACK_ENEMIES_AND_NEUTRALS (routines::task 21). `faction` is the owning FACTION's state::Id (0 = none),
 	// the key of the neutral test (CombatArena::bonded); `attacksNeutrals` makes pickTarget take every non-bonded fighter as a target. When
@@ -1079,6 +1086,9 @@ struct Fighter
 	// Task BP (derived, never saved): `captorSid` as a faction entity id, resolved by the Simulation every tick, so combat's enemy test
 	// can see whose captive a shackled slave is without the ecs (its captor and its captor's allies do not attack it).
 	std::uint64_t captorFaction = 0;
+	// kenshi-k16.6.564 (derived, never saved): the faction holding this character as its charge (14032e2a0: patient +0x1a0 -> +0xe0): its
+	// captor while shackled, or the owner of the cage's building. 0 = none. The kit-less first aid reads it.
+	std::uint64_t holderFaction = 0;
 	// kenshi-k16.6.673, special-case (user 2026-11-21, revisit with the medic/formation systems; derived, never saved): the character it
 	// follows holds a live first aid interact (25 / 58, 249 / 250, 60 / 57 all run as InteractAction::FirstAid) on it, so followStep holds still.
 	bool heldForAid = false;
@@ -1331,6 +1341,10 @@ struct Fighter
 		ar(self.followUnseen);
 		ar(self.followSeenX);
 		ar(self.followSeenZ);
+		if (ar.version >= kPositionsYVersion)
+			ar(self.followSeenY);
+		else if constexpr (!std::is_const_v<Self>)
+			self.followSeenY = self.y;
 		ar(self.velX);
 		ar(self.velZ);
 		ar(self.animal);
@@ -1353,6 +1367,10 @@ struct Fighter
 		ar(self.chaseUnseen);
 		ar(self.chaseX);
 		ar(self.chaseZ);
+		if (ar.version >= kPositionsYVersion)
+			ar(self.chaseY);
+		else if constexpr (!std::is_const_v<Self>)
+			self.chaseY = self.y;
 		ar(self.faction);
 		ar(self.attacksNeutrals);
 		ar(self.aggroBlockId);
@@ -1434,6 +1452,9 @@ struct Fighter
 		// Save v135: the machine it is in (k16.6.730). An older save loads in no machine: the next bed / cage / turret step sets it again.
 		if (ar.version >= 135)
 			ar(self.machineUse);
+		// Save v144: the drawn fists (k16.6.654). An older save loads them sheathed.
+		if (ar.version >= kFistsVersion)
+			ar(self.fistsDrawn);
 	}
 };
 

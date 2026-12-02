@@ -68,7 +68,7 @@ int main(int argc, char** argv)
 		const auto nav = test::openWorldNav(argv[1], zones);
 		const auto plan = [&](const Spot& from, double fromY, const Spot& to, double toY)
 		{
-			return nav->routeFrom({ from.x, fromY, from.z }, to.x, to.z, toY, false, Body{ kRadius }, true, true);
+			return nav->routeFrom({ from.x, fromY, from.z }, to.x, to.z, toY, false, Body{ kRadius }, true);
 		};
 		// The user's order seq 211: the character stood at the wire position of the sidecar, the click 11 u away on open floor.
 		const Spot at{ -50604.12, -1159.23 };

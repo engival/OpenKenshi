@@ -128,8 +128,11 @@ double Simulation::roadFactor(std::uint64_t id) const
 	return kworld::RoadNetwork::factorFor(faction != nullptr ? faction->floatOr("road preference", 0.4f) : 0.4);
 }
 
-Route Simulation::routeRetry(std::uint64_t id, const state::Fighter& f, double toX, double toZ, std::optional<double> toY, bool planned)
+Route Simulation::routeRetry(std::uint64_t id, const state::Fighter& f, const knav::WorldPoint& to, bool planned)
 {
+	const double toX = to.x;
+	const double toZ = to.z;
+	const std::optional<double> toY = to.y;
 	// A door or gate changed state since the last ask: routability changed, every ladder starts over (the exe's invalidate, C57; ksim 2026-11-10).
 	if (navigation_ != nullptr && navigation_->doorPaints() != retriesDoorPaints_)
 	{
@@ -149,7 +152,7 @@ Route Simulation::routeRetry(std::uint64_t id, const state::Fighter& f, double t
 		if (std::hypot(ask.x - f.x, ask.z - f.z) > kworld::RoadNetwork::kLongMove)
 			route = roadNetworkRoute(f, ask.x, ask.z, ask.step == PathRetries::Step::Direct ? toY : std::nullopt, planned, roadFactor(id));
 		// A goal in a zone that is not loaded is clamped to the exit of the walker's zone (D9): the route is found, ends there, and the owner's next ask
-		// goes on from it. A sideways goal has no known height: the walker's own level is the fallback.
+		// goes on from it. A sideways goal has no height: the outdoor rule gives it.
 		if (!route.found)
 			route = navigation_->routeFarFrom({f.x, f.y, f.z}, ask.x, ask.z, ask.step == PathRetries::Step::Direct ? toY : std::nullopt, planned, body(f));
 	}
@@ -216,12 +219,16 @@ Route Simulation::roadNetworkRoute(const state::Fighter& f, double toX, double t
 	return whole;
 }
 
-bool Simulation::walkGoal(std::uint64_t id, state::Fighter& f, double x, double z)
+bool Simulation::walkGoal(std::uint64_t id, state::Fighter& f, double x, double z, std::optional<double> y)
 {
 	// The walk is followed only on a navmesh (CombatArena drops a route it cannot follow).
 	if (navigation_ == nullptr)
 		return false;
-	const Route route = routeRetry(id, f, x, z, std::nullopt, true);
+	// A goal with a floor (a home building's) is a 3D world point; a 2D one (a flee direction, a town centre) is the one outdoor rule.
+	const std::optional<knav::MeshPoint> outdoor = y ? std::nullopt : navigation_->outdoorMesh(x, z);
+	if (!y && !outdoor)
+		return false;
+	const Route route = routeRetry(id, f, y ? knav::WorldPoint{x, *y, z} : knav::WorldPoint(*outdoor), true);
 	if (!route.found || route.points.empty() || std::hypot(route.points.back().x - f.x, route.points.back().z - f.z) <= kNoProgress)
 		return false;
 	f.clearRoute();
@@ -278,7 +285,7 @@ bool Simulation::orderRunAwayGoal(std::uint64_t id, std::uint64_t target, std::u
 	f->hold = false;
 	f->orderTarget = 0;
 	f->asleep = false;
-	f->leaveBed();
+	leaveBedSnapped(*f);
 	f->goal = state::IndividualGoal{};
 	if (!walkGoal(id, *f, run.x, run.z) && !rerollFlee(id, *f, run.x, run.z))
 	{
@@ -396,7 +403,7 @@ bool Simulation::giveIndividualGoal(std::uint64_t id, state::IndividualKind kind
 	f->hold = false;
 	f->orderTarget = 0;
 	f->asleep = false;
-	f->leaveBed();
+	leaveBedSnapped(*f);
 	f->goal = goal;
 	mirrorFighter(id);
 	return true;
@@ -443,6 +450,7 @@ void Simulation::stepIndividualGoals()
 		bool done = !upright(&f) || f.playerControlled || now >= goal.until;
 		double toX = goal.x;
 		double toZ = goal.z;
+		std::optional<double> toY;
 		switch (goal.kind)
 		{
 		case state::IndividualKind::Summoned:
@@ -462,6 +470,12 @@ void Simulation::stepIndividualGoals()
 			const flecs::entity squad = fighterEntity(id).target<state::MemberOf>();
 			const state::SquadInstance* instance = squad.is_valid() ? squad.get<state::SquadInstance>() : nullptr;
 			const bool building = instance != nullptr && instance->homeBuilding != 0;
+			if (building)
+			{
+				// G1: the home has a floor (its building's), so the walk goes to that level, not to the terrain under it
+				if (const BuildingSite* home = world_.buildingSite(instance->homeBuilding))
+					toY = home->groundY;
+			}
 			if (building ? f.building == instance->homeBuilding : std::hypot(f.x - goal.x, f.z - goal.z) <= kArrive)
 				done = true;
 			break;
@@ -471,7 +485,7 @@ void Simulation::stepIndividualGoals()
 		}
 		// A walk that ended short is planned again; one with no way on ends the goal (it must not wait for ever).
 		if (!done && !f.walking() && now % kGoalLookTicks == 0)
-			done = !walkGoal(id, f, toX, toZ);
+			done = !walkGoal(id, f, toX, toZ, toY);
 		if (done)
 		{
 			f.goal = state::IndividualGoal{};

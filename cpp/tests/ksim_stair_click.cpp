@@ -47,7 +47,7 @@ int main(int argc, char** argv)
 			const Spot& a = up ? ground : deck;
 			const Spot& b = up ? deck : ground;
 			const auto spot = nav->walker().snap({ a.x, a.y, a.z }, 40.0);
-			const Route r = nav->routeFrom({ a.x, spot ? spot->y : a.y, a.z }, b.x, b.z, b.y, false, Body{ 2.6 }, false, true);
+			const Route r = nav->routeFrom({ a.x, spot ? spot->y : a.y, a.z }, b.x, b.z, b.y, false, Body{ 2.6 }, false);
 			test::require(r.found && std::hypot(r.points.back().x - b.x, r.points.back().z - b.z) <= 2.0,
 				std::string("the west flight chain: ") + a.name + " to " + b.name + " has no route");
 			double lowest = 1e9, highest = -1e9, step = 0.0;
@@ -96,7 +96,7 @@ int main(int argc, char** argv)
 		{
 			const auto spot = nav->walker().snap({ ground.x, ground.y, ground.z }, 40.0);
 			const Route r = nav->routeFrom({ ground.x, spot ? spot->y : ground.y, ground.z }, eastClicks[0][0], eastClicks[0][2], eastClicks[0][1], false,
-				Body{ 2.6 }, true, true);
+				Body{ 2.6 }, true);
 			const double off = r.points.empty() ? 1e9 : std::hypot(r.points.back().x - eastClicks[0][0], r.points.back().z - eastClicks[0][2]);
 			std::printf("east upper click: found %d, stops %.1f xz off, y %.1f\n", r.found, off, r.heights.empty() ? 0.0 : r.heights.back());
 			test::require(r.found && off > 5.0 && off < 25.0 && r.heights.back() > 1610.0, "the east click walks the west flight and stops on it");

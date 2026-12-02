@@ -21,8 +21,10 @@
 #include <flecs.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <map>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -903,6 +905,8 @@ struct GateCrew
 	// The home building's gate (the exe's Ownerships+0x38): the gate the crew was housed in at spawn. `gate` is the binding
 	// in force (the task's +0x10); Simulation::stepGateBinding rebinds it when it is gone (gatebind.hpp). 0 = none.
 	std::uint64_t home = 0;
+	// The post's floor, the gate site's y (positions 6, G8; saved from kPositionsYVersion, an older file gets it from the site at the next crew step).
+	double postY = 0.0;
 
 	template <typename Archive, typename Self>
 	static void fields(Archive& ar, Self& self)
@@ -913,6 +917,8 @@ struct GateCrew
 		ar(self.faceX);
 		ar(self.faceZ);
 		ar(self.home);
+		if (ar.version >= kPositionsYVersion)
+			ar(self.postY);
 	}
 };
 
@@ -1556,6 +1562,11 @@ struct GroundItem
 	double useX = 0.0;
 	double useY = 0.0;
 	double useZ = 0.0;
+	// No use point (nothing walkable within the interact reach of its footprint): hasUse false, the use point is the origin. The thing exists;
+	// nobody can use it (kenshi-k16.7.399). Saved (kUseFlagVersion).
+	bool hasUse = true;
+	bool usable() const { return hasUse; }
+	void setNoUse() { hasUse = false; useX = x; useY = y; useZ = z; }
 	std::uint32_t version = 1;
 	std::string ownerSid; // the FACTION that owns it ("" = nobody's: anything dropped); taking an owned one is theft (event 14)
 	std::string stolen; // provenance (save v89): the victim faction of a stolen stack that was dropped; the pick-up keeps it (no smuggling by dropping)
@@ -1582,6 +1593,8 @@ struct GroundItem
 			ar(self.stolen);
 		if (ar.version >= 104)
 			ar(self.tint);
+		if (ar.version >= kUseFlagVersion)
+			ar(self.hasUse);
 	}
 };
 
@@ -1604,6 +1617,11 @@ struct Container
 	double useX = 0.0; // where to stand: the walkable point nearest it
 	double useY = 0.0;
 	double useZ = 0.0;
+	// No use point (nothing walkable within the interact reach of its footprint): hasUse false, the use point is the origin. The thing exists;
+	// nobody can use it (kenshi-k16.7.399). Saved (kUseFlagVersion).
+	bool hasUse = true;
+	bool usable() const { return hasUse; }
+	void setNoUse() { hasUse = false; useX = x; useY = y; useZ = z; }
 	std::string ownerSid; // may be empty (nobody's)
 	bool locked = false; // `has lock`: a pick (interact action 3) is the only way in
 	std::int32_t lockLevel = 40; // the lock's level: the owner faction's `doors lock level` +- `lock level random` + the record's `lock level bonus`
@@ -1646,6 +1664,8 @@ struct Container
 			ar(self.building);
 			ar(self.piece);
 		}
+		if (ar.version >= kUseFlagVersion)
+			ar(self.hasUse);
 	}
 };
 
@@ -1664,6 +1684,11 @@ struct ItemNode
 	double useX = 0.0;
 	double useY = 0.0;
 	double useZ = 0.0;
+	// No use point (nothing walkable within the interact reach of its footprint): hasUse false, the use point is the origin. The thing exists;
+	// nobody can use it (kenshi-k16.7.399). Saved (kUseFlagVersion).
+	bool hasUse = true;
+	bool usable() const { return hasUse; }
+	void setNoUse() { hasUse = false; useX = x; useY = y; useZ = z; }
 	std::string ownerSid;
 	std::uint64_t item = 0; // the Id of its GroundItem, 0 = empty
 	std::uint64_t refillTick = 0; // when empty: the tick it refills (0 = not yet timed)
@@ -1684,6 +1709,8 @@ struct ItemNode
 		ar(self.item);
 		ar(self.refillTick);
 		ar(self.picks);
+		if (ar.version >= kUseFlagVersion)
+			ar(self.hasUse);
 	}
 };
 
@@ -2377,6 +2404,7 @@ struct RunStates
 		double x = 0.0;
 		double z = 0.0;
 		double life = 0.0;
+		double y = std::numeric_limits<double>::quiet_NaN(); // positions 6 C2: the event's mesh height (v142); an older file: none
 
 		template <typename Archive, typename Self>
 		static void fields(Archive& ar, Self& self)
@@ -2390,6 +2418,8 @@ struct RunStates
 			ar(self.x);
 			ar(self.z);
 			ar(self.life);
+			if (ar.version >= kPositionsYVersion)
+				ar(self.y);
 		}
 	};
 	struct Dwell
@@ -3301,6 +3331,7 @@ struct BoardStates
 		bool hasSmell = false;
 		double smellX = 0.0;
 		double smellZ = 0.0;
+		double smellY = std::numeric_limits<double>::quiet_NaN(); // v143: the source's height; NaN (an older file) = the outdoor rule
 		double startedAt = 0.0; // v94: the F classes' per-package state (dt41 F): when the applied package started,
 		std::int32_t traderState = 0; // the wandering trader's 0 / 1 / 2,
 		double occupyHeld = 0.0; // and how long OccupyTown's condition has held
@@ -3325,6 +3356,8 @@ struct BoardStates
 			ar(self.hasSmell);
 			ar(self.smellX);
 			ar(self.smellZ);
+			if (ar.version >= kSmellYVersion)
+				ar(self.smellY);
 			if (ar.version >= 94)
 			{
 				ar(self.startedAt);

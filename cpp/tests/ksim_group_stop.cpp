@@ -91,7 +91,7 @@ std::string run(const std::shared_ptr<const CombatData>& data, const kdata::Game
 		f.z = spot->z;
 		if (!nav->walker().snap({gx, spot->y, gz}, 40.0))
 			return "skip";
-		Route route = nav->routeFrom({spot->x, spot->y, spot->z}, gx, gz, std::nullopt, false, data->body(f.raceSid), true, true);
+		Route route = nav->routeFrom({spot->x, spot->y, spot->z}, gx, gz, std::nullopt, false, data->body(f.raceSid), true);
 		if (!route.found)
 			return "skip";
 		ids.push_back(sim.spawnFighter(std::move(f)).get<state::Id>()->value);

@@ -35,7 +35,7 @@ using Point = std::array<float, 3>;
 // Clearance component labels (NavQuery::refusedByComponents) are built whole on the first query by default, which is deterministic: the
 // world hash does not depend on when a build finished. A live server calls this to build them in slices instead (kenshi-k16.6.699): no tick
 // stalls 0.2-0.8 s per streamed region, and a query answers "no refusal" while a build is pending. Only the sim tick advances a build (NavQuery::advanceComponents), never a query, so routes depend on the tick count and not on query history (k16.24.5).
-void setSlicedComponents(bool sliced, int slicePolys = 1024) noexcept; // slicePolys: polygons per NavQuery::advanceComponents call
+void setSlicedComponents(bool sliced, int slicePolys = 1024) noexcept; // ~1.1 ms per 1024 polys on a quiet box, ~9 ms on the loaded dev box (k16.24.28); slicePolys: polygons per NavQuery::advanceComponents call
 
 // Inclusive rectangle of tile coordinates.
 struct TileRect

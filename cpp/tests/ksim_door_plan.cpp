@@ -84,12 +84,14 @@ int main()
 			d = decideDoor(facts);
 			check(d.plan == DoorPlan::Bash && d.equipFirst, "hostile + carried weapon: bash after an equip step");
 		}
-		// Empty hands, no weapon anywhere: bash is dead, the pick wins if the skill allows (level - skill < 41.7).
+		// Empty hands, no weapon anywhere: 6 EQUIP_WEAPON puts fists in hand and the bash plans (rwh.242). With no bash score (civilian owner)
+		// the pick wins if the skill allows (level - skill < 41.7).
 		{
 			DoorFacts facts = base();
 			facts.hostile = true;
 			DoorDecision d = decideDoor(facts);
-			check(d.plan == DoorPlan::Pick && d.utility == kPickUtility, "hostile, empty hands: pick the lock (0.1)");
+			check(d.plan == DoorPlan::Bash && d.equipFirst && d.utility == kBashUtility, "hostile, empty hands: [6, bash] with fists");
+			facts.hostile = false;
 			facts.lockLevel = 60;
 			check(decideDoor(facts).plan == DoorPlan::Wait, "level 60 - skill 1 >= 41.7: wait");
 			facts.lockpicking = 18.4;
@@ -136,7 +138,8 @@ int main()
 			DoorFacts facts = base();
 			facts.hostile = true;
 			facts.gate = true;
-			check(decideDoor(facts).plan != DoorPlan::Bash, "gate, unarmed, nothing carried: no bash (123 needs a weapon in hand)");
+			const DoorDecision d0 = decideDoor(facts);
+			check(d0.plan == DoorPlan::Bash && d0.equipFirst, "gate, unarmed, nothing carried: [6, bash] with fists (rwh.242)");
 			facts.weaponCarried = true;
 			DoorDecision d = decideDoor(facts);
 			check(d.plan == DoorPlan::Bash && d.equipFirst, "gate, carried weapon: bash after an equip step");
@@ -144,20 +147,53 @@ int main()
 			facts.weaponInHand = true;
 			d = decideDoor(facts);
 			check(d.plan == DoorPlan::Bash && d.utility == 1.0 && !d.equipFirst, "gate, weapon in hand, alone: bash 1.0");
-			// An armed bash also has BASH_DOOR 81 (no crowd term), which outscores the gate row's 1/(mates+1) share, so the crowd cap shows only in the unarmed case.
+			// An armed bash also has BASH_DOOR 81 (no crowd term), which outscores the gate row's 1/(mates+1) share, so decideDoor never shows the crowd cap (the plan-123 check below does).
 			facts.mates = 3;
 			d = decideDoor(facts);
 			check(d.plan == DoorPlan::Bash && d.utility == 1.0, "gate with 3 mates on it, armed: BASH_DOOR still scores 1.0");
 			facts.weaponInHand = false;
 			facts.weaponCarried = false;
 			facts.mates = 8;
-			check(decideDoor(facts).plan == DoorPlan::Pick, "gate with 8 on it, unarmed: bash dead, pick");
+			check(decideDoor(facts).plan == DoorPlan::Bash, "gate with 8 on it, unarmed: BASH_DOOR 81 after 6 still bashes (no crowd term)");
 			facts.mates = 0;
 			facts.underAttack = true;
 			facts.weaponInHand = false;
-			check(decideDoor(facts).plan == DoorPlan::Pick, "gate under melee attack: bash dead, pick");
+			check(decideDoor(facts).plan == DoorPlan::Bash, "gate under melee attack, unarmed: BASH_DOOR 81 after 6");
 			facts.weaponInHand = true;
 			check(decideDoor(facts).plan == DoorPlan::Bash, "gate under attack, weapon in hand: BASH_DOOR still scores");
+		}
+		// 59 GET_READY_FOR_ACTION needs hasWeaponEquipped = 1: an empty-handed actor plans [6, 59] the same way (rwh.242); no working arm, no plan.
+		{
+			struct Bare final : goap::World
+			{
+				bool arm = true;
+				bool holds(goap::Sym sym, std::uint64_t, double, double) const override { return sym == goap::Sym::HasOneWorkingArm && arm; }
+			} bare;
+			// 264 EQUIP_CROSSBOW provides no hasWeaponEquipped (rwh.242), so the only provider is 6: the generic table picks it.
+			const std::vector<goap::TaskRow>& table = goap::rows();
+			const goap::Plan plan = goap::planWith(bare, goap::kGetReadyForAction, 0, 0.0, 0.0, table);
+			check(plan.found() && plan.steps.size() == 2 && plan.steps[0].task == goap::kEquipWeapon && plan.steps[1].task == goap::kGetReadyForAction,
+				"unarmed: GET_READY_FOR_ACTION plans exactly [6, 59]");
+			bare.arm = false;
+			check(!goap::planWith(bare, goap::kGetReadyForAction, 0, 0.0, 0.0, table).found(), "no working arm: 6 cannot run, 59 gets no plan");
+		}
+		// The gate's crowd cap (123's GateBashOpen) is read on the row itself: BASH_DOOR 81 has no crowd term and, unarmed or armed, outscores the
+		// gate row's share in decideDoor, so the full plan never shows the cap. Plan 123 directly.
+		{
+			struct GateWorld final : goap::World
+			{
+				bool open = true;
+				bool holds(goap::Sym sym, std::uint64_t, double, double) const override
+				{
+					return sym == goap::Sym::HasOneWorkingArm || sym == goap::Sym::DoorBashable || (sym == goap::Sym::GateBashOpen && open);
+				}
+			} gate;
+			gate.open = false;
+			const goap::Plan crowded = goap::plan(gate, goap::kBashGate, 0, 0.0, 0.0);
+			gate.open = true;
+			const goap::Plan free = goap::plan(gate, goap::kBashGate, 0, 0.0, 0.0);
+			check(!crowded.found(), "BASH_GATE 123 with 8 on the gate / under attack: no plan");
+			check(free.found() && free.steps.size() >= 2 && free.steps.back().task == goap::kBashGate, "BASH_GATE 123 with room, unarmed: equip step then the bash");
 		}
 		// The walk to the door (82 / 83 / 163 / 199): a plan whose door step is not yet at the door gets the walk in front of it.
 		{

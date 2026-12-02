@@ -85,6 +85,7 @@ struct Entry
 	std::string town, owner;
 	std::uint8_t flags = 0;
 	std::uint16_t live = 0;
+	std::int32_t residentsMaxCur = 0, residentsMaxDes = 0, roamingMaxCur = 0, roamingMaxDes = 0;
 	std::int32_t residentsActual = 0, roamingPop = 0, roamingSquads = 0;
 	std::vector<std::string> residentFactions, hostile;
 };
@@ -150,11 +151,11 @@ struct Rig
 			e.owner = text(c.get<std::uint32_t>());
 			e.flags = c.get<std::uint8_t>();
 			e.live = c.get<std::uint16_t>();
-			c.get<std::int32_t>(); // residentsMaxCur
-			c.get<std::int32_t>();
+			e.residentsMaxCur = c.get<std::int32_t>();
+			e.residentsMaxDes = c.get<std::int32_t>();
 			e.residentsActual = c.get<std::int32_t>();
-			c.get<std::int32_t>(); // roamingMaxCur
-			c.get<std::int32_t>();
+			e.roamingMaxCur = c.get<std::int32_t>();
+			e.roamingMaxDes = c.get<std::int32_t>();
 			e.roamingPop = c.get<std::int32_t>();
 			e.roamingSquads = c.get<std::int32_t>();
 			for (std::vector<std::string>* list : {&e.residentFactions, &e.hostile})
@@ -246,7 +247,7 @@ int main(int argc, char** argv)
 		std::map<std::string, std::int32_t> residents;
 		ecs.each([&](const state::SquadInstance& s)
 		{
-			if (s.homeTown.id != 0 && (s.source == state::SpawnSource::TownResident || s.source == state::SpawnSource::TownDefaultResident))
+			if (s.homeTown.id != 0 && (s.source == state::SpawnSource::TownResident || s.source == state::SpawnSource::TownDefaultResident || s.source == state::SpawnSource::TownBar))
 				if (const state::TownState* t = flecs::entity(ecs.c_ptr(), s.homeTown.id).get<state::TownState>())
 					++residents[t->rootSid];
 		});
@@ -301,7 +302,7 @@ int main(int argc, char** argv)
 			std::int32_t n = 0;
 			ecs.each([&](flecs::entity squad, const state::SquadInstance& s)
 			{
-				if (s.homeTown.id == p.entity.id() && (s.source == state::SpawnSource::TownResident || s.source == state::SpawnSource::TownDefaultResident))
+				if (s.homeTown.id == p.entity.id() && (s.source == state::SpawnSource::TownResident || s.source == state::SpawnSource::TownDefaultResident || s.source == state::SpawnSource::TownBar))
 					r.sim.world().eachMember(squad, [&](flecs::entity member, const state::Id& id)
 					{
 						const state::Fighter* f = r.sim.combat()->find(id.value);
@@ -342,7 +343,7 @@ int main(int argc, char** argv)
 			const Entry& e = *found;
 			test::require(e.town == picks[0].sid && e.owner == sidOfOwner(picks[0]), "the town and its live owner");
 			test::require((e.flags & 3) == 1, "flags: known, not dead");
-			test::require((e.live & 1) == 0 && (e.live & 4) == 0 && e.live == 0x7a, "live bits 0 and 2 clear, the rest set");
+			test::require(e.live == 0x7f, "live bits all set");
 			test::require(e.residentsActual == aliveResidents(picks[0]) && e.residentsActual > 0, "the resident count");
 			std::cout << "entry: residents " << e.residentsActual << ", roaming " << e.roamingPop << "/" << e.roamingSquads << ", factions "
 				<< e.residentFactions.size() << ", hostile " << e.hostile.size() << ", frame " << r.lists[0].size << " bytes, "
@@ -402,7 +403,7 @@ int main(int argc, char** argv)
 		ecs.each([&](flecs::entity squad, const state::SquadInstance& s)
 		{
 			if (killed || s.homeTown.id != picks[0].entity.id()
-				|| (s.source != state::SpawnSource::TownResident && s.source != state::SpawnSource::TownDefaultResident))
+				|| (s.source != state::SpawnSource::TownResident && s.source != state::SpawnSource::TownDefaultResident && s.source != state::SpawnSource::TownBar))
 				return;
 			r.sim.world().eachMember(squad, [&](flecs::entity member, const state::Id& id)
 			{

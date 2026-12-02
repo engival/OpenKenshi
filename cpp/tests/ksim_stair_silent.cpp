@@ -78,7 +78,7 @@ int main(int argc, char** argv)
 		for (const Click& c : kClicks)
 		{
 			const state::Fighter& f = find();
-			const Route route = sim.navigation()->routeFrom({f.x, f.y, f.z}, c.x, c.z, std::nullopt, false, sim.combat()->data().pathRadius(f.raceSid), true, true);
+			const Route route = sim.navigation()->routeFrom({f.x, f.y, f.z}, c.x, c.z, std::nullopt, false, sim.combat()->data().pathRadius(f.raceSid), true);
 			test::require(route.found, "move_to " + std::to_string(c.x) + " " + std::to_string(c.z) + " from (" + std::to_string(f.x) + " " + std::to_string(f.y) + " "
 				+ std::to_string(f.z) + ") gets no route: the server would answer REJECTED, not stay silent");
 			sim.enqueue(Command::fighterMoveTo(state::Id{id}, route.points, route.heights, seq++, false, route.approach));

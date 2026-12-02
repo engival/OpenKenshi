@@ -90,12 +90,10 @@ Plan plan(const ClientNav& nav, const Subject& s, const double goal[3], double t
 	if (!mesh || !query) { return out; }
 	knav::RouteRequest rq;
 	rq.from = { s.from[0], s.from[1], s.from[2] };
-	rq.toX = goal[0];
-	rq.toZ = goal[2];
+	rq.to = { goal[0], goal[1], goal[2] };
 	rq.planned = false;
 	rq.radius = s.radius;
 	rq.water = s.water;
-	rq.clickGoal = true;
 	out.plan = knav::planRoute(*mesh, *query, nav.routeSets(), rq);
 	out.valid = true;
 	for (int k = 0; k < 3; k++) { out.cursor[k] = goal[k]; out.from[k] = s.from[k]; }

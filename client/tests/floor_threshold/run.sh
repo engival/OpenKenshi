@@ -19,14 +19,16 @@ out=$(mkdir -p "${1:?out dir}" && cd "$1" && pwd)
 build=${BUILD:-$tree/client/build}
 pick_server "$tree" "$build/cpp/OpenKenshi-server"	# 'server: shared PATH' / 'server: built (reason)'
 server=$SERVER
+nav_zones_args hub5	# the cases stay at the Hub (kenshi-4mmy4): a dev server holds 25 zones resident and starts in seconds
 fail=0
 
 # --- harness -------------------------------------------------------------------------------------------------------------------------------
 # start a scenario's server and run $d/script.txt against it; server.log and client.log land in $d
 run_live()
 {
-	local d=$1 scen=${2:-order_sounds} pid i port
-	start_server_on_free_port "$d/server.log" "$server" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen 127.0.0.1:@PORT@ --scenario-file "$tree/scenarios/$scen.kscen" --debug-view	# a fresh port per start (kenshi-k16.2.358)
+	local d=$1 scen=${2:-order_sounds} pid i port nz=("${NAVZ[@]+"${NAVZ[@]}"}")
+	[ "$scen" = roof_guard ] && nz=()	# roof_guard stands at (68394,-71032), far from the Hub: its Wanderer needs the whole world
+	start_server_on_free_port "$d/server.log" "$server" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} ${nz[@]+"${nz[@]}"} --listen 127.0.0.1:@PORT@ --scenario-file "$tree/scenarios/$scen.kscen" --debug-view	# a fresh port per start (kenshi-k16.2.358)
 	pid=$SERVER_PID; port=$SERVER_PORT
 	(cd "$tree" && timeout 580 nice -n 10 client/tools/headless.sh -- stdbuf -oL "$build/kclient" --simlink 127.0.0.1:$port --debug --set key.floor_up=Period --set key.floor_down=Comma --script "$d/script.txt" > "$d/client.log" 2>&1)
 	kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null

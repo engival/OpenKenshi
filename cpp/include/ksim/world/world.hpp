@@ -123,6 +123,7 @@ struct GateSite
 	std::uint64_t townHand = 0; // the town whose populate owns it (BuildingSite::townHand)
 	double x = 0.0; // the door slab's centre (bounding box)
 	double z = 0.0;
+	double y = 0.0; // the door slab's bottom: the floor at the gate (positions 6, G8)
 	double nx = 0.0; // unit horizontal normal pointing outside
 	double nz = 0.0;
 	double outX = 0.0; // door centre + 15 n

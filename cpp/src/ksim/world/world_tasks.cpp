@@ -384,8 +384,6 @@ std::string weaponSidOf(const kdata::GameData& data, const state::Inventory* pac
 // 45's threat reach: the original's char+0x2b0 "enemy near" flag is set when a hostile comes within sqrt(1600) = 40 u (dt25
 // section 1.3; s73). The bodyguard goal is offered only while the charge or the guard has one that close.
 constexpr double kBodyguardThreat = 40.0;
-// The leader sheathes only with no enemy within this many u (OURS, UNSURE: the original's planner reads its own threat flags; k16.6.288).
-constexpr double kLeaderStandDownRadius = 200.0;
 // 141 / 171 (dt24_141): the goal's utility is not in the data; the lowest floor makes it the selector's fall-through (UNSURE).
 constexpr double kFollowUtility = 0.001;
 // 42's finder reach: the original's _DAT_14168dae4 = 10000.0f squared = 100 u (dt25 section 2.4).
@@ -615,7 +613,7 @@ bool Simulation::weaponInHands(std::uint64_t id) const
 	for (const state::Inventory::Entry& entry : pack->items)
 		if (entry.slot == state::Inventory::kWeapon)
 			return true;
-	return false;
+	return f->fistsDrawn; // rwh.242: held fists count as a weapon equipped; task 7 puts them away
 }
 
 std::string Simulation::sheathedWeaponOf(std::uint64_t id) const
@@ -629,6 +627,22 @@ std::string Simulation::sheathedWeaponOf(std::uint64_t id) const
 	for (const state::Inventory::Entry& entry : pack->items)
 		if (entry.slot == state::Inventory::kSheathed)
 			return entry.itemSid;
+	return {};
+}
+
+std::string Simulation::weaponFor6(std::uint64_t id) const
+{
+	const flecs::entity who = combat_ != nullptr && combat_->find(id) != nullptr ? fighterEntity(id) : flecs::entity();
+	const state::Inventory* held = who.is_valid() ? who.get<state::Inventory>() : nullptr;
+	if (held == nullptr || gameData_ == nullptr)
+		return {};
+	const std::int32_t weaponType = kworld::itemTypeByName("WEAPON");
+	for (const state::Inventory::Entry& entry : held->items)
+	{
+		const kdata::Record* record = entry.slot == state::Inventory::kCarried || entry.slot == state::Inventory::kSheathed ? gameData_->find(entry.itemSid) : nullptr;
+		if (record != nullptr && record->type == weaponType)
+			return entry.itemSid;
+	}
 	return {};
 }
 
@@ -657,7 +671,12 @@ bool Simulation::sheatheWeapon(std::uint64_t id, bool player)
 	const flecs::entity who = fighterEntity(id);
 	const std::string weapon = weaponSidOf(*gameData_, who.get<state::Inventory>(), true);
 	if (weapon.empty())
-		return false;
+	{
+		const bool wasDrawn = f->fistsDrawn;
+		f->fistsDrawn = false;
+		return wasDrawn; // fists in hand: the same step 7 (nothing in the pack changes)
+	}
+	f->fistsDrawn = false;
 	// The weapon stays equipped, on the back (rwh.102 4.1): its slot changes, the pack gets nothing. A fight keeps it in the hand; a swing in progress keeps its clip (as order 67 does).
 	if (inFightNow(*f))
 		return true;
@@ -675,7 +694,7 @@ bool Simulation::sheatheWeapon(std::uint64_t id, bool player)
 std::string Simulation::drawWeapon(std::uint64_t id)
 {
 	state::Fighter* f = combat_ != nullptr ? combat_->find(id) : nullptr;
-	if (f == nullptr || f->playerControlled || f->animal || gameData_ == nullptr || weaponInHands(id))
+	if (f == nullptr || f->animal || gameData_ == nullptr || weaponInHands(id))
 		return {};
 	const flecs::entity who = fighterEntity(id);
 	const std::int32_t weaponType = kworld::itemTypeByName("WEAPON");
@@ -702,7 +721,19 @@ std::string Simulation::drawWeapon(std::uint64_t id)
 	const std::string weapon = weaponSidOf(*gameData_, held, false); // a weapon carried in the pack
 	if (!weapon.empty())
 		equipItem(id, weapon, true);
+	else
+		f->fistsDrawn = true; // 6 with nothing to equip: the fists (rwh.242)
 	return weapon;
+}
+
+bool Simulation::runWeaponDraw(std::uint64_t id, std::uint16_t goal)
+{
+	// The planner's rule for 6: a goal row that needs hasWeaponEquipped = 1 is planned [6, goal] with empty hands (rows 216 / 134 / 59, ...),
+	// and the executor draws the carried weapon, else the fists. The same head step as runWeaponPrefix's 7.
+	if (!goap::needsArmed(goal) || weaponInHands(id))
+		return false;
+	drawWeapon(id);
+	return true;
 }
 
 bool Simulation::runWeaponPrefix(std::uint64_t id, std::uint16_t goal)
@@ -720,13 +751,23 @@ void Simulation::stepRearm()
 		return;
 	std::vector<std::uint64_t> drawing;
 	for (const CombatArena::Member& m : combat_->members())
-		if (m.due && m.fighter.target != 0 && !m.fighter.dead && !m.fighter.playerControlled && !m.fighter.animal)
+		// a player character draws only the weapon it sheathed, never one from its pack (the player equips by hand)
+		if (m.due && m.fighter.target != 0 && !m.fighter.dead && !m.fighter.animal && (!m.fighter.playerControlled || !sheathedWeaponOf(m.id).empty()))
 			drawing.push_back(m.id);
 	for (const std::uint64_t id : drawing)
 	{
 		combat_->find(id)->fought = true;
 		drawWeapon(id);
 	}
+	// The IDLE commit (rwh.254): a player character that has fought and has no order, route, target or routine commits goal 14 for a tick, whose
+	// requirement hasWeaponEquipped = 0 makes the planner insert task 7 (the shared step). A move order keeps the weapon out until it ends.
+	std::vector<std::uint64_t> idle;
+	for (const CombatArena::Member& m : combat_->members())
+		if (m.fighter.playerControlled && m.fighter.fought && m.fighter.followTarget == 0 && !inFightNow(m.fighter) && !m.fighter.animal
+			&& freeMember(*combat_, m.id, fighterEntity(m.id), false, true) && weaponInHands(m.id))
+			idle.push_back(m.id);
+	for (const std::uint64_t id : idle)
+		sheatheWeapon(id, true);
 }
 
 void Simulation::stepTorture()
@@ -895,7 +936,7 @@ void Simulation::stepWorldTasks()
 		f.clearRoute();
 		if (navigation_ == nullptr)
 			return false;
-		const Route route = routeRetry(id, f, target.x, target.z, target.y, true);
+		const Route route = routeRetry(id, f, {target.x, target.y, target.z}, true);
 		if (!route.found || route.points.empty())
 			return false; // no way this second: it stands and tries again next second (never a terminal state)
 		if (std::hypot(route.points.back().x - f.x, route.points.back().z - f.z) <= kBodyReach)
@@ -914,16 +955,16 @@ void Simulation::stepWorldTasks()
 		return false;
 	};
 
-	// The same walk at a bare point (task patrol: 36 / 22's goal-less walks and 216's search points have no fighter).
+	// The same walk at a 3D world point (positions rule 2): the snap is seeded with the point's own y, so an upstairs use point
+	// routes to its floor, not the floor nearest the terrain under it.
 	// False when no walk was set (no mesh, no route, or the route ends at the walker): the callers that must never wait for ever end on it.
-	const auto walkToPoint = [&](std::uint64_t id, double toX, double toZ)
+	const auto walkToWorld = [&](std::uint64_t id, double toX, double toY, double toZ)
 	{
 		state::Fighter& f = *combat_->find(id);
 		f.clearRoute();
 		if (navigation_ == nullptr)
 			return false;
-		const double y = groundHeight(toX, toZ).value_or(f.y);
-		const Route route = routeRetry(id, f, toX, toZ, y, true);
+		const Route route = routeRetry(id, f, {toX, toY, toZ}, true);
 		if (!route.found || route.points.empty())
 			return false; // no way this second: it stands and tries again next second
 		if (std::hypot(route.points.back().x - f.x, route.points.back().z - f.z) <= kBodyReach)
@@ -941,6 +982,20 @@ void Simulation::stepWorldTasks()
 		mirrorFighter(id);
 		return true;
 	};
+
+	// The one named outdoor rule for the honest 2D callers (positions rule 6; a patrol / wander / town / home point): the terrain height
+	// seeds the snap (MeshNavigator::outdoorMesh), and no mesh point means no walk, never the walker's own height as the goal's.
+	const auto walkToOutdoor = [&](std::uint64_t id, double toX, double toZ)
+	{
+		const std::optional<knav::MeshPoint> at = navigation_ != nullptr ? navigation_->outdoorMesh(toX, toZ) : std::nullopt;
+		if (!at)
+		{
+			combat_->find(id)->clearRoute();
+			return false;
+		}
+		return walkToWorld(id, at->x(), at->y(), at->z());
+	};
+	const auto walkToPoint = walkToOutdoor;
 
 	// ---- task patrol: the town's buildings with an interior and 216's search route (world_resolvers.hpp) ----
 	// Cached (kenshi-k16.6.233): rebuilt only when a town's key (its entity, centre and record sids), the door system or the gate sites
@@ -1424,7 +1479,7 @@ void Simulation::stepWorldTasks()
 			if (r.goal == routines::task::SleepOnFloor)
 			{
 				f.asleep = false;
-				f.leaveBed();
+				leaveBedSnapped(f);
 			}
 			// A sitter's window can close too (a contract replacing its package): its sheathe is undone with the task.
 			if (r.goal == routines::task::SitAround && r.chainElapsed >= 1.0)
@@ -1488,7 +1543,11 @@ void Simulation::stepWorldTasks()
 					f.yaw = 2.0 * std::numbers::pi * look.uniform01();
 					mirrorFighter(id);
 				} else if (!f.walking()) {
-					walkToPoint(id, spot.x, spot.z);
+					// A building's search point sits on that building's floor (its own height when the mesh knew one), not under the terrain.
+					if (spot.hasY)
+						walkToWorld(id, spot.x, spot.y, spot.z);
+					else
+						walkToPoint(id, spot.x, spot.z);
 				}
 				actor.set<state::Routine>(std::move(r));
 				continue;
@@ -1782,7 +1841,7 @@ void Simulation::stepWorldTasks()
 			if (std::hypot(f.x - victim->x, f.z - victim->z) > kInteractReach)
 			{
 				if (inSlice(now, id))
-					walkToPoint(id, victim->x, victim->z);
+					walkToWorld(id, victim->x, victim->y, victim->z); // a character: its mesh point
 				continue;
 			}
 			if (f.walking())
@@ -1816,7 +1875,12 @@ void Simulation::stepWorldTasks()
 				continue;
 			}
 			if (inSlice(now, id) && !f.walking())
-				walkToPoint(id, board->smellX, board->smellZ);
+			{
+				if (std::isnan(board->smellY))
+					walkToPoint(id, board->smellX, board->smellZ); // a smell restored from an older save: no height
+				else
+					walkToWorld(id, board->smellX, board->smellY, board->smellZ);
+			}
 			continue;
 		}
 		if (r.goal == routines::task::RetreatHometown || r.goal == routines::task::RunAwayHometown)
@@ -1938,14 +2002,14 @@ void Simulation::stepWorldTasks()
 				{
 					if (actor.has<state::InteractTask>())
 						continue; // the pick-up's own walk and reach test run it
-					const double d = std::hypot(f.x - item->useX, f.z - item->useZ);
+					const double d = item->usable() ? std::hypot(f.x - item->useX, f.z - item->useZ) : 1e30;
 					if (d <= kReachGroundItem && std::fabs(f.y - item->useY) <= kInteractReachY)
 					{
 						beginInteract(id, r.chainTarget, static_cast<std::uint8_t>(InteractAction::PickUp), 0, {}, true);
 						continue;
 					}
 					if (inSlice(now, id))
-						walkToPoint(id, item->useX, item->useZ);
+						walkToWorld(id, item->useX, item->useY, item->useZ);
 					continue;
 				}
 				state::Fighter* body = combat_->find(r.chainTarget);
@@ -2037,7 +2101,7 @@ void Simulation::stepWorldTasks()
 						const state::Routine* mate = members[other].id < id ? ecs.entity(combatEntities_[other]).get<state::Routine>() : nullptr;
 						rank += mate != nullptr && mate->goal == r.goal && mate->chainTarget == r.chainTarget;
 					}
-					const Route route = rank > 0 && navigation_ != nullptr ? routeRetry(id, f, body->x, body->z, body->y, true) : Route{};
+					const Route route = rank > 0 && navigation_ != nullptr ? routeRetry(id, f, {body->x, body->y, body->z}, true) : Route{};
 					if (route.found && !route.points.empty())
 					{
 						const double endX = route.points.back().x;
@@ -2415,6 +2479,8 @@ void Simulation::stepWorldTasks()
 				continue;
 			f.x = cage->x; // the plain stand point; the machine tail below places the drawing (k16.6.731)
 			f.z = cage->z;
+			if (const std::optional<double> y = siteHeight(*cage))
+				f.y = *y; // contained in the cage (rule 9): the slot point from data
 			f.velX = 0.0;
 			f.velZ = 0.0;
 			f.building = cage->site.object;
@@ -2597,7 +2663,7 @@ void Simulation::stepWorldTasks()
 			world_.each([&](flecs::entity entity, const state::Container& container)
 			{
 				const state::Inventory* stock = entity.get<state::Inventory>();
-				if (container.ownerSid != mySid || container.locked || stock == nullptr)
+				if (container.ownerSid != mySid || container.locked || !container.usable() || stock == nullptr)
 					return;
 				for (const state::Inventory::Entry& entry : stock->items)
 					if (entry.slot == state::Inventory::kCarried)
@@ -2709,7 +2775,7 @@ void Simulation::stepWorldTasks()
 			});
 			const state::Container* container = box.is_valid() ? box.get<state::Container>() : nullptr;
 			const state::Inventory* held = box.is_valid() ? box.get<state::Inventory>() : nullptr;
-			if (container == nullptr || held == nullptr || container->locked || f.dead || f.unconscious || f.down)
+			if (container == nullptr || held == nullptr || !container->usable() || container->locked || f.dead || f.unconscious || f.down)
 			{
 				endTask();
 				continue;
@@ -2721,7 +2787,7 @@ void Simulation::stepWorldTasks()
 					worldTaskBlocks_[{id, r.chainTarget}] = now + kBlockTicks;
 					endTask();
 				} else if (inSlice(now, id)) {
-					walkToPoint(id, container->useX, container->useZ);
+					walkToWorld(id, container->useX, container->useY, container->useZ);
 				} else {
 					mirrorFighter(id);
 				}
@@ -2796,13 +2862,14 @@ void Simulation::stepWorldTasks()
 			const state::Producer* machine = source.is_valid() ? source.get<state::Producer>() : nullptr;
 			const state::Container* box = source.is_valid() ? source.get<state::Container>() : nullptr;
 			const state::Inventory* held = source.is_valid() ? source.get<state::Inventory>() : nullptr;
-			if (held == nullptr || (machine == nullptr && box == nullptr) || f.dead || f.unconscious || f.down)
+			if (held == nullptr || (machine == nullptr && box == nullptr) || (box != nullptr && !box->usable()) || f.dead || f.unconscious || f.down)
 			{
 				endTask(); // the building is gone (a box emptied and dropped, a machine removed)
 				continue;
 			}
 			const double useX = machine != nullptr ? machine->useX : box->useX;
 			const double useZ = machine != nullptr ? machine->useZ : box->useZ;
+			const double useY = machine != nullptr ? machine->useY : box->useY;
 			if (!f.walking() && std::hypot(f.x - useX, f.z - useZ) > kInteractReach)
 			{
 				if (static_cast<double>(ticksSince(now, r.since)) * kTickSeconds > kGiveUpSeconds)
@@ -2810,7 +2877,7 @@ void Simulation::stepWorldTasks()
 					worldTaskBlocks_[{id, r.chainTarget}] = now + kBlockTicks;
 					endTask();
 				} else if (inSlice(now, id)) {
-					walkToPoint(id, useX, useZ);
+					walkToWorld(id, useX, useY, useZ);
 				} else {
 					mirrorFighter(id);
 				}
@@ -2868,7 +2935,7 @@ void Simulation::stepWorldTasks()
 				});
 				world_.each([&](flecs::entity entity, const state::Id& otherId, const state::Container& container)
 				{
-					if (otherId.value == r.chainTarget || container.ownerSid != mySid || container.locked
+					if (otherId.value == r.chainTarget || container.ownerSid != mySid || container.locked || !container.usable()
 						|| std::hypot(container.x - f.x, container.z - f.z) > worldres::kStockReach)
 						return;
 					const state::Inventory* stock = entity.get<state::Inventory>();
@@ -2962,7 +3029,7 @@ void Simulation::stepWorldTasks()
 			});
 			const state::Container* box = source.is_valid() ? source.get<state::Container>() : nullptr;
 			const state::Inventory* held = source.is_valid() ? source.get<state::Inventory>() : nullptr;
-			if (box == nullptr || held == nullptr || f.dead || f.unconscious || f.down)
+			if (box == nullptr || held == nullptr || !box->usable() || f.dead || f.unconscious || f.down)
 			{
 				endTask(); // the box is gone (emptied and dropped) or the member cannot act
 				continue;
@@ -2974,7 +3041,7 @@ void Simulation::stepWorldTasks()
 					worldTaskBlocks_[{id, r.chainTarget}] = now + kBlockTicks;
 					endTask();
 				} else if (inSlice(now, id)) {
-					walkToPoint(id, box->useX, box->useZ);
+					walkToWorld(id, box->useX, box->useY, box->useZ);
 				} else {
 					mirrorFighter(id);
 				}
@@ -3166,7 +3233,7 @@ void Simulation::stepWorldTasks()
 			if (f.dead || f.unconscious || f.down)
 			{
 				f.asleep = false;
-				f.leaveBed();
+				leaveBedSnapped(f);
 				endTask();
 				continue;
 			}
@@ -3195,7 +3262,7 @@ void Simulation::stepWorldTasks()
 			if (f.target != 0 || underAttack || now >= r.holdUntil)
 			{
 				f.asleep = false;
-				f.leaveBed();
+				leaveBedSnapped(f);
 				endTask();
 				continue;
 			}
@@ -3607,7 +3674,7 @@ void Simulation::stepWorldTasks()
 					{
 						walkTo(leaderId, *keeper);
 						if (!lead->walking())
-							walkToPoint(leaderId, keeper->x, keeper->z);
+							walkToWorld(leaderId, keeper->x, keeper->y, keeper->z);
 						talks = !lead->walking(); // no nearer point to walk to
 					}
 					if (talks)
@@ -3672,34 +3739,13 @@ void Simulation::stepWorldTasks()
 		if (board == nullptr) // no AI layer (a bare rig), or born since the last ensureBlackboards pass
 			return;
 		std::vector<std::uint64_t> graftPassed; // grafted slaves that went through the selector this pass (a Routine they hold after it is the graft's)
-		// Only a member that has had a target (Fighter::fought) stands down: sheathing every armed member would shift every untouched
-		// world squad (the pinned hashes, ksim_kscen_radius's bandit) for no bug.
-		// Nobody in the squad fights: a member on the peaceful follow (141 / 171, no Routine, so no planner step) and the follow leader (which
-		// the selector skips) put the weapon away, as the planner's 7 UNEQUIP_WEAPON does in front of every other peaceful goal (GATES_CARRY_STATIC;
-		// whether Task_FollowLeader's row itself needs hasWeaponEquipped = 0 is UNSURE). k16.6.288: a Routine-less caravan kept its swords out after the capture.
-		const bool squadQuiet = std::none_of(list.begin(), list.end(), [this](const auto& entry)
-		{
-			const state::Fighter* other = combat_->find(entry.first);
-			return other != nullptr && !other->dead && inFightNow(*other);
-		});
 		for (const auto& [memberId, member] : selectList)
 		{
 			const state::Fighter* self = combat_->find(memberId);
 			if (self == nullptr)
 				continue;
 			if (memberId == followLeader)
-			{
-				// The leader has no pick to say nothing is left to fight, so it also needs no enemy near (the followers' 141 pick says it).
-				if (squadQuiet && self->fought && weaponInHands(memberId)
-					&& std::none_of(combat_->members().begin(), combat_->members().end(), [&](const CombatArena::Member& other)
-					{
-						return other.id != memberId && !other.fighter.dead && !other.fighter.unconscious && !other.fighter.down
-							&& std::hypot(other.fighter.x - self->x, other.fighter.z - self->z) < kLeaderStandDownRadius
-							&& (sensor::enemy(ctx, *self, other.fighter) || sensor::enemy(ctx, other.fighter, *self));
-					}))
-					sheatheWeapon(memberId);
 				continue;
-			}
 			const bool graft = grafted.count(memberId) != 0;
 			if (graft && medicked.count(memberId) != 0)
 				continue;
@@ -3857,7 +3903,7 @@ void Simulation::stepWorldTasks()
 						world_.each([&](flecs::entity entity, const state::Container& container)
 						{
 							const state::Inventory* stock = entity.get<state::Inventory>();
-							if (container.ownerSid != mySid || container.locked || stock == nullptr)
+							if (container.ownerSid != mySid || container.locked || !container.usable() || stock == nullptr)
 								return;
 							for (const state::Inventory::Entry& entry : stock->items)
 								if (entry.slot == state::Inventory::kCarried)
@@ -4104,7 +4150,7 @@ void Simulation::stepWorldTasks()
 					world_.each([&](flecs::entity entity, const state::Id& buildingId, const state::Container& container)
 					{
 						const state::Inventory* stock = entity.get<state::Inventory>();
-						if (container.ownerSid != mySid || container.locked || stock == nullptr)
+						if (container.ownerSid != mySid || container.locked || !container.usable() || stock == nullptr)
 							return;
 						for (const std::string& item : carried)
 						{
@@ -4159,7 +4205,7 @@ void Simulation::stepWorldTasks()
 							world_.each([&](flecs::entity entity, const state::Id& buildingId, const state::Container& container)
 							{
 								const state::Inventory* stock = entity.get<state::Inventory>();
-								if (container.ownerSid != mySid || container.locked || stock == nullptr)
+								if (container.ownerSid != mySid || container.locked || !container.usable() || stock == nullptr)
 									return;
 								worldres::StockBuilding building{buildingId.value, container.x, container.z, container.useX,
 									container.useZ, true, {}};
@@ -4195,7 +4241,7 @@ void Simulation::stepWorldTasks()
 						world_.each([&](flecs::entity entity, const state::Id& buildingId, const state::Container& container)
 						{
 							const state::Inventory* stock = entity.get<state::Inventory>();
-							if (container.locked || stock == nullptr)
+							if (container.locked || !container.usable() || stock == nullptr)
 								return;
 							if (container.ownerSid != mySid)
 							{
@@ -4775,8 +4821,6 @@ void Simulation::stepWorldTasks()
 				// 141 / 171: the follow IS the member's state (Task_FollowLeader has no arrival and ends only by the give-up monitor,
 				// which clears followTarget), so no Routine is kept: it re-scores every second, as the IDLE follow always did. The
 				// command is refused without a navmesh, as stepWorldSquads' is.
-				if (squadQuiet && self->fought)
-					sheatheWeapon(memberId);
 				if (f.followTarget != res.fighter && navigation_ != nullptr)
 				{
 					apply(Command::fighterFollow(state::Id{memberId}, state::Id{res.fighter}));
@@ -4969,7 +5013,7 @@ void Simulation::syncBoardStates() const
 		run.runAways.push_back({member, r.x, r.z, r.until});
 	alarms_.each([&](int town, const alarm::Alarm& a)
 	{
-		run.alarms.push_back({static_cast<std::uint32_t>(town), a.id, a.kind, a.owner, a.raiser, a.building, a.x, a.z, a.life});
+		run.alarms.push_back({static_cast<std::uint32_t>(town), a.id, a.kind, a.owner, a.raiser, a.building, a.x, a.z, a.life, a.y});
 	});
 	for (const auto& [member, left] : alarmDwell_)
 		run.dwells.push_back({member, left});
@@ -5021,7 +5065,7 @@ void Simulation::restoreBoards()
 		for (const state::RunStates::RunAway& e : run->runAways)
 			runAway_[e.member] = {e.x, e.z, e.until};
 		for (const state::RunStates::Alarm& e : run->alarms)
-			alarms_.restore(static_cast<int>(e.town), {e.id, e.kind, e.owner, e.raiser, e.building, e.x, e.z, e.life});
+			alarms_.restore(static_cast<int>(e.town), {e.id, e.kind, e.owner, e.raiser, e.building, e.x, e.z, e.life, e.y});
 		alarms_.resume(run->lastAlarm);
 		for (const state::RunStates::Dwell& e : run->dwells)
 			alarmDwell_[e.member] = e.left;
@@ -5439,13 +5483,14 @@ const routines::CompiledPackage* Simulation::appliedPackage(flecs::entity squad)
 	return board->current.empty() ? nullptr : residentData_->packages.find(board->current);
 }
 
-bool Simulation::setSquadSmell(flecs::entity squad, double x, double z)
+bool Simulation::setSquadSmell(flecs::entity squad, double x, double y, double z)
 {
 	blackboard::Board* board = blackboardOf(squad);
 	if (board == nullptr)
 		return false;
 	board->hasSmell = true;
 	board->smellX = x;
+	board->smellY = y;
 	board->smellZ = z;
 	return true;
 }

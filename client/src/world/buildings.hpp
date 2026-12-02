@@ -121,6 +121,8 @@ struct BuildingInstance
 	uint64_t key = 0;
 	uint32_t piece = 0;
 	bool ceiling = false;		// furniture: BUILDING `ceiling placement` (lamps): it hangs from the floor above, so it belongs to the one below
+	uint32_t cageName = 0;	// a cage: its BUILDING name, an index in BuildingSet::names (a shop's cage piece: the piece's own record)
+	uint64_t cageKey = 0;	// a cage (BUILDING functionality function 8: a world Prisoner Cage, or a cage piece in a shop layout): the placement's kworld::doorKey, the key of the sim's put-in (order 60 on it while carrying); 0: not a cage
 	uint64_t door = 0;		// a door leaf (parent = its building): its kworld::DoorKey; the leaf draws moved by WorldBuildings::setDoors' offset
 	uint8_t maxFloor = 0;		// building: highest `building floor` over its shell and interior parts
 	uint32_t nameId = 0;		// building: index into BuildingSet::names
@@ -154,6 +156,8 @@ struct BuildingSet
 	// camera distance instead of by zone radius. `floorable` lists the building instances with maxFloor >= 1; `names` the distinct BUILDING names.
 	std::unordered_map<int, std::vector<uint32_t>> interiorCells;
 	std::vector<uint32_t> floorable;
+	std::vector<uint32_t> cagePieces;	// the drawn cage pieces of layouts (instance indices): a click between a cage's bars lands on the ground inside it
+	std::unordered_map<uint64_t, uint16_t> cageSlots;	// cage entries by placement key (a cage placement is one, each cage piece of a shop layout one more): the sim's cap 1 per entry
 	std::unordered_map<uint64_t, uint32_t> byKey;	// building instances by kworld::doorKey(placementId): the wire's CHAR_DYNAMIC `building`
 	std::vector<std::string> names;
 	struct Node { float pos[3], quat[4]; };	// a use node in the record's frame (record units, scale not applied); rotation w, x, y, z

@@ -141,6 +141,9 @@ public:
 	std::uint64_t pairCasts() const noexcept { return pairCasts_; }
 	std::uint64_t pairHits() const noexcept { return pairHits_; }
 
+	// How far under the heightfield a ray end must be to count as inside a sunk building (the terrain test is then skipped; OURS, k16.7.412):
+	// above the mesh / heightmap mismatch of open ground (a unit or two), below the Heft cage eye's ~32 u.
+	static constexpr double kSunkMargin = 10.0;
 	static constexpr double kTerrainStep = 8.0; // world units between heightfield samples
 	static constexpr int kTerrainRefines = 8;
 	// A placement this far outside a region can still reach into it: the collision of a big building (the widest parts are

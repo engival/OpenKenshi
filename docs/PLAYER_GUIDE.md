@@ -861,7 +861,7 @@ follows the selection; pin it (the caption's pin) and it stays on the character 
   label opens it (a locked container's label picks the lock); a left click on a container opens its window alone (a locked one picks the lock); a production building's label opens its window. A left click on the ground or on nothing clears the selection (Shift keeps it). Trees and rocks do not catch the cursor or the click: the click passes
   to the ground, building or character behind them. Ore deposits (the rocks you can mine) still pick.
 - **Right click** acts on what is under the pointer: a character is attacked, talked to or used as the cursor says; an
-  item is picked up; a door opens or closes; a bed is slept in; a container opens (someone else's shows the red magnifier; a right click on someone else's container, shop counter or locked safe walks you there and says to hold `Left Alt` to steal items or pick the lock; `Alt` + right click does it. Setting `orders.foreign_walk_to` off: the hint only, no walk); the ground is a move order. Shift
+  item is picked up; a door opens or closes; a bed is slept in (while a selected character carries someone, a carrier's order on a bed puts the carried one in it, and a carrier's order on a cage puts the carried one in it (a Prisoner Cage in the world or a cage piece of a shop): the cursor is `use`, the row reads `Put in <name>` with `(occupied)` when every cage entry holds someone, Shift queues it; a full cage or a taken bed answers `The cage is full.` / `That bed is taken.`); a container opens (someone else's shows the red magnifier; a right click on someone else's container, shop counter or locked safe walks you there and says to hold `Left Alt` to steal items or pick the lock; `Alt` + right click does it. Setting `orders.foreign_walk_to` off: the hint only, no walk); the ground is a move order. Shift
   makes attack, follow and first aid into jobs, and queues the rest.
 - **Doors, beds and machines**: a right click on a mine or deposit sends the selection to mine it; on a machine with operators, to operate it;
   on a placed turret, to man it (another order, such as a move, gets the gunner off; a manned turret answers that it is full);
@@ -1031,7 +1031,7 @@ The overlay draws only the tiles ksim's server streams (NAV_TILE); the client ne
 it loaded for the game's start and round the player; a free camera flown far from the squad sends set_view, but no tiles come for its zones yet
 (kenshi-gm64). Plain `play.sh fly` has no server: `Ctrl+F5` there prints one line, "navmesh: no server in fly mode, use play.sh fly --server", and draws
 nothing. `play.sh fly --server [--at PLACE]` starts a server behind the free camera (demo.sh's new game); until kenshi-gm64 lands it draws only the
-start area's navmesh (the Hub), not the camera's. `play.sh fly --server --world-nav` shows the navmesh anywhere: the server holds the whole baked world (`--nav-resident world`, cache `~/.cache/kenshi/navcache_shared`), at ~280 s to start and ~21 GB RAM; opt-in. `dump navzones` lists the tiles held per zone.
+start area's navmesh (the Hub), not the camera's. The navmesh shows anywhere: every server holds the whole baked world resident (cache `~/.cache/kenshi/navcache_shared`), not opt-in; a start takes about a minute and ~5.3 GB RAM (`--world-nav` is a no-op now). `dump navzones` lists the tiles held per zone.
 
 ### 6.5a The vertical height probe
 

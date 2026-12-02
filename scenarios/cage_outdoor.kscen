@@ -1,0 +1,8 @@
+KSCEN 2
+scenario title=Outdoor%20cage setup=x look_for=y bead=kenshi-kb881 metrics=fight_s
+source save=playtest game=1.0.68 radius=150 centre=81808,46963 leader=Wanderer
+clock day=1 hour=11 minute=0
+squad id=1 name=Wanderer faction=204-gamedata.base player=1 money=0
+char id=1 squad=1 name=Wanderer template=1533662-rebirth.mod faction=204-gamedata.base x=81780 y=1000 z=46940 yaw=0 leader=1 player=1 chase=1 ranged=1
+char id=2 squad=1 name=Sleeper template=1533662-rebirth.mod faction=204-gamedata.base x=81775 y=1000 z=46935 yaw=0 player=1 ko=100000 unconscious=1
+char id=3 squad=1 name=Sleeper2 template=1533662-rebirth.mod faction=204-gamedata.base x=81770 y=1000 z=46935 yaw=0 player=1 ko=100000 unconscious=1

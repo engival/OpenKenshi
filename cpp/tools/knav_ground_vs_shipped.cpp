@@ -390,7 +390,7 @@ int main(int argc, char** argv)
 		bool base = false, noCorridor = false, noMaterial = false;
 		int buildings = 0;
 		bool weld = false, bake = false, features = false;
-		double depth = -1, concave = -1;
+		double depth = -1, concave = -1, area = -1;
 		std::vector<std::pair<int, int>> zones;
 		for (int i = 1; i < argc; ++i)
 		{
@@ -399,6 +399,8 @@ int main(int argc, char** argv)
 				base = true;
 			else if (!std::strncmp(argv[i], "--depth=", 8))
 				depth = std::atof(argv[i] + 8);
+			else if (!std::strncmp(argv[i], "--area=", 7))
+				area = std::atof(argv[i] + 7);
 			else if (!std::strncmp(argv[i], "--concave=", 10))
 				concave = std::atof(argv[i] + 10);
 			else if (!std::strncmp(argv[i], "--buildings=", 12))
@@ -419,6 +421,8 @@ int main(int argc, char** argv)
 		ground::Params prm;
 		if (depth >= 0)
 			prm.borderDepth = depth;
+		if (area >= 0)
+			prm.borderArea = area;
 		if (concave >= 0)
 			prm.concaveArea = concave;
 		if (noCorridor)
@@ -445,9 +449,89 @@ int main(int argc, char** argv)
 			std::map<std::string, std::string> names;
 			const auto t0 = std::chrono::steady_clock::now();
 			const ground::Grid grid = ground::makeGrid(terrain, x0, z0, x1, z1, prm.stride);
-			const std::vector<ground::Cutter> cutters = ground::gatherCutters(data, terrain, grid.x0, grid.z0, grid.x0 + (grid.nx - 1) * grid.step,
+			std::vector<ground::Cutter> cutters = ground::gatherCutters(data, terrain, grid.x0, grid.z0, grid.x0 + (grid.nx - 1) * grid.step,
 				grid.z0 + (grid.nz - 1) * grid.step, nullptr);
+			if (const char* ks = std::getenv("KNAV_SKIP"))	// "x z r k": drop the k-th (0 based) of the cutters near (x, z) as KNAV_CUTTERS lists them
+			{
+				double cx, cz, cr;
+				int k;
+				std::sscanf(ks, "%lf %lf %lf %d", &cx, &cz, &cr, &k);
+				int n = 0;
+				for (std::size_t i = 0; i < cutters.size(); ++i)
+					if (!(cutters[i].max[0] < cx - cr || cutters[i].min[0] > cx + cr || cutters[i].max[2] < cz - cr || cutters[i].min[2] > cz + cr) && (n++ == k || k < 0 || (k >= 100 && n - 1 != k - 100)))
+					{
+						std::printf("#K dropped %s\n", cutters[i].label.c_str());
+						cutters.erase(cutters.begin() + i--);
+						if (k >= 0 && k < 100)
+							break;
+					}
+			}
+			if (const char* cs = std::getenv("KNAV_CUTTERS"))	// "x z r": every cutter whose box is within r of (x, z): label, box, and its triangles' xz edges within r
+			{
+				double cx, cz, cr;
+				std::sscanf(cs, "%lf %lf %lf", &cx, &cz, &cr);
+				for (const auto& c : cutters)
+				{
+					if (c.max[0] < cx - cr || c.min[0] > cx + cr || c.max[2] < cz - cr || c.min[2] > cz + cr)
+						continue;
+					std::printf("#C %s tris %zu proj %d top %d prebuilt %d box x %.2f..%.2f y %.2f..%.2f z %.2f..%.2f\n", c.label.c_str(), c.tris.size() / 3, (int)c.projected, (int)c.top, (int)c.prebuilt,
+						c.min[0], c.max[0], c.min[1], c.max[1], c.min[2], c.max[2]);
+					for (std::size_t t = 0; t + 2 < c.tris.size(); t += 3)
+					{
+						bool near = false;
+						for (int k = 0; k < 3; ++k)
+							near |= std::hypot(c.tris[t + k][0] - cx, c.tris[t + k][2] - cz) < cr;
+						if (near)
+							std::printf("#T (%.2f %.2f %.2f) (%.2f %.2f %.2f) (%.2f %.2f %.2f)\n", c.tris[t][0], c.tris[t][1], c.tris[t][2], c.tris[t + 1][0], c.tris[t + 1][1], c.tris[t + 1][2], c.tris[t + 2][0], c.tris[t + 2][1], c.tris[t + 2][2]);
+					}
+				}
+			}
 			Mesh m = ground::generateBox(data, terrain, x0, z0, x1, z1, prm, {}, false, &st, nullptr, nullptr, &cutters);
+			if (const char* cs = std::getenv("KNAV_FACES"))	// "x z r": our ground faces with a vertex within r of (x, z)
+			{
+				double cx, cz, cr;
+				std::sscanf(cs, "%lf %lf %lf", &cx, &cz, &cr);
+				{
+					std::vector<int> own;
+					ground::wallMaterials(m, cutters, prm, &own);
+					for (std::size_t e = 0; e < m.edges.size() && e < own.size(); ++e)
+					{
+						if (m.edges[e].oppositeFace >= 0)
+							continue;
+						const auto& A = m.vertices[m.edges[e].a];
+						const auto& B = m.vertices[m.edges[e].b];
+						if (std::hypot(A[0] - cx, A[2] - cz) < cr && std::hypot(B[0] - cx, B[2] - cz) < cr)
+							std::printf("#W edge (%.2f %.2f)-(%.2f %.2f) owner %d %s box x %.1f..%.1f z %.1f..%.1f\n", A[0], A[2], B[0], B[2], own[e], own[e] >= 0 ? cutters[own[e]].label.c_str() : "terrain",
+								own[e] >= 0 ? cutters[own[e]].min[0] : 0, own[e] >= 0 ? cutters[own[e]].max[0] : 0, own[e] >= 0 ? cutters[own[e]].min[2] : 0, own[e] >= 0 ? cutters[own[e]].max[2] : 0);
+					}
+				}
+				std::printf("#H terrain %.3f at the point\n", terrain.height(cx, cz));
+				for (double z = cz + cr; z >= cz - cr; z -= 4)
+				{
+					std::printf("#G z %.0f:", z);
+					for (double x = cx - cr; x <= cx + cr; x += 4)
+						std::printf(" %.0f", terrain.height(x, z));
+					std::printf("\n");
+				}
+				for (std::size_t f = 0; f < m.faces.size(); ++f)
+				{
+					bool near = false;
+					for (std::uint32_t q = 0; q < m.faces[f].numEdges; ++q)
+					{
+						const auto& A = m.vertices[m.edges[m.faces[f].startEdge + q].a];
+						near |= std::hypot(A[0] - cx, A[2] - cz) < cr;
+					}
+					if (!near)
+						continue;
+					std::printf("#F %zu:", f);
+					for (std::uint32_t q = 0; q < m.faces[f].numEdges; ++q)
+					{
+						const auto& A = m.vertices[m.edges[m.faces[f].startEdge + q].a];
+						std::printf(" (%.2f %.2f %.2f)", A[0], A[1], A[2]);
+					}
+					std::printf("\n");
+				}
+			}
 			if (weld)
 				ground::weldMesh(m);
 			if (bake)	// the whole bake (surfgen zone sides, stitch, prune, weld): the welded world mesh; cutters above only attribute the walls

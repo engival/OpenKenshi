@@ -29,6 +29,7 @@ struct GateStand
 {
 	double x = 0.0;
 	double z = 0.0;
+	double y = 0.0; // the gate's floor
 };
 
 // The stand point of the crew's member `index`: 0 is the leader (the outside point), 1..4 the guards at the slots in order.
@@ -36,11 +37,11 @@ struct GateStand
 inline std::optional<GateStand> gateStandPoint(const GateSite& gate, int index)
 {
 	if (index == 0)
-		return GateStand{gate.outX, gate.outZ};
+		return GateStand{gate.outX, gate.outZ, gate.y};
 	if (index < 0 || index > kGateMemberSlots)
 		return std::nullopt;
 	const double across = kGateSlotAcross[static_cast<std::size_t>(index - 1)];
-	return GateStand{gate.outX + kGateSlotOut * gate.nx - across * gate.nz, gate.outZ + kGateSlotOut * gate.nz + across * gate.nx};
+	return GateStand{gate.outX + kGateSlotOut * gate.nx - across * gate.nz, gate.outZ + kGateSlotOut * gate.nz + across * gate.nx, gate.y};
 }
 
 // The posts change hands this often (ticks, 2.5 game minutes). UNSURE: rwh.207 s3 gives "every few game minutes" (goal min-duration 0.1 + rand

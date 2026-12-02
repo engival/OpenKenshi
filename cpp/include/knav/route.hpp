@@ -8,6 +8,7 @@
 // doors in the search. Self-contained like walk.hpp: needs a NavMesh and a NavQuery on it.
 
 #include "knav/navmesh.hpp"
+#include "knav/points.hpp"
 #include "knav/walk.hpp"
 
 #include <cstdint>
@@ -17,13 +18,12 @@
 
 namespace knav {
 
-// How far from the mesh a clicked destination may be and still be routed to its nearest point.
-// MEASURED (docs/reference/MOVE_CLICK_LIVE.md): the original finds 347 u (diagonal) and 330 u (vertical), refuses 354 / 340.
-inline constexpr double kClickReach = 340.0;
+// The named reaches are in knav/points.hpp (knav::reach); these are the old names.
+inline constexpr double kClickReach = reach::kClick;
 // A route end this close (xz) to the click counts as the clicked spot, not an approach point.
 inline constexpr double kClickExact = 0.75;
 // How far from the mesh a walker's own start may be and still be snapped on.
-inline constexpr double kEndReach = 40.0;
+inline constexpr double kEndReach = reach::kRouteEnd;
 
 // What a Detour search failure means for a log (RoutePlan::check).
 std::string_view pathFailureCheck(PathResult::Failure failure) noexcept;
@@ -47,17 +47,13 @@ private:
 struct RouteRequest
 {
 	Position from; // the walker's pose (y = its level)
-	double toX = 0.0;
-	double toZ = 0.0;
-	std::optional<double> toY; // the click's height, when the caller has one
+	WorldPoint to; // the goal, always with a height (positions rule 2); a 2D source goes through outdoorMesh first
 	// Locked doors stay in the search.
 	bool planned = false;
 	// Body: clearance from the walls (0 = none) and the race's water cost scale (empty = the filter's default).
 	double radius = 0.0;
 	std::optional<float> water;
 	bool straighten = true;
-	// A player click without a height: the goal is the ground nearest the click in xz, at its height (kenshi-k16.8.10).
-	bool clickGoal = false;
 };
 
 struct RoutePlan

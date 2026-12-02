@@ -1980,6 +1980,70 @@ void Simulation::stepCombat(std::uint64_t now)
 			}
 		}
 	}
+	// kenshi-k16.6.564 (rwh.223 section 1, 14032e2a0): the faction that holds each charge, for the kit-less first aid: a shackled slave's
+	// captor, or the owner of the building whose cage holds the prisoner (the building's own owner, else the town it stands in: OURS,
+	// UNSURE). Derived every tick like captorFaction, never saved.
+	{
+		const auto& members = combat_->members();
+		const bool any = std::any_of(members.begin(), members.end(), [](const CombatArena::Member& member)
+		{
+			return member.fighter.slaveState == 1 || member.fighter.cageBuilding != 0 || member.fighter.holderFaction != 0;
+		});
+		if (any)
+		{
+			std::unordered_map<std::string, std::uint64_t> factions;
+			world_.ecs().each([&](flecs::entity, const state::FactionState& faction, const state::Id& id)
+			{
+				factions.emplace(faction.templateSid, id.value);
+			});
+			std::vector<std::pair<towncircle::Circle, std::uint64_t>> towns; // circle, owner faction id
+			if (gameData_ != nullptr)
+				world_.ecs().each([&](const state::TownState& town)
+				{
+					const flecs::entity owner = town.owner.id != 0 && world_.ecs().is_alive(town.owner.id) ? world_.ecs().entity(town.owner.id) : flecs::entity();
+					const state::Id* ownerId = owner ? owner.get<state::Id>() : nullptr;
+					const towncircle::Circle circle = towncircle::of(*gameData_, town);
+					if (ownerId != nullptr && circle.radius > 0.0)
+						towns.emplace_back(circle, ownerId->value);
+				});
+			for (const CombatArena::Member& member : members)
+			{
+				if (!member.due)
+					continue;
+				const state::Fighter& f = member.fighter;
+				std::uint64_t holder = f.slaveState == 1 ? f.captorFaction : 0;
+				if (holder == 0 && f.cageBuilding != 0)
+				{
+					const BuildingSite* cage = world_.buildingSite(f.cageBuilding);
+					if (cage != nullptr)
+					{
+						const auto at = cage->ownerFaction.empty() ? factions.end() : factions.find(cage->ownerFaction);
+						if (at != factions.end())
+							holder = at->second;
+						else
+						{
+							std::size_t best = towns.size();
+							double nearest = 0.0;
+							for (std::size_t i = 0; i < towns.size(); ++i)
+							{
+								const towncircle::Circle& c = towns[i].first;
+								const double d2 = (cage->cx - c.x) * (cage->cx - c.x) + (cage->cz - c.z) * (cage->cz - c.z);
+								if (d2 <= c.radius * c.radius && (best == towns.size() || d2 < nearest))
+								{
+									best = i;
+									nearest = d2;
+								}
+							}
+							if (best != towns.size())
+								holder = towns[best].second;
+						}
+					}
+				}
+				if (f.holderFaction != holder)
+					combat_->find(member.id)->holderFaction = holder;
+			}
+		}
+	}
 	// kenshi-k16.6.673 (special-case, user 2026-11-21): a follower whose followed actor holds a first aid interact on it holds still
 	// (followStep). Derived each tick from the medics' InteractTask; only a patient that follows that medic is held.
 	{
@@ -2575,7 +2639,7 @@ void Simulation::apply(const Command& command)
 		if (f->asleep)
 		{
 			f->asleep = false;
-			f->leaveBed();
+			leaveBedSnapped(*f);
 			// A player sleeper's bed came from the order (a Routine target the pose tail reads): it goes with the wake.
 			if (state::Routine* routine = fighterEntity(command.subject).get_mut<state::Routine>())
 				routine->target = {};

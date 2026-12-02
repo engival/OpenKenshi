@@ -93,7 +93,7 @@ int main(int argc, char** argv)
 			test::require(item != nullptr, "a new node has no item out");
 			test::require(listOf(*gd, node.groupSid).count(item->itemSid) != 0, "an item not from its group's lists: " + item->itemSid);
 			test::require(item->x == node.x && item->z == node.z && item->ownerSid == node.ownerSid, "the item is not the node's");
-			test::require(std::hypot(node.useX - node.x, node.useZ - node.z) <= kContainerSnap, "the use point is off the node");
+			test::require(node.usable() && std::hypot(node.useX - node.x, node.useZ - node.z) <= kInteractReach, "the use point is off the node");
 			owned += node.ownerSid.empty() ? 0 : 1;
 			const kdata::Record* group = gd->find(node.groupSid);
 			++groups[group != nullptr ? group->name : node.groupSid];

@@ -323,15 +323,20 @@ LineOfSight::Hit LineOfSight::traceImpl(const std::array<double, 3>& from, const
 	const double dz = to[2] - from[2];
 	const double length = std::sqrt(dx * dx + dz * dz);
 	const int steps = std::max(1, static_cast<int>(std::ceil(length / kTerrainStep)));
-	auto under = [this, &from, &dy, &dx, &dz](double t)
+	auto under = [this, &from, &dy, &dx, &dz](double t, double margin = 0.0)
 	{
 		const double x = from[0] + dx * t;
 		const double y = from[1] + dy * t;
 		const double z = from[2] + dz * t;
-		return y <= terrain_->terrainHeight(x, z);
+		return y + margin <= terrain_->terrainHeight(x, z);
 	};
 	double terrainHit = 2.0;
-	for (int i = 1; i <= steps; ++i)
+	// An end more than kSunkMargin under the heightfield stands in a building sunk into the ground (the Heft cage eye lies ~32 u under it;
+	// the heightfield has no hole there): the building's own hulls decide, the terrain would hide the whole interior. A smaller depth is
+	// the mesh / heightmap mismatch of a character on open ground and keeps the terrain test (OURS / UNSURE: the original's rule is
+	// kenshi-rwh.379; k16.7.412).
+	const bool sunk = under(0.0, kSunkMargin) || under(1.0, kSunkMargin);
+	for (int i = 1; i <= steps && !sunk; ++i)
 	{
 		const double lo0 = static_cast<double>(i - 1) / steps;
 		const double t1 = static_cast<double>(i) / steps;

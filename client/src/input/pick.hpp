@@ -9,6 +9,7 @@
 // The app state comes in as arguments (the sim; char_act also the drawn characters and the Ctrl modifier), so this file needs none of main.cpp's
 // globals and no sokol. Behaviour neutral: pick.cpp is main.cpp's old code, line for line.
 #include <cstdint>
+#include <string>
 
 #include "net/simlink.hpp"
 
@@ -29,6 +30,11 @@ struct Pick
 	bool building = false;	// Ground: the hit is a building's shape (the original's hover candidate: no invalidmove there)
 	uint64_t scenery = 0;	// Ground: the anonymous foliage / shape hit's identity (a hash of its world box), 0 = none: debug.pick_mask's subject for scenery with no sim id (kenshi-l5dx)
 	float sceneryBox[6] = {};	// its world box
+	// Ground: the hit is a cage (a world Prisoner Cage, or a cage piece of a shop layout): the placement's key (the sim's put-in target, order 60 while carrying), its name and
+	// how many bodies it takes (cage entries of the placement). 0: not a cage. Never an id of the sim's things: the key space is kworld::doorKey.
+	uint64_t cage = 0;
+	std::string cageName;
+	int cageSlots = 0;
 };
 
 struct CharAct { const char* cursor = "arrow"; int action = 0; };

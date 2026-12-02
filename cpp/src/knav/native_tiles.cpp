@@ -709,6 +709,13 @@ void addPieces(TileBuilder& tile, const Outline& outline, std::vector<Piece>& ou
 	out.push_back(std::move(second));
 }
 
+// A corner that turns the wrong way for a convex polygon. Strict, with no tolerance: Detour assumes convex polygons, and a 0.01 u dent broke
+// dtNavMeshQuery::raycast and straightWalk on route hub_720815 (kenshi-k16.7.389). A corner exactly on its neighbours' chord is straight.
+bool reflexCorner(const TileBuilder& tile, int before, int at, int after)
+{
+	return tile.cross(before, at, after) > 0;
+}
+
 // Merges pieces of one face pairwise across a shared edge while the result stays convex with at most six corners, longest
 // shared edge first (Recast's merge rule).
 void mergePieces(const TileBuilder& tile, std::vector<Piece>& pieces)
@@ -734,8 +741,8 @@ void mergePieces(const TileBuilder& tile, std::vector<Piece>& pieces)
 						// Convex at the two ends of the shared edge (the other corners are the pieces' own).
 						const int va = pa.corners[i];
 						const int vb = pa.corners[(i + 1) % na];
-						if (tile.cross(pa.corners[(i + na - 1) % na], va, pb.corners[(j + 2) % nb]) > 0
-							|| tile.cross(pb.corners[(j + nb - 1) % nb], vb, pa.corners[(i + 2) % na]) > 0)
+						const auto reflex = [&tile](int before, int at, int after) { return reflexCorner(tile, before, at, after); };
+						if (reflex(pa.corners[(i + na - 1) % na], va, pb.corners[(j + 2) % nb]) || reflex(pb.corners[(j + nb - 1) % nb], vb, pa.corners[(i + 2) % na]))
 							continue;
 						const QuantVertex& p = tile.verts[static_cast<std::size_t>(va)];
 						const QuantVertex& q = tile.verts[static_cast<std::size_t>(vb)];
@@ -1255,6 +1262,107 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 		}
 		polys = std::move(unique);
 	}
+	// Generated meshes: polygons of different faces join across an edge they share corner for corner, while the result stays convex with at most
+	// six corners, longest edge first (mergePieces' rule, which only sees one face). The tile cut makes these: a face that crosses a tile line
+	// leaves a part on each side, and the part can join a neighbour that the whole face could not (kenshi-ffmi.31; Squin, the two triangles at
+	// 768, 167). Both must be of one mesh, one area, one door and one kind (top or ground); the edge is a neighbour edge on both, never a link.
+	// The detail triangles carry the heights, so the two need not lie in one plane.
+	if (kCell < kShippedTileCell && !std::getenv("KSIM_NAV_TILE_JOIN_OFF"))
+	{
+		for (;;)
+		{
+			std::unordered_map<std::uint64_t, std::pair<std::uint32_t, std::uint32_t>> at; // edge -> (poly, corner)
+			for (std::size_t p = 0; p < polys.size(); ++p)
+				for (std::size_t k = 0; k < polys[p].piece.corners.size(); ++k)
+					at[static_cast<std::uint64_t>(static_cast<std::uint32_t>(polys[p].piece.corners[k])) << 32
+						| static_cast<std::uint32_t>(polys[p].piece.corners[(k + 1) % polys[p].piece.corners.size()])] = { static_cast<std::uint32_t>(p), static_cast<std::uint32_t>(k) };
+			long long best = -1;
+			std::size_t bestA = 0, bestB = 0, edgeA = 0, edgeB = 0;
+			for (std::size_t a = 0; a < polys.size(); ++a)
+			{
+				const TilePoly& A = polys[a];
+				const Piece& pa = A.piece;
+				const std::size_t na = pa.corners.size();
+				if (pa.sliver)
+					continue;
+				for (std::size_t i = 0; i < na; ++i)
+				{
+					if (pa.kinds[i].kind != EdgeKind::Shared)
+						continue;
+					const auto twin = at.find(static_cast<std::uint64_t>(static_cast<std::uint32_t>(pa.corners[(i + 1) % na])) << 32 | static_cast<std::uint32_t>(pa.corners[i]));
+					if (twin == at.end() || twin->second.first <= a)
+						continue;
+					const std::size_t b = twin->second.first, j = twin->second.second;
+					const TilePoly& B = polys[b];
+					const Piece& pb = B.piece;
+					const std::size_t nb = pb.corners.size();
+					if (pb.sliver || pb.kinds[j].kind != EdgeKind::Shared || na + nb - 2 > static_cast<std::size_t>(kMaxCorners) || A.srcMesh != B.srcMesh
+						|| A.area != B.area || A.door != B.door || A.top != B.top || (A.srcMesh == B.srcMesh && A.srcFace == B.srcFace))
+						continue;
+					if (reflexCorner(tile, pa.corners[(i + na - 1) % na], pa.corners[i], pb.corners[(j + 2) % nb])
+						|| reflexCorner(tile, pb.corners[(j + nb - 1) % nb], pb.corners[j], pa.corners[(i + 2) % na]))
+						continue;
+					// the two edges are each other's by name: an edge whose opposite is a third polygon's (a sliver folded onto this one, with the same
+					// corners) would leave that one without its partner (knav_cutover, zone 52,52)
+					if (pa.kinds[i].edge < 0 || pa.kinds[i].mesh != pb.kinds[j].mesh
+						|| meshes[pa.kinds[i].mesh].edges[static_cast<std::size_t>(pa.kinds[i].edge)].oppositeEdge != pb.kinds[j].edge)
+						continue;
+					// the two meet over this one edge only: a second shared edge would leave a doubled corner
+					std::size_t common = 0;
+					for (const int c : pa.corners)
+						common += std::count(pb.corners.begin(), pb.corners.end(), c);
+					if (common != 2)
+						continue;
+					// nor may another edge of one have its opposite on the other (two needles lying over each other: the generator links them by
+					// name, not by corners): joined, that edge would face its own polygon and be left open (knav_cutover, Heft)
+					bool facing = false;
+					for (std::size_t k = 0; k < na && !facing; ++k)
+					{
+						const EdgeTag& tag = pa.kinds[k];
+						if (k == i || tag.kind != EdgeKind::Shared || tag.edge < 0)
+							continue;
+						const std::int32_t opposite = meshes[tag.mesh].edges[static_cast<std::size_t>(tag.edge)].oppositeEdge;
+						for (std::size_t m = 0; m < nb && !facing; ++m)
+							facing = m != j && pb.kinds[m].edge == opposite && pb.kinds[m].mesh == tag.mesh && opposite >= 0;
+					}
+					if (facing)
+						continue;
+					const QuantVertex& p = tile.verts[static_cast<std::size_t>(pa.corners[i])];
+					const QuantVertex& q = tile.verts[static_cast<std::size_t>(pa.corners[(i + 1) % na])];
+					const long long length = static_cast<long long>(p.x - q.x) * (p.x - q.x) + static_cast<long long>(p.z - q.z) * (p.z - q.z);
+					if (length > best)
+					{
+						best = length;
+						bestA = a;
+						bestB = b;
+						edgeA = i;
+						edgeB = j;
+					}
+				}
+			}
+			if (best < 0)
+				break;
+			Piece& pa = polys[bestA].piece;
+			const Piece& pb = polys[bestB].piece;
+			const std::size_t na = pa.corners.size(), nb = pb.corners.size();
+			Piece merged;
+			for (std::size_t k = 0; k + 1 < na; ++k)
+			{
+				merged.corners.push_back(pa.corners[(edgeA + 1 + k) % na]);
+				merged.kinds.push_back(pa.kinds[(edgeA + 1 + k) % na]);
+			}
+			for (std::size_t k = 0; k + 1 < nb; ++k)
+			{
+				merged.corners.push_back(pb.corners[(edgeB + 1 + k) % nb]);
+				merged.kinds.push_back(pb.kinds[(edgeB + 1 + k) % nb]);
+			}
+			merged.triangles = pa.triangles;
+			merged.triangles.insert(merged.triangles.end(), pb.triangles.begin(), pb.triangles.end());
+			pa = std::move(merged);
+			polys.erase(polys.begin() + static_cast<std::ptrdiff_t>(bestB));
+			++stats.joined;
+		}
+	}
 	// Neighbours: the reversed edge; else, for a native edge with an opposite, the polygon edge cut from that opposite which
 	// overlaps this one most along it; else (not a wall) another polygon with the same edge the same way round (a folded
 	// pair of faces, opposite in the original); else a portal on the tile side both ends lie on; else a wall.
@@ -1648,6 +1756,56 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 			}
 			detailTris.insert(detailTris.end(), { static_cast<unsigned char>(local[0]), static_cast<unsigned char>(local[1]),
 				static_cast<unsigned char>(local[2]), edgeFlags });
+		}
+	}
+
+	// Every shared edge is linked both ways or neither (kenshi-k16.7.393): the partner search runs per edge, so a polygon may name a neighbour whose
+	// matching edge named another polygon or none (the far side is then a wall to the clearance search, wallDistance 0 along the edge). A far edge
+	// without a neighbour takes the link of the edge that runs longest along it (a 2 u sliver does not take the slot of the 16 u edge beside it),
+	// whatever it was in the source: the one-way edge is a neighbour of the original's, and its far side a wall only because the partner search
+	// missed it. An edge that finds no free far edge drops its link.
+	struct OneWay
+	{
+		std::size_t poly, edge, far;
+		int farEdge;
+		double along;
+	};
+	std::vector<OneWay> oneWays;
+	for (std::size_t p = 0; p < polys.size(); ++p)
+	{
+		const auto& corners = polys[p].piece.corners;
+		for (std::size_t k = 0; k < corners.size(); ++k)
+		{
+			const unsigned short nei = polyData[p * 2 * kMaxCorners + kMaxCorners + k];
+			if (nei == kNoNeighbour || (nei & 0x8000) != 0)
+				continue;
+			const auto& far = polys[nei].piece.corners;
+			const unsigned short* back = &polyData[static_cast<std::size_t>(nei) * 2 * kMaxCorners + kMaxCorners];
+			if (std::find(back, back + far.size(), static_cast<unsigned short>(p)) != back + far.size())
+				continue;
+			OneWay best{ p, k, nei, -1, 0.0 };
+			for (std::size_t f = 0; f < far.size(); ++f)
+				if (back[f] == kNoNeighbour)
+					if (const double along = overlap(corners[k], corners[(k + 1) % corners.size()], far[f], far[(f + 1) % far.size()]); along > best.along)
+						best = { p, k, nei, static_cast<int>(f), along };
+			oneWays.push_back(best);
+		}
+	}
+	std::stable_sort(oneWays.begin(), oneWays.end(), [](const OneWay& a, const OneWay& b) { return a.along > b.along; });
+	for (const OneWay& one : oneWays)
+	{
+		unsigned short& nei = polyData[one.poly * 2 * kMaxCorners + kMaxCorners + one.edge];
+		unsigned short* back = &polyData[one.far * 2 * kMaxCorners + kMaxCorners];
+		const std::size_t farCount = polys[one.far].piece.corners.size();
+		if (std::find(back, back + farCount, static_cast<unsigned short>(one.poly)) != back + farCount)
+			continue;
+		if (one.farEdge >= 0 && back[one.farEdge] == kNoNeighbour)
+		{
+			back[one.farEdge] = static_cast<unsigned short>(one.poly);
+			++stats.oneWayLinked;
+		} else {
+			nei = kNoNeighbour;
+			++stats.oneWayDropped;
 		}
 	}
 

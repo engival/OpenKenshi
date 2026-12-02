@@ -974,7 +974,7 @@ int main(int argc, char** argv)
 					std::vector<std::string> built;
 					for (const state::FighterArmour& piece : f->armour)
 						built.push_back(piece.sid);
-					test::require(worn == built && (shownMember.weapon == 0 ? std::string() : c.text(shownMember.weapon)) == f->weapon.sid
+					test::require(worn == built && (shownMember.weapon == 0 ? std::string() : c.text(shownMember.weapon)) == (sim.sheathedWeaponOf(made.results[0].members[i]).empty() ? f->weapon.sid : sim.sheathedWeaponOf(made.results[0].members[i]))
 						&& c.text(shownMember.character) == sim.startSquad(*rig.catalog->find(rig.startSid.at("Nobodies")))[i].character,
 						"the built member " + std::to_string(i) + " wears and carries what STARTS listed");
 				}

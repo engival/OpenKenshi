@@ -190,7 +190,7 @@ int main(int argc, char** argv)
 		constexpr double kGoalZ = -54491.0;
 		{
 			const state::Fighter* f = fighterOf(sim, id);
-			const Route plain = sim.navigation()->routeFrom({f->x, f->y, f->z}, kGoalX, kGoalZ, 1088.0, false, sim.combat()->data().body(f->raceSid), true, true);
+			const Route plain = sim.navigation()->routeFrom({f->x, f->y, f->z}, kGoalX, kGoalZ, 1088.0, false, sim.combat()->data().body(f->raceSid), true);
 			test::require(!plain.found, "the plain route to the far goal was found: the case no longer shows the old refusal");
 			order(kGoalX, kGoalZ, 1088.0, 1);
 			sim.run(2);

@@ -20,6 +20,8 @@ namespace ksim {
 
 void Simulation::syncNavCoverage(bool spread)
 {
+	if (navigation_ != nullptr)
+		navigation_->pollStood(); // the deferred stood-zone bakes of a save import (kenshi-k16.24.29)
 	if (navigation_ == nullptr || !navigation_->streaming() || regions_ == nullptr)
 		return;
 	if (navigation_->resident())
@@ -182,8 +184,8 @@ void Simulation::furnishNavCoverage()
 				contents = record;
 		}
 	}
-	spawnMeshContainers(*this, *navigation_, contents);
-	spawnMeshItemNodes(*this, *navigation_);
+	spawnMeshContainers(*this, *navigation_, contents, &unusableSpawned_);
+	spawnMeshItemNodes(*this, *navigation_, &unusableSpawned_);
 }
 
 } // namespace ksim

@@ -2,10 +2,13 @@
 // becomes PUT_IN_CAGE 0x6c whatever the action was). Reuses the AI's put-in (Simulation::imprison). Asserts occupancy and state, never coordinates.
 // Checks: the wanderer carrying a KO'd guard, ordered with action 9 (and 4) on a free cage key, ends with the body caged (cageBuilding / slot), the cage
 // locked, the carrier no longer carrying, event 13 result 0; refusals: not carrying, an occupied cage, no cage there, a corpse carried.
+// Reach and lock (rwh.321, k16.6.765): the target is the building origin, reach = the data's use range (x2 stopped), put-in from 20 u without walking, a
+// picked-open empty cage accepted and locked after, the body in the cage machine. Capacity 1 per cage entry (cageOf's first free one).
 // A Session on scenarios/cage_prisoner (the Heft slave shop). argv[1]: the world navmesh bake (exit 77 without the Heft region).
 
 #include "ksim/net/simlink.hpp"
 #include "ksim/core/simulation.hpp"
+#include "ksim/world/interact.hpp"
 
 #include "kworld/gamedata.hpp"
 #include "kworld/loadorder.hpp"
@@ -199,11 +202,19 @@ int main(int argc, char** argv)
 		for (const BuildingSite& site : sim.world().buildingSites())
 		{
 			const routines::SiteEntry* cage = std::hypot(site.cx - fighter(wanderer).x, site.cz - fighter(wanderer).z) < 400.0 ? sim.cageOf(site.key) : nullptr;
-			if (cage != nullptr && !sim.cageTaken(*cage))
+			if (cage != nullptr && !sim.cageTaken(*cage) && site.key != held) // capacity 1 per building: the prisoner's building is full
 			{
 				freeKey = site.key;
 				break;
 			}
+		}
+		if (freeKey == 0)
+		{
+			// Capacity 1 per building (rwh.321): the scenario's only cage is full, so free its prisoner (a plain release) and reuse the building.
+			fighter(prisoner).cageBuilding = 0;
+			fighter(prisoner).cageSlot = 0;
+			fighter(prisoner).building = 0;
+			freeKey = held;
 		}
 		test::require(freeKey != 0, "no free cage within 400 u of the Wanderer");
 
@@ -212,11 +223,27 @@ int main(int argc, char** argv)
 
 		// A carrier: the order walks to the cage and puts the body in, whatever the action byte (9 sleep here).
 		lift(wanderer, guard);
-		// Shift-queued from a distance (kenshi-k16.6.836): behind a short move, so stepOrderQueues plans the route; it asked checkInteract
-		// without the Simulation, got the cage refusal, and ended the order as unreachable.
-		wire.moveTo(wanderer, fighter(wanderer).x + 6.0, fighter(wanderer).z);
-		const std::string reply = wire.interact(wanderer, freeKey, 9, 1);
-		test::require(reply.empty(), "the carrier's queued order on the free cage was refused: " + reply);
+		// rwh.321: the reach is the building's use range to its origin (x2 stopped), not a 6 u walk spot, and the cage's lock is not tested.
+		const BuildingSite& freeSite = *sim.world().buildingSite(freeKey);
+		const routines::SiteEntry* freeCage0 = sim.cageOf(freeKey);
+		const InteractTarget aimed = findInteractTarget(sim.world().ecs(), sim.combat(), freeKey, &sim);
+		test::require(aimed.kind == InteractKind::Cage && aimed.x == (freeCage0->record.empty() ? freeSite.originX : freeCage0->x) && aimed.z == (freeCage0->record.empty() ? freeSite.originZ : freeCage0->z), "the cage target is not the cage building (its own placement's origin, or the layout piece's spot inside a shop)");
+		test::require(aimed.reach > 6.0 && aimed.reachStopped == 2.0 * aimed.reach, "the cage reach is not the use range, doubled stopped");
+		// The reach is the data's `use range`, not the 25 fallback: read it with a sentinel fallback (777) that no record carries.
+		const routines::SiteEntry* freeCage = sim.cageOf(freeKey);
+		const double dataRange = functionalityReach(*rig.gameData, freeCage->record.empty() ? freeSite.buildingSid : freeCage->record,
+			routines::kFunctionCage, false, 777.0);
+		test::require(dataRange != 777.0 && aimed.reach == dataRange, "the cage reach is not the data's use range [record '" + freeCage->record + "' sid '" + freeSite.buildingSid + "'] (" + std::to_string(aimed.reach) + " vs " + std::to_string(dataRange) + ")");
+		// An empty cage that is locked (a cage without a promoted warden reads locked) accepts; one whose lock was picked open is locked after.
+		sim.lockEnsure(false, freeKey).open = true;
+		test::require(!sim.cageDoorLocked(freeKey), "the picked-open cage still reads locked");
+		fighter(wanderer).x = aimed.x + 20.0;
+		fighter(wanderer).z = aimed.z;
+		fighter(wanderer).y = aimed.y;
+		wire.run(2);
+		const double startX = fighter(wanderer).x;
+		const std::string reply = wire.interact(wanderer, freeKey, 9);
+		test::require(reply.empty(), "the carrier's order on the free cage was refused: " + reply);
 		bool done = false;
 		for (int i = 0; i < 1800 && !done; ++i)
 		{
@@ -225,9 +252,12 @@ int main(int argc, char** argv)
 				done = done || (e.who == wanderer && e.target == freeKey);
 		}
 		test::require(done, "no event 13 for the carrier's cage order");
+		test::require(std::fabs(fighter(wanderer).x - startX) < 3.0, "the carrier walked to a spot instead of putting in from 20 u");
 		test::require(wire.ends.back().result == 0, "the cage order ended with result " + std::to_string(wire.ends.back().result));
 		test::require(fighter(wanderer).carrying == 0 && fighter(guard).carriedBy == 0, "the carrier still carries");
 		test::require(fighter(guard).cageBuilding == freeKey, "the carried body is not in the cage");
+		// imprison places the body in the cage prop (the cage machine, as ksim_cage_inside checks), no position override by the order.
+		test::require(fighter(guard).machineUse.in() && fighter(guard).machineUse.building == freeKey, "the put-in body is not in the cage machine");
 		test::require(sim.cageDoorLocked(freeKey), "the cage is not locked with the body in it");
 
 		// The cage now holds one: a second carrier's order is occupied (or the next slot if the building has one).
@@ -236,6 +266,41 @@ int main(int argc, char** argv)
 		{
 			lift(wanderer, spare);
 			test::require(wire.interact(wanderer, freeKey, 4) == "occupied", "an order on a full cage is not occupied");
+		}
+		// A Prisoner Pole (function 8, no doors: furniture cage) stood by the player-building path (standBuildings, as a loaded game's or a
+		// construction's): kenshi-14l84 was bad_target here, the zone loader's furniture-cage site was missing for such a placement.
+		{
+			constexpr const char* kPole = "18913-small_changes_otto.mod"; // "Prisoner Pole", functionality 40561 'Cage- prisoner post' (function 8)
+			if (fighter(wanderer).carrying == 0)
+				lift(wanderer, spare);
+			kworld::PlacedInstance pole;
+			pole.instanceID = "test-prisoner-pole";
+			pole.buildingID = kPole;
+			pole.x = fighter(wanderer).x + 40.0;
+			pole.z = fighter(wanderer).z;
+			pole.y = sim.groundHeight(pole.x, pole.z).value_or(fighter(wanderer).y);
+			pole.qw = 1.0;
+			std::vector<kworld::PlacedInstance> stand{pole};
+			test::require(sim.standBuildings(std::move(stand)).placed == 1, "the pole was not stood");
+			const std::uint64_t poleKey = kworld::doorKey(kworld::placementId(sim.world().placements().back())); // the stood copy has its cell filled in
+			const BuildingSite* site = sim.world().buildingSite(poleKey);
+			test::require(site != nullptr && site->furnitureCage, "a stood Prisoner Pole is not a furniture cage site");
+			const routines::SiteEntry* cage = sim.cageOf(poleKey);
+			test::require(cage != nullptr && !sim.cageTaken(*cage), "a stood Prisoner Pole is not a free cage");
+			const InteractTarget aim = findInteractTarget(sim.world().ecs(), sim.combat(), poleKey, &sim);
+			const double range = functionalityReach(*rig.gameData, kPole, routines::kFunctionCage, false, 777.0);
+			test::require(aim.kind == InteractKind::Cage && range != 777.0 && aim.reach == range && aim.x == pole.x && aim.z == pole.z, "the pole's put-in target is not its own origin and use range");
+			const std::uint64_t held = fighter(wanderer).carrying;
+			fighter(wanderer).x = aim.x + 10.0;
+			fighter(wanderer).z = aim.z;
+			fighter(wanderer).y = aim.y;
+			wire.run(2);
+			const std::string poleReply = wire.interact(wanderer, poleKey, 9);
+			test::require(poleReply.empty(), "the put-in on a Prisoner Pole was refused: " + poleReply);
+			for (int i = 0; i < 1800 && fighter(held).cageBuilding != poleKey; ++i)
+				wire.run(1);
+			test::require(fighter(held).cageBuilding == poleKey && fighter(wanderer).carrying == 0, "the carried body is not on the pole");
+			test::require(fighter(held).machineUse.in() && fighter(held).machineUse.building == poleKey, "the body on the pole is not in its cage machine");
 		}
 		// Not a cage key: bad_target.
 		test::require(wire.interact(wanderer, freeKey + 1, 9) == "bad_target", "an order on a non-cage key is not bad_target");

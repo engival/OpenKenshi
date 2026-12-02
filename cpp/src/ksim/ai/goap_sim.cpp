@@ -642,8 +642,8 @@ goap::Plan Simulation::planMedicChain(std::uint64_t actor, std::uint64_t patient
 		[this](std::uint64_t id, std::int32_t function) { return carriesKit(id, function); });
 	// Only the categories the carried kits reach: counting both would own an aid the interact cannot give (a flesh kit, a robotic limb), and
 	// it would end at once and be started again every pass (kenshi-k16.6.373).
-	// The kit-less path (rwh.223 section 1: an NPC medic, its own faction's charge) reaches every category with no kit.
-	const bool needsAid = worldres::needsAid(*body, kits, patient != actor && combat_->kitlessAid(*self, *body));
+	// The bypass (worldres::bothCategories): an NPC medic's patient in a bed, or its own faction's charge (kit-less, rwh.223 section 1).
+	const bool needsAid = worldres::needsAid(*body, kits, worldres::bothCategories(*self, *body, patient != actor && combat_->kitlessAid(*self, *body)));
 	const bool weapon = weaponInHands(actor);
 	FnWorld world;
 	world.eval = [&](goap::Sym sym, std::uint64_t, double, double) -> bool

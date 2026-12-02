@@ -557,11 +557,6 @@ std::string Simulation::runChangeSquad(std::uint64_t character, std::uint64_t sq
 
 	if (!fighter->playerControlled)
 	{
-		// A weapon sheathed on the back (Inventory::kSheathed) comes back to the hand first: a player character is never sheathed, so its INVENTORY
-		// never sends slot 15, which SIMLINK does not define (k16.6.124; a client-approved back slot would replace this).
-		if (const state::Inventory* held = entity.get<state::Inventory>())
-			if (std::any_of(held->items.begin(), held->items.end(), [](const state::Inventory::Entry& e) { return e.slot == state::Inventory::kSheathed; }))
-				drawWeapon(character);
 		// A player member's AI: no squad package, no routine, no job list and no orders; the character leaves the NPC squad.
 		entity.remove<state::MemberOf>(flecs::Wildcard);
 		entity.remove<state::Routine>();

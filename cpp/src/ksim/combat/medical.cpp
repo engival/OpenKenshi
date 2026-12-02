@@ -146,7 +146,7 @@ void Simulation::stepMeals()
 		std::string found;
 		ecs.each([&](flecs::entity box, const state::Container& container, state::Inventory& stock)
 		{
-			if (!found.empty() || container.locked || std::hypot(container.x - me->x, container.z - me->z) > kAnimalFoodShareRange)
+			if (!found.empty() || container.locked || !container.usable() || std::hypot(container.x - me->x, container.z - me->z) > kAnimalFoodShareRange)
 				return;
 			if (const BuildingSite* site = world_.buildingSite(buildingAt(container.x, container.y, container.z));
 				site != nullptr && site->hasInterior)
@@ -224,9 +224,9 @@ bool Simulation::treatBodies(state::Fighter& medic, state::Fighter& patient, boo
 	if (patient.dead)
 		return false;
 	const CombatRules& rules = combat_->rules();
-	// Which path runs (Task_FirstAid::vf2, rwh.223 section 1): an NPC medic treating its own faction's charge (a slave it holds) never fetches
-	// a kit, so the bandage pass takes the flat no-kit rate and the wound step the no-kit skill cap. A player-controlled medic always
-	// fetches. UNSURE (not modelled): the same skip for a patient in a bed (object_state 2).
+	// Which path runs (Task_FirstAid::vf2, rwh.223 section 1): an NPC medic treating its own faction's charge (a slave or a prisoner it
+	// holds) or a patient in a bed never fetches a kit, so the bandage pass takes the flat no-kit rate and the wound step the no-kit skill
+	// cap. A player-controlled medic always fetches.
 	if (!self && combat_->kitlessAid(medic, patient))
 	{
 		const double skill = CombatRules::aidSkill(medic, false);

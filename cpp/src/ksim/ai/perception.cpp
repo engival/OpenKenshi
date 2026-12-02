@@ -306,6 +306,9 @@ void scan(std::uint64_t observerId, Fighter& obs, double visionMult, double dt, 
 				obtain(obs, other.id);
 			continue;
 		}
+		// C1 (oracle rwh.377): the candidate scan above is xz (the exe's grid), the per-target reach and noise tests are 3D distances, with no
+		// vertical band of their own: a character two floors up is farther by the height between.
+		const double dist3 = std::hypot(dist, tgt.y - obs.y);
 		const bool sameBuilding = obs.building == tgt.building;
 		const bool tgtCombat = inCombat(tgt);
 		const bool tgtMoving = isMoving(tgt);
@@ -321,7 +324,7 @@ void scan(std::uint64_t observerId, Fighter& obs, double visionMult, double dt, 
 			{
 				const double tgtLamps = env.lamps ? env.lamps(tgt.x, tgt.z, tgt.building) : 0.0;
 				const double tgtLight = characterLight(ambient, tgt.indoors, tgtLamps);
-				if (dist <= reach(range, v, lightTerm(tgtLight, obsLight), obsCombat))
+				if (dist3 <= reach(range, v, lightTerm(tgtLight, obsLight), obsCombat))
 				{
 					const bool los = !env.lineOfSight || env.lineOfSight(observerId, obs, other.id, tgt);
 					const bool engaged = obs.target == other.id;
@@ -360,7 +363,7 @@ void scan(std::uint64_t observerId, Fighter& obs, double visionMult, double dt, 
 		{
 			if (obs.playerControlled && tgt.playerControlled)
 			{
-				sighted = dist < kPlayerPairSight;
+				sighted = dist3 < kPlayerPairSight;
 			} else if (rec != nullptr && rec->sinceRoll < kSightedThrottle) {
 				sighted = rec->sighted;
 			} else if (tgtMoving || tgtCombat) {
@@ -374,7 +377,7 @@ void scan(std::uint64_t observerId, Fighter& obs, double visionMult, double dt, 
 					const double noise = noiseRange(tgt, env, tgtMoving, tgtCombat) * (obs.asleep ? 1.0 : kSightedAwake);
 					// UNSURE: the visibility curve of the roll was dropped by the decompiler (static 2.7); an inverse lerp
 					// of the squared distance over the squared noise range, doubled while the record's memory timer runs.
-					double p = noise > 0.0 ? clamp01(1.0 - dist * dist / (noise * noise)) : 0.0;
+					double p = noise > 0.0 ? clamp01(1.0 - dist3 * dist3 / (noise * noise)) : 0.0;
 					if (rec != nullptr && rec->seen && rec->sinceSeen < kRecordFresh)
 						p = std::min(1.0, p * 2.0);
 					if (p > 0.0)

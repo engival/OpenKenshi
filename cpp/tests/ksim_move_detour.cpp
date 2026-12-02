@@ -235,7 +235,7 @@ int main(int argc, char** argv)
 			const double fromZ[] = { 2979.38, 2740.23 };
 			for (int i = 0; i < 2; ++i)
 			{
-				const ksim::Route top = nav->routeFrom({ fromX[i], fromY[i], fromZ[i] }, -50802.0, 2756.0, std::nullopt, false, 4.0, true, true);
+				const ksim::Route top = nav->routeFrom({ fromX[i], fromY[i], fromZ[i] }, -50802.0, 2756.0, std::nullopt, false, 4.0, true);
 				test::require(top.found && !top.approach, "the ramp-top click (no y) routes to the click itself");
 				test::require(std::hypot(top.points.back().x + 50802.0, top.points.back().z - 2756.0) < 2.0 && std::fabs(top.heights.back() - 1554.97) < 1.0,
 					"the ramp-top click (no y) ends within 2 u of the ramp top, on its floor");

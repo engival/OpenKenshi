@@ -85,8 +85,8 @@ int main()
 			target.z = targetZ;
 			arena.add(1, std::move(gunner));
 			arena.add(2, std::move(target));
-			require(arena.mountTurret(1, 77, 0.0, 0.0, 0.0, gun), "the gunner mounts");
-			require(!arena.mountTurret(1, 78, 0.0, 0.0, 0.0, gun), "a mounted gunner mounts nothing else");
+			require(arena.mountTurret(1, 77, 0.0, 0.0, 0.0, 0.0, gun), "the gunner mounts");
+			require(!arena.mountTurret(1, 78, 0.0, 0.0, 0.0, 0.0, gun), "a mounted gunner mounts nothing else");
 			perception::notice(*arena.find(1), 2);
 			perception::notice(*arena.find(2), 1);
 			const std::int32_t bolts = arena.find(1)->mount.gun.ammo;
@@ -123,13 +123,27 @@ int main()
 			state::Fighter gunner = data->makeFighter(gd, bandit->stringID, "", rng);
 			gunner.team = 0;
 			arena.add(1, std::move(gunner));
-			arena.mountTurret(1, 77, 0.0, 0.0, 0.0, gun);
+			arena.mountTurret(1, 77, 0.0, 0.0, 0.0, 0.0, gun);
 			arena.dismountTurret(1);
 			require(!arena.find(1)->mount.mounted() && !arena.find(1)->gun().armed(), "dismountTurret left the gunner mounted or armed");
-			arena.mountTurret(1, 77, 0.0, 0.0, 0.0, gun);
+			arena.mountTurret(1, 77, 0.0, 0.0, 0.0, 0.0, gun);
 			arena.find(1)->x = 100.0; // knocked off the post
 			arena.step(0.05);
 			require(!arena.find(1)->mount.mounted(), "a gunner moved 100 u off its post kept the turret");
+		}
+		// The post has a height (positions rule 2, G9): a gunner on the floor under the post, in xz at it, is not at it.
+		{
+			CombatArena arena(data, CombatSettings{}, 21);
+			state::Fighter gunner = data->makeFighter(gd, bandit->stringID, "", rng);
+			gunner.team = 0;
+			arena.add(1, std::move(gunner));
+			arena.mountTurret(1, 77, 0.0, 0.0, 0.0, 0.0, gun);
+			require(arena.find(1)->mount.y == 0.0, "the mount keeps the post's height");
+			arena.step(0.05);
+			require(arena.find(1)->mount.mounted(), "a gunner at the post's height keeps the turret");
+			arena.find(1)->y = -300.0; // the floor below, the same x and z
+			arena.step(0.05);
+			require(!arena.find(1)->mount.mounted(), "a gunner a floor below the post kept the turret");
 		}
 
 		// ---- the wiring: a resident on goal 149 at a turret's post mounts it, shoots, and lets go when the goal moves on ----
@@ -165,6 +179,9 @@ int main()
 				z += local[2];
 			}
 			const std::uint64_t turretKey = kworld::doorKey(kworld::placementId(*placed));
+			const Simulation::TurretPost* postData = sim.turretPostOf(turretKey);
+			require(postData != nullptr, "the turret has a post");
+			const double y = postData->y;
 			const std::array<double, 3> ahead = routines::rotate(q, {0.0, 0.0, 1.0});
 			const double yaw = std::atan2(ahead[0], ahead[2]);
 			const auto add = [&](std::uint64_t team, double px, double pz)
@@ -173,7 +190,7 @@ int main()
 				f.team = team;
 				f.x = px;
 				f.z = pz;
-				f.y = 0.0;
+				f.y = y; // the post's height: a gunner mounts only on the post's level (positions 6, G9)
 				f.attention = 0.5;
 				return sim.spawnFighter(std::move(f));
 			};

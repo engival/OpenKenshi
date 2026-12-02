@@ -503,6 +503,29 @@ int main()
 			near(kitless({2.0}), 1.0, 0.1, "kit-less aid, one medic at skill 2: 1.0 / s");
 			near(kitless({25.0}), 1.0, 0.1, "kit-less aid, one medic at skill 25: still 1.0 / s");
 			near(kitless({2.0, 5.0, 25.0}), 3.0, 0.15, "kit-less aid, three medics: 3.0 / s, additive");
+			// The exe's gate (14032e2a0, rwh.223 section 1): an NPC medic skips the kit fetch for a charge of its own faction (a slave OR a
+			// prisoner, by faction equality) and for a patient in a bed; a player medic and a stranger's charge take the kit path.
+			{
+				state::Fighter medic = data->makeFighter(gd, servant->stringID, "", rng);
+				medic.faction = 77;
+				state::Fighter patient = data->makeFighter(gd, servant->stringID, "", rng);
+				patient.faction = 5;
+				const CombatArena& arena = *sim.combat();
+				test::require(!arena.kitlessAid(medic, patient), "no charge, no bed: the kit path");
+				patient.holderFaction = 77; // a prisoner (slaveState 0) held by the medic's faction
+				test::require(patient.slaveState == 0 && arena.kitlessAid(medic, patient), "a prisoner of the medic's faction is kit-less");
+				patient.holderFaction = 78;
+				test::require(!arena.kitlessAid(medic, patient), "another faction's charge takes the kit path");
+				patient.holderFaction = 77;
+				medic.playerControlled = true;
+				test::require(!arena.kitlessAid(medic, patient), "a player medic takes the kit path");
+				medic.playerControlled = false;
+				patient.holderFaction = 0;
+				patient.enterMachine(1, 0, 0, 0); // a bed
+				test::require(arena.kitlessAid(medic, patient), "a bed patient is kit-less");
+				medic.playerControlled = true;
+				test::require(!arena.kitlessAid(medic, patient), "a player medic keeps the kit path at a bed");
+			}
 		}
 
 		// ---- k16.6.174 (rwh.154): several medics on one patient are one serial stream, and the aid ends on the medical state alone ----

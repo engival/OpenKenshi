@@ -25,6 +25,31 @@ col() { awk -F'\t' -v c="$2" -v x="$3" 'NR==1{for(i=1;i<=NF;i++)if($i==c)n=i} $1
 grep -q 'open_edges 1 vs baseline 0' "$tmp/out/wB_test/report.tsv" || fail "B: no open_edges reason"
 grep -q 'comps 2 vs baseline 1' "$tmp/out/wB_test/report.tsv" || fail "B: no comps reason"
 grep -q 'state no row (baseline noship)' "$tmp/out/wB_test/report.tsv" || fail "B: the zone baked before and gone now is not worse"
+# straight corners count on the wall chain (kenshi-k16.7.390): one 32 x 16 u outline as two squares (wG) and as one six-vertex face (wH) holds the same
+# two corners on its long walls, and the old in-polygon count (straight_poly) sees them only in the merged face
+"$here/tools/navcheck.sh" "$tmp/trees/wG_split" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on G"; }
+"$here/tools/navcheck.sh" "$tmp/trees/wH_merged" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on H"; }
+[ "$(col "$tmp/out/wG_split" straight 20)" = 2 ] && [ "$(col "$tmp/out/wH_merged" straight 20)" = 2 ] || fail "straight: split $(col "$tmp/out/wG_split" straight 20), merged $(col "$tmp/out/wH_merged" straight 20), want 2 and 2"
+[ "$(col "$tmp/out/wG_split" straight_poly 20)" = 0 ] && [ "$(col "$tmp/out/wH_merged" straight_poly 20)" = 2 ] || fail "straight_poly: split $(col "$tmp/out/wG_split" straight_poly 20), merged $(col "$tmp/out/wH_merged" straight_poly 20), want 0 and 2"
+# the doodad class (kenshi-k16.7.387): a doodad footprint (a fixed site, x z r name) round the wall. Ground polygons never count as doodad, so the same wall over ground
+# is still a FAIL; the wE/wF trees tag the squares as object tops, and there the delta is JUDGE: the zone's rest columns are clean, the delta is in dd_ columns and the
+# summary names the doodad; zone 21,32 (gone, no doodad there) still fails.
+printf '# x z r name\n-55216\t72\t10\ttestwall\n' > "$tmp/sites.tsv"
+NAVCHECK_DOODAD_SITES="$tmp/sites.tsv" "$here/tools/navcheck.sh" "$b" "$a" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on B vs A with a doodad site"; }
+[ "$(cat "$tmp/out/wB_test/verdict.txt")" = "NAVCHECK wB: FAIL (2 zones worse)" ] || fail "B vs A, ground inside a doodad footprint: $(cat "$tmp/out/wB_test/verdict.txt")"
+[ "$(col "$tmp/out/wB_test" open_edges 20)" = 1 ] && [ "$(col "$tmp/out/wB_test" dd_open_edges 20)" = 0 ] || fail "ground in a footprint: open edges rest $(col "$tmp/out/wB_test" open_edges 20) dd $(col "$tmp/out/wB_test" dd_open_edges 20), want 1 and 0"
+e="$tmp/trees/wE_test"; f="$tmp/trees/wF_test"
+NAVCHECK_DOODAD_SITES="$tmp/sites.tsv" "$here/tools/navcheck.sh" "$f" "$e" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on F vs E with a doodad site"; }
+[ "$(cat "$tmp/out/wF_test/verdict.txt")" = "NAVCHECK wF: FAIL (1 zones worse) (JUDGE 1 doodad zones)" ] || fail "F vs E with the doodad: $(cat "$tmp/out/wF_test/verdict.txt")"
+[ "$(col "$tmp/out/wF_test" open_edges 20)" = 0 ] && [ "$(col "$tmp/out/wF_test" dd_open_edges 20)" = 1 ] || fail "doodad: open edges rest $(col "$tmp/out/wF_test" open_edges 20) dd $(col "$tmp/out/wF_test" dd_open_edges 20), want 0 and 1"
+[ "$(col "$tmp/out/wF_test" comps 20)" = 1 ] && [ "$(col "$tmp/out/wF_test" dd_comps 20)" = 1 ] || fail "doodad: components rest $(col "$tmp/out/wF_test" comps 20) dd $(col "$tmp/out/wF_test" dd_comps 20), want 1 and 1"
+grep -q 'JUDGE: doodad counts worse (1 zones)' "$tmp/out/wF_test/summary.md" && grep -q 'site testwall' "$tmp/out/wF_test/summary.md" || fail "doodad: no JUDGE section naming the site"
+grep -q '[^_]open_edges 1 vs baseline 0' "$tmp/out/wF_test/report.tsv" && fail "doodad: the doodad-only delta is still a failure reason"
+# a world sanity row on the doodad sums still fails a class-wide jump
+printf 'ratchet\tdd_open_edges\tworld\tabs=0\t\n' >> "$tmp/thr.tsv"
+NAVCHECK_DOODAD_SITES="$tmp/sites.tsv" "$here/tools/navcheck.sh" "$f" "$e" > "$tmp/log" 2>&1
+grep -q 'world dd_open_edges 1 vs baseline 0' "$tmp/out/wF_test/summary.md" || fail "doodad: the world sanity row did not fire"
+sed -i '$d' "$tmp/thr.tsv"
 # A against B: nothing is worse (a zone the baseline did not bake has no ratchet), the absolute rows hold
 "$here/tools/navcheck.sh" "$a" "$b" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on A vs B"; }
 [ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: PASS" ] || fail "A vs B: $(cat "$tmp/out/wA_test/verdict.txt")"
@@ -51,4 +76,17 @@ export NAVCHECK_ROUTES="$tmp/routes.tsv"
 [ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: FAIL (0 zones worse)" ] || fail "A routes_bad 2 > max 1: $(cat "$tmp/out/wA_test/verdict.txt")"
 # A (square passes) against B (square fails): fine; B against A: the square route passed on the baseline and fails now
 "$here/tools/navcheck.sh" "$b" "$a" > "$tmp/log" 2>&1; grep -q 'route square (open doors, expect route): passed on the baseline' "$tmp/out/wB_test/summary.md" || fail "B vs A: no route regression line"
+# an interactable is judged on the detail triangles, not the outline plane (kenshi-k16.7.392): wN_nonplanar's quad has the fan plane 50 u off the detail
+# triangles at the use point (y 125 by the triangles, 175 by the outline). A use at 125 is reached (not none); at 200 it is out of reach by both.
+n="$tmp/trees/wN_nonplanar"
+printf -- '-55222 125 76 3\n' > "$tmp/use_in.tsv"; printf -- '-55222 200 76 3\n' > "$tmp/use_out.tsv"
+NAVCHECK_USE_SITES="$tmp/use_in.tsv" "$here/tools/navcheck.sh" "$n" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on N"; }
+[ "$(col "$tmp/out/wN_nonplanar" use_n 20)" = 1 ] && [ "$(col "$tmp/out/wN_nonplanar" use_none 20)" = 0 ] && [ "$(col "$tmp/out/wN_nonplanar" use_island 20)" = 0 ] || fail "N: a use the detail triangles hold: n $(col "$tmp/out/wN_nonplanar" use_n 20) none $(col "$tmp/out/wN_nonplanar" use_none 20)"
+NAVCHECK_USE_SITES="$tmp/use_out.tsv" "$here/tools/navcheck.sh" "$n" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on N (out)"; }
+[ "$(col "$tmp/out/wN_nonplanar" use_none 20)" = 1 ] || fail "N: a use 75 u above the detail triangles must be none, got $(col "$tmp/out/wN_nonplanar" use_none 20)"
+# heightAt against Detour's getPolyHeight (kenshi-k16.7.392): 20 sample points per polygon on every fixture tree, within 0.01 u, and the check really sampled
+for t in wA_test wC_cross wH_merged wN_nonplanar; do
+	NAVCHECK_HEIGHT_CHECK=1 "$1/knav_navcheck" --navtiles "$tmp/noship" "$tmp/trees/$t" 20 32 21 32 2>&1 >/dev/null | grep HEIGHTCHECK > "$tmp/hc" || fail "$t: no HEIGHTCHECK line"
+	awk '{s+=$5;b+=$7}END{exit !(s>0&&b==0)}' "$tmp/hc" || fail "$t: heightAt differs from getPolyHeight: $(cat "$tmp/hc")"
+done
 echo "navcheck_selftest: ok"

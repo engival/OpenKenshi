@@ -37,7 +37,7 @@ int main()
 		double minX = 1.0e9;
 		for (const double radius : { 4.0, 0.0 })
 		{
-			const ksim::Route r = nav->routeFrom(radius == 4.0 ? knav::Position{ -49729.2, 1519.0, 4882.8 } : *from, -49868.6, 5181.9, radius == 4.0 ? std::nullopt : std::optional<double>(goal->y), false, radius, true, radius == 4.0);
+			const ksim::Route r = nav->routeFrom(radius == 4.0 ? knav::Position{ -49729.2, 1519.0, 4882.8 } : *from, -49868.6, 5181.9, radius == 4.0 ? std::nullopt : std::optional<double>(goal->y), false, radius, true);
 			std::cout << "radius " << radius << " found " << r.found << " points " << r.points.size() << " check " << r.check << " from " << from->x << " " << from->y << " " << from->z << "\n";
 			for (const auto& p : r.points)
 				std::cout << "  " << p.x << " " << p.z << "\n";

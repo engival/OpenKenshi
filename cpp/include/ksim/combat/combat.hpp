@@ -463,7 +463,7 @@ public:
 	static bool inTurretArc(const state::Fighter& shooter, const state::Fighter& target) noexcept;
 	// Man a turret (task ds/turret, dt41_B): the gunner stands at the post and shoots with the turret's gun (`rangedFire` reads it). False for
 	// an unknown, dead or already mounted fighter. dismountTurret is the task's stop (the gun is released; the next task plans as usual).
-	bool mountTurret(std::uint64_t id, std::uint64_t building, double x, double z, double yaw, const state::FighterRanged& gun);
+	bool mountTurret(std::uint64_t id, std::uint64_t building, double x, double y, double z, double yaw, const state::FighterRanged& gun);
 	void dismountTurret(std::uint64_t id);
 
 	// ---- the stealth KO (task ds/stealth-ko S4; stealth_ko.hpp, docs/reference/combat/STEALTH_KO.md) ----
@@ -681,10 +681,12 @@ public:
 	// `faction` or one of its allies. A captor's squad and its allies do not treat its captive as an enemy (the original's "is my
 	// captive", CRIME_NOTICE C27; that the enemy test uses it is OURS/UNSURE). The caller checks its personal hostile list first.
 	bool captiveOf(std::uint64_t captorFaction, std::uint64_t faction) const { return captorFaction != 0 && bonded(captorFaction, faction); }
-	// First aid on the kit-less path (rwh.223 section 1): an NPC medic treating its own faction's charge (a slave it holds) fetches no kit.
+	// First aid on the kit-less path (rwh.223 section 1, 14032e2a0): an NPC medic treating a charge of its own faction (a slave it
+	// holds or a prisoner in its cage; equality of faction, as the exe's) or a patient in a bed (object_state 2; ours: any machine use,
+	// UNSURE, as worldres::bothCategories) fetches no kit.
 	bool kitlessAid(const state::Fighter& medic, const state::Fighter& patient) const
 	{
-		return !medic.playerControlled && patient.slaveState == 1 && captiveOf(patient.captorFaction, medic.faction);
+		return !medic.playerControlled && ((patient.holderFaction != 0 && patient.holderFaction == medic.faction) || patient.machineUse.in());
 	}
 
 	// The navmesh the fighters live on (SIMLINK.md section 12). With one, every

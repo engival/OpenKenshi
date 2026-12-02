@@ -16,6 +16,14 @@
 #include <iostream>
 #include <string>
 
+// KNAV_REFPACK=FILE: the original's regenerated meshes (the reference pack) in place of the shipped tile
+static std::vector<knav::native::Mesh> loadZone(const std::string& dir, int i, int j)
+{
+	if (const char* pack = std::getenv("KNAV_REFPACK"))
+		return knav::native::loadRefPackZone(pack, i, j);
+	return knav::native::loadTile(dir, i, j);
+}
+
 int main(int argc, char** argv)
 {
 	try
@@ -37,7 +45,7 @@ int main(int argc, char** argv)
 					}
 		} else if (mode == "facedata") {
 			std::map<std::pair<int, bool>, std::pair<std::size_t, double>> tally;
-			for (const knav::native::Mesh& m : knav::native::loadTile(dir, std::atoi(argv[2]), std::atoi(argv[3])))
+			for (const knav::native::Mesh& m : loadZone(dir, std::atoi(argv[2]), std::atoi(argv[3])))
 				for (const knav::native::Face& face : m.faces)
 				{
 					bool flat = true;
@@ -56,7 +64,7 @@ int main(int argc, char** argv)
 			for (const auto& [key, v] : tally)
 				std::printf("data=%d flat100=%d faces=%zu area=%.0f\n", key.first, int(key.second), v.first, v.second);
 		} else if (mode == "gaps") {
-			for (const knav::native::Mesh& m : knav::native::loadTile(dir, std::atoi(argv[2]), std::atoi(argv[3])))
+			for (const knav::native::Mesh& m : loadZone(dir, std::atoi(argv[2]), std::atoi(argv[3])))
 			{
 				std::size_t shared = 0, xzApart = 0, yApart = 0, shown = 0;
 				for (std::size_t e = 0; e < m.edges.size(); ++e)
@@ -79,7 +87,7 @@ int main(int argc, char** argv)
 		} else if (mode == "faces") {
 			std::printf("# face_id vertex_count then x y z per vertex (knav_hkt_dump faces)\n");
 			const std::string want = argc > 4 ? argv[4] : "";
-			for (const knav::native::Mesh& m : knav::native::loadTile(dir, std::atoi(argv[2]), std::atoi(argv[3])))
+			for (const knav::native::Mesh& m : loadZone(dir, std::atoi(argv[2]), std::atoi(argv[3])))
 			{
 				if (!want.empty() && m.info.find(want) == std::string::npos)
 					continue;
@@ -96,7 +104,7 @@ int main(int argc, char** argv)
 			}
 		} else if (mode == "mesh") {
 			std::printf("# mesh (world or the interior's info), face data, vertex_count, then x y z wall per vertex (wall: 1 = the edge that starts there has no face across)\n");
-			for (const knav::native::Mesh& m : knav::native::loadTile(dir, std::atoi(argv[2]), std::atoi(argv[3])))
+			for (const knav::native::Mesh& m : loadZone(dir, std::atoi(argv[2]), std::atoi(argv[3])))
 				for (const knav::native::Face& face : m.faces)
 				{
 					std::printf("%s\t%d\t%d", m.info.empty() ? "world" : m.info.c_str(), face.data, int(face.numEdges));
@@ -109,7 +117,7 @@ int main(int argc, char** argv)
 				}
 		} else {
 			const std::string want = argc > 4 ? argv[4] : "";
-			for (const knav::native::Mesh& m : knav::native::loadTile(dir, std::atoi(argv[2]), std::atoi(argv[3])))
+			for (const knav::native::Mesh& m : loadZone(dir, std::atoi(argv[2]), std::atoi(argv[3])))
 			{
 				if (!want.empty() && m.info.find(want) == std::string::npos)
 					continue;

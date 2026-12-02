@@ -1054,14 +1054,9 @@ void portalOf(const dtMeshTile& tile, const dtPoly& poly, const dtLink& link, fl
 	}
 }
 
-bool fits(const dtNavMeshQuery& query, ClearanceMap& cache, dtPolyRef ref, unsigned link, const float* left,
-	const float* right, float radius)
+// Whether a body of `radius` fits the portal: some sample of it has no wall within the radius. A pure function of the geometry.
+bool portalFits(const dtNavMeshQuery& query, dtPolyRef ref, const float* left, const float* right, float radius)
 {
-	PortalClearance& known = cache[static_cast<std::uint64_t>(ref) << 32 | link];
-	if (radius <= known.passes)
-		return true;
-	if (radius >= known.fails)
-		return false;
 	const dtQueryFilter walls = wallFilter();
 	const int samples = std::clamp(static_cast<int>(dtVdist2D(left, right) / kClearanceStep), 1, kClearanceSamples);
 	for (int k = 0; k <= 2 * samples; ++k)
@@ -1075,10 +1070,23 @@ bool fits(const dtNavMeshQuery& query, ClearanceMap& cache, dtPolyRef ref, unsig
 		float hitPos[3];
 		float hitNormal[3];
 		if (!dtStatusFailed(query.findDistanceToWall(ref, at, radius, &walls, &hit, hitPos, hitNormal)) && hit >= radius)
-		{
-			known.passes = radius;
 			return true;
-		}
+	}
+	return false;
+}
+
+bool fits(const dtNavMeshQuery& query, ClearanceMap& cache, dtPolyRef ref, unsigned link, const float* left,
+	const float* right, float radius)
+{
+	PortalClearance& known = cache[static_cast<std::uint64_t>(ref) << 32 | link];
+	if (radius <= known.passes)
+		return true;
+	if (radius >= known.fails)
+		return false;
+	if (portalFits(query, ref, left, right, radius))
+	{
+		known.passes = radius;
+		return true;
 	}
 	known.fails = radius;
 	return false;
@@ -1432,6 +1440,10 @@ struct NavQuery::ClearanceCache
 		std::vector<std::uint32_t> tileBase; // dense index of a tile slot's first polygon, for this build
 		std::vector<std::uint32_t> parent;
 		std::uint64_t ns = 0; // wall time over all slices
+		bool linked = false; // every polygon's links are joined; the labels are being written out (k16.24.28: sliced too)
+		int finTile = 0;
+		int finPoly = 0;
+		RadiusLabels label;
 	} build;
 };
 
@@ -2469,6 +2481,10 @@ bool NavQuery::buildComponents(float radius, int budget) const
 		// A few swapped tiles (a building's rebake) relabel a window round them; a new mesh, a streamed region or a build in flight start over.
 		constexpr std::size_t kMaxIncrementalSlots = 64;
 		const bool incremental = cc.slots.size() == now.size() && !cc.build.active && changed.size() <= kMaxIncrementalSlots && !cc.offMesh;
+#if KSIM_PROFILE
+		if (!cc.labels.empty() || cc.build.active)
+			std::fprintf(stderr, "COMPONENTS drop cache=%p rev=%llu incremental=%d changed=%zu slots=%zu->%zu building=%d labels=%zu\n", static_cast<const void*>(&cc), static_cast<unsigned long long>(cc.geometry), incremental ? 1 : 0, changed.size(), cc.slots.size(), now.size(), cc.build.active ? 1 : 0, cc.labels.size());
+#endif
 		cc.build = {};
 		if (!incremental)
 			cc.labels.clear();
@@ -2483,6 +2499,10 @@ bool NavQuery::buildComponents(float radius, int budget) const
 					++it;
 				} else {
 					++cc.fallbacks;
+#if KSIM_PROFILE
+					if (std::getenv("KSIM_SLOWQ"))
+						std::fprintf(stderr, "COMPONENTS fallback cache=%p r=%.2f changed=%zu (a swapped tile split a component: the radius is built again whole)\n", static_cast<const void*>(&cc), it->first, changed.size());
+#endif
 					it = cc.labels.erase(it);
 				}
 			}
@@ -2518,8 +2538,16 @@ bool NavQuery::buildComponents(float radius, int budget) const
 				build.tileBase[static_cast<std::size_t>(t)] = build.total;
 				build.total += static_cast<std::uint32_t>(tile->header->polyCount);
 			}
-			build.parent.resize(build.total);
-			std::iota(build.parent.begin(), build.parent.end(), 0u);
+			build.parent.reserve(build.total); // filled in slices below: a 24 M polygon world is 96 MB, not one tick's work (k16.24.28)
+		}
+		if (build.parent.size() < build.total)
+		{
+			const std::size_t from = build.parent.size();
+			const std::size_t to = std::min<std::size_t>(build.total, from + static_cast<std::size_t>(budget) * 16);
+			for (std::size_t i = from; i < to; ++i)
+				build.parent.push_back(static_cast<std::uint32_t>(i));
+			build.ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count());
+			return false;
 		}
 		std::vector<std::uint32_t>& parent = build.parent;
 		const auto root = [&](std::uint32_t i)
@@ -2536,9 +2564,8 @@ bool NavQuery::buildComponents(float radius, int budget) const
 			nav.decodePolyId(ref, salt, tile, poly);
 			return build.tileBase[tile] + poly;
 		};
-		ClearanceMap& cache = clearanceFor().known;
 		bool paused = false;
-		for (; build.tile < nav.getMaxTiles() && !paused; ++build.tile, build.poly = 0)
+		for (; !build.linked && build.tile < nav.getMaxTiles() && !paused; ++build.tile, build.poly = 0)
 		{
 			const dtMeshTile* tile = nav.getTile(build.tile);
 			if (tile->header == nullptr)
@@ -2565,7 +2592,7 @@ bool NavQuery::buildComponents(float radius, int budget) const
 					float left[3];
 					float right[3];
 					portalOf(*tile, poly, link, left, right);
-					if (fits(*query_, cache, ref, i, left, right, radius))
+					if (portalFits(*query_, ref, left, right, radius)) // not through the shared `known` map: 24 M polygons' portals made it GBs and its rehashes stalled the tick 0.1-0.6 s (k16.24.28)
 						parent[a] = b;
 				}
 			}
@@ -2577,27 +2604,40 @@ bool NavQuery::buildComponents(float radius, int budget) const
 #endif
 		if (paused)
 			return false;
-		ClearanceCache::RadiusLabels label;
-		label.next = build.total;
-		label.slot.resize(static_cast<std::size_t>(nav.getMaxTiles()));
-		for (int t = 0; t < nav.getMaxTiles(); ++t)
+		build.linked = true;
+		ClearanceCache::RadiusLabels& label = build.label;
+		if (label.slot.empty())
 		{
-			const dtMeshTile* tile = nav.getTile(t);
+			label.next = build.total;
+			label.slot.resize(static_cast<std::size_t>(nav.getMaxTiles()));
+		}
+		for (; build.finTile < nav.getMaxTiles(); ++build.finTile, build.finPoly = 0)
+		{
+			const dtMeshTile* tile = nav.getTile(build.finTile);
 			if (tile->header == nullptr)
 				continue;
-			std::vector<std::uint32_t>& out = label.slot[static_cast<std::size_t>(t)];
-			out.resize(static_cast<std::size_t>(tile->header->polyCount));
-			for (int p = 0; p < tile->header->polyCount; ++p)
-				out[static_cast<std::size_t>(p)] = root(build.tileBase[static_cast<std::size_t>(t)] + static_cast<std::uint32_t>(p));
+			std::vector<std::uint32_t>& out = label.slot[static_cast<std::size_t>(build.finTile)];
+			if (build.finPoly == 0)
+				out.resize(static_cast<std::size_t>(tile->header->polyCount));
+			for (; build.finPoly < tile->header->polyCount; ++build.finPoly)
+			{
+				if ((build.finPoly & 15) == 0 && budget-- <= 0) // writing a label is ~1/16 of the cost of joining a polygon
+				{
+					build.ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count());
+					return false;
+				}
+				out[static_cast<std::size_t>(build.finPoly)] = root(build.tileBase[static_cast<std::size_t>(build.finTile)] + static_cast<std::uint32_t>(build.finPoly));
+			}
 		}
 #if KSIM_PROFILE
 		if (std::getenv("KSIM_SLOWQ"))
-			std::fprintf(stderr, "COMPONENTS r=%.2f polys=%u ms=%.1f bytes=%llu\n", radius, build.total, static_cast<double>(build.ns) / 1.0e6,
+			std::fprintf(stderr, "COMPONENTS cache=%p r=%.2f polys=%u ms=%.1f bytes=%llu\n", static_cast<const void*>(&cc), radius, build.total, static_cast<double>(build.ns) / 1.0e6,
 				static_cast<unsigned long long>(2ull * sizeof(std::uint32_t) * build.total));
 #endif
+		ClearanceCache::RadiusLabels done = std::move(build.label);
 		cc.build = {};
 		++cc.builds;
-		cc.labels.emplace(radius, std::move(label));
+		cc.labels.emplace(radius, std::move(done));
 	}
 	return true;
 }
@@ -2637,18 +2677,11 @@ bool NavQuery::refusedByComponents(dtPolyRef startRef, dtPolyRef endRef, const P
 	{
 		// Not labelled. Whole mode (tests, replays) builds at once. Sliced mode (live server, k16.24.5): a query never advances a build,
 		// advanceComponents does, once per sim tick, so the answer depends on the ticks since the mesh changed and not on query history.
-		// While a build is pending the fixed fallback is "no refusal". A radius never seen, with nothing pending, builds whole at once
-		// (one stall per radius, and a loaded save answers like a running game: labels there).
+		// Until its labels are built the answer is "no refusal", a radius never seen included (k16.24.28: the whole build on first query stalled the tick 5-60 s).
 		if (gSlicedComponents.load(std::memory_order_relaxed))
 		{
-			bool pending = cc.build.active;
-			for (const float wanted : cc.wanted)
-				pending = pending || cc.labels.count(wanted) == 0;
-			if (pending || !cc.wanted.insert(radius).second)
-			{
-				cc.wanted.insert(radius);
-				return false;
-			}
+			cc.wanted.insert(radius);
+			return false; // a radius never seen joins `wanted` and is built by the ticks: a query never builds (k16.24.28)
 		}
 		if (!buildComponents(radius, std::numeric_limits<int>::max()))
 			return false;

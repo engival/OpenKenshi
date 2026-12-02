@@ -138,7 +138,7 @@ inline constexpr double characterReach(double footprintRadius, bool down, bool s
 // A layout piece's pre-task reach (dt22, the s69 reach gate): the `use range` of the piece's fitting functionality record
 // (`function`, routines.hpp kFunction*), 20 when the record or the field is missing, x1 while the actor moves and x2 once it
 // stands still - the same rule the targets above carry as reach / reachStopped. A cage 25 (50 stopped), a storage 25, a bed 15.
-double functionalityReach(const kdata::GameData&, std::string_view pieceSid, std::int32_t function, bool stopped) noexcept;
+double functionalityReach(const kdata::GameData&, std::string_view pieceSid, std::int32_t function, bool stopped, double missing = 20.0) noexcept;
 // A character walking a route stops at a closed or locked door within this many xz units of its centre (when its route passes
 // within kDoorPassReach of the centre). UNSURE: the original's approach points are not read.
 inline constexpr double kDoorStopReach = 14.0; // plus two ticks of the walker's speed: it must stop before the mat (the paint blocks a locked one)
@@ -172,8 +172,8 @@ enum class InteractKind : std::uint8_t
 
 // How close a sleeper must stand to a bed's use point (UNSURE: the exe's own reach is not measured).
 inline constexpr double kReachBed = 4.0;
-// How close a carrier must stand to a cage's walk spot to put its body in (OURS, as the planner's put-in reach: functionalityReach).
-inline constexpr double kReachCage = 6.0;
+// A cage building's `use range` when its BUILDING_FUNCTIONALITY record lacks the field (base data: 25; rwh.321 section 1).
+inline constexpr double kCageUseRangeFallback = 25.0;
 
 struct InteractTarget;
 
@@ -294,23 +294,23 @@ bool pickUnplannable(const flecs::world& ecs, const state::Fighter& actor, const
 // streaming mesh brings zones in (Simulation::syncNavCoverage). Returns how many were made.
 std::size_t spawnMeshDoors(Simulation& sim, const MeshNavigator& navigation);
 
-// Makes a state::Container (with its state::Inventory) for every placed `has inventory` building whose position lies within
-// kContainerSnap of the navmesh, with the owner of the nearest town within 1,500 units as its faction (UNSURE, as for doors). The
+// Makes a state::Container (with its state::Inventory) for every placed `has inventory` building in a furnished zone (its mesh is loaded), with the owner of the nearest town within 1,500 units as its faction (UNSURE, as for doors). The
 // data holds no per-container contents; each container is filled with kContainerDraws items drawn, weighted by the entry's v0,
 // from the VENDOR_LIST `contents` (nullptr = empty containers). UNSURE: the draw count and the list (the Hub's own item spawn
 // lists are not read). Returns how many.
-std::size_t spawnMeshContainers(Simulation& sim, const MeshNavigator& navigation, const kdata::Record* contents);
-// One container at (x, y, z) on the mesh (snapped within five times kContainerSnap), contents drawn from `contents` with the dice
+// Every one exists. Its use point is the mesh point nearest it within the interact reach (kInteractReach xz, kInteractReachY vertical); none
+// in reach = it exists with no use point (state::Container::usable() false) and is added to `*unusable` (kenshi-k16.7.399).
+std::size_t spawnMeshContainers(Simulation& sim, const MeshNavigator& navigation, const kdata::Record* contents, std::size_t* unusable = nullptr);
+// One container at (x, y, z) (its use point as for the placed ones: none in reach, none usable), contents drawn from `contents` with the dice
 // of `key`; the scenarios' stand-in for the Hub's interior furniture, which the original generates at runtime (a save holds it as
-// `serialised interior`) and no static data places. Invalid entity when the point is off the mesh.
+// `serialised interior`) and no static data places.
 flecs::entity spawnContainerAt(Simulation& sim, const MeshNavigator& navigation, const kdata::Record* contents,
 	const std::string& recordSid, double x, double y, double z, std::uint64_t key);
 // Makes a state::ItemNode for every ITEM_PLACEMENT_GROUP instance of a placed building's interior layout (WORLD_LAYOUT.md
-// "Placement item nodes") whose point lies within kContainerSnap of the navmesh, each with its first item out. The owner is the
+// "Placement item nodes") in a furnished zone, each with its first item out and its use point as for containers (`*unusable` counts the ones with none). The owner is the
 // building's (its doors' instance owner faction), else nobody (kinspect itemgroup_static.md c). A node that already has an entity is
 // skipped (a refurnished zone, a load). Returns how many were made.
-std::size_t spawnMeshItemNodes(Simulation& sim, const MeshNavigator& navigation);
-inline constexpr double kContainerSnap = 20.0; // a container farther than this (3D) from the navmesh has no use point
+std::size_t spawnMeshItemNodes(Simulation& sim, const MeshNavigator& navigation, std::size_t* unusable = nullptr);
 inline constexpr int kContainerDraws = 3;
 // A transfer needs the character within the container's reach (kReachStorage, a producer's `use range`, a body's character reach).
 // The old fixed 16 is retired: kTransferReach stays as the floor of a container's reach in tests.

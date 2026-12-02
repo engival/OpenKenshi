@@ -318,6 +318,51 @@ void medicPlan()
 	std::cout << "  58: plans [7, 25] drawn, [25] unarmed\n";
 }
 
+// kenshi-k16.6.654 (rwh.242): drawn fists read hasWeaponEquipped = 1 in the world read, 6 is a generic head step, 7 puts the fists away, and row
+// 59 plans 6 (not 264) for an empty hand.
+void fistsHolder(const kworld::LoadOrder& order)
+{
+	{
+		struct Bare final : goap::World
+		{
+			bool holds(goap::Sym sym, std::uint64_t, double, double) const override { return sym == goap::Sym::HasOneWorkingArm; }
+		} bare;
+		const goap::Plan plan = goap::plan(bare, goap::kGetReadyForAction, 0, 0.0, 0.0);
+		test::require(plan.found() && plan.steps.size() == 2 && plan.steps[0].task == goap::kEquipWeapon, "59 for an empty hand does not plan [6, 59]");
+		const goap::TaskRow* crossbow = goap::rowOf(goap::kEquipCrossbow);
+		test::require(crossbow != nullptr && crossbow->effCount == 0, "264 still provides a symbol (a crossbow in hand is not hasWeaponEquipped)");
+	}
+	dt27::Rig rig({{routines::task::SitAround, 0, 24, 0, 0}}, 0);
+	dt27::makeTown(rig, 2, dt27::kX, dt27::kZ);
+	const flecs::entity who = rig.entityOf(rig.member);
+	state::Inventory pack = *who.get<state::Inventory>();
+	pack.items.erase(std::remove_if(pack.items.begin(), pack.items.end(), [](const state::Inventory::Entry& e)
+		{ return e.slot == state::Inventory::kWeapon || e.slot == state::Inventory::kSheathed || e.slot == state::Inventory::kCarried; }), pack.items.end());
+	++pack.version;
+	who.set<state::Inventory>(std::move(pack));
+	Simulation& sim = rig.sim;
+	test::require(!sim.weaponInHands(rig.member), "an unarmed member reads hasWeaponEquipped = 1 before any 6");
+	test::require(sim.runWeaponDraw(rig.member, goap::kGetReadyForAction), "59 for an unarmed member ran no step 6");
+	test::require(sim.weaponInHands(rig.member) && sim.fistsDrawn(rig.member), "after 6 the fists do not read hasWeaponEquipped = 1");
+	test::require(!sim.runWeaponDraw(rig.member, goap::kGetReadyForAction), "6 replans with the fists already drawn");
+	{
+		// The drawn fists are saved state: a load continues the running game (save v144).
+		const std::string path = "ksim_sheathe_fists.sav";
+		sim.saveGame(path);
+		Simulation restored = Simulation::loadGame(KENSHI_DATA, order, path);
+		restored.setGameData(rig.gd);
+		CombatSettings settings;
+		settings.substeps = 2;
+		restored.enableCombat(rig.data, settings); // a load has no arena until the combat is enabled over it (as ksim_board_save)
+		std::remove(path.c_str());
+		test::require(restored.weaponInHands(rig.member) && restored.fistsDrawn(rig.member), "after a save and load the fists read sheathed");
+		test::require(restored.sheatheWeapon(rig.member) && !restored.weaponInHands(rig.member), "after the load 7 does not put the fists away");
+	}
+	test::require(sim.sheatheWeapon(rig.member) && !sim.weaponInHands(rig.member), "after 7 the fists-holder still reads hasWeaponEquipped = 1");
+	test::require(!sim.runWeaponDraw(rig.member, routines::task::SitAround), "6 runs for a goal that needs no weapon");
+	std::cout << "  6 draws the fists (reads 1, no replan), 7 puts them away (reads 0)\n";
+}
+
 } // namespace
 
 int main()
@@ -328,6 +373,7 @@ int main()
 		Simulation sim = newGame(order);
 		const std::shared_ptr<const CombatData> combat = CombatData::build(*sim.gameData(), KENSHI_DATA);
 		medicPlan();
+		fistsHolder(order);
 		sleepers(order, combat);
 		sitter();
 		std::cout << "ksim_sheathe: ok\n";

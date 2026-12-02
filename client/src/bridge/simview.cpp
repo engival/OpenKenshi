@@ -2328,6 +2328,13 @@ bool SimView::attack(uint64_t target)
 	return true;
 }
 
+bool SimView::carries(uint64_t id) const
+{
+	for (const auto& [cid, cc] : dec_.chars) { if (cc.cur.carriedBy == id) { return true; } }
+	const auto ch = dec_.chars.find(id);
+	return ch != dec_.chars.end() && (ch->second.cur.flags & (simlink::kCarryL | simlink::kCarryR));
+}
+
 bool SimView::interact(uint64_t target, uint8_t action, bool queue, uint8_t flags)
 {
 	std::erase_if(selected_, [&](uint64_t id) { return !dec_.chars.count(id); });
@@ -2335,7 +2342,9 @@ bool SimView::interact(uint64_t target, uint8_t action, bool queue, uint8_t flag
 	static const char* const kNames[] = { "?", "open", "close", "lockpick", "use", "loot", "talk", "pick up", "carry", "sleep", "first aid", "unlock", "bash", "put down", "stealth KO", "pick shackles", "cut shackles", "break shackles", "pick cage", "cut cage", "break cage" };
 	std::vector<uint8_t> out;
 	const uint32_t seq = orders_.interact(out, selected_, target, action, queue, flags);
-	sent_[lastSentSeq_ = seq] = std::string(kNames[action <= 20 ? action : 0]) + (flags & 1 ? " open " : " ") + std::to_string(target);
+	// order 60 action 9 from a carrier is the sim's put-in (a bed's or a cage's), not sleep: the reply's label says so (uihost words the refusal by it)
+	const bool putIn = action == 9 && std::any_of(selected_.begin(), selected_.end(), [&](uint64_t id) { return carries(id); });
+	sent_[lastSentSeq_ = seq] = std::string(putIn ? "put in" : kNames[action <= 20 ? action : 0]) + (flags & 1 ? " open " : " ") + std::to_string(target);
 	tasked(selected_, queue);
 	if (!send(out, "interact")) { return false; }
 	// kenshi-4bps.1: the sidecar row (what: the action's name, e.g. "stealth KO" / "pick up")

@@ -420,6 +420,21 @@ public:
 	// instance index, -1 none. The roof deck and the stairs are the building's own mesh, so they keep the hand.
 	int handAt(double x, double z, double top, const std::function<bool(const std::string&)>& wanted) const;
 	std::string recordOf(uint64_t key) const;	// the BUILDING record name of the placement with the wire's `building` key ("" none)
+	std::string cageNameOf(const BuildingInstance& bi) const { return bi.cageName < data_.names.size() ? data_.names[bi.cageName] : std::string(); }
+	// The drawn layout cage piece whose footprint (a disc of radius r, a cage is about 19 u across) holds the ground point; -1 none
+	int cagePieceAt(const double at[3], double r) const
+	{
+		int best = -1;
+		double bestD = r * r;
+		for (const uint32_t i : data_.cagePieces)
+		{
+			const BuildingInstance& q = data_.instances[i];
+			const double d = (q.x - at[0]) * (q.x - at[0]) + (q.z - at[2]) * (q.z - at[2]);
+			if (d < bestD && std::fabs(q.y - at[1]) < 30) { bestD = d; best = (int)i; }
+		}
+		return best;
+	}
+	int cageSlotsOf(uint64_t key) const { const auto it = data_.cageSlots.find(key); return it == data_.cageSlots.end() ? 0 : it->second; }
 	std::string nameOfInstance(int index) const;	// the instance's building name ("" bad index): the debug shot's clicked-building name (kenshi-k16.2.231.1)
 	int bedPiece(const double at[3], double slack = 2) const;	// the layout furniture piece holding a bed's sleeping spot (bedRay's search), -1 none: the F12 shot's pick report (k16.2.234.1)
 	std::string describeInstance(int index) const;	// one line: name, placement, kind, part mesh files and their box: the F12 shot's pick report

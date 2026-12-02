@@ -73,6 +73,7 @@ std::string target_name(const Pick& p, const Context& ctx)
 	}
 	if (p.kind == Pick::Ground)
 	{
+		if (p.cage) { return quoted("cage", p.cageName, p.cage); }
 		if (p.building && p.id)	// a player's building: named off its BUILDING record
 		{
 			const simlink::SimLinkDecoder::Building* pb = ctx.sim.building(p.id);
@@ -105,9 +106,7 @@ std::string char_name(uint64_t id, const Context& ctx)
 // The carry layer (kenshi-01b4, rwh.311): a character carries someone when a body's carriedBy names it (CHAR_DYNAMIC) or its carry flag bits are set.
 static bool carries(const SimView& sim, uint64_t id)
 {
-	for (const auto& [cid, cc] : sim.decoder().chars) { if (cc.cur.carriedBy == id) { return true; } }
-	const auto ch = sim.decoder().chars.find(id);
-	return ch != sim.decoder().chars.end() && (ch->second.cur.flags & (simlink::kCarryL | simlink::kCarryR));
+	return sim.carries(id);
 }
 // A selected character carries someone: the exe's per-character order loop (1407f9e20) turns every order on a built bed into put-in-bed (99) and on a cage into
 // put-in-cage (0x6c), whatever the menu row; the gear cursor stays.
@@ -425,6 +424,8 @@ HINT_KIND("sleep", "a bed is slept in");
 HINT_KIND("sleep_queue", "queues the rest");
 HINT_KIND("put_in_bed", "a carrier's order on a bed puts the carried one in it");
 HINT_KIND("put_in_bed_queue", "queues the rest");
+HINT_KIND("put_in_cage", "a carrier's order on a cage puts the carried one in it");
+HINT_KIND("put_in_cage_queue", "queues the rest");
 HINT_KIND("machine", "a production building's label opens its window");
 HINT_KIND("use_producer", "a mine or deposit sends the selection to mine it");
 HINT_KIND("open_automatic", "a machine that needs no operators");
@@ -651,6 +652,16 @@ namespace
 void ground_hints(Hover& h, const Pick& p, const Context& ctx)
 {
 	std::string cursor;
+	if (p.cage && selection_carries(ctx.sim))	// the carry layer for a cage: the exe turns any order on a cage into put-in-cage (0x6c); the same wire order as a bed's put-in (60 action 9, k16.6.739)
+	{
+		const int taken = (int)std::count_if(ctx.sim.decoder().cages.begin(), ctx.sim.decoder().cages.end(), [&](const auto& kv) { return kv.second.cage == p.cage; });
+		const bool full = p.cageSlots > 0 && taken >= p.cageSlots;	// the wire's CAGES frame lists every caged body by its cage key
+		const std::string name = p.cageName.empty() ? "#" + ull(p.cage) : p.cageName;
+		order_rows(h, "put_in_cage", "put_in_cage_queue", "Put in " + name + (full ? " (occupied)" : ""), "use", "put in cage " + ull(p.cage),
+			[to = ctx.thingOrder, key = p.cage](bool queue) { return to && to(key, 9, queue); });
+		h.rule = "cage, a selected character carries -> put in cage (0x6c), cursor use (the exe's carry swap, same order as a bed's put-in)";
+		return;
+	}
 	if (const simlink::SimLinkDecoder::Building* pb = p.building && p.id ? ctx.sim.building(p.id) : nullptr)
 	{
 		cursor = !(pb->flags & simlink::SimLinkDecoder::Building::kBuilt) ? "build" : pb->hp < pb->maxHp ? "spanner" : "use";

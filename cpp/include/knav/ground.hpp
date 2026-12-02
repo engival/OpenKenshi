@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,10 @@ struct Grid
 	double x0 = 0, z0 = 0, step = 18;	// world position of sample (0, 0), spacing
 	std::vector<double> y;		// nx * nz heights, row-major in z
 	double at(int i, int j) const { return y[(std::size_t)j * nx + i]; }
+	// The samples at half the step, (2 nx - 1) * (2 nz - 1) of them, when the source has them (makeGrid with an even stride); empty: none. What the
+	// slope rule cuts a too steep triangle by (Params::slopeRefine).
+	std::vector<double> half;
+	double halfAt(int i2, int j2) const { return half[(std::size_t)j2 * (2 * nx - 1) + i2]; }
 };
 
 // An obstacle the ground is cut by: one collision shape (a building part, a mask box, a rock), world triangles. The ground under it is
@@ -71,6 +76,10 @@ struct Cutter
 	bool prebuilt = false;
 	std::vector<std::array<std::array<double, 3>, 2>> seam;
 	std::array<double, 3> min{}, max{};
+	// The building's interior-mask carver (rwh381, the exe's 1403c4390): the planes of the convex hull of its mask shapes (inside is n . p <= d).
+	// Set, the cutter has no triangles: a ground piece whose centre lies inside the hull (+-0.1 u, no height window) is dropped, whatever its
+	// height over the ground; `min` / `max` are the hull's box.
+	std::shared_ptr<const std::vector<std::array<float, 4>>> carve;
 };
 
 // What owns a piece of border: a building's shapes, the terrain, a map feature, foliage (the original's path material: building 1, terrain and
@@ -81,6 +90,19 @@ Material materialOfLabel(const std::string& label);
 struct Params
 {
 	double slopeDeg = 40;
+	// A grid triangle over the slope limit that has a walkable neighbour (across an edge) is not dropped whole: it is cut in four on its edges' middle
+	// samples (Grid::half: the terrain between the grid's samples) and the pieces within the limit stay, so the ground reaches to where the terrain
+	// turns steep and not to the grid line before it (user 2026-12-01, kenshi-ffmi.34: the slope cull was "too blocky"; a hole beside a Squin
+	// building's stair). A middle sample on a walkable neighbour's edge splits that neighbour too. Where the sample tips a part of that
+	// neighbour over the limit, the neighbour is cut in four by the same rule and loses its too steep parts (the grid called it walkable, the terrain
+	// between its samples is not); that goes one triangle far, no further: beyond it a middle point sits on the walkable triangle's own plane.
+	// A dropped triangle beside a kept part is cut the same way, and so on: the kept ground ends where the terrain between the samples turns steep.
+	// A triangle on the window rim is never cut (the neighbouring window keeps the same rim vertices).
+	bool slopeRefine = true;
+	// The original's stage 0x11 (rwh.374 / rwh.375, kenshi-k16.7.414): the ground keeps no interior vertex, no sample height rule. The loops are
+	// simplified (the border rules below), then every inner vertex is thrown away and the edges that are not on a border flip to the Delaunay
+	// choice of the loop vertices. Off: the sample rule (heightError) removes inner vertices one by one, as before.
+	bool loopOnly = false;	// off: measured at 4,8 + 10,4 it left the ground slivers where they were (GROUND_NAVGEN Log, kenshi-k16.7.414)
 	double heightError = 15;	// inner vertices: max vertical distance of any covered sample to the simplified surface
 	double borderArea = 100;	// border vertices: projected cap area (u2), convex corner; measured on the shipped tiles (kenshi-ffmi.23): rwh291's global block, 100 u2 / 15 u, not the job override's 10 u2 / 1 u
 	double borderDepth = 0;		// convex corner: its distance (xz) to the chord that replaces it, at most; 0: no bound (ours, not the original's: 1.5 u until kenshi-k16.7.334, off since the shipped outline is nearer without it)
@@ -132,17 +154,27 @@ struct Params
 	bool topOverlapCensus = false;	// measure Stats::topOverlapArea (tests and reports; the bake does not need it)
 	bool simplifyTops = true;	// the tops of map features and walkable foliage take the ground's vertex removal (kenshi-k16.7.346); a building's top stays as it is
 	bool keepLooseTops = false;	// debug: tops that reach no ground stay, so a viewer or a test can see what the prune would drop
+	// debug (the helper's viewer, kenshi-ffmi.24): called after each stage of generate with the stage's name and polygons in world coordinates.
+	// Stages: "grid" (every triangle of the height grid), "slope" (the grid triangles, or with slopeRefine their parts, the slope test dropped), "cut", "trim", "simplify", "retrim"
+	// (the live ground after each), "tops" (the walkable top polygons), "pruned" (the faces the prune dropped). Empty: no snapshots.
+	using Poly = std::vector<std::array<double, 3>>;
+	std::function<void(const char* stage, const std::vector<Poly>& polys)> onStage;
 };
 
 struct Stats
 {
 	std::size_t cells = 0, walkableTris = 0, rimKept = 0, removed = 0, trisAfter = 0, faces = 0, components = 0, droppedComponents = 0,
 		droppedFaces = 0;
+	std::size_t slopeRefined = 0;	// slopeRefine: grid triangles over the slope limit that kept a part
+	double slopeRefinedArea = 0;	// the xz area of those parts (before the cut)
+	std::size_t slopeRefinedWalkable = 0;	// walkable grid triangles cut in four beside them (a middle sample tipped a part over the limit)
+	double slopeRefinedLost = 0;	// the xz area of their parts over the limit, dropped
 	double maxError = 0;		// the largest sample error accepted
 	std::size_t rimLoops = 0, terrainLoops = 0;	// the simplifier's border loops by rule (materialRule)
 	std::size_t topCollinearDropped = 0;	// materialRule: collinear outline vertices dropped from building tops
 	std::size_t removedRim = 0, removedTerrain = 0;	// border removals by rule
 	std::size_t refusedLoop = 0, refusedCorridor = 0, refusedDepth = 0;	// convex removals a guard refused, counted per evaluation (a vertex is evaluated more than once)
+	std::size_t flattened = 0, flips = 0;	// loopOnly: inner vertices thrown away, Delaunay flips
 	std::size_t refusedGround = 0;	// concave removals refused because the cap would lie over other ground (kenshi-k16.7.307), per evaluation
 	double msGrid = 0, msSimplify = 0, msMerge = 0, msPrune = 0;
 	std::size_t cutters = 0, cutGroundTris = 0, piecesKept = 0, piecesDropped = 0, cutVertices = 0, tjunctions = 0, slivers = 0, clipFailed = 0;
@@ -201,6 +233,9 @@ std::vector<Material> wallMaterials(const native::Mesh& m, const std::vector<Cut
 // A surfgen zone-side mesh (surfgen::Side::Zone, world coordinates) as a prebuilt top cutter: the faces fanned into up-facing triangles, the
 // `linked` boundary edges (the seam to the interior) as `seam`.
 Cutter zoneSideCutter(const native::Mesh& zoneSide, const std::string& label);
+
+// A building's interior mesh as a cutter of the ground: its floor triangles as a slab of `reach` over and under them.
+Cutter interiorFloorCutter(const native::Mesh& interior, const std::string& label, double reach);
 
 // Two neighbouring windows' meshes meet on the line coordinate `edge` of axis `axis` (0: x, 2: z). Every vertex of one on that line that lies inside a
 // boundary edge of the other on it is inserted there (the height along that edge), both ways: no T-junction across the seam, the rim vertex sets equal
@@ -322,6 +357,49 @@ std::size_t oppositeAsymmetry(const native::Mesh& m);
 // face keeps three vertices at least; faces keep their order). A vertex another face holds stays (the weld put it there). Returns the vertices dropped.
 // A vertex on a line of `tiles` stays: it is where the tile converter cuts the edge.
 std::size_t dropCollinearWallVertices(native::Mesh& m, double tol = 0.01, double tolY = 0.05, const TileLines& tiles = {});
+
+// A vertex that walkable faces surround on every side is no corner the mesh needs (kenshi-ffmi.31, user 2026-12-01: "points that are surrounded
+// on all sides by navmesh ... should be deleted"; the mesh need not be at the exact ground height). Run on the finished zone mesh (on the
+// lattice, paired, doors painted). A vertex goes when every edge at it is an ordinary shared edge on the same two vertices (no wall, no
+// streaming link, no step pair) and the hole it leaves, ear clipped and merged into convex faces of at most `maxCorners`, has fewer faces and
+// no new needle (a face under `needle` wide), or as many faces with the thinnest needle wider. Faces of one class (data, top, door) round it: the
+// vertex and every vertex removed there before stay within the class's height tolerance of the new faces. Two classes (a seam, e.g. ground
+// against a top): only within `seam` (xz) of the chord of its two seam neighbours and the tolerance of the chord's height; each side is
+// re-partitioned on its own and the seam becomes one shared edge, so no T-junction is made. More classes: it stays. No new triangle is steeper
+// than `slopeDeg` unless the faces it replaces were. The outline of every hole is untouched (walls, links and area are as before, but the
+// seam's up to `seam` u2 per u).
+// Then the edges nothing needs (user 2026-12-01, the quick version: "I don't think we need the exact game recipe to make common sense
+// optimizations"): two faces of one class with exactly one ordinary shared edge become one face when the union is convex with at most
+// `maxCorners` corners and, for every fan the tile could read the union by (one from each corner), the surface along the edge that goes (its
+// middle and quarter points) and every vertex removed there before stay within the class's tolerance, and no fan triangle is steeper than the
+// walkable slope or than the two faces were. Longest shared edge first; the two steps alternate until neither finds anything.
+// New edges may cross a tile line off the lattice: run latticeMesh and weldMesh after when `removed` > 0.
+struct SurroundedParams
+{
+	double groundHeight = 1.0;	// height tolerance of a ground vertex (the simplifier's own sample bound is 15 u)
+	double topHeight = 0.25;	// of a top's or a door face's
+	double seam = 0.15;	// a seam vertex's distance from its chord (xz)
+	double straight = 0.02;	// a straight corner of two faces along one line: its distance from the chord (the lattice's rounding, 1/64 u)
+	double needle = 1.0;	// a face narrower than this is a needle
+	double slopeDeg = 40.0;
+	std::size_t maxCorners = 6;	// Detour's
+	std::size_t maxRing = 48;	// a hole with more corners is left (it cannot come out with fewer faces)
+	// The nudge (off without tile lines, or with nudge 0): a wall point on a tile line slides along it onto the line of the wall segment next to it,
+	// when that moves it at most `nudge` and the segment's far corner is within `nudgeReach` of the tile line. The new place is on the `lattice`.
+	TileLines tiles;
+	double nudge = 0.25;
+	double nudgeReach = 4.0;
+	double lattice = 1.0 / 64.0;
+};
+struct SurroundedStats
+{
+	std::size_t merged = 0;	// pairs of faces made one across their shared edge
+	std::size_t removed = 0, straight = 0, rounds = 0;	// vertices removed in all; those that were a straight corner of two faces along one line
+	std::size_t facesBefore = 0, facesAfter = 0;
+	std::size_t nudged = 0, wallCorners = 0;	// wall points slid along a tile line, and the wall corners that then went
+	double nudgeArea = 0;	// ground the nudges gave up (u2, plan)
+};
+SurroundedStats removeSurroundedVertices(native::Mesh& m, const SurroundedParams& prm = {});
 
 // What gatherCutters collected.
 struct CutterCounts

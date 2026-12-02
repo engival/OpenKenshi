@@ -45,7 +45,7 @@ int main(int argc, char** argv)
 		for (const double radius : { 2.6, 4.0 })
 			for (const Case& s : starts)
 			{
-				const Route route = nav->routeFrom({ s.x, s.y, s.z }, -50616.0, -1200.0, 1082.0, false, Body{ radius }, true, true);
+				const Route route = nav->routeFrom({ s.x, s.y, s.z }, -50616.0, -1200.0, 1082.0, false, Body{ radius }, true);
 				std::cout << "r " << radius << " from (" << s.x << " " << s.y << " " << s.z << "): found " << route.found
 					<< " points " << route.points.size() << " check '" << route.check << "'\n";
 				if (radius == 4.0 && !route.found) ++failed;

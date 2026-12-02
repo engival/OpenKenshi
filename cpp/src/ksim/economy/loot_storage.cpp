@@ -77,7 +77,7 @@ std::uint64_t Simulation::lootStorage184(std::uint64_t id)
 	ecs.each([&](flecs::entity entity, const state::Id& boxId, const state::Container& box)
 	{
 		const state::Inventory* stock = entity.get<state::Inventory>();
-		if (box.locked || stock == nullptr)
+		if (box.locked || !box.usable() || stock == nullptr)
 			return;
 		if (const auto blocked = worldTaskBlocks_.find({id, boxId.value}); blocked != worldTaskBlocks_.end() && blocked->second > clockTick())
 			return; // the member's own block: this box refused it a moment ago

@@ -115,6 +115,7 @@ struct Board
 	bool hasSmell = false;
 	double smellX = 0.0;
 	double smellZ = 0.0;
+	double smellY = 0.0; // the source's mesh height (positions rule 2): the walk goes to the 3D point
 };
 
 // The campaign hook (dt19 section 2 step 1): the phase package a platoon's campaign pushes as a 24 h contract before any

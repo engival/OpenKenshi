@@ -701,7 +701,7 @@ private:
 			const GateSite& gate = (*gates_)[site.index];
 			const double length = std::hypot(gate.outX - gate.inX, gate.outZ - gate.inZ);
 			built.set<state::GateCrew>(state::GateCrew{gate.key, gate.outX, gate.outZ,
-				(gate.outX - gate.inX) / length, (gate.outZ - gate.inZ) / length, gate.key});
+				(gate.outX - gate.inX) / length, (gate.outZ - gate.inZ) / length, gate.key, gate.y});
 			++report_.gateSquads;
 		} else {
 			++report_.buildingSquads;
@@ -777,7 +777,7 @@ private:
 							gate.outX, gate.outZ);
 						const double length = std::hypot(gate.outX - gate.inX, gate.outZ - gate.inZ);
 						crew.set<state::GateCrew>(state::GateCrew{gate.key, gate.outX, gate.outZ,
-							(gate.outX - gate.inX) / length, (gate.outZ - gate.inZ) / length, gate.key});
+							(gate.outX - gate.inX) / length, (gate.outZ - gate.inZ) / length, gate.key, gate.y});
 						++report_.squads;
 						++report_.squadsBySource[static_cast<std::size_t>(source)];
 						++report_.gateSquads;

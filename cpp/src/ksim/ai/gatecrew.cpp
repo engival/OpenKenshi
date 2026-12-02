@@ -112,6 +112,8 @@ void Simulation::stepGateCrewPosts()
 				site = &candidate;
 		if (site == nullptr)
 			continue;
+		if (state::GateCrew* post = squad.get_mut<state::GateCrew>(); post != nullptr && post->postY != site->y)
+			post->postY = site->y; // an older save carries no height
 		std::vector<std::pair<std::uint64_t, flecs::entity>> members;
 		ecs.query_builder<const state::Id>().with<state::MemberOf>(squad).build().each([&](flecs::entity member, const state::Id& id)
 		{
@@ -172,12 +174,11 @@ void Simulation::stepGateCrewPosts()
 			if (f.unconscious || f.down || f.target != 0 || f.carriedBy != 0 || f.carrying != 0 || f.walking()
 				|| member.has<state::InteractTask>() || member.has<state::DoorStep>() || member.has<state::CarryStep>())
 				continue;
-			// The spot's own height is the sergeant's: a guard coming back from town stands on another level than the landing.
-			const state::Fighter* sergeant = combat_->find(members[0].first);
-			const auto spot = navigation_->walker().snap({stand->x, sergeant != nullptr ? sergeant->y : f.y, stand->z}, 40.0);
+			// The spot's height is the gate's floor (the door slab's bottom, game data), through the snap: never a walker's level.
+			const auto spot = navigation_->walker().snap({stand->x, stand->y, stand->z}, 40.0);
 			if (!spot || std::hypot(f.x - spot->x, f.z - spot->z) <= kGatePostReach)
 				continue;
-			const Route route = routeRetry(id, f, spot->x, spot->z, spot->y, true);
+			const Route route = routeRetry(id, f, {spot->x, spot->y, spot->z}, true);
 			if (!route.found || route.points.empty())
 				continue;
 			f.clearRoute();
@@ -306,6 +307,7 @@ void Simulation::stepGateBinding()
 		rebound.gate = site.key;
 		rebound.postX = site.outX;
 		rebound.postZ = site.outZ;
+		rebound.postY = site.y;
 		rebound.faceX = (site.outX - site.inX) / length;
 		rebound.faceZ = (site.outZ - site.inZ) / length;
 		entity.set<state::GateCrew>(rebound);

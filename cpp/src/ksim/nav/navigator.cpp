@@ -821,7 +821,8 @@ double msSince(std::chrono::steady_clock::time_point start)
 
 // The entry layout's recipe version: bump with any change to the conversion, the bake recipe or its tuning, or an entry's
 // layout. The .knav cache version and the Detour version are checked by NavMesh itself.
-constexpr std::uint32_t kNativeCacheRecipe = 123; // 123: a ruin's destroyed boundary is a cutter of the interior job only, not of the ground (the Hub storm houses' east ramp stopped 8 u short of the ground at the boundary's wall ring, no path to the floor, kenshi-k16.7.373); 122: a ruined gate queues no Interior job (rwh.360, setDestroyed 140557280): no interior mesh, its zone side keeps the whole region with the floor inside the hull (109 kept the interior only because the floor was then in neither mesh); 21 zones change, world vs w121 PASS, Hub 20,32 island / use_off / int_cut unchanged (kenshi-k16.7.349); 121: the tops of map features and walkable foliage go through the ground's vertex removal after the ground pass (inner vertices by the sample rule, the outline by the border rule; building tops, step corners, T-junction corners and link-candidate edges, wound either way, stay; a concave cap never covers a top outside the pass, capOverTop) (review k16.7.334 section 5.1; world vs w120: top slivers 286432 -> 250824, straight 134864 -> 125709, open shared 9360 -> 9167, fold pairs 131 -> 136 (+0.7 u2, traced in kenshi-k16.7.369), reach unchanged; kenshi-k16.7.346); 120: latticeMesh pairs what lay across a ring or spike it collapsed (a top's 0.04 u sliver carried the link to the ground along a stretch of the top's edge; rounded to the 1/64 u lattice it was a spike and took the link with it): 28,39 / 8,20 ramp tops stay linked (cut area 3.2k / 18.9k -> 0), 23,22 int_cut 3 -> 0, use_off 172 -> 143; world vs w119: cut area 0.755 -> 0.728 M u2, int_cut 237 -> 236, riser steps +3.8k = restored links (kenshi-k16.7.367); 119: the re-pairing of a linked seam cut at a tile line joins parts of the same tile only (a pair across a line is a border in Detour: knav_cutover Heft 46,16 had 2 step links across a line at 118); 118 (burned, reverted): latticeMesh pairs the parts of a linked seam cut at a tile line by the matcher's reach (5 u in height, not 0.1 u; a seam cut into a different number of parts pairs the parts that run back along each other within 2 u): whole tops linked at a step lost the link at a tile line and were cut as unreachable (cut area -42k u2 at 30,15 / 52,53 / 18,16; kenshi-k16.7.365); 117: an uncut object top stays whole (no per-slice split before the link pass, review change 2); nativeTiles drops a coincident copy of a polygon and its Shared edge replaces the kept copy's Wall (52,52 open edge); a door strip that breaks a linked source edge gives the neighbour's link to the longest part (world vs w114: sl_top 343566 -> 286086, int_cut 278 -> 261, use_off 6753 -> 6251, use_island 3267 -> 2761; cut_area +57k u2 at 52,53 / 8,20 / 30,15, routes_bad 11 -> 12, traced in kenshi-k16.7.365; kenshi-k16.7.345; 115 and 116 burned by the reverted k16.7.362); 114: Gen::trimThinOverlaps copies an unbeaten winner's polygon instead of moving it (a loser later in the list clipped against the empty moved-from polygon and vanished whole: the 15,47 Grid workshop stair top and the floor of 5 objects back; world use_off 6813 -> 6753, 505 zones change, kenshi-k16.7.357); 113: the ground beside a building's wall is a terrain loop (no keep-every-corner building rule), the concave pass takes the block's height error, the 1.5 u depth bound off (review k16.7.334 change 1), and loopGuard's corridor test spans every loop's border edges (kenshi-k16.7.344); 112: a solid cuts a top at the 0.01 u ray start only if it also rises more than cutBase over it somewhere (one that only grazes the plane cut a band across a stair: 13,12 Post-Ancient Workshop floors back, whole-world cut area 1.036 -> 0.929 M u2, kenshi-k16.7.354); 111: latticeMesh keeps a linked seam's link part by part when both sides are cut into the same number of parts with ends within 0.1 u (xz and height): the Metal Arch Bridge decks' riser seams no longer close at a tile line (routes_bad 13 -> 11, kenshi-k16.7.350); 110: kenshi-k16.7.322 re-landed (the original's 0.01 u ray start shadows a surface over a top; thin and coincident top overlaps go to the higher) with surfgen cutting a piece that strays more than cutBase from its surface plane against its own plane (the Metal Arch Bridge deck's near-coplanar layers no longer both lose the overlap; 52,52 steep face gone; world folds 697 -> 208 pairs, kenshi-k16.7.330); 109: a ruin's interior seeds from one ray down from the building origin and keeps the regions within 4 u of its landing (no largest-room rule when it lands); ruined gates keep their interior (dropping it left the gate floor in no mesh: Hub 20,32 island area 0.51 -> 1.95 M u2) (rwh.360, kenshi-k16.7.315; the branch's working number was 107); 108: every Detour polygon carries a provenance bit, kTopFlag (an object top) / kInteriorFlag (an interior mesh), neither = ground; no query reads them (whole-world check by class, kenshi-k16.7.348); 107: a tree's `navmesh cutter` is the original's axis-aligned box of radius x scale, not a 12-sided disc (kinspect navbake_static C29 / C30; the shipped ground's small holes are these squares; review kenshi-k16.7.334 change 4); 106: kenshi-k16.7.322 (recipe 104) reverted: it cut the Metal Arch Bridge deck off the ground at one rim and left a 45.9 deg face at 52.52 (CI c5a6d043, kenshi-iqhf); it re-lands with the fix as kenshi-k16.7.330. 105 (kept): surfgen triangles() cuts a path that visits one corner twice into one loop per lobe (kenshi-k16.7.327); 103: ground::makeGrid clamps the height grid to the sea plane (y = 100, max(100, terrain) as the original); nativeTiles tags Shallow / Swim on the plane from the terrain depth under the polygon centre (WaterFloor); a step link whose opposite lies in another tile is a border there, counted apart (21,41 open shared 6 -> 0, sea zones 0.84 -> 1.00 of shipped, kenshi-k16.7.313); 102: a ruin's destroyed-boundary trimesh is a cutter (WorldShape::boundary); where its wall bands close a ring the interior is the hull floor inside it, the floor beyond the walls in neither mesh; the ruin's seed is its largest interior room, the interior flood never crosses the seam (rwh.350; Hub interiors within 10 % of shipped 2 -> 17 of 21, kenshi-k16.7.294); 101: Gen::fixSeams drops a seam vertex under no top corner when straight on the border; latticeMesh leads an edge through every corner within the 0.04 u join, self-crossing outlines split from the 2nd round; Gen::finish's seed test takes the plane from the fan normal (a probe inside a rock seeded ground) (fold 0 in 18,35 / 52,52, kenshi-k16.7.310, review k16.7.289 item B part 6); 100: the simplifier's concave cap never covers other ground (capOverGround); latticeMesh: an edge / two corners under the 0.04 u join are one column, same-xz corners follow, a turned ring is closed, a tile-line crossing a step from a tile corner goes onto it; nativeTiles pairs a generated edge with its opposite by name (open shared 0, kenshi-k16.7.307, review k16.7.289 item B part 5); 99: the converter changes nothing on a generated mesh: ground::latticeMesh takes the tile lines, the doorway corners and columns (join 0.04 u), nativeTiles exact path (cut at its own corners, exact ear clip, partners by name), weldMesh drops no face, collapsedFaces / dropFaces deleted, snapLinks takes the nearest corner; walkLeg's level rule follows the surface (kenshi-k16.7.306, review k16.7.289 item B part 4); 98: nativeTiles' snapLinks moves every copy of a corner with the one it snaps (same xz on the grid, within the collapse in y), so an interior face's edge no longer lies over its neighbour's sliver (18,35 fold 28.8 -> 2.86 u2, kenshi-k16.7.305); 97: surfgen's surfaces one partition (weld mitre 20, conformParts: shared corners exact), the zone mesh and each interior snap-rounded to the generator's 1/64 u lattice before weldMesh, nativeTiles' short-edge collapse off for generated meshes (kenshi-k16.7.300, review k16.7.289 item B part 3); 96: a tilted placement bakes in world up: the building frame sheared so world up is its y axis (cut column and slope test world-vertical, as Havok), a lean over ~30 degrees baked in world axes; region-link tolerance 4 lattice steps (kenshi-k16.7.299, ffmi.30); 95: surfgen tidies every region after its last overlap merge (untidied paths ran Clipper2's Delaunay to 27 GB at zone 55,53, kenshi-k16.7.302); 94: simplify after the join: generate() = build, tops, cut, trim, simplify, merge, links, prune, seam vertices fixed, the ground-first pass and the second removal-only pass removed; surfgen reruns its overlap merge after the per-surface weld; stitchRims leaves no zero-length edge; nativeTiles keeps a face's own corners where weldedVertices' joins cross it (kenshi-k16.7.297, user 2026-11-28); 93: ground simplified alone, then the tops' pieces and the shapes cut into it on shared fixed vertices (a removal-only second simplifier pass after the cut, seam vertices fixed); linkTops by the original's predicate (rwh.346); weldMesh's cluster weld removed; nativeTiles' grid 1/64 u for generated meshes (kenshi-k16.7.291, review k16.7.289 item B part 1); 92:tops by one rule: one surfgen call per cluster of walkable shapes (buildings, features, foliage alike), every shape within 18 u above an obstacle, owner-blind; the 4-sample test, uniqueTops and the per-owner top cuts removed; a top buried under more than 18 u of a solid is dropped (ours, GROUND_NAVGEN D7); surfgen's checked triangulation with an ear-clip fallback, nativeTiles' last-resort ear clip and needle rule (kenshi-k16.7.290, review k16.7.289 item A); 91:the world cull: no rim keep; a component with no seed in its zone stays only if it reaches seeded ground over the zone seams (ground::cullUnseeded, replacing pruneJoined), and the finished tiles' top polygons that no link joins to ground, an interior or the rim are cut (NavMesh::pruneFrom) (kenshi-k16.7.293, review k16.7.289 item C); 90:surfgen step 3 merges what two surfaces still overlap in plan within 1 u (mergeHeight): per connected piece the higher keeps it all, a tie within the weld goes to the lower index, replacing the lower-index ownership of a 0.1 u band (the Rebirth watchtower landing slit and sliver, kenshi-k16.7.282 / ffmi.27); 89: the faces nativeTiles would leave no polygon for (thin after the 0.25 u merge and 1/8 u round) are dropped after the weld, their neighbours joined across within 0.5 u / climb 5; a door cut leaves no stale opposite on the replaced face's old edges (open shared edges Heft 162 -> 16, Hub 80 -> 23; kenshi-k16.7.228); 88: nativeTiles rounds the welded vertices to the 1/8 u grid before it builds outlines, ear-clips and clips (folds at Hub 441 -> 147; kenshi-k16.7.266, review k16.7.264 R1); 87: a top keeps the full span rule (the band cut is the ground's only); a seed or window-rim edge inside a foliage / feature solid keeps no ground island (zone 52,52 sunk rocks, kenshi-k16.7.262); 86: the original's 0.1 u input weld on the cutter soup before the top cut (rwh.341, kenshi-k16.7.257 step a); 85: foliage and feature cutters cut the ground only in the rwh293 band, no solid from hit parity or pairs (kenshi-k16.7.261 / ffmi.24.2); 84: every terrain cell splits on the fixed diagonal (i,j)-(i+1,j+1) as the original, not the smaller height step (Squin west wall shelf, kenshi-k16.7.260 / ffmi.24.1); 83: a map feature's tops by the original's rule: every feature triangle under 40 deg is a candidate, the seed prune keeps what links (5 u step / 2 u separation); the deck heuristic removed (kenshi-k16.7.252, oracle rwh.338); 82: a building's own other shapes cut its top as the original: per source triangle, whole, 4 rays (centroid + corners at 0.51) from 0.01 u below to 18 u up, all must hit; face merges capped at 255 edges (kenshi-k16.7.251, oracle rwh.337); 81: a building's own other shape cuts its top only where its bite is at least 1 u wide (thin planks left micro holes in the wall tops, kenshi-k16.7.248); 80: after the weld, a ground face's wall vertex held by that face alone and collinear with its neighbours is dropped (tops keep theirs) (kenshi-k16.7.247); 79: the border rule by material as the original: a building-owned loop keeps every corner but collinear ones, a terrain loop near the window rim takes 10 u2 / 1 u, building tops drop collinear points (kenshi-k16.7.244); 78: the ground's convex border removals use the original's measured 100 u2 / 15 u, smallest cap area first, with its 0.75 loop-shrink and 4/6 u corridor guards (kenshi-k16.7.231); 77: the ground simplifier refuses a convex corner cut more than 1.5 u from its chord (the Rebel Base bar's stoop was cut from 14 u to 8, kenshi-k16.7.239); 76: nativeTiles keeps a zero-area quantization sliver only where an edge has no partner without it (the rest are dropped: folds halve, kenshi-k16.7.236); 75: a building's zone-side floor faces are cut by the solids of every other building, foliage and feature (a tall wall piece of another building left a walkable lane under its body at Shark, kenshi-k16.7.234); 74: every door ring is cut out of the floor faces it crosses before the weld and the strip keyed (a door with no zone-side face cuts its shape's hull), so a locked door covers its whole opening (kenshi-k16.7.218); 73: a door whose volume holds no face centre keys the walkable face nearest its middle (within 3 u, in its height band), so a thin door between big floor faces still blocks (kenshi-k16.7.218); 72: the weld refuses a merge that makes a face cross itself and a T-junction cut that would, and a repaired corner takes the height along the original edges it lies on; no self-crossing face after the weld (kenshi-k16.7.207); 71: nativeTiles repairs a face still not simple by a NonZero union on a 1/64 u grid (corners take the nearest original corner's height), so no face is left out (kenshi-k16.7.207); 70: the ear clip and the outline repair judge "no area" by the weld's thin rule, not a fixed epsilon, so a big face's collinear remainder no longer leaves it out (kenshi-k16.7.207); 69: nativeTiles never fans a non-simple face: spikes dropped, pinches split, a face still not simple left out (kenshi-k16.7.207); 68: one top surface per covered area: a top piece at the same height as an earlier one keeps only what that one leaves (Params::uniqueTops, kenshi-k16.7.207); 67: the ground polygon merge refuses a union that repeats a corner (a ring round a hole), and the straighten fixes, still off (kenshi-k16.7.221); 66: a building fails only with no walkable face on either side, so outdoor-only and door-unpainted buildings keep their floors (kenshi-k16.7.216); 65: a zone's neighbour rims come from the neighbour's own ground window (GroundWindows, kenshi-k16.7.215); 64: cutByCutter keeps whole what a cut takes nothing from, linkTops links the matching stretch of an overlap, prunes follow every touching pair (kenshi-k16.7.212); 63: walkable foliage within the climb of the terrain cuts nothing (TreeFall01; kenshi-ffmi.14); 62: object tops built by surfgen, linkTops clips to the free part, the spike trim after the simplifier, weldMesh rework (kenshi-ffmi.7 / ffmi.10); 61: nativeTiles pairs an edge still open after the exact / opposite-face / look-through rules with the tile polygon edge running the other way along it (most overlap, mean height within the climb) (kenshi-k16.7.189 step j); 60: weldMesh joins the live neighbours of a collapsed thin strip to each other, the seam prune (ground::pruneJoined, the window + 4 neighbours) after stitchRims (kenshi-k16.7.189 steps h-i); 59: the weld pass before nativeTiles (vertex weld, T-junction splits, thin faces dropped), zone-side seam edges linked to the interior streaming link, sorted tiles (kenshi-k16.7.189 steps b-e); 58: Detour with DT_POLYREF64, up to 8192 polygons a tile, no tile left out of the mesh (kenshi-k16.7.189 step a); 57: the navmesh cutover: every zone from knav::bakeZone (ground + surfgen + stitchRims + door paint), no shipped navtiles, Recast gone (kenshi-k16.7.189 partial); 56: building parts by the original's roll (MSVCR100 rand seeded from placement x/z; every building's collision may change; kenshi-k16.6.583); 55: the surfgen rewrite (exact integer regions on Clipper2, the building-frame bake from AreaBuilding::localShapes / localMask placed by Input::pose, the flood from the lowest walkable piece; kenshi-k16.7.182, helper kenshi-ffmi.4); 54: k16.7.145 as merged into ksim (F1-F5 rework: corner heights from tile->verts, zone-window filter, seam and door guards, coincident-polygon merge in nativeTiles); 53 was the branch's working number through several meshes, its caches are stale; 53: the assembly joins its seams (cut Recast faces and generated faces meet as a step), keeps the Recast detail triangles and links a tile's open borders (kenshi-k16.7.145 rework); 52: the surface generator runtime switch: walkable buildings with an interior mask come from knav::surfgen + the tile assembly, Recast bakes without them, tiles they touch are never kept from the shipped navtiles (kenshi-k16.7.145; 50 and 51 are e9s9.18 and k16.6.583 in flight); 50: k16.7.127 stair vertex heights on the polygon surface (kenshi-e9s9.18); 49: one clearance convention, no wall band, exact prop cut-outs, door area with the 8 u mat, steep-polygon report (kenshi-k16.7.129; 47 is k16.7.142, 48 may be k16.7.161); 47: the interior-mask volume is ONE convex hull of every mask point (box corners and convex-mesh vertices), applied to the upper floors' and stairs' shapes of masks with 3+ boxes or a convex-mesh shape, not the boxes' intersection; masks of 1-2 boxes keep the intersection (kenshi-k16.7.142) (k16.7.142, coded as 43, renumbered at the chain merge); 46: renumbered from 44 for the merge (k16.7.128); 44: a kept shipped tile must join its neighbours (bridge rule) and interior link edges are split at the world link's ends (k16.7.128; renumbered at merge); 43: a stale unit's tiles keep the shipped mesh where our rebake agrees with it (agreement sidecars, kenshi-k16.7.128; renumbered at merge); 42: 40 and the forest-only shipped zones together (a zone whose only stale cause is the forest word keeps its shipped tile, no patch entry, kenshi-k16.7.74; 41 is k16.7.87's); 40: the furniture ring keeps a 4-cell (8 u, the human body at r 4) lane in a doorway gap, not 2 cells (kenshi-k16.7.106); 35: the furniture ring never narrows a gap between two blockers below a 2-cell lane (kenshi-k16.7.102); 30: 24 and 25 together (k16.7.71's bake with k16.7.95's clearance; 25 alone was 7.95 without 24's rules, and its caches are not this bake; 27 has stale caches on dev from an earlier branch, 29 is left free); 25: the furniture body clearance 0.75 u, off the cell-centre tie of 1.0 (kenshi-k16.7.95); 26 and 28 are taken by k16.7.74 and k16.7.87 in flight; 24: (1) a closed walkable furniture hull (2 cells or more) keeps its top faces and loses its side sheets, so the centre-based fill is its one rule and a gap between two hulls keeps its width (obstacle hulls and building slabs keep their sheets); (2) a wall-band (Edge) piece whose contour simplifies away is relabelled Land and the regions and contours are built again, so the band does not drop out of the mesh (Heft Noble House, Farm Shop, kenshi-k16.7.71; 22 and 23 are taken by k16.7.74 and k16.7.94 in flight; 21: furniture body ring (footprint + clearance + margin nulled, stairs and use-node paths spared) and the slide height fallback (kenshi-k16.7.89); 20: a detail vertex more than the climb off a level polygon's corners takes the nearest corner height, so a slab edge band over a stair well has no skirt down to the stair (Hub bar stair, kenshi-k16.8.41); 12-19: unused (stale ring-branch caches on dev); 11: the zone key folds the gathered geometry digest and the heightmap file stamp (kenshi-k16.7.67); 10: k16.7.50 made bakes deterministic (Recast read unwritten heap bytes in rcBuildContours); caches baked before it are rebuilt, no mesh rule change; 9: the zone is pruned with its own seeds (zone probes or seeds.def, building origins, door outside points), keeping every set that touches the zone's outer border (kenshi-k16.6.270); 8: a foliage shell wider than 750 u cuts only its own triangle heights, not the whole shell height (kenshi-k16.7.59); 7: a ramp strip of an open walkable building sheet (faces 40-55 degrees joining flat walkable faces at both ends) is walkable, so a wall-walk's 47 degree ramp is (kenshi-k16.7.58); 6: unused (k16.7.59 before its merge); 5: the door mat gives back a stair slope more under the door, the stair joins the doorway (kenshi-k16.6.229); 4: walkable surfaces at their exact collision height, not the voxel top (kenshi-k16.7.36); 3: terrain inside an interior volume is carved, interior terrain 0 (kenshi-k16.7.18); 2: a rock shell cuts per triangle (kenshi-k16.19.4)
+constexpr int kStandKeyBase = 1 << 24; // pool keys of the deferred stood-zone bakes (bg zone keys are zone indexes)
+constexpr std::uint32_t kNativeCacheRecipe = 134; // 134: ground inside a mask building body is carved by the interior-mask carver (rwh.381), and the interim interior-floor cutter (0.3 u) stays beside it: the carver alone left flush floors folded, fold area 12 -> 178 u2 world-wide; the original's 0.01 u ray start was tried and dropped (+5 % slivers and open edges, not in shipped) (kenshi-k16.7.358); 133: the slope-cull prune flags a face refined if it lies wholly in a cell where a steep triangle kept a part, or its centre lies in a kept part (132 alone lost the 36,36 island; kenshi-k16.7.426); 132: a ground face counts as refined (slope cull) by the steep triangle it lies in and the kept part under its centre, not by cell (kenshi-k16.7.411; the branch tested at 132, the lead renumbers); 131: the ground is cut by an interior floor within 0.3 u of the terrain (a floor buried less than that under the terrain left the ground over it, folded: 14,35 0.14 -> 27.8 u2 after 130; kenshi-k16.7.420; the branch tested at 131, the lead renumbers); 130: a building's origin y is node y + max(100, the zone's 36 u height cache bilinear), not the 18 u terrain bilinear (rwh.369: the 44,39 ramp head, walls 0.2-2.5 u too high on slopes; kenshi-k16.7.360; the branch tested at 130, the lead renumbers); 129: an edge link's solid-on-path test skips the shapes that supplied either edge's own surface (a floor slab's top beside a ramp starting 0.14 u under it blocked the entrance link: the Rebirth 4014 interior, 18,35/13, was not baked; kenshi-k16.7.351; the branch tested at 129, the lead renumbers); 128: the ground cuts a steep grid triangle beside walkable ground in four, keeping its walkable parts (helper/slope-cull, kenshi-ffmi.34 / k16.7.404; the branch tested at 128, the lead renumbers); 127: every shared edge is linked both ways or neither, a far edge takes the link of the edge running longest along it (kenshi-k16.7.393; the branch tested at 126); 126: the zone key hashes the heightmap's content, not its size and mtime: a copy on another host keys the same (kenshi-k16.7.388; the branch tested at 124); 125: the helper's ground stages (surrounded vertices removed after the door paint, faces of one class join, a corner within 0.02 u of its neighbours' line is straight, the nudge of a wall point on a tile line, polygons of different faces join inside a tile; kenshi-ffmi.31 / k16.7.389; strictly convex straight merge, reflex tolerance -1e-12; 124 was the branch's working number, its caches are stale); 123: a ruin's destroyed boundary is a cutter of the interior job only, not of the ground (the Hub storm houses' east ramp stopped 8 u short of the ground at the boundary's wall ring, no path to the floor, kenshi-k16.7.373); 122: a ruined gate queues no Interior job (rwh.360, setDestroyed 140557280): no interior mesh, its zone side keeps the whole region with the floor inside the hull (109 kept the interior only because the floor was then in neither mesh); 21 zones change, world vs w121 PASS, Hub 20,32 island / use_off / int_cut unchanged (kenshi-k16.7.349); 121: the tops of map features and walkable foliage go through the ground's vertex removal after the ground pass (inner vertices by the sample rule, the outline by the border rule; building tops, step corners, T-junction corners and link-candidate edges, wound either way, stay; a concave cap never covers a top outside the pass, capOverTop) (review k16.7.334 section 5.1; world vs w120: top slivers 286432 -> 250824, straight 134864 -> 125709, open shared 9360 -> 9167, fold pairs 131 -> 136 (+0.7 u2, traced in kenshi-k16.7.369), reach unchanged; kenshi-k16.7.346); 120: latticeMesh pairs what lay across a ring or spike it collapsed (a top's 0.04 u sliver carried the link to the ground along a stretch of the top's edge; rounded to the 1/64 u lattice it was a spike and took the link with it): 28,39 / 8,20 ramp tops stay linked (cut area 3.2k / 18.9k -> 0), 23,22 int_cut 3 -> 0, use_off 172 -> 143; world vs w119: cut area 0.755 -> 0.728 M u2, int_cut 237 -> 236, riser steps +3.8k = restored links (kenshi-k16.7.367); 119: the re-pairing of a linked seam cut at a tile line joins parts of the same tile only (a pair across a line is a border in Detour: knav_cutover Heft 46,16 had 2 step links across a line at 118); 118 (burned, reverted): latticeMesh pairs the parts of a linked seam cut at a tile line by the matcher's reach (5 u in height, not 0.1 u; a seam cut into a different number of parts pairs the parts that run back along each other within 2 u): whole tops linked at a step lost the link at a tile line and were cut as unreachable (cut area -42k u2 at 30,15 / 52,53 / 18,16; kenshi-k16.7.365); 117: an uncut object top stays whole (no per-slice split before the link pass, review change 2); nativeTiles drops a coincident copy of a polygon and its Shared edge replaces the kept copy's Wall (52,52 open edge); a door strip that breaks a linked source edge gives the neighbour's link to the longest part (world vs w114: sl_top 343566 -> 286086, int_cut 278 -> 261, use_off 6753 -> 6251, use_island 3267 -> 2761; cut_area +57k u2 at 52,53 / 8,20 / 30,15, routes_bad 11 -> 12, traced in kenshi-k16.7.365; kenshi-k16.7.345; 115 and 116 burned by the reverted k16.7.362); 114: Gen::trimThinOverlaps copies an unbeaten winner's polygon instead of moving it (a loser later in the list clipped against the empty moved-from polygon and vanished whole: the 15,47 Grid workshop stair top and the floor of 5 objects back; world use_off 6813 -> 6753, 505 zones change, kenshi-k16.7.357); 113: the ground beside a building's wall is a terrain loop (no keep-every-corner building rule), the concave pass takes the block's height error, the 1.5 u depth bound off (review k16.7.334 change 1), and loopGuard's corridor test spans every loop's border edges (kenshi-k16.7.344); 112: a solid cuts a top at the 0.01 u ray start only if it also rises more than cutBase over it somewhere (one that only grazes the plane cut a band across a stair: 13,12 Post-Ancient Workshop floors back, whole-world cut area 1.036 -> 0.929 M u2, kenshi-k16.7.354); 111: latticeMesh keeps a linked seam's link part by part when both sides are cut into the same number of parts with ends within 0.1 u (xz and height): the Metal Arch Bridge decks' riser seams no longer close at a tile line (routes_bad 13 -> 11, kenshi-k16.7.350); 110: kenshi-k16.7.322 re-landed (the original's 0.01 u ray start shadows a surface over a top; thin and coincident top overlaps go to the higher) with surfgen cutting a piece that strays more than cutBase from its surface plane against its own plane (the Metal Arch Bridge deck's near-coplanar layers no longer both lose the overlap; 52,52 steep face gone; world folds 697 -> 208 pairs, kenshi-k16.7.330); 109: a ruin's interior seeds from one ray down from the building origin and keeps the regions within 4 u of its landing (no largest-room rule when it lands); ruined gates keep their interior (dropping it left the gate floor in no mesh: Hub 20,32 island area 0.51 -> 1.95 M u2) (rwh.360, kenshi-k16.7.315; the branch's working number was 107); 108: every Detour polygon carries a provenance bit, kTopFlag (an object top) / kInteriorFlag (an interior mesh), neither = ground; no query reads them (whole-world check by class, kenshi-k16.7.348); 107: a tree's `navmesh cutter` is the original's axis-aligned box of radius x scale, not a 12-sided disc (kinspect navbake_static C29 / C30; the shipped ground's small holes are these squares; review kenshi-k16.7.334 change 4); 106: kenshi-k16.7.322 (recipe 104) reverted: it cut the Metal Arch Bridge deck off the ground at one rim and left a 45.9 deg face at 52.52 (CI c5a6d043, kenshi-iqhf); it re-lands with the fix as kenshi-k16.7.330. 105 (kept): surfgen triangles() cuts a path that visits one corner twice into one loop per lobe (kenshi-k16.7.327); 103: ground::makeGrid clamps the height grid to the sea plane (y = 100, max(100, terrain) as the original); nativeTiles tags Shallow / Swim on the plane from the terrain depth under the polygon centre (WaterFloor); a step link whose opposite lies in another tile is a border there, counted apart (21,41 open shared 6 -> 0, sea zones 0.84 -> 1.00 of shipped, kenshi-k16.7.313); 102: a ruin's destroyed-boundary trimesh is a cutter (WorldShape::boundary); where its wall bands close a ring the interior is the hull floor inside it, the floor beyond the walls in neither mesh; the ruin's seed is its largest interior room, the interior flood never crosses the seam (rwh.350; Hub interiors within 10 % of shipped 2 -> 17 of 21, kenshi-k16.7.294); 101: Gen::fixSeams drops a seam vertex under no top corner when straight on the border; latticeMesh leads an edge through every corner within the 0.04 u join, self-crossing outlines split from the 2nd round; Gen::finish's seed test takes the plane from the fan normal (a probe inside a rock seeded ground) (fold 0 in 18,35 / 52,52, kenshi-k16.7.310, review k16.7.289 item B part 6); 100: the simplifier's concave cap never covers other ground (capOverGround); latticeMesh: an edge / two corners under the 0.04 u join are one column, same-xz corners follow, a turned ring is closed, a tile-line crossing a step from a tile corner goes onto it; nativeTiles pairs a generated edge with its opposite by name (open shared 0, kenshi-k16.7.307, review k16.7.289 item B part 5); 99: the converter changes nothing on a generated mesh: ground::latticeMesh takes the tile lines, the doorway corners and columns (join 0.04 u), nativeTiles exact path (cut at its own corners, exact ear clip, partners by name), weldMesh drops no face, collapsedFaces / dropFaces deleted, snapLinks takes the nearest corner; walkLeg's level rule follows the surface (kenshi-k16.7.306, review k16.7.289 item B part 4); 98: nativeTiles' snapLinks moves every copy of a corner with the one it snaps (same xz on the grid, within the collapse in y), so an interior face's edge no longer lies over its neighbour's sliver (18,35 fold 28.8 -> 2.86 u2, kenshi-k16.7.305); 97: surfgen's surfaces one partition (weld mitre 20, conformParts: shared corners exact), the zone mesh and each interior snap-rounded to the generator's 1/64 u lattice before weldMesh, nativeTiles' short-edge collapse off for generated meshes (kenshi-k16.7.300, review k16.7.289 item B part 3); 96: a tilted placement bakes in world up: the building frame sheared so world up is its y axis (cut column and slope test world-vertical, as Havok), a lean over ~30 degrees baked in world axes; region-link tolerance 4 lattice steps (kenshi-k16.7.299, ffmi.30); 95: surfgen tidies every region after its last overlap merge (untidied paths ran Clipper2's Delaunay to 27 GB at zone 55,53, kenshi-k16.7.302); 94: simplify after the join: generate() = build, tops, cut, trim, simplify, merge, links, prune, seam vertices fixed, the ground-first pass and the second removal-only pass removed; surfgen reruns its overlap merge after the per-surface weld; stitchRims leaves no zero-length edge; nativeTiles keeps a face's own corners where weldedVertices' joins cross it (kenshi-k16.7.297, user 2026-11-28); 93: ground simplified alone, then the tops' pieces and the shapes cut into it on shared fixed vertices (a removal-only second simplifier pass after the cut, seam vertices fixed); linkTops by the original's predicate (rwh.346); weldMesh's cluster weld removed; nativeTiles' grid 1/64 u for generated meshes (kenshi-k16.7.291, review k16.7.289 item B part 1); 92:tops by one rule: one surfgen call per cluster of walkable shapes (buildings, features, foliage alike), every shape within 18 u above an obstacle, owner-blind; the 4-sample test, uniqueTops and the per-owner top cuts removed; a top buried under more than 18 u of a solid is dropped (ours, GROUND_NAVGEN D7); surfgen's checked triangulation with an ear-clip fallback, nativeTiles' last-resort ear clip and needle rule (kenshi-k16.7.290, review k16.7.289 item A); 91:the world cull: no rim keep; a component with no seed in its zone stays only if it reaches seeded ground over the zone seams (ground::cullUnseeded, replacing pruneJoined), and the finished tiles' top polygons that no link joins to ground, an interior or the rim are cut (NavMesh::pruneFrom) (kenshi-k16.7.293, review k16.7.289 item C); 90:surfgen step 3 merges what two surfaces still overlap in plan within 1 u (mergeHeight): per connected piece the higher keeps it all, a tie within the weld goes to the lower index, replacing the lower-index ownership of a 0.1 u band (the Rebirth watchtower landing slit and sliver, kenshi-k16.7.282 / ffmi.27); 89: the faces nativeTiles would leave no polygon for (thin after the 0.25 u merge and 1/8 u round) are dropped after the weld, their neighbours joined across within 0.5 u / climb 5; a door cut leaves no stale opposite on the replaced face's old edges (open shared edges Heft 162 -> 16, Hub 80 -> 23; kenshi-k16.7.228); 88: nativeTiles rounds the welded vertices to the 1/8 u grid before it builds outlines, ear-clips and clips (folds at Hub 441 -> 147; kenshi-k16.7.266, review k16.7.264 R1); 87: a top keeps the full span rule (the band cut is the ground's only); a seed or window-rim edge inside a foliage / feature solid keeps no ground island (zone 52,52 sunk rocks, kenshi-k16.7.262); 86: the original's 0.1 u input weld on the cutter soup before the top cut (rwh.341, kenshi-k16.7.257 step a); 85: foliage and feature cutters cut the ground only in the rwh293 band, no solid from hit parity or pairs (kenshi-k16.7.261 / ffmi.24.2); 84: every terrain cell splits on the fixed diagonal (i,j)-(i+1,j+1) as the original, not the smaller height step (Squin west wall shelf, kenshi-k16.7.260 / ffmi.24.1); 83: a map feature's tops by the original's rule: every feature triangle under 40 deg is a candidate, the seed prune keeps what links (5 u step / 2 u separation); the deck heuristic removed (kenshi-k16.7.252, oracle rwh.338); 82: a building's own other shapes cut its top as the original: per source triangle, whole, 4 rays (centroid + corners at 0.51) from 0.01 u below to 18 u up, all must hit; face merges capped at 255 edges (kenshi-k16.7.251, oracle rwh.337); 81: a building's own other shape cuts its top only where its bite is at least 1 u wide (thin planks left micro holes in the wall tops, kenshi-k16.7.248); 80: after the weld, a ground face's wall vertex held by that face alone and collinear with its neighbours is dropped (tops keep theirs) (kenshi-k16.7.247); 79: the border rule by material as the original: a building-owned loop keeps every corner but collinear ones, a terrain loop near the window rim takes 10 u2 / 1 u, building tops drop collinear points (kenshi-k16.7.244); 78: the ground's convex border removals use the original's measured 100 u2 / 15 u, smallest cap area first, with its 0.75 loop-shrink and 4/6 u corridor guards (kenshi-k16.7.231); 77: the ground simplifier refuses a convex corner cut more than 1.5 u from its chord (the Rebel Base bar's stoop was cut from 14 u to 8, kenshi-k16.7.239); 76: nativeTiles keeps a zero-area quantization sliver only where an edge has no partner without it (the rest are dropped: folds halve, kenshi-k16.7.236); 75: a building's zone-side floor faces are cut by the solids of every other building, foliage and feature (a tall wall piece of another building left a walkable lane under its body at Shark, kenshi-k16.7.234); 74: every door ring is cut out of the floor faces it crosses before the weld and the strip keyed (a door with no zone-side face cuts its shape's hull), so a locked door covers its whole opening (kenshi-k16.7.218); 73: a door whose volume holds no face centre keys the walkable face nearest its middle (within 3 u, in its height band), so a thin door between big floor faces still blocks (kenshi-k16.7.218); 72: the weld refuses a merge that makes a face cross itself and a T-junction cut that would, and a repaired corner takes the height along the original edges it lies on; no self-crossing face after the weld (kenshi-k16.7.207); 71: nativeTiles repairs a face still not simple by a NonZero union on a 1/64 u grid (corners take the nearest original corner's height), so no face is left out (kenshi-k16.7.207); 70: the ear clip and the outline repair judge "no area" by the weld's thin rule, not a fixed epsilon, so a big face's collinear remainder no longer leaves it out (kenshi-k16.7.207); 69: nativeTiles never fans a non-simple face: spikes dropped, pinches split, a face still not simple left out (kenshi-k16.7.207); 68: one top surface per covered area: a top piece at the same height as an earlier one keeps only what that one leaves (Params::uniqueTops, kenshi-k16.7.207); 67: the ground polygon merge refuses a union that repeats a corner (a ring round a hole), and the straighten fixes, still off (kenshi-k16.7.221); 66: a building fails only with no walkable face on either side, so outdoor-only and door-unpainted buildings keep their floors (kenshi-k16.7.216); 65: a zone's neighbour rims come from the neighbour's own ground window (GroundWindows, kenshi-k16.7.215); 64: cutByCutter keeps whole what a cut takes nothing from, linkTops links the matching stretch of an overlap, prunes follow every touching pair (kenshi-k16.7.212); 63: walkable foliage within the climb of the terrain cuts nothing (TreeFall01; kenshi-ffmi.14); 62: object tops built by surfgen, linkTops clips to the free part, the spike trim after the simplifier, weldMesh rework (kenshi-ffmi.7 / ffmi.10); 61: nativeTiles pairs an edge still open after the exact / opposite-face / look-through rules with the tile polygon edge running the other way along it (most overlap, mean height within the climb) (kenshi-k16.7.189 step j); 60: weldMesh joins the live neighbours of a collapsed thin strip to each other, the seam prune (ground::pruneJoined, the window + 4 neighbours) after stitchRims (kenshi-k16.7.189 steps h-i); 59: the weld pass before nativeTiles (vertex weld, T-junction splits, thin faces dropped), zone-side seam edges linked to the interior streaming link, sorted tiles (kenshi-k16.7.189 steps b-e); 58: Detour with DT_POLYREF64, up to 8192 polygons a tile, no tile left out of the mesh (kenshi-k16.7.189 step a); 57: the navmesh cutover: every zone from knav::bakeZone (ground + surfgen + stitchRims + door paint), no shipped navtiles, Recast gone (kenshi-k16.7.189 partial); 56: building parts by the original's roll (MSVCR100 rand seeded from placement x/z; every building's collision may change; kenshi-k16.6.583); 55: the surfgen rewrite (exact integer regions on Clipper2, the building-frame bake from AreaBuilding::localShapes / localMask placed by Input::pose, the flood from the lowest walkable piece; kenshi-k16.7.182, helper kenshi-ffmi.4); 54: k16.7.145 as merged into ksim (F1-F5 rework: corner heights from tile->verts, zone-window filter, seam and door guards, coincident-polygon merge in nativeTiles); 53 was the branch's working number through several meshes, its caches are stale; 53: the assembly joins its seams (cut Recast faces and generated faces meet as a step), keeps the Recast detail triangles and links a tile's open borders (kenshi-k16.7.145 rework); 52: the surface generator runtime switch: walkable buildings with an interior mask come from knav::surfgen + the tile assembly, Recast bakes without them, tiles they touch are never kept from the shipped navtiles (kenshi-k16.7.145; 50 and 51 are e9s9.18 and k16.6.583 in flight); 50: k16.7.127 stair vertex heights on the polygon surface (kenshi-e9s9.18); 49: one clearance convention, no wall band, exact prop cut-outs, door area with the 8 u mat, steep-polygon report (kenshi-k16.7.129; 47 is k16.7.142, 48 may be k16.7.161); 47: the interior-mask volume is ONE convex hull of every mask point (box corners and convex-mesh vertices), applied to the upper floors' and stairs' shapes of masks with 3+ boxes or a convex-mesh shape, not the boxes' intersection; masks of 1-2 boxes keep the intersection (kenshi-k16.7.142) (k16.7.142, coded as 43, renumbered at the chain merge); 46: renumbered from 44 for the merge (k16.7.128); 44: a kept shipped tile must join its neighbours (bridge rule) and interior link edges are split at the world link's ends (k16.7.128; renumbered at merge); 43: a stale unit's tiles keep the shipped mesh where our rebake agrees with it (agreement sidecars, kenshi-k16.7.128; renumbered at merge); 42: 40 and the forest-only shipped zones together (a zone whose only stale cause is the forest word keeps its shipped tile, no patch entry, kenshi-k16.7.74; 41 is k16.7.87's); 40: the furniture ring keeps a 4-cell (8 u, the human body at r 4) lane in a doorway gap, not 2 cells (kenshi-k16.7.106); 35: the furniture ring never narrows a gap between two blockers below a 2-cell lane (kenshi-k16.7.102); 30: 24 and 25 together (k16.7.71's bake with k16.7.95's clearance; 25 alone was 7.95 without 24's rules, and its caches are not this bake; 27 has stale caches on dev from an earlier branch, 29 is left free); 25: the furniture body clearance 0.75 u, off the cell-centre tie of 1.0 (kenshi-k16.7.95); 26 and 28 are taken by k16.7.74 and k16.7.87 in flight; 24: (1) a closed walkable furniture hull (2 cells or more) keeps its top faces and loses its side sheets, so the centre-based fill is its one rule and a gap between two hulls keeps its width (obstacle hulls and building slabs keep their sheets); (2) a wall-band (Edge) piece whose contour simplifies away is relabelled Land and the regions and contours are built again, so the band does not drop out of the mesh (Heft Noble House, Farm Shop, kenshi-k16.7.71; 22 and 23 are taken by k16.7.74 and k16.7.94 in flight; 21: furniture body ring (footprint + clearance + margin nulled, stairs and use-node paths spared) and the slide height fallback (kenshi-k16.7.89); 20: a detail vertex more than the climb off a level polygon's corners takes the nearest corner height, so a slab edge band over a stair well has no skirt down to the stair (Hub bar stair, kenshi-k16.8.41); 12-19: unused (stale ring-branch caches on dev); 11: the zone key folds the gathered geometry digest and the heightmap file stamp (kenshi-k16.7.67); 10: k16.7.50 made bakes deterministic (Recast read unwritten heap bytes in rcBuildContours); caches baked before it are rebuilt, no mesh rule change; 9: the zone is pruned with its own seeds (zone probes or seeds.def, building origins, door outside points), keeping every set that touches the zone's outer border (kenshi-k16.6.270); 8: a foliage shell wider than 750 u cuts only its own triangle heights, not the whole shell height (kenshi-k16.7.59); 7: a ramp strip of an open walkable building sheet (faces 40-55 degrees joining flat walkable faces at both ends) is walkable, so a wall-walk's 47 degree ramp is (kenshi-k16.7.58); 6: unused (k16.7.59 before its merge); 5: the door mat gives back a stair slope more under the door, the stair joins the doorway (kenshi-k16.6.229); 4: walkable surfaces at their exact collision height, not the voxel top (kenshi-k16.7.36); 3: terrain inside an interior volume is carved, interior terrain 0 (kenshi-k16.7.18); 2: a rock shell cuts per triangle (kenshi-k16.19.4)
 
 std::uint64_t cacheMix(std::uint64_t hash, const void* data, std::size_t size)
 {
@@ -836,6 +837,62 @@ std::uint64_t cacheMix(std::uint64_t hash, const void* data, std::size_t size)
 
 std::uint64_t cacheMix(std::uint64_t hash, std::uint64_t value) { return cacheMix(hash, &value, sizeof(value)); }
 
+} // namespace
+
+// A fast 64-bit digest of a file's bytes (four multiply-mix lanes over 8-byte words; not cryptographic). 0 if unreadable.
+std::uint64_t MeshNavigator::fileContentDigest(const std::string& path)
+{
+	std::ifstream in(path, std::ios::binary);
+	if (!in)
+		return 0;
+	constexpr std::uint64_t kMul = 0x9E3779B97F4A7C15ull;
+	std::uint64_t lane[4] = { 0x243F6A8885A308D3ull, 0x13198A2E03707344ull, 0xA4093822299F31D0ull, 0x082EFA98EC4E6C89ull };
+	std::uint64_t total = 0;
+	std::vector<std::uint64_t> buffer(1u << 19); // 4 MiB
+	while (in)
+	{
+		in.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size() * 8));
+		const std::size_t got = static_cast<std::size_t>(in.gcount());
+		if (got == 0)
+			break;
+		total += got;
+		const std::size_t words = got / 8;
+		std::size_t i = 0;
+		for (; i + 4 <= words; i += 4)
+			for (int l = 0; l < 4; ++l)
+			{
+				lane[l] = (lane[l] ^ buffer[i + l]) * kMul;
+				lane[l] ^= lane[l] >> 29;
+			}
+		for (; i < words; ++i)
+			lane[0] = ((lane[0] ^ buffer[i]) * kMul) ^ (lane[0] >> 29);
+		if (got % 8 != 0)
+		{
+			std::uint64_t tail = 0;
+			std::memcpy(&tail, buffer.data() + words, got % 8);
+			lane[1] = (lane[1] ^ tail) * kMul;
+		}
+	}
+	std::uint64_t hash = total * kMul;
+	for (const std::uint64_t l : lane)
+		hash = (hash ^ l) * kMul ^ (hash >> 31);
+	return hash;
+}
+
+// The heightmap's digest, once per process per path (537 MB for the game's: the first key pays, the rest read the memo).
+std::uint64_t MeshNavigator::heightmapDigest(const std::string& path)
+{
+	static std::mutex mutex;
+	static std::map<std::string, std::uint64_t> memo;
+	const std::lock_guard<std::mutex> lock(mutex);
+	const auto found = memo.find(path);
+	if (found != memo.end())
+		return found->second;
+	return memo[path] = fileContentDigest(path);
+}
+
+namespace
+{
 std::string cacheHex(std::uint64_t value)
 {
 	char text[17];
@@ -1171,6 +1228,8 @@ std::size_t MeshNavigator::standBuildings(const std::vector<kworld::PlacedInstan
 {
 	if (!gatherer_)
 		return 0;
+	const auto standStart = std::chrono::steady_clock::now();
+	double keyMs = 0.0, bakeMs = 0.0;
 	std::map<int, std::vector<const kworld::PlacedInstance*>> byZone;
 	for (const kworld::PlacedInstance& one : placed)
 	{
@@ -1221,31 +1280,98 @@ std::size_t MeshNavigator::standBuildings(const std::vector<kworld::PlacedInstan
 		}
 		if (stood.rects.empty())
 			continue;
+		const auto keyStart = std::chrono::steady_clock::now();
 		stood.key = zoneCacheKey(zone, {});
-		std::vector<knav::BakedTile> candidates;
+		keyMs += msSince(keyStart);
+		const std::uint64_t gen = ++standGen_[index];
 		const auto saved = stood.key == 0 ? sidecar_.end() : std::find_if(sidecar_.begin(), sidecar_.end(), [&](const SidecarEntry& entry)
 			{ return entry.zone.x == zone.x && entry.zone.z == zone.z && entry.recipe == kNativeCacheRecipe && entry.key == stood.key; });
+		int ring = 1 << 20; // cells to the nearest focus zone
+		for (const kworld::ZoneCell& focus : standFocus_)
+			ring = std::min(ring, std::max(std::abs(focus.x - zone.x), std::abs(focus.z - zone.z)));
 		if (saved != sidecar_.end())
 		{
-			candidates = saved->tiles;
 			++sidecarHits_;
+			std::vector<knav::BakedTile> candidates = saved->tiles;
+			stood_.push_back(std::move(stood));
+			fillStood(zone, &stood_.back(), candidates);
+		} else if (!standFocus_.empty() && ring > 1) {
+			stood.pending = true; // the shipped tiles serve until the pool's bake is polled in
+			stood_.push_back(std::move(stood));
+			++standPending_;
+			++standDeferred_;
+			{
+				const std::lock_guard<std::mutex> lock(bgMutex_);
+				if (pool_ == nullptr)
+					pool_ = std::make_unique<BakePool>(bakeThreads_, cacheOptions_.bakePriority);
+				pool_->submit(kStandKeyBase + index, 100000 - ring, [this, zone, gen]
+					{
+						std::vector<knav::BakedTile> baked = bakeNativeZone(zone);
+						const std::lock_guard<std::mutex> done(standMutex_);
+						standDone_.push_back({zone, gen, std::move(baked)});
+					});
+			}
 		} else {
-			candidates = bakeNativeZone(zone);
+			const auto bakeStart = std::chrono::steady_clock::now();
+			std::vector<knav::BakedTile> candidates = bakeNativeZone(zone);
+			bakeMs += msSince(bakeStart);
 			++standRebakes_;
+			stood_.push_back(std::move(stood));
+			fillStood(zone, &stood_.back(), candidates);
 		}
-		for (knav::BakedTile& baked : candidates)
-		{
-			if (std::any_of(stood.rects.begin(), stood.rects.end(), [&](const knav::TileRect& rect) { return rect.contains(baked.x, baked.z); }))
-				stood.tiles.push_back(std::move(baked));
-		}
-		replaced += stood.tiles.size();
-		stood_.push_back(std::move(stood));
-		if (zones_.count(index) != 0)
-			applyStood({zone});
+		if (!stood_.back().pending)
+			replaced += stood_.back().tiles.size();
 	}
+	if (log_ && !byZone.empty())
+		log_("nav stand: " + std::to_string(byZone.size()) + " zones in " + std::to_string(static_cast<long>(msSince(standStart))) + " ms (keys " + std::to_string(static_cast<long>(keyMs)) + " ms, inline bakes " + std::to_string(static_cast<long>(bakeMs)) + " ms), " + std::to_string(standDeferred_) + " deferred to the pool, " + std::to_string(sidecarHits_) + " from the sidecar");
 	if (tiles != nullptr)
 		*tiles = replaced;
 	return stoodCount;
+}
+
+// Gives the tiles of a zone's full bake to the zone's stood entries that wait for it (and to `fresh`): the ones under each entry's rects.
+void MeshNavigator::fillStood(kworld::ZoneCell zone, const StoodBuilding* fresh, std::vector<knav::BakedTile>& candidates) const
+{
+	bool any = false;
+	for (StoodBuilding& entry : stood_)
+	{
+		if (entry.zone.x != zone.x || entry.zone.z != zone.z || (&entry != fresh && !entry.pending))
+			continue;
+		if (entry.pending)
+			--standPending_;
+		entry.pending = false;
+		entry.tiles.clear();
+		for (const knav::BakedTile& baked : candidates)
+			if (std::any_of(entry.rects.begin(), entry.rects.end(), [&](const knav::TileRect& rect) { return rect.contains(baked.x, baked.z); }))
+				entry.tiles.push_back(baked);
+		any = true;
+	}
+	if (any && zones_.count(kworld::zoneIndexOf(zone)) != 0)
+		applyStood({zone});
+}
+
+std::size_t MeshNavigator::pollStood() const
+{
+	if (standPending_ == 0)
+		return 0;
+	std::vector<StandDone> done;
+	{
+		const std::lock_guard<std::mutex> lock(standMutex_);
+		done.swap(standDone_);
+	}
+	std::size_t patched = 0;
+	for (StandDone& one : done)
+	{
+		const auto latest = standGen_.find(kworld::zoneIndexOf(one.zone));
+		if (latest == standGen_.end() || latest->second != one.gen)
+			continue; // a later standBuildings changed the zone: its own job follows
+		++standRebakes_;
+		fillStood(one.zone, nullptr, one.tiles);
+		++patched;
+	}
+	if (patched != 0 && standPending_ == 0 && log_)
+		log_("nav stand: the " + std::to_string(standDeferred_) + " deferred zones are baked and patched in");
+	return patched;
 }
 
 // ---- the per-save sidecar: magic "KNVZ", u32 version 1, u32 count; per entry i32 zoneX, i32 zoneZ, u32 recipe, u64 key, u64 size, then
@@ -1363,6 +1489,8 @@ void MeshNavigator::applyStood(const std::vector<kworld::ZoneCell>& zones) const
 	for (const StoodBuilding& stood : stood_)
 	{
 		if (std::find_if(zones.begin(), zones.end(), [&](kworld::ZoneCell zone) { return zone.x == stood.zone.x && zone.z == stood.zone.z; }) == zones.end())
+			continue;
+		if (stood.pending)
 			continue;
 		std::set<std::pair<int, int>> spots;
 		for (const knav::TileRect& rect : stood.rects)
@@ -1582,7 +1710,7 @@ std::uint64_t MeshNavigator::zoneCacheKey(kworld::ZoneCell zone, const std::vect
 		}
 	}
 	// What the bake reads beyond the placements' integer positions: the gathered geometry (collision meshes, rotation, scale,
-	// furniture, foliage; the 3 x 3 zones the bake gathers) and the heightmap file (size and mtime).
+	// furniture, foliage; the 3 x 3 zones the bake gathers) and the heightmap file's content (not its stamp: a copy on another host keys the same).
 #if KSIM_DEV
 	const auto gatherStart = std::chrono::steady_clock::now();
 #endif
@@ -1591,12 +1719,7 @@ std::uint64_t MeshNavigator::zoneCacheKey(kworld::ZoneCell zone, const std::vect
 #if KSIM_DEV
 	const auto gatherEnd = std::chrono::steady_clock::now();
 #endif
-	std::error_code error;
-	const std::string& heightmap = terrain_->path();
-	const std::uint64_t size = std::filesystem::file_size(heightmap, error);
-	const auto stamp = std::filesystem::last_write_time(heightmap, error).time_since_epoch().count();
-	hash = cacheMix(hash, size);
-	hash = cacheMix(hash, static_cast<std::uint64_t>(stamp));
+	hash = cacheMix(hash, heightmapDigest(terrain_->path()));
 #if KSIM_DEV
 	{
 		const std::lock_guard<std::mutex> statsLock(statsMutex_);
@@ -2640,10 +2763,10 @@ bool MeshNavigator::farGoal(double fromX, double fromZ, double toX, double toZ) 
 }
 
 Route MeshNavigator::routeFarFrom(const knav::Position& from, double toX, double toZ, std::optional<double> toY, bool planned, Body body,
-	bool straighten, bool clickGoal) const
+	bool straighten) const
 {
 	if (!farGoal(from.x, from.z, toX, toZ))
-		return routeFrom(from, toX, toZ, toY, planned, body, straighten, clickGoal);
+		return routeFrom(from, toX, toZ, toY, planned, body, straighten);
 	const kworld::ZoneCell cell = kworld::zoneCellOf(from.x, from.z);
 	const double dx = toX - from.x;
 	const double dz = toZ - from.z;
@@ -2670,7 +2793,7 @@ Route MeshNavigator::routeFarFrom(const knav::Position& from, double toX, double
 			const double offset = n == 0 ? 0.0 : (n % 2 == 1 ? -1.0 : 1.0) * outward * 100.0 * ((n + 1) / 2) * (1.0 + 0.2 * ((n + 1) / 2));
 			const double px = crossedX ? ex + offset : ex;
 			const double pz = crossedX ? ez : ez + offset;
-			Route leg = routeFrom(from, px, pz, std::nullopt, planned, body, straighten, false);
+			Route leg = routeFrom(from, px, pz, std::nullopt, planned, body, straighten);
 			last = leg;
 			if (!leg.found || leg.points.empty())
 				continue;
@@ -2697,16 +2820,15 @@ bool MeshNavigator::covers(double x, double z) const
 
 Route MeshNavigator::route(double fromX, double fromZ, double toX, double toZ) const
 {
-	// No height given: the walkable ground nearest the xz position, whatever its height.
-	const auto at = nearestWalkable(fromX, fromZ, kEndReach);
+	// A 2D token start: the outdoor rule (terrain seed, then the snap), not the level nearest y = 0.
+	const auto at = outdoorMesh(fromX, fromZ);
 	if (!at)
 	{
 		Route none;
 		none.failure = state::AiReason::OffMesh;
 		return none;
 	}
-	const auto y = walker_.surfaceY(at->x, 0.0, at->z, 1.0e5);
-	return routeFrom({at->x, y.value_or(0.0), at->z}, toX, toZ);
+	return routeFrom({at->x(), at->y(), at->z()}, toX, toZ);
 }
 
 std::vector<state::RoutePortal> MeshNavigator::corridorFor(const std::vector<state::RoutePoint>& points, Body body) const
@@ -2789,15 +2911,19 @@ void setRoute(state::Fighter& f, std::vector<state::RoutePoint> points, const Na
 
 Route MeshNavigator::farRouteFor(const Traveller&, double fromX, double fromZ, double toX, double toZ) const
 {
-	const auto at = nearestWalkable(fromX, fromZ, kEndReach);
+	const auto at = outdoorMesh(fromX, fromZ);
 	if (!at)
 	{
 		Route none;
 		none.failure = state::AiReason::OffMesh;
 		return none;
 	}
-	const auto y = walker_.surfaceY(at->x, 0.0, at->z, 1.0e5);
-	return routeFarFrom({at->x, y.value_or(0.0), at->z}, toX, toZ);
+	return routeFarFrom({at->x(), at->y(), at->z()}, toX, toZ);
+}
+
+std::optional<knav::MeshPoint> MeshNavigator::outdoorMesh(double x, double z) const
+{
+	return knav::outdoorMesh(query_, x, z, terrain_ != nullptr ? std::optional<double>(terrain_->terrainHeight(x, z)) : std::nullopt);
 }
 
 std::optional<state::GroundPoint> MeshNavigator::nearestWalkable(double x, double z, double reach, double radius) const
@@ -2838,7 +2964,7 @@ double MeshNavigator::roomAhead(double x, double y, double z, double dirX, doubl
 }
 
 Route MeshNavigator::routeFrom(const knav::Position& from, double toX, double toZ, std::optional<double> toY, bool planned,
-	Body body, bool straighten, bool clickGoal) const
+	Body body, bool straighten) const
 {
 #if KSIM_PROFILE
 	// The tick profiler's path_queries / path_us (every character route lands here; kenshi-k16.6.234).
@@ -2846,7 +2972,7 @@ Route MeshNavigator::routeFrom(const knav::Position& from, double toX, double to
 	const std::uint64_t nodes0 = stats_.routeClearanceNodes;
 	const auto failures0 = stats_.routeFailures;
 	knav::measure::call = {};
-	Route route = routeFromUntimed(from, toX, toZ, toY, planned, body, straighten, clickGoal);
+	Route route = routeFromUntimed(from, toX, toZ, toY, planned, body, straighten);
 	++stats_.routeCalls;
 	stats_.routeFound += route.found ? 1 : 0;
 	const std::uint64_t took = nowNs() - began;
@@ -2866,24 +2992,32 @@ Route MeshNavigator::routeFrom(const knav::Position& from, double toX, double to
 	}
 	return route;
 #else
-	return routeFromUntimed(from, toX, toZ, toY, planned, body, straighten, clickGoal);
+	return routeFromUntimed(from, toX, toZ, toY, planned, body, straighten);
 #endif
 }
 
 Route MeshNavigator::routeFromUntimed(const knav::Position& from, double toX, double toZ, std::optional<double> toY, bool planned,
-	Body body, bool straighten, bool clickGoal) const
+	Body body, bool straighten) const
 {
 	// The planner is knav::planRoute (knav/route.hpp), shared with the client's path preview; this maps its plan onto a Route and the counters.
+	// A goal with no height is a 2D source: the one outdoor rule gives its height (terrain seed, then the snap); none = off the mesh.
+	// The walker's own level is never a goal's height (positions rule 5).
+	const std::optional<knav::MeshPoint> outdoor = toY ? std::nullopt : outdoorMesh(toX, toZ);
+	if (!toY && !outdoor)
+	{
+		Route none;
+		none.failure = state::AiReason::OffMesh;
+		none.check = "goal: no walkable poly within the click reach";
+		return none;
+	}
+	const double goalY = toY ? *toY : outdoor->y();
 	knav::RouteRequest request;
 	request.from = from;
-	request.toX = toX;
-	request.toZ = toZ;
-	request.toY = toY;
+	request.to = {toX, goalY, toZ};
 	request.planned = planned;
 	request.radius = body.radius;
 	request.water = body.water;
 	request.straighten = straighten;
-	request.clickGoal = clickGoal;
 	// Negative cache: a (start poly, goal poly, body, mode) that found no route is not searched again until the mesh changes
 	// (NAV patch, door paint, tile rebuild: all bump the revision) or kNoRouteLife calls pass. Call counts, not a clock: deterministic.
 	if (negRevision_ != mesh_.revision() || ++negAge_ > kNoRouteLife)
@@ -2895,9 +3029,9 @@ Route MeshNavigator::routeFromUntimed(const knav::Position& from, double toX, do
 	// Two kinds of key. Topological (start poly, goal poly): only for a failure whose radius-0 probe failed too (plan.plainFailed), which no
 	// start or body in those polys can beat. Any other failure (clearance only, radius 0, ...) is keyed on the exact start and goal
 	// quantised to 1 u, so a neighbouring start in the same poly is searched on its own.
-	const std::uint8_t mode = static_cast<std::uint8_t>((planned ? 1 : 0) | (straighten ? 2 : 0) | (clickGoal ? 4 : 0) | (toY ? 8 : 0));
+	const std::uint8_t mode = static_cast<std::uint8_t>((planned ? 1 : 0) | (straighten ? 2 : 0) | (toY ? 8 : 0));
 	const auto q = [](double v) { return static_cast<int>(std::lround(v)); };
-	const NoRouteKey exactKey{q(from.x), q(from.z), q(from.y), q(toX), q(toZ), q(toY.value_or(0.0)),
+	const NoRouteKey exactKey{q(from.x), q(from.z), q(from.y), q(toX), q(toZ), q(goalY),
 		static_cast<float>(body.radius), body.water.value_or(-1.0f), static_cast<std::uint8_t>(mode | 16)};
 	NoRouteKey polyKey{};
 	bool polyKeyed = false;
@@ -2905,7 +3039,7 @@ Route MeshNavigator::routeFromUntimed(const knav::Position& from, double toX, do
 	knav::PolyLoc goalLoc;
 	if (query_.locate({static_cast<float>(from.x), static_cast<float>(from.y), static_cast<float>(from.z)},
 			{static_cast<float>(kEndReach), 40.0f, static_cast<float>(kEndReach)}, startLoc)
-		&& query_.locate({static_cast<float>(toX), static_cast<float>(toY.value_or(from.y)), static_cast<float>(toZ)}, {2.0f, toY ? 4.0f : 1.0e5f, 2.0f}, goalLoc))
+		&& query_.locate({static_cast<float>(toX), static_cast<float>(goalY), static_cast<float>(toZ)}, {2.0f, 4.0f, 2.0f}, goalLoc))
 	{
 		// The topological answer does not depend on the body: radius and water are left out of its key.
 		polyKey = {startLoc.tileX, startLoc.tileZ, startLoc.poly, goalLoc.tileX, goalLoc.tileZ, goalLoc.poly, 0.0f, -1.0f, mode};

@@ -179,6 +179,7 @@ state::BoardStates::Entry capture(const Board& board, std::uint64_t squadId)
 	out.hasSmell = board.hasSmell;
 	out.smellX = board.smellX;
 	out.smellZ = board.smellZ;
+	out.smellY = board.smellY;
 	out.startedAt = board.startedAt;
 	out.traderState = board.traderState;
 	out.occupyHeld = board.occupyHeld;
@@ -215,6 +216,7 @@ void restore(Board& board, const state::BoardStates::Entry& saved, const kdata::
 	board.hasSmell = saved.hasSmell;
 	board.smellX = saved.smellX;
 	board.smellZ = saved.smellZ;
+	board.smellY = saved.smellY;
 	board.startedAt = saved.startedAt;
 	board.traderState = saved.traderState;
 	board.occupyHeld = saved.occupyHeld;

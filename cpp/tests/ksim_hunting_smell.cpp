@@ -22,7 +22,7 @@ void huntsTheSmell()
 	rig.tick(160); // 8 s with no smell: the row has nothing to walk at
 	test::require(rig.goalOf(rig.member) != routines::task::HuntingBloodsmell, "176: the goal was taken with no smell on the Blackboard");
 
-	test::require(rig.sim.setSquadSmell(rig.squad, kX + 300.0, kZ), "the squad took no smell");
+	test::require(rig.sim.setSquadSmell(rig.squad, kX + 300.0, 1647.0, kZ), "the squad took no smell");
 	test::require(rig.until(5.0, [&] { return rig.goalOf(rig.member) == routines::task::HuntingBloodsmell; }),
 		"176: the member did not take HUNTING_BLOODSMELL for a smell on the platoon's Blackboard");
 	test::require(rig.logged("goal HUNTING_BLOODSMELL member " + std::to_string(rig.member)), "176: the goal commit was not logged");

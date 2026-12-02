@@ -49,6 +49,12 @@ bool stolenGood(const state::Inventory::Entry& entry, const std::string& holderS
 
 const alarm::Alarm* Simulation::raiseAlarm(std::uint8_t kind, double x, double z, std::uint64_t raiser, std::uint64_t criminal)
 {
+	const state::Fighter* who = combat_ != nullptr ? combat_->find(raiser) : nullptr;
+	return raiseAlarm(kind, x, who != nullptr ? who->y : 0.0, z, raiser, criminal); // the point is the raiser's own place
+}
+
+const alarm::Alarm* Simulation::raiseAlarm(std::uint8_t kind, double x, double y, double z, std::uint64_t raiser, std::uint64_t criminal)
+{
 	if (combat_ == nullptr)
 		return nullptr;
 	const int town = combat_->environment().townOf(x, z);
@@ -56,7 +62,7 @@ const alarm::Alarm* Simulation::raiseAlarm(std::uint8_t kind, double x, double z
 		return nullptr; // the writer runs on the town's manager: no town, no alarm
 	const state::Fighter* who = combat_->find(raiser);
 	const std::uint64_t before = alarms_.last();
-	const alarm::Alarm& held = alarms_.raise(town, kind, x, z, who != nullptr ? who->building : 0, who != nullptr ? who->faction : 0, raiser);
+	const alarm::Alarm& held = alarms_.raise(town, kind, x, y, z, who != nullptr ? who->building : 0, who != nullptr ? who->faction : 0, raiser);
 	if (crimeObserver_ && alarms_.last() != before) // a new alarm on the board; a re-raise of a live one is silent
 	{
 		CrimeEvent raised;
@@ -312,7 +318,7 @@ std::uint64_t Simulation::crimeFinder(std::uint16_t task, std::uint64_t id) cons
 	return entry != nullptr ? (this->*entry->find)(id) : 0;
 }
 
-bool Simulation::crimeWalkPoint(std::uint16_t task, std::uint64_t id, std::uint64_t target, double& x, double& z) const
+bool Simulation::crimeWalkPoint(std::uint16_t task, std::uint64_t id, std::uint64_t target, double& x, double& z, std::optional<double>& y) const
 {
 	const CrimeTask* entry = crimeTask(task);
 	const state::Fighter* me = entry != nullptr && combat_ != nullptr ? combat_->find(id) : nullptr;
@@ -324,6 +330,7 @@ bool Simulation::crimeWalkPoint(std::uint16_t task, std::uint64_t id, std::uint6
 		if (body == nullptr)
 			return false;
 		x = body->x;
+		y = body->y;
 		z = body->z;
 		return true;
 	}
@@ -334,6 +341,7 @@ bool Simulation::crimeWalkPoint(std::uint16_t task, std::uint64_t id, std::uint6
 	const double dx = me->x - hit->x;
 	const double dz = me->z - hit->z;
 	const double d = std::hypot(dx, dz);
+	y = d > alarm::kStandOff && !std::isnan(hit->y) ? std::optional<double>(hit->y) : d > alarm::kStandOff ? std::nullopt : std::optional<double>(me->y);
 	x = d > alarm::kStandOff ? hit->x + dx / d * alarm::kStandOff : me->x;
 	z = d > alarm::kStandOff ? hit->z + dz / d * alarm::kStandOff : me->z;
 	return true;

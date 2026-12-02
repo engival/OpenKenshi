@@ -652,6 +652,11 @@ if(KSIM_DEV)
 	target_link_libraries(ksim_bake_world PRIVATE ksim knav RecastNavigation::Detour)
 	target_compile_definitions(ksim_bake_world PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 	kdata_warnings(ksim_bake_world)
+	# kenshi-k16.7.399: the whole-world count of containers and item nodes with and without a use point in reach.
+	add_executable(ksim_container_census tools/ksim_container_census.cpp)
+	target_link_libraries(ksim_container_census PRIVATE ksim knav RecastNavigation::Detour)
+	target_compile_definitions(ksim_container_census PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+	kdata_warnings(ksim_container_census)
 	add_executable(ksim_navcache_bake tools/ksim_navcache_bake.cpp)
 	target_link_libraries(ksim_navcache_bake PRIVATE ksim knav RecastNavigation::Detour)
 	target_compile_definitions(ksim_navcache_bake PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -1508,7 +1513,7 @@ foreach(dt25_test ksim_bodyguard ksim_rearm ksim_putdown_carried ksim_interact_a
 endforeach()
 
 # Task dt27: 230 EAT_A_RANDOM_DEAD_BODY + 135 KILL_A_RANDOM_CAGE_OCCUPANT, 176 HUNTING_BLOODSMELL, 130 / 53 TRAVEL_TO_TARGET_TOWN. Bare worlds.
-foreach(dt27_test ksim_eat_kill ksim_hunting_smell ksim_travel_town ksim_army_travel ksim_slave_trade ksim_home_walk ksim_fog_eat ksim_rescue_leader ksim_carrier_drop ksim_escape ksim_cannibal_pot ksim_peeler ksim_slave_loot ksim_graft_cage_camp ksim_announce ksim_spawn_sex ksim_locks)
+foreach(dt27_test ksim_eat_kill ksim_hunting_smell ksim_hunting_smell_floor ksim_travel_town ksim_army_travel ksim_slave_trade ksim_home_walk ksim_fog_eat ksim_rescue_leader ksim_carrier_drop ksim_escape ksim_cannibal_pot ksim_peeler ksim_slave_loot ksim_graft_cage_camp ksim_announce ksim_spawn_sex ksim_locks)
 	add_executable(${dt27_test} tests/${dt27_test}.cpp)
 	target_link_libraries(${dt27_test} PRIVATE ksim)
 	target_compile_definitions(${dt27_test} PRIVATE
@@ -1736,6 +1741,13 @@ add_test(NAME ksim_discovery COMMAND ksim_discovery ${CMAKE_CURRENT_BINARY_DIR}/
 set_tests_properties(ksim_discovery PROPERTIES FIXTURES_REQUIRED knav_cache)
 
 # TOWN_STATE 66 (SIMLINK.md): visited towns only, the owner, the resident count, the 5 s rate limit, the placeholder bits.
+add_executable(ksim_hub_tooltip tests/ksim_hub_tooltip.cpp)
+target_link_libraries(ksim_hub_tooltip PRIVATE ksim)
+target_compile_definitions(ksim_hub_tooltip PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+target_include_directories(ksim_hub_tooltip PRIVATE tests)
+kdata_warnings(ksim_hub_tooltip)
+add_test(NAME ksim_hub_tooltip COMMAND ksim_hub_tooltip ${KSIM_NAVWORLD})
+set_tests_properties(ksim_hub_tooltip PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(ksim_town_state tests/ksim_town_state.cpp)
 target_link_libraries(ksim_town_state PRIVATE ksim)
 target_compile_definitions(ksim_town_state PRIVATE
@@ -1852,6 +1864,7 @@ add_library(knav
 	src/knav/native_tiles.cpp
 	src/knav/surfgen.cpp
 	src/knav/ground.cpp
+	src/knav/ground_surrounded.cpp
 	src/knav/zone_gen.cpp
 	src/knav/seeds.cpp
 	src/knav/route.cpp
@@ -1922,6 +1935,11 @@ if(KSIM_DEV)
 	target_link_libraries(knav_area_table PRIVATE knav clipper2 RecastNavigation::Detour)
 	target_compile_definitions(knav_area_table PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 	kdata_warnings(knav_area_table)
+	# kenshi-k16.7.434: faces of the shipped navtiles under an xz box (the map features with no collision file)
+	add_executable(knav_shipped_footprint tools/knav_shipped_footprint.cpp)
+	target_link_libraries(knav_shipped_footprint PRIVATE knav RecastNavigation::Detour)
+	target_compile_definitions(knav_shipped_footprint PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+	kdata_warnings(knav_shipped_footprint)
 	# kenshi-k16.7.376: the resident navmesh's bytes by part over a cache tree, against the original's reference pack
 	add_executable(nav_mem_census src/ksim/dev/nav_mem_census.cpp)
 	target_link_libraries(nav_mem_census PRIVATE knav RecastNavigation::Detour)
@@ -2069,6 +2087,12 @@ target_link_libraries(knav_ground PRIVATE knav)
 target_compile_definitions(knav_ground PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_ground)
 add_test(NAME knav_ground COMMAND knav_ground)
+
+# ground::removeSurroundedVertices on made-up meshes, no game data (kenshi-ffmi.31).
+add_executable(knav_surrounded tests/knav_surrounded.cpp)
+target_link_libraries(knav_surrounded PRIVATE knav)
+kdata_warnings(knav_surrounded)
+add_test(NAME knav_surrounded COMMAND knav_surrounded)
 add_executable(knav_ground_features tests/knav_ground_features.cpp)
 target_link_libraries(knav_ground_features PRIVATE knav)
 target_compile_definitions(knav_ground_features PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -2173,6 +2197,16 @@ target_compile_definitions(ksim_stand_building PRIVATE KENSHI_DATA="${KENSHI_DAT
 kdata_warnings(ksim_stand_building)
 add_test(NAME ksim_stand_building COMMAND ksim_stand_building)
 set_tests_properties(ksim_stand_building PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(knav_stand_deferred tests/knav_stand_deferred.cpp)
+target_link_libraries(knav_stand_deferred PRIVATE ksim)
+target_compile_definitions(knav_stand_deferred PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_stand_deferred)
+add_test(NAME knav_stand_deferred COMMAND knav_stand_deferred)
+set_tests_properties(knav_stand_deferred PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(ksim_heightmap_digest tests/ksim_heightmap_digest.cpp)
+target_link_libraries(ksim_heightmap_digest PRIVATE ksim)
+target_compile_definitions(ksim_heightmap_digest PRIVATE KSIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME ksim_heightmap_digest COMMAND ksim_heightmap_digest)
 add_executable(knav_sidecar tests/knav_sidecar.cpp)
 target_link_libraries(knav_sidecar PRIVATE ksim)
 target_compile_definitions(knav_sidecar PRIVATE KENSHI_DATA="${KENSHI_DATA}" KSIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
@@ -3107,6 +3141,27 @@ kdata_warnings(ksim_start_guy_dog)
 add_test(NAME ksim_start_guy_dog COMMAND ksim_start_guy_dog ${KSIM_NAVWORLD})
 set_tests_properties(ksim_start_guy_dog PROPERTIES SKIP_RETURN_CODE 77)
 
+# k16.6.596: a new game's player characters idle with the weapon sheathed and draw it when attacked.
+add_executable(ksim_player_sheathed tests/ksim_player_sheathed.cpp)
+target_link_libraries(ksim_player_sheathed PRIVATE ksim)
+target_compile_definitions(ksim_player_sheathed PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+	KSIM_AI_TABLE="${KSIM_AI_TABLE}"
+)
+kdata_warnings(ksim_player_sheathed)
+add_test(NAME ksim_player_sheathed COMMAND ksim_player_sheathed ${KSIM_NAVWORLD})
+set_tests_properties(ksim_player_sheathed PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(ksim_player_idle_sheathe tests/ksim_player_idle_sheathe.cpp)
+target_link_libraries(ksim_player_idle_sheathe PRIVATE ksim)
+target_compile_definitions(ksim_player_idle_sheathe PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+	KSIM_AI_TABLE="${KSIM_AI_TABLE}"
+)
+kdata_warnings(ksim_player_idle_sheathe)
+add_test(NAME ksim_player_idle_sheathe COMMAND ksim_player_idle_sheathe ${KSIM_NAVWORLD})
+set_tests_properties(ksim_player_idle_sheathe PROPERTIES SKIP_RETURN_CODE 77)
+
 # Task BV: the Hub's Bar thugs (SQUAD_TEMPLATE 66159, a `bar squads` entry) spawned inside the bar with no order, the player inside; no
 # terminal state, and any fight must have come from dialogue.
 add_executable(ksim_bar_thugs tests/ksim_bar_thugs.cpp)
@@ -3515,6 +3570,15 @@ target_compile_definitions(ksim_containers PRIVATE
 kdata_warnings(ksim_containers)
 add_test(NAME ksim_containers COMMAND ksim_containers ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 set_tests_properties(ksim_containers PROPERTIES FIXTURES_REQUIRED knav_cache)
+
+add_executable(ksim_container_reach tests/ksim_container_reach.cpp)
+target_link_libraries(ksim_container_reach PRIVATE ksim)
+target_compile_definitions(ksim_container_reach PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+)
+kdata_warnings(ksim_container_reach)
+add_test(NAME ksim_container_reach COMMAND ksim_container_reach ${KSIM_NAVWORLD})
+set_tests_properties(ksim_container_reach PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(ksim_item_nodes tests/ksim_item_nodes.cpp)
 target_link_libraries(ksim_item_nodes PRIVATE ksim RecastNavigation::Detour)
@@ -3932,6 +3996,15 @@ target_compile_definitions(ksim_carry_cage PRIVATE
 kdata_warnings(ksim_carry_cage)
 add_test(NAME ksim_carry_cage COMMAND ksim_carry_cage ${KSIM_NAVWORLD})
 set_tests_properties(ksim_carry_cage PROPERTIES SKIP_RETURN_CODE 77)
+# kenshi-k16.7.397: a contained character's place is the object's slot point from data (rule 9); the cage target height is data.
+add_executable(ksim_contained_place tests/ksim_contained_place.cpp)
+target_link_libraries(ksim_contained_place PRIVATE ksim)
+target_compile_definitions(ksim_contained_place PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+)
+kdata_warnings(ksim_contained_place)
+add_test(NAME ksim_contained_place COMMAND ksim_contained_place ${KSIM_NAVWORLD})
+set_tests_properties(ksim_contained_place PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(ksim_cage_capture tests/ksim_cage_capture.cpp)
 target_link_libraries(ksim_cage_capture PRIVATE ksim)
 target_compile_definitions(ksim_cage_capture PRIVATE
@@ -4237,6 +4310,7 @@ add_test(NAME ksim_stand_at_node COMMAND ksim_stand_at_node)
 # long tests"). Workers run `ctest -LE slow` plus the slow tests their change touches; the sim lead runs the full suite on each ksim head
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
+	ksim_contained_place
 	knav_sidecar
 	knav_ground_objects
 	knav_dropin
@@ -4376,6 +4450,7 @@ set(KSIM_SLOW_TESTS
 	ksim_newgame
 	ksim_newgame_settled
 	ksim_start_guy_dog
+	ksim_player_sheathed
 	ksim_offmesh_travel
 	ksim_offscreen_medical
 	ksim_path_offroute
@@ -4560,6 +4635,19 @@ foreach(target IN LISTS allTargets)
 		target_sources(${target} PRIVATE tests/test_needs_data.cpp)
 	endif()
 endforeach()
+add_executable(knav_positions_points tests/knav_positions_points.cpp)
+target_link_libraries(knav_positions_points PRIVATE ksim)
+target_compile_definitions(knav_positions_points PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_positions_points)
+add_test(NAME knav_positions_points COMMAND knav_positions_points ${KSIM_NAVWORLD})
+set_tests_properties(knav_positions_points PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(knav_walk_world_point tests/knav_walk_world_point.cpp)
+target_link_libraries(knav_walk_world_point PRIVATE ksim)
+target_compile_definitions(knav_walk_world_point PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_walk_world_point)
+add_test(NAME knav_walk_world_point COMMAND knav_walk_world_point ${KSIM_NAVWORLD})
+set_tests_properties(knav_walk_world_point PROPERTIES SKIP_RETURN_CODE 77)
+
 get_property(allTests DIRECTORY PROPERTY TESTS)
 foreach(test IN LISTS allTests)
 	set_tests_properties(${test} PROPERTIES SKIP_RETURN_CODE 77)
@@ -4587,7 +4675,7 @@ option(KSIM_NAV_TESTS "run the navmesh tests (off while the navmesh rework lands
 if(NOT KSIM_NAV_TESTS)
 	foreach(test IN LISTS allTests)
 		if(test MATCHES "^(knav_|ksim_nav_|ksim_native_|ksim_door_(sweep|plan)$|ksim_foyer_route$|ksim_storm_door$|ksim_route_|ksim_path_walk$|ksim_walk_kinematics$|ksim_stair_|ksim_move_(detour|no_route)$|ksim_offmesh_travel$|ksim_siv_|ksim_stand_building$)"
-			AND NOT test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|hub|native_tiles|door|storm_house|sidecar|resident_trim|tile_codec|components_sliced)$")
+			AND NOT test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|hub|native_tiles|door|storm_house|sidecar|surrounded|resident_trim|stand_deferred|tile_codec|components_sliced|walk_world_point|positions_points)$")
 			set_tests_properties(${test} PROPERTIES DISABLED TRUE)
 		endif()
 	endforeach()
@@ -4651,7 +4739,7 @@ if(NOT KSIM_NAV_TESTS)
 	foreach(test IN LISTS fenceTests)
 		get_test_property(${test} FIXTURES_REQUIRED testFixtures)
 		get_test_property(${test} DISABLED testDisabled)
-		if(testDisabled OR test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|native_tiles|door|storm_house|sidecar|resident_trim|tile_codec|components_sliced)$")
+		if(testDisabled OR test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|native_tiles|door|storm_house|sidecar|surrounded|resident_trim|stand_deferred|tile_codec|components_sliced|walk_world_point|positions_points)$")
 			continue()
 		endif()
 		if(testFixtures MATCHES "knav_" OR test MATCHES "^(knav_hub|ksim_(bw_orders|empty_machine|gate_crew|medic|self_aid|mine_node_cut|newgame_settled|reload_hygiene|road_exe_rule|road_lookahead|server_import|server_native_default|simlink|world_hub|cheat_slavers|shackle_orders))$" OR test MATCHES "(fight|combat|brawl|melee|duel|chase|aggro|attack|raid|army|squad|patrol|offscreen|off_screen|wild|hunt|caravan|travel|walk|route|move|follow|crowd|scen|town|guard|arrest|capture|slave|cage|carry|bar_|door|stair|nav|interact|path|stride|detail|token|promot|spawn|resident|home|bed|sleep)")

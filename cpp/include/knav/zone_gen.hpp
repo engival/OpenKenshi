@@ -44,6 +44,8 @@ struct ZoneGenReport
 	ground::LatticeStats lattice, interiorLattice; // ground::latticeMesh over the window's mesh / summed over the interiors (kenshi-k16.7.300)
 	std::size_t welded = 0, weldSplit = 0, weldPaired = 0, seamPruned = 0; // ground::weldMesh: copies of one position made one / vertices put into a boundary edge / edge pairs made opposites; tops the seam prune dropped
 	std::size_t collinearDropped = 0; // ground::dropCollinearWallVertices after the weld
+	ground::SurroundedStats surrounded; // ground::removeSurroundedVertices after the doors are painted (kenshi-ffmi.31)
+	ground::LatticeStats surroundedLattice; // the lattice pass after it (the new edges' tile-line corners)
 	std::size_t stitched = 0; // rim vertices inserted by stitchRims over the four neighbour windows
 	std::size_t doorFaces = 0, doorFacesPainted = 0; // zone-side door faces (data 4 / 5) and ground faces painted from them
 	std::size_t doorsFromShapes = 0; // doors with no zone-side face (volume misses the building's floor) keyed by cutting their shape's hull out of the ground

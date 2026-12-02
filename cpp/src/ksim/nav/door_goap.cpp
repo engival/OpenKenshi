@@ -41,7 +41,7 @@ struct DoorWorld final : goap::World
 		case goap::Sym::IsObjectMine: return facts.mine;
 		case goap::Sym::DoorBashable: return bashable();
 		case goap::Sym::GateBashOpen: return facts.gate && facts.mates < kGateCrewCap && !facts.underAttack;
-		case goap::Sym::HasWeaponEquipped: return facts.weaponInHand;
+		case goap::Sym::HasWeaponEquipped: return facts.weaponInHand; // a wielded weapon; drawn fists (what 6 puts in) read true too
 		case goap::Sym::HasWeaponCarried: return !facts.weaponInHand && facts.weaponCarried;
 		case goap::Sym::HasOneWorkingArm: return facts.workingArm;
 		case goap::Sym::LockSkillOk: return facts.lockLevel - facts.lockpicking < kPickMaxDifficulty;
@@ -64,8 +64,7 @@ struct DoorWorld final : goap::World
 	}
 };
 
-// The registry plus the two rows only a door plan needs: the crossing step, and 6 EQUIP_WEAPON (the exe inserts it in front of a bash with
-// a carried weapon; it is local here so other goals do not start equipping, UNSURE).
+// The registry plus the crossing step, the one row only a door plan needs. 6 EQUIP_WEAPON is the registry's (rwh.242: nothing to equip puts fists in hand).
 const std::vector<goap::TaskRow>& doorTable()
 {
 	static const std::vector<goap::TaskRow> table = []
@@ -73,19 +72,11 @@ const std::vector<goap::TaskRow>& doorTable()
 		std::vector<goap::TaskRow> out = goap::rows();
 		// 7 UNEQUIP_WEAPON stays: the pick wants empty hands and the planner sheathes in front of it. The pick has no owner gate (dt43 G section 1:
 		// any AI picks any door it can reach, an ally's included), so an armed NPC that cannot bash sheathes and picks.
-		// No 264 EQUIP_CROSSBOW either: its HasWeaponEquipped effect would stand in for the carried-weapon equip step below.
-		out.erase(std::remove_if(out.begin(), out.end(), [](const goap::TaskRow& row) { return row.task == goap::kEquipCrossbow; }), out.end());
 		goap::TaskRow cross;
 		cross.task = kCrossDoor;
 		cross.name = "CROSS_DOOR";
 		cross.pre[cross.preCount++] = {goap::Sym::DoorIsOpen, true};
 		out.push_back(cross);
-		goap::TaskRow equip;
-		equip.task = goap::kEquipWeapon;
-		equip.name = "EQUIP_WEAPON";
-		equip.pre[equip.preCount++] = {goap::Sym::HasWeaponCarried, true};
-		equip.eff[equip.effCount++] = {goap::Sym::HasWeaponEquipped, true};
-		out.push_back(equip);
 		return out;
 	}();
 	return table;

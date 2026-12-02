@@ -482,6 +482,14 @@ void testCrimeGoals(Game& game)
 	test::require(sim.alarmCount() == 2, "raise: two kinds in one town did not make two alarms");
 	game.tick(180);
 	test::require(sim.alarmCount() == 0, "expiry: the two kinds outlived their 8 s");
+	// The event point keeps its height (positions 6, C2): the 5-argument form takes the raiser's own, the 6-argument form the event's.
+	{
+		const alarm::Alarm* low = sim.raiseAlarm(crime::kAssault, fighterOf(sim, guard)->x + 20.0, fighterOf(sim, guard)->z, guard);
+		test::require(low != nullptr && low->y == fighterOf(sim, guard)->y, "alarm: the raiser's form lost the raiser's height");
+		const alarm::Alarm* high = sim.raiseAlarm(crime::kAssault, fighterOf(sim, guard)->x + 20.0, fighterOf(sim, guard)->y + 40.0, fighterOf(sim, guard)->z, guard, 0);
+		test::require(high != nullptr && high->y == fighterOf(sim, guard)->y + 40.0, "alarm: a re-raise did not take the event's height");
+		game.tick(180);
+	}
 	std::cout << "alarm raise / refresh / expiry ok\n";
 
 	// 2. 209: the investigator within 100 u of the alarm waits (this+0x7c) and the goal ends when the alarm is gone (here by the 8 s

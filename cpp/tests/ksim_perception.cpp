@@ -641,12 +641,31 @@ void arena()
 	check(split.hash == straight.hash, "the state hash after a save and load mid-meter equals the straight run");
 }
 
+// C1 (kenshi-k16.7.401, oracle rwh.377): the per-target reach is a 3D distance. A target 1200 u ahead (inside the 1500 clear-day reach) is
+// noticed on the level; the same xz bearing 1000 u higher is 1562 u away and is not.
+void verticalReach()
+{
+	const auto seen = [](double dy)
+	{
+		Pair p;
+		p.obs = make(0.0, 0.0);
+		p.tgt = make(0.0, 1200.0);
+		p.tgt.y = dy;
+		for (int i = 0; i < 30 && !p.aware(); ++i)
+			p.scan();
+		return p.aware();
+	};
+	check(seen(0.0), "C1: a target 1200 u ahead on the same level is noticed");
+	check(!seen(1000.0), "C1: the same bearing 1000 u higher (3D 1562 u, past the 1500 reach) is not");
+}
+
 } // namespace
 
 int main()
 {
 	try
 	{
+		verticalReach();
 		rules();
 		ranges();
 		townRange();

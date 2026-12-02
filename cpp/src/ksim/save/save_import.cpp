@@ -732,9 +732,8 @@ Report importSave(Simulation& sim, const kdata::GameData& gd, const CombatData& 
 				placed.x = instance.x;
 				placed.z = instance.z;
 				placed.relativeY = instance.y;
-				// Building::createPhysical (zoneBuildingY): a door building keeps the terrain's own height, any other is not below the sea plane.
-				const double ground = sim.groundHeight(instance.x, instance.z).value_or(kworld::kSeaPlane);
-				placed.y = instance.y + (building->boolOr("is door", false) ? ground : std::max(kworld::kSeaPlane, ground));
+				// Building::createPhysical (kworld::zoneBuildingY, the same rule as the world's placements); no heightmap: the sea plane.
+				placed.y = sim.buildingY(instance.x, instance.z, instance.y, building->boolOr("is door", false)).value_or(instance.y + kworld::kSeaPlane);
 				placed.qw = instance.qw;
 				placed.qx = instance.qx;
 				placed.qy = instance.qy;
@@ -755,7 +754,15 @@ Report importSave(Simulation& sim, const kdata::GameData& gd, const CombatData& 
 		}
 		stoodPlaced = standing;
 		stoodState = std::move(standingState);
+		std::vector<kworld::ZoneCell> focus; // the player's zones bake now, the rest on the pool after the start (kenshi-k16.24.29)
+		for (const Platoon& p : platoons)
+			if (p.player)
+				focus.push_back(kworld::zoneCellOf(p.x, p.z));
+		if (sim.navigation() != nullptr)
+			sim.navigation()->setStandFocus(focus);
 		const Simulation::Stood stood = sim.standBuildings(std::move(standing));
+		if (sim.navigation() != nullptr)
+			sim.navigation()->setStandFocus({});
 		report.savedBuildings = stood.placed;
 		report.savedBuildingsNav = stood.nav;
 		report.savedBuildingTiles = stood.navTiles;

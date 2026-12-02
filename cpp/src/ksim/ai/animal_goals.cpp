@@ -152,7 +152,7 @@ bool Simulation::orderAnimalGoal(std::uint64_t id, std::uint16_t goal)
 			ecs.each([&](flecs::entity entity, const state::Container& container)
 			{
 				const state::Inventory* stock = entity.get<state::Inventory>();
-				if (container.ownerSid != mySid || container.locked || stock == nullptr)
+				if (container.ownerSid != mySid || container.locked || !container.usable() || stock == nullptr)
 					return;
 				for (const state::Inventory::Entry& entry : stock->items)
 					if (entry.slot == state::Inventory::kCarried)

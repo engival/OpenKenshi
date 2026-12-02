@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <iomanip>
 #include <iostream>
@@ -327,7 +328,7 @@ FoldCensus foldCensus(const knav::NavMesh& mesh, double eps, const std::map<std:
 					census.left.push_back({ baked.x, baked.z, a, b, at, area });
 					if (finalMesh != nullptr)
 						std::cout << "    left: fold pair " << kFoldSource[source] << ", " << (isTop(a) ? "top" : from != faceOf.end() && a < from->second.size() && from->second[a] == 0xffffffffu ? "interior" : "ground") << " / "
-							<< (isTop(b) ? "top" : from != faceOf.end() && b < from->second.size() && from->second[b] == 0xffffffffu ? "interior" : "ground") << ", " << area << " u2 at " << at[0] << "," << at[1] << " (tile " << baked.x << "," << baked.z << ")\n";
+							<< (isTop(b) ? "top" : from != faceOf.end() && b < from->second.size() && from->second[b] == 0xffffffffu ? "interior" : "ground") << ", " << area << " u2 at " << at[0] << "," << at[1] << " (tile " << baked.x << "," << baked.z << ") heights " << heightAt(pa) << " / " << heightAt(pb) << " gap " << std::abs(heightAt(pa) - heightAt(pb)) << "\n";
 					const double border = std::min({ at[0] - tile->header->bmin[0], tile->header->bmax[0] - at[0], at[1] - tile->header->bmin[2], tile->header->bmax[2] - at[1] });
 					++census.byBorder[source][border < 0.25 ? 0 : border < 2.0 ? 1 : border < 8.0 ? 2 : 3];
 				}
@@ -1004,6 +1005,40 @@ void zone(const std::string& dataDir, const kworld::Heightmap& terrain, const ch
 	for (const std::string& id : report.failedIds)
 		std::cout << "  building not generated: " << id << "\n";
 	gate(!tiles.empty(), std::string(name) + ": the zone has tiles");
+	{
+		// Detour assumes convex polygons: a 0.01 u dent broke dtNavMeshQuery::raycast and straightWalk on route hub_720815 (kenshi-k16.7.389).
+		const knav::NavMesh whole = knav::NavMesh::fromTiles(knav::configForWorldZones(cell, cell), tiles);
+		std::size_t polyCount = 0, dented = 0;
+		for (const knav::BakedTile& baked : whole.tiles())
+		{
+			const dtMeshTile* tile = whole.detour().getTileAt(baked.x, baked.z, 0);
+			for (int p = 0; p < tile->header->polyCount; ++p)
+			{
+				const dtPoly& poly = tile->polys[p];
+				const int n = poly.vertCount;
+				double twice = 0;
+				for (int k = 0; k < n; ++k)
+				{
+					const float* a = &tile->verts[poly.verts[k] * 3];
+					const float* b = &tile->verts[poly.verts[(k + 1) % n] * 3];
+					twice += static_cast<double>(a[0]) * b[2] - static_cast<double>(b[0]) * a[2];
+				}
+				bool bent = false;
+				for (int k = 0; k < n && !bent; ++k)
+				{
+					const float* a = &tile->verts[poly.verts[(k + n - 1) % n] * 3];
+					const float* b = &tile->verts[poly.verts[k] * 3];
+					const float* c = &tile->verts[poly.verts[(k + 1) % n] * 3];
+					const double turn = (static_cast<double>(b[0]) - a[0]) * (static_cast<double>(c[2]) - b[2]) - (static_cast<double>(b[2]) - a[2]) * (static_cast<double>(c[0]) - b[0]);
+					bent = turn * (twice < 0 ? -1.0 : 1.0) < -1e-6;
+				}
+				++polyCount;
+				dented += bent;
+			}
+		}
+		std::cout << "  non-convex polygons " << dented << " of " << polyCount << "\n";
+		gate(dented == 0, std::string(name) + ": every polygon is convex");
+	}
 	std::size_t floorOneFace = 0;
 	{
 		// the mesh's up-facing faces wind one way (positive shoelace in x, z here; weldMesh calls it cross2 < 0): a cut piece must keep it (kenshi-k16.7.218)
@@ -1435,9 +1470,39 @@ void useNodeCensus(const std::string& dataDir, const kworld::Heightmap& terrain,
 	const knav::AreaGeometry area = knav::gatherArea(dataDir, terrain, cell, cell);
 	const knav::NavMesh mesh = knav::NavMesh::fromTiles(knav::configForWorldZones(cell, cell), std::move(tiles));
 	const knav::NavQuery query(mesh);
+	// KNAV_POLY_DUMP="X0 Z0 X1 Z1": our polygons whose box meets the rectangle, with their provenance flags (a trace of where a face of the reference is missing in ours)
+	if (const char* box = std::getenv("KNAV_POLY_DUMP"))
+	{
+		double b[4] = {};
+		std::sscanf(box, "%lf %lf %lf %lf", &b[0], &b[1], &b[2], &b[3]);
+		for (const knav::BakedTile& baked : mesh.tiles())
+		{
+			const dtMeshTile* tile = mesh.detour().getTileAt(baked.x, baked.z, 0);
+			if (!tile)
+				continue;
+			for (int p = 0; p < tile->header->polyCount; ++p)
+			{
+				const dtPoly& poly = tile->polys[p];
+				double x0 = 1e30, x1 = -1e30, z0 = 1e30, z1 = -1e30;
+				for (int k = 0; k < poly.vertCount; ++k)
+				{
+					const float* v = &tile->verts[poly.verts[k] * 3];
+					x0 = std::min<double>(x0, v[0]); x1 = std::max<double>(x1, v[0]); z0 = std::min<double>(z0, v[2]); z1 = std::max<double>(z1, v[2]);
+				}
+				if (x1 < b[0] || x0 > b[2] || z1 < b[1] || z0 > b[3])
+					continue;
+				std::cout << "    poly " << baked.x << "," << baked.z << "/" << p << (poly.flags & knav::kTopFlag ? " top" : "") << (poly.flags & knav::kInteriorFlag ? " interior" : "") << ":";
+				for (int k = 0; k < poly.vertCount; ++k)
+					std::cout << " (" << tile->verts[poly.verts[k] * 3] << " " << tile->verts[poly.verts[k] * 3 + 1] << " " << tile->verts[poly.verts[k] * 3 + 2] << ")";
+				std::cout << "\n";
+			}
+		}
+	}
 	// the shipped meshes of the zone (outdoor and every interior), to ask whether the original has walkable at a node (kenshi-k16.7.316): a face whose xz
 	// outline lies within 0.75 u of it and whose vertex heights, widened by 2 u, hold the node's y
-	const std::vector<knav::native::Mesh> shippedMeshes = knav::native::loadTile(knav::native::navtilesDir(dataDir), cell.x, cell.z);
+	// KNAV_REFPACK=FILE: the original's regenerated meshes (the reference pack) as the shipped side: the shipped tiles of a stale zone are no reference
+	const char* refPack = std::getenv("KNAV_REFPACK");
+	const std::vector<knav::native::Mesh> shippedMeshes = refPack != nullptr ? knav::native::loadRefPackZone(refPack, cell.x, cell.z) : knav::native::loadTile(knav::native::navtilesDir(dataDir), cell.x, cell.z);
 	const auto shippedHas = [&](const std::array<float, 3>& node)
 	{
 		for (const knav::native::Mesh& m : shippedMeshes)
@@ -1462,6 +1527,189 @@ void useNodeCensus(const std::string& dataDir, const kworld::Heightmap& terrain,
 			}
 		return false;
 	};
+	// KNAV_REF_AT="X Z [R]": the reference's faces over the point (within R, default 0): mesh (world or interior info), face, y at the nearest corner span
+	if (const char* at = std::getenv("KNAV_REF_AT"))
+	{
+		double px = 0, pz = 0, r = 0;
+		std::sscanf(at, "%lf %lf %lf", &px, &pz, &r);
+		for (const knav::native::Mesh& m : shippedMeshes)
+			for (std::size_t fi = 0; fi < m.faces.size(); ++fi)
+			{
+				const knav::native::Face& f = m.faces[fi];
+				bool inside = false;
+				double lo = 1e18, hi = -1e18;
+				for (std::uint32_t k = 0; k < f.numEdges; ++k)
+				{
+					const auto& a = m.vertices[m.edges[f.startEdge + k].a];
+					const auto& b = m.vertices[m.edges[f.startEdge + (k + 1) % f.numEdges].a];
+					lo = std::min(lo, a[1]);
+					hi = std::max(hi, a[1]);
+					if ((a[2] > pz) != (b[2] > pz) && px < a[0] + (pz - a[2]) * (b[0] - a[0]) / (b[2] - a[2]))
+						inside = !inside;
+				}
+				if (inside)
+					std::cout << "    REF_AT " << px << "," << pz << ": " << (m.interior() ? "interior " + m.info : std::string("world")) << " face " << fi << " y " << lo << ".." << hi << " corners " << f.numEdges << "\n";
+			}
+		(void)r;
+	}
+	// KNAV_REF_EXTRA=1: where our ground (not a top, not an interior) lies and the reference has no face at all (any mesh, xz), sampled every 4 u: the cells
+	// grouped by the buildings whose shape boxes stand over them, with the shapes' lowest bottom and highest top over our ground there (kenshi-k16.7.358)
+	if (std::getenv("KNAV_REF_EXTRA"))
+	{
+		const double step = 4.0;
+		std::unordered_map<std::int64_t, std::vector<std::pair<const knav::native::Mesh*, std::size_t>>> grid;
+		const auto key = [&](std::int64_t i, std::int64_t j) { return i * 1000003 + j; };
+		for (const knav::native::Mesh& m : shippedMeshes)
+			for (std::size_t fi = 0; fi < m.faces.size(); ++fi)
+			{
+				const knav::native::Face& f = m.faces[fi];
+				double x0 = 1e18, x1 = -1e18, z0 = 1e18, z1 = -1e18;
+				for (std::uint32_t k = 0; k < f.numEdges; ++k)
+				{
+					const auto& a = m.vertices[m.edges[f.startEdge + k].a];
+					x0 = std::min(x0, a[0]); x1 = std::max(x1, a[0]); z0 = std::min(z0, a[2]); z1 = std::max(z1, a[2]);
+				}
+				for (std::int64_t i = (std::int64_t)std::floor(x0 / 32); i <= (std::int64_t)std::floor(x1 / 32); ++i)
+					for (std::int64_t j = (std::int64_t)std::floor(z0 / 32); j <= (std::int64_t)std::floor(z1 / 32); ++j)
+						grid[key(i, j)].push_back({ &m, fi });
+			}
+		const auto refHas = [&](double px, double pz)
+		{
+			const auto it = grid.find(key((std::int64_t)std::floor(px / 32), (std::int64_t)std::floor(pz / 32)));
+			if (it == grid.end())
+				return false;
+			for (const auto& [m, fi] : it->second)
+			{
+				const knav::native::Face& f = m->faces[fi];
+				bool inside = false;
+				for (std::uint32_t k = 0; k < f.numEdges; ++k)
+				{
+					const auto& a = m->vertices[m->edges[f.startEdge + k].a];
+					const auto& b = m->vertices[m->edges[f.startEdge + (k + 1) % f.numEdges].a];
+					if ((a[2] > pz) != (b[2] > pz) && px < a[0] + (pz - a[2]) * (b[0] - a[0]) / (b[2] - a[2]))
+						inside = !inside;
+				}
+				if (inside)
+					return true;
+			}
+			return false;
+		};
+		struct Cell { std::size_t n = 0; std::map<std::string, std::array<double, 2>> over; double y = 0; };
+		std::map<std::pair<std::int64_t, std::int64_t>, Cell> cells;
+		std::size_t total = 0, missing = 0;
+		for (const knav::BakedTile& baked : mesh.tiles())
+		{
+			const dtMeshTile* tile = mesh.detour().getTileAt(baked.x, baked.z, 0);
+			if (!tile)
+				continue;
+			for (int p = 0; p < tile->header->polyCount; ++p)
+			{
+				const dtPoly& poly = tile->polys[p];
+				if (poly.flags & (knav::kTopFlag | knav::kInteriorFlag))
+					continue;
+				double x0 = 1e30, x1 = -1e30, z0 = 1e30, z1 = -1e30, ym = 0;
+				for (int k = 0; k < poly.vertCount; ++k)
+				{
+					const float* v = &tile->verts[poly.verts[k] * 3];
+					x0 = std::min<double>(x0, v[0]); x1 = std::max<double>(x1, v[0]); z0 = std::min<double>(z0, v[2]); z1 = std::max<double>(z1, v[2]);
+					ym += v[1] / poly.vertCount;
+				}
+				for (double px = std::ceil(x0 / step) * step; px <= x1; px += step)
+					for (double pz = std::ceil(z0 / step) * step; pz <= z1; pz += step)
+					{
+						int pos = 0, neg = 0;
+						for (int k = 0; k < poly.vertCount; ++k)
+						{
+							const float* a = &tile->verts[poly.verts[k] * 3];
+							const float* b = &tile->verts[poly.verts[(k + 1) % poly.vertCount] * 3];
+							const double c = (b[0] - a[0]) * (pz - a[2]) - (b[2] - a[2]) * (px - a[0]);
+							pos += c > 0;
+							neg += c < 0;
+						}
+						if (pos && neg)
+							continue;
+						++total;
+						if (refHas(px, pz))
+							continue;
+						++missing;
+						Cell& c = cells[{ (std::int64_t)std::floor(px / 64), (std::int64_t)std::floor(pz / 64) }];
+						++c.n;
+						c.y = ym;
+						for (const auto& building : area.buildings)
+						{
+							if (!building.shapes)
+								continue;
+							for (const kworld::WorldShape& shape : *building.shapes)
+								if (px >= shape.min[0] && px <= shape.max[0] && pz >= shape.min[2] && pz <= shape.max[2])
+								{
+									auto it = c.over.try_emplace(building.id + (building.mask ? "(mask)" : "(nomask") + (building.mask ? "" : std::string(" mode ") + std::to_string((int)building.nav.pathMode) + " iterr " + std::to_string((int)building.nav.interiorTerrain) + ")"), std::array<double, 2>{ 1e18, -1e18 }).first;
+									it->second[0] = std::min<double>(it->second[0], shape.min[1] - ym);
+									it->second[1] = std::max<double>(it->second[1], shape.max[1] - ym);
+								}
+						}
+					}
+			}
+		}
+		std::cout << "    REF_EXTRA " << name << ": our ground samples " << total << ", with no reference face (any mesh) " << missing << " (" << missing * step * step << " u2)\n";
+		std::vector<std::pair<std::size_t, std::pair<std::int64_t, std::int64_t>>> order;
+		for (const auto& [at, c] : cells)
+			order.push_back({ c.n, at });
+		std::sort(order.rbegin(), order.rend());
+		for (std::size_t i = 0; i < order.size() && i < 25; ++i)
+		{
+			const Cell& c = cells[order[i].second];
+			std::cout << "    REF_EXTRA cell " << order[i].second.first * 64 << "," << order[i].second.second * 64 << " (64 u) " << c.n * step * step << " u2 at y " << c.y << "; shape boxes over:";
+			for (const auto& [id, h] : c.over)
+				std::cout << " " << id << " [" << h[0] << " .. " << h[1] << "]";
+			std::cout << "\n";
+		}
+	}
+	// KNAV_FURN_CENSUS: every furniture shape's box centre at its base height: does the reference walk it (inside a face, y within 1.5 u)?
+	if (std::getenv("KNAV_FURN_CENSUS"))
+	{
+		std::size_t furn[2][2] = {};
+		std::map<std::string, std::array<std::size_t, 2>> furnBy;
+		for (const auto& building : area.buildings)
+		{
+			if (!building.shapes)
+				continue;
+			for (const kworld::WorldShape& shape : *building.shapes)
+			{
+				if (!shape.furniture)
+					continue;
+				const std::array<float, 3> centre{ (shape.min[0] + shape.max[0]) / 2, shape.min[1] + 0.3f, (shape.min[2] + shape.max[2]) / 2 };
+				const kworld::ZoneCell at = kworld::zoneCellOf(centre[0], centre[2]);
+				if (at.x != cell.x || at.z != cell.z)
+					continue;
+				bool walked = false;
+				for (const knav::native::Mesh& m : shippedMeshes)
+					for (const knav::native::Face& f : m.faces)
+					{
+						bool inside = false;
+						double lo = 1e18, hi = -1e18;
+						for (std::uint32_t k = 0; k < f.numEdges; ++k)
+						{
+							const auto& a = m.vertices[m.edges[f.startEdge + k].a];
+							const auto& b = m.vertices[m.edges[f.startEdge + (k + 1) % f.numEdges].a];
+							lo = std::min(lo, a[1]);
+							hi = std::max(hi, a[1]);
+							if ((a[2] > centre[2]) != (b[2] > centre[2]) && centre[0] < a[0] + (centre[2] - a[2]) * (b[0] - a[0]) / (b[2] - a[2]))
+								inside = !inside;
+						}
+						walked = walked || (inside && centre[1] >= lo - 1.5 && centre[1] <= hi + 1.5);
+					}
+				++furn[shape.use == kworld::NavUse::Obstacle ? 0 : 1][walked];
+				if (shape.use == kworld::NavUse::Obstacle)
+					++furnBy[building.id][walked];
+				if (std::getenv("KNAV_FURN_LIST"))
+					std::cout << "    furn " << building.id << " (" << building.placed.buildingID << ") walked " << walked << " use " << static_cast<int>(shape.use) << " tris " << shape.indices.size() / 3 << " size " << std::lround(shape.max[0] - shape.min[0]) << "x" << std::lround(shape.max[1] - shape.min[1]) << "x" << std::lround(shape.max[2] - shape.min[2]) << " at " << centre[0] << " " << centre[1] << " " << centre[2] << " layout " << building.placed.interiorLayout << "\n";
+			}
+		}
+		for (const auto& [id, c] : furnBy)
+			if (c[1] > 0)
+				std::cout << "    furniture walked in " << id << ": " << c[1] << " of " << c[0] + c[1] << "\n";
+		std::cout << "  furniture census " << name << ": obstacle shapes, reference does not walk their centre " << furn[0][0] << ", walks it " << furn[0][1] << "; other uses " << furn[1][0] << " / " << furn[1][1] << "\n";
+	}
 	struct Off
 	{
 		double distance;
@@ -1474,6 +1722,7 @@ void useNodeCensus(const std::string& dataDir, const kworld::Heightmap& terrain,
 		bool inShell = false; // the node lies inside the box of a non-furniture shape (a solid, data)
 		double dy; // the xz-nearest mesh height minus the node's (1e9: no mesh within 8 u)
 	};
+	const kworld::WorldShape* lastDumped = nullptr;
 	std::vector<Off> off;
 	std::size_t nodes = 0, buildings = 0, buildingsOff = 0, wrongLayer = 0, dyBins[6] = {};
 	for (const auto& building : area.buildings)
@@ -1515,10 +1764,84 @@ void useNodeCensus(const std::string& dataDir, const kworld::Heightmap& terrain,
 							continue;
 						if (under.max[1] <= y + 0.1f && under.max[1] >= y - 2.0f)
 						{
+							if (o.shipped && std::getenv("KNAV_NODE_TRACE"))
+								std::cout << "    node-under " << building.id << " (" << building.placed.buildingID << ") node (" << node[0] << " " << node[1] << " " << node[2] << ") shape box (" << under.min[0] << " " << under.min[1] << " " << under.min[2] << ")-(" << under.max[0] << " " << under.max[1] << " " << under.max[2] << ") use " << static_cast<int>(under.use) << " closed " << under.closed << " solid " << under.solid << " furniture " << under.furniture << " upper " << under.upperPart << " keepInside " << (under.keepInside != nullptr) << " tris " << under.indices.size() / 3 << "\n";
+							if (o.shipped && std::getenv("KNAV_NODE_TRACE") && std::getenv("KNAV_NODE_TRIS") && &under != lastDumped)
+							{
+								lastDumped = &under;
+								for (std::size_t t = 0; t + 2 < under.indices.size(); t += 3)
+								{
+									const float* p0 = &under.vertices[3 * under.indices[t]];
+									const float* p1 = &under.vertices[3 * under.indices[t + 1]];
+									const float* p2 = &under.vertices[3 * under.indices[t + 2]];
+									const float nx = (p1[1] - p0[1]) * (p2[2] - p0[2]) - (p1[2] - p0[2]) * (p2[1] - p0[1]);
+									const float ny = (p1[2] - p0[2]) * (p2[0] - p0[0]) - (p1[0] - p0[0]) * (p2[2] - p0[2]);
+									const float nz = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
+									const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+									std::cout << "      tri ny " << (len > 0 ? ny / len : 0) << " (" << p0[0] << " " << p0[1] << " " << p0[2] << ") (" << p1[0] << " " << p1[1] << " " << p1[2] << ") (" << p2[0] << " " << p2[1] << " " << p2[2] << ")\n";
+								}
+							}
 							o.floorUnder = true;
 							o.upperUnder = o.upperUnder || under.upperPart || under.keepInside;
 						}
+						if (o.shipped && std::getenv("KNAV_NODE_TRACE") && std::getenv("KNAV_NODE_OVER") && under.max[1] > y - 0.1f && under.min[1] < y + 3.0f)
+						{
+						{
+							double best = 1e30;
+							for (std::size_t t = 0; t + 2 < under.indices.size(); t += 3)
+							{
+								const float* q[3] = { &under.vertices[3 * under.indices[t]], &under.vertices[3 * under.indices[t + 1]], &under.vertices[3 * under.indices[t + 2]] };
+								bool in = true;
+								for (int k = 0; k < 3; ++k)
+								{
+									const float* u = q[k]; const float* v = q[(k + 1) % 3];
+									const double ex = v[0] - u[0], ez = v[2] - u[2], len2 = ex * ex + ez * ez;
+									const double tt = len2 > 0 ? std::clamp(((node[0] - u[0]) * ex + (node[2] - u[2]) * ez) / len2, 0.0, 1.0) : 0.0;
+									best = std::min(best, std::hypot(u[0] + tt * ex - node[0], u[2] + tt * ez - node[2]));
+								}
+								const double d0 = (q[1][0] - q[0][0]) * (node[2] - q[0][2]) - (q[1][2] - q[0][2]) * (node[0] - q[0][0]);
+								const double d1 = (q[2][0] - q[1][0]) * (node[2] - q[1][2]) - (q[2][2] - q[1][2]) * (node[0] - q[1][0]);
+								const double d2 = (q[0][0] - q[2][0]) * (node[2] - q[2][2]) - (q[0][2] - q[2][2]) * (node[0] - q[2][0]);
+								in = (d0 >= 0 && d1 >= 0 && d2 >= 0) || (d0 <= 0 && d1 <= 0 && d2 <= 0);
+								if (in) { best = 0; break; }
+							}
+							std::cout << "      hull-dist " << best << " (ours nearest walkable " << farY << ") ";
+						}
+							std::cout << "      over node (" << node[0] << " " << node[1] << " " << node[2] << ") shape box (" << under.min[0] << " " << under.min[1] << " " << under.min[2] << ")-(" << under.max[0] << " " << under.max[1] << " " << under.max[2] << ") use " << static_cast<int>(under.use) << " closed " << under.closed << " solid " << under.solid << " furniture " << under.furniture << " upper " << under.upperPart << " tris " << under.indices.size() / 3 << "\n";
+						}
 						o.inShell = o.inShell || (!under.furniture && under.min[1] < y - 0.1f && under.max[1] > y + 0.1f);
+					}
+					if (o.shipped && !o.floorUnder && std::getenv("KNAV_NODE_A"))
+					{
+						// the building's own furniture shapes whose box holds the node in xz and within 3 u in y (the layout furniture the bake cuts)
+						std::size_t furn = 0;
+						double nearest = 1e30;
+						for (const kworld::WorldShape& f : *building.shapes)
+						{
+							if (!f.furniture || f.max[1] < y - 3.0f || f.min[1] > y + 3.0f)
+								continue;
+							const double dx = std::max({ f.min[0] - node[0], 0.0f, node[0] - f.max[0] }), dz = std::max({ f.min[2] - node[2], 0.0f, node[2] - f.max[2] });
+							nearest = std::min(nearest, std::hypot(dx, dz));
+							furn += dx == 0 && dz == 0;
+						}
+						if (std::getenv("KNAV_NODE_A_SHAPES"))
+							for (const kworld::WorldShape& f : *building.shapes)
+								if (node[0] >= f.min[0] && node[0] <= f.max[0] && node[2] >= f.min[2] && node[2] <= f.max[2])
+								{
+									std::cout << "      shape box y " << f.min[1] << ".." << f.max[1] << " x " << f.min[0] << ".." << f.max[0] << " z " << f.min[2] << ".." << f.max[2] << " use " << static_cast<int>(f.use) << " furniture " << f.furniture << " upper " << f.upperPart << " keepInside " << f.keepInside << " tris " << f.indices.size() / 3 << "\n";
+									if (f.indices.size() / 3 <= 20 && std::getenv("KNAV_NODE_A_TRIS"))
+										for (std::size_t t = 0; t + 2 < f.indices.size(); t += 3)
+										{
+											const float* p0 = &f.vertices[3 * f.indices[t]];
+											const float* p1 = &f.vertices[3 * f.indices[t + 1]];
+											const float* p2 = &f.vertices[3 * f.indices[t + 2]];
+											const float ny = (p1[2] - p0[2]) * (p2[0] - p0[0]) - (p1[0] - p0[0]) * (p2[2] - p0[2]);
+											const float nx = (p1[1] - p0[1]) * (p2[2] - p0[2]) - (p1[2] - p0[2]) * (p2[1] - p0[1]), nz = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
+											std::cout << "        tri ny " << ny / std::sqrt(nx * nx + ny * ny + nz * nz) << " (" << p0[0] << " " << p0[1] << " " << p0[2] << ") (" << p1[0] << " " << p1[1] << " " << p1[2] << ") (" << p2[0] << " " << p2[1] << " " << p2[2] << ")\n";
+										}
+								}
+						std::cout << "    a-node " << building.id << " (" << building.placed.buildingID << ") (" << node[0] << " " << node[1] << " " << node[2] << ") ours nearest " << farY
+							<< " furniture box holds it " << furn << " nearest furniture box " << nearest << "\n";
 					}
 					off.push_back(std::move(o));
 					++offHere;

@@ -24,7 +24,7 @@ int main(int argc, char** argv)
 	for (int s = 0; s < 2; ++s)
 		for (int straighten = 0; straighten < 2; ++straighten)
 		{
-			const Route r = nav->routeFrom({(float)starts[s][0], 970.f, (float)starts[s][1]}, gx, gz, std::nullopt, false, 4.0, straighten != 0, false);
+			const Route r = nav->routeFrom({(float)starts[s][0], 970.f, (float)starts[s][1]}, gx, gz, std::nullopt, false, 4.0, straighten != 0);
 			double len = 0, px = starts[s][0], pz = starts[s][1], off = 0;
 			const double dx = gx - px, dz = gz - pz, dl = std::hypot(dx, dz);
 			std::printf("start %d straighten %d found %d n %zu:", s, straighten, r.found, r.points.size());

@@ -294,10 +294,20 @@ int zoneLayerRank(const std::string& layer)
 double zoneBuildingY(const Heightmap& terrain, double x, double z, double nodeY, bool doorBuilding)
 {
 	// The original's Building::createPhysical (Steam 1405609e0; findings/bridge_placement.md): y = node y + max(100, ground).
-	// ground is the zone cell's water-body field (129 x 129, 36 u, bilinear) when it has one, else Terrain::getHeight. UNSURE:
-	// the water-body field is not loaded here, so this is always the terrain fallback (our bilinear height(): the Greenlands
-	// bridge's span B reads 107.4 against the field's 107.54).
-	return nodeY + (doorBuilding ? terrain.height(x, z) : std::max(kSeaPlane, terrain.height(x, z)));
+	// ground is the zone's 36 u height cache bilinear (129 x 129, every second heightmap sample from the zone's min corner;
+	// rwh.369: fits the Greenlands bridge to 3 decimals and the 44,39 walls to 0.05 u), not the 18 u terrain bilinear.
+	constexpr double step = 36.0;
+	const double minX = zoneMinX(zoneAxisOf(x));
+	const double minZ = zoneMinZ(zoneAxisOf(z));
+	const double u = std::clamp((x - minX) / step, 0.0, kZoneSize / step);
+	const double v = std::clamp((z - minZ) / step, 0.0, kZoneSize / step);
+	const double i = std::min(std::floor(u), kZoneSize / step - 1.0);
+	const double j = std::min(std::floor(v), kZoneSize / step - 1.0);
+	const auto at = [&](double a, double b) { return terrain.height(minX + step * a, minZ + step * b); };
+	const double rowA = at(i, j) + (at(i + 1, j) - at(i, j)) * (u - i);
+	const double rowB = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * (u - i);
+	const double ground = rowA + (rowB - rowA) * (v - j);
+	return nodeY + (doorBuilding ? ground : std::max(kSeaPlane, ground));
 }
 
 namespace {

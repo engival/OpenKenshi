@@ -120,6 +120,7 @@ public:
 	// client); 0 none. taskSerial(): the latest one sent. The loot window closes when its looter gets a new one (kinspect loot.md).
 	uint32_t taskOrder(uint64_t id) const { const auto i = tasked_.find(id); return i == tasked_.end() ? 0 : i->second; }
 	uint32_t taskSerial() const { return taskSerial_; }
+	bool carries(uint64_t id) const;	// the character carries someone: a body's carriedBy names it (CHAR_DYNAMIC) or its carry flag bits are set (kenshi-01b4, rwh.311)
 	bool interact(uint64_t target, uint8_t action, bool queue = false, uint8_t flags = 0);	// order 60 for the selection; queue: after its current orders (Shift) (SIMLINK 13: 1 open, 2 close, 5 loot, 7 pick_up, 10 first_aid); flags: 5 loot bit 0 = open the body
 	// Order 60 action 15 pick / 16 cut / 17 break on the locked shackles `wearer` has on (SIMLINK order 60 "Shackle orders"), done by `actor`: itself, or a
 	// squadmate who walks to it. Not the selection's: it is the inventory window's own character.

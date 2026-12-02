@@ -20,6 +20,9 @@
 #include "knav_mesh_scan.hpp"
 #include "kworld/collision_area.hpp"
 #include "kworld/coords.hpp"
+#include "kworld/features.hpp"
+#include "kworld/foliage.hpp"
+#include "kworld/towns.hpp"
 #include "kdata/gamedata.hpp"
 #include "kworld/heightmap.hpp"
 #include "kworld/layouts.hpp"
@@ -27,6 +30,7 @@
 #include "kworld/zones.hpp"
 
 #include <DetourNavMesh.h>
+#include <DetourNavMeshQuery.h>
 
 #include <algorithm>
 #include <array>
@@ -37,8 +41,11 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <iostream>
 #include <optional>
+#include <stdexcept>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -61,7 +68,12 @@ const char* const kColumns = "ours\tours_int\tours_sea\tours_shallow\tours_swim\
 	"\tfold_pairs\tfold_area\tfold_worst\tslivers\tship_slivers\tstraight\tship_straight\topen_edges\ttile_open\tsteps\tlinks"
 	"\tcomps\tisland_area\tship_comps\tship_island\tint_n\tint_ref\tint_off\tint_worst\toffmesh"
 	"\tint_cut\tint_sealed\tuse_n\tuse_edge\tuse_none\tuse_island\tuse_off\tuse_sealed\tship_use_off"
-	"\tsl_ground\tsl_top\tsl_int\tst_ground\tst_top\tst_int\tship_sl_ground\tship_sl_top\tship_sl_int\tship_st_ground\tship_st_top\tship_st_int";
+	"\tsl_ground\tsl_top\tsl_int\tst_ground\tst_top\tst_int\tship_sl_ground\tship_sl_top\tship_sl_int\tship_st_ground\tship_st_top\tship_st_int"
+	"\tdd_slivers\tdd_straight\tdd_sl_ground\tdd_sl_top\tdd_sl_int\tdd_st_ground\tdd_st_top\tdd_st_int\tdd_fold_pairs\tdd_fold_area\tdd_open_edges\tdd_tile_open"
+	"\tdd_steps\tdd_links\tdd_comps\tdd_island_area\tdd_cut_area"
+	"\tstraight_poly\tship_straight_poly\tone_way"; // the old in-polygon definition of straight, kept for comparison (kenshi-k16.7.390)
+// the D rows' columns after x z source name px pz: the same dd_ counts, one doodad placement each
+constexpr double kDoodadMargin = 2.0; // u: a polygon lies on a doodad when its centre is within the record's reach plus this of the placement
 
 double signedArea(const std::vector<P2>& ring)
 {
@@ -237,8 +249,92 @@ struct QuantHash
 	}
 };
 
+// the wall outline as chains (kenshi-k16.7.390): directed wall edges of a zone, joined at their end points whatever polygon or tile holds them.
+// A chain vertex has exactly one wall edge in and one out; it counts when it lies within kStraightDev u of the chord of its neighbours. The count
+// follows the outline, so splitting or merging the polygons behind it (or the tile line through it) leaves it alone.
+struct WallChain
+{
+	struct Edge { Quant from, to; double ax, az, bx, bz; std::size_t cls; int site; };
+	std::vector<Edge> edges;
+	// `group` keeps stacked outlines (an interior, a class) apart where their xz coincide
+	void add(long long group, double ax, double az, double bx, double bz, std::size_t cls, int site)
+	{
+		const auto q = [](double v) { return std::llround(v * kLattice); };
+		edges.push_back({ Quant{ { q(ax), q(az), group, 0 } }, Quant{ { q(bx), q(bz), group, 0 } }, ax, az, bx, bz, cls, site });
+	}
+	// calls found(cls, site) for each straight corner
+	template <class F> void straight(F&& found) const
+	{
+		std::unordered_map<Quant, std::vector<std::size_t>, QuantHash> out, in;
+		for (std::size_t i = 0; i < edges.size(); ++i)
+		{
+			out[edges[i].from].push_back(i);
+			in[edges[i].to].push_back(i);
+		}
+		for (const auto& [at, outs] : out)
+		{
+			const auto ins = in.find(at);
+			if (outs.size() != 1 || ins == in.end() || ins->second.size() != 1)
+				continue;
+			const Edge &next = edges[outs[0]], &before = edges[ins->second[0]];
+			if (straightCorner(before.ax, before.az, next.ax, next.az, next.bx, next.bz))
+				found(next.cls, next.site);
+		}
+	}
+};
+
+// the counts attributed to doodad footprints (kenshi-k16.7.387); the columns of the same names without dd_ are the rest
+struct Tally
+{
+	std::size_t slivers = 0, straight = 0, foldPairs = 0, open = 0, tileOpen = 0, steps = 0, links = 0, comps = 0;
+	std::array<std::size_t, 3> sliverBy{}, straightBy{};
+	double foldArea = 0, island = 0, cut = 0;
+	bool any() const { return slivers || straight || foldPairs || open || tileOpen || steps || comps || foldArea > 0 || island > 0 || cut > 0; }
+	void print() const
+	{
+		std::printf("\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%.3f\t%zu\t%zu\t%zu\t%zu\t%zu\t%.0f\t%.0f", slivers, straight, sliverBy[0], sliverBy[1], sliverBy[2],
+			straightBy[0], straightBy[1], straightBy[2], foldPairs, foldArea, open, tileOpen, steps, links, comps, island, cut);
+	}
+};
+
+// a doodad placement's footprint: a circle round the placement's origin
+struct Site
+{
+	double x = 0, z = 0, r = 0;
+	std::string source, name;
+};
+
+struct DoodadRecord
+{
+	std::string name;
+	double reach = 0;
+};
+
+// the IN records of navcheck_doodads.tsv by "source/record id"
+std::unordered_map<std::string, DoodadRecord> loadDoodads(const std::string& path)
+{
+	std::unordered_map<std::string, DoodadRecord> out;
+	std::ifstream in(path);
+	if (!in)
+		throw std::runtime_error("no doodads file " + path);
+	std::string line;
+	while (std::getline(in, line))
+	{
+		if (line.empty() || line[0] == '#' || line.rfind("source\t", 0) == 0)
+			continue;
+		std::vector<std::string> f;
+		std::istringstream cells(line);
+		for (std::string v; std::getline(cells, v, '\t');)
+			f.push_back(v);
+		if (f.size() >= 10 && f[9] == "1" && f[7] != "-")
+			out[f[0] + "/" + f[1]] = { f[2], std::atof(f[7].c_str()) };
+	}
+	return out;
+}
+
 struct Row
 {
+	Tally dd;
 	std::string state = "ok", hash = "none";
 	double ours = 0, oursInt = 0, sea = 0, shallow = 0, swim = 0, cut = 0;
 	double shipOut = 0, shipInt = 0, shipSea = 0;
@@ -246,6 +342,7 @@ struct Row
 	double foldArea = 0, foldWorst = 0;
 	// by class: ground, top (ours: an object top or a door; shipped: face data other than -1), interior (kenshi-k16.7.348)
 	std::array<std::size_t, 3> sliverBy{}, straightBy{}, shipSliverBy{}, shipStraightBy{};
+	std::size_t straightPoly = 0, shipStraightPoly = 0, oneWay = 0; // oneWay: internal neighbours whose far polygon has no edge back (kenshi-k16.7.393)
 	std::size_t slivers = 0, shipSlivers = 0, straight = 0, shipStraight = 0, open = 0, tileOpen = 0, steps = 0, links = 0, comps = 0;
 	double island = 0;
 	std::size_t shipComps = 0;
@@ -269,19 +366,19 @@ int main(int argc, char** argv)
 {
 	if (argc == 2 && std::strcmp(argv[1], "--header") == 0)
 	{
-		std::printf("#Z\tx\tz\tstate\thash\t%s\n#I\tx\tz\tid\thash\tours\tship\tratio\treach\tshut\n", kColumns);
+		std::printf("#Z\tx\tz\tstate\thash\t%s\n#I\tx\tz\tid\thash\tours\tship\tratio\treach\tshut\n#D\tx\tz\tsource\tname\tpx\tpz%s\n", kColumns, std::strstr(kColumns, "\tdd_slivers"));
 		return 0;
 	}
-	std::string shipDir, refPack;
-	if (argc >= 3 && (std::strcmp(argv[1], "--navtiles") == 0 || std::strcmp(argv[1], "--ref") == 0))
+	std::string shipDir, refPack, doodadsPath, sitesPath, useSitesPath;
+	while (argc >= 3 && (std::strcmp(argv[1], "--navtiles") == 0 || std::strcmp(argv[1], "--ref") == 0 || std::strcmp(argv[1], "--doodads") == 0 || std::strcmp(argv[1], "--doodad-sites") == 0 || std::strcmp(argv[1], "--use-sites") == 0))
 	{
-		(argv[1][2] == 'n' ? shipDir : refPack) = argv[2];
+		(argv[1][2] == 'u' ? useSitesPath : argv[1][2] == 'n' ? shipDir : argv[1][2] == 'r' ? refPack : argv[1][8] == '-' ? sitesPath : doodadsPath) = argv[2];
 		argv += 2;
 		argc -= 2;
 	}
 	if (argc != 2 && argc != 6)
 	{
-		std::cerr << "usage: knav_navcheck [--navtiles DIR | --ref PACK] TREE [X0 Z0 X1 Z1] | --header\n";
+		std::cerr << "usage: knav_navcheck [--navtiles DIR | --ref PACK] [--doodads TSV] [--doodad-sites FILE] [--use-sites FILE] TREE [X0 Z0 X1 Z1] | --header\n";
 		return 2;
 	}
 	namespace fs = std::filesystem;
@@ -305,16 +402,61 @@ int main(int argc, char** argv)
 		std::optional<kworld::Heightmap> terrain;
 		std::optional<kworld::AreaGatherer> gatherer;
 		std::optional<kworld::NavHashSource> hashes;
+		// the doodad class (kenshi-k16.7.387): the IN records of the doodads file; the placements of their foliage, features and zone buildings come from the game data
+		std::unordered_map<std::string, DoodadRecord> doodads;
+		if (!doodadsPath.empty())
+			doodads = loadDoodads(doodadsPath);
+		std::vector<Site> fixedSites; // --doodad-sites: x z r name per line, in every zone it touches (the tree test: no game data)
+		if (!sitesPath.empty())
+		{
+			std::ifstream in(sitesPath);
+			for (std::string line; std::getline(in, line);)
+			{
+				std::istringstream cells(line);
+				Site site;
+				if (line.empty() || line[0] == '#' || !(cells >> site.x >> site.z >> site.r >> site.name))
+					continue;
+				site.source = "site";
+				fixedSites.push_back(site);
+			}
+		}
+		std::vector<Use> fixedUses; // --use-sites: x y z range per line, judged in the zone that holds its range circle (the tree test: no game data)
+		if (!useSitesPath.empty())
+		{
+			std::ifstream in(useSitesPath);
+			for (std::string line; std::getline(in, line);)
+			{
+				std::istringstream cells(line);
+				Use use;
+				if (line.empty() || line[0] == '#' || !(cells >> use.x >> use.y >> use.z >> use.range))
+					continue;
+				use.instance = use.record = "site";
+				fixedUses.push_back(use);
+			}
+		}
+		std::optional<kworld::BiomeMap> biomes;
+		std::optional<kworld::Towns> towns;
+		std::optional<kworld::Features> features;
+		std::map<std::pair<int, int>, std::vector<const kworld::FeaturePlacement*>> featuresByCell;
 		if (shipDir.empty() && refPack.empty())
 			try
 			{
 				terrain.emplace(kworld::Heightmap::open(dataDir + "/newland/land/fullmap.tif"));
 				gatherer.emplace(dataDir, *terrain);
 				hashes.emplace(dataDir, gatherer->sources());
+				if (!doodads.empty())
+				{
+					biomes.emplace(kworld::BiomeMap::load(dataDir + "/newland/land/biomemap.png"));
+					towns.emplace(kworld::Towns::join(gatherer->sources().gameData, dataDir));
+					features.emplace(kworld::Features::join(gatherer->sources().gameData, dataDir));
+					for (const kworld::FeaturePlacement& placement : features->placements())
+						if (doodads.count("feature/" + placement.recordID))
+							featuresByCell[{ placement.positionCell.x, placement.positionCell.z }].push_back(&placement);
+				}
 			} catch (const std::exception& e) {
 				std::cerr << "knav_navcheck: no zone hashes (" << e.what() << ")\n";
 			}
-		std::printf("#Z\tx\tz\tstate\thash\t%s\n#I\tx\tz\tid\thash\tours\tship\tratio\treach\tshut\n", kColumns);
+		std::printf("#Z\tx\tz\tstate\thash\t%s\n#I\tx\tz\tid\thash\tours\tship\tratio\treach\tshut\n#D\tx\tz\tsource\tname\tpx\tpz%s\n", kColumns, std::strstr(kColumns, "\tdd_slivers"));
 		for (int z = range[1]; z <= range[3]; ++z)
 			for (int x = range[0]; x <= range[2]; ++x)
 			{
@@ -345,6 +487,7 @@ int main(int argc, char** argv)
 				std::vector<ShipFace> shipFaces;
 				// the interactables of the zone: its placements and their layouts' furniture
 				std::vector<Use> uses;
+				std::vector<Site> sites; // the doodad placements of the zone
 				if (gatherer && kworld::navZoneFileExists(dataDir, { x, z }))
 					try
 					{
@@ -365,12 +508,66 @@ int main(int argc, char** argv)
 							// a placement's y is over its ground (kworld::zoneBuildingY); its furniture keeps its offset from it
 							const double y = kworld::zoneBuildingY(*terrain, entry.placed.x, entry.placed.z, entry.placed.y);
 							consider(entry.placed, y);
+							if (const auto d = doodads.find("building/" + entry.placed.buildingID); d != doodads.end())
+								sites.push_back({ entry.placed.x, entry.placed.z, d->second.reach + kDoodadMargin, "building", d->second.name });
 							for (const kworld::PlacedInstance& child : kworld::navInteriorChildren(entry, gameData, gatherer->sources().layouts))
 								consider(child, y + child.y - entry.placed.y);
 						}
 					} catch (const std::exception& e) {
 						std::cerr << "knav_navcheck: placements " << x << "," << z << ": " << e.what() << "\n";
 					}
+				for (const Use& fixed : fixedUses)
+					if (fixed.x >= kworld::kWorldMin + x * kworld::kZoneSize && fixed.x < kworld::kWorldMin + (x + 1) * kworld::kZoneSize && fixed.z >= kworld::kWorldMin + z * kworld::kZoneSize && fixed.z < kworld::kWorldMin + (z + 1) * kworld::kZoneSize)
+						uses.push_back(fixed);
+				// the zone's foliage and features, and the fixed sites that touch it
+				const double zoneX0 = kworld::kWorldMin + x * kworld::kZoneSize, zoneZ0 = kworld::kWorldMin + z * kworld::kZoneSize;
+				if (gatherer && biomes)
+					try
+					{
+						for (const kworld::FoliageInstance& inst : kworld::generateFoliage({ x, z }, *terrain, *biomes, gatherer->sources().gameData, *features, *towns))
+							if (const auto d = doodads.find("foliage/" + inst.recordID); d != doodads.end())
+								sites.push_back({ inst.x, inst.z, d->second.reach + kDoodadMargin, "foliage", d->second.name });
+						if (const auto cell = featuresByCell.find({ x, z }); cell != featuresByCell.end())
+							for (const kworld::FeaturePlacement* placement : cell->second)
+							{
+								const DoodadRecord& d = doodads.at("feature/" + placement->recordID);
+								sites.push_back({ placement->x, placement->z, d.reach + kDoodadMargin, "feature", d.name });
+							}
+					} catch (const std::exception& e) {
+						std::cerr << "knav_navcheck: doodads " << x << "," << z << ": " << e.what() << "\n";
+					}
+				for (const Site& fixed : fixedSites)
+					if (fixed.x + fixed.r >= zoneX0 && fixed.x - fixed.r <= zoneX0 + kworld::kZoneSize && fixed.z + fixed.r >= zoneZ0 && fixed.z - fixed.r <= zoneZ0 + kworld::kZoneSize)
+						sites.push_back(fixed);
+				Grid siteGrid;
+				for (std::size_t i = 0; i < sites.size(); ++i)
+					siteGrid.add(sites[i].x - sites[i].r, sites[i].z - sites[i].r, sites[i].x + sites[i].r, sites[i].z + sites[i].r, i);
+				// the nearest site whose footprint holds the point, or -1
+				const auto siteAt = [&](double px, double pz)
+				{
+					int found = -1;
+					double best = 1e30;
+					siteGrid.each(px, pz, px, pz, [&](std::size_t i)
+					{
+						const double d = std::hypot(px - sites[i].x, pz - sites[i].z);
+						if (d <= sites[i].r && d < best)
+						{
+							best = d;
+							found = static_cast<int>(i);
+						}
+					});
+					return found;
+				};
+				std::vector<Tally> perSite(sites.size());
+				WallChain ourChain, shipChain; // wall outlines of ours and of the shipped meshes (kenshi-k16.7.390)
+				const auto tally = [&](int site, auto&& add)
+				{
+					if (site >= 0)
+					{
+						add(row.dd);
+						add(perSite[static_cast<std::size_t>(site)]);
+					}
+				};
 				for (const knav::native::Mesh& m : meshes)
 				{
 					std::vector<double> areas(m.faces.size());
@@ -389,9 +586,9 @@ int main(int argc, char** argv)
 						{
 							const std::size_t edge = f.startEdge + k, before = f.startEdge + (k + f.numEdges - 1) % f.numEdges;
 							const auto &a = m.vertices[m.edges[edge].a], &b = m.vertices[m.edges[before].a], &n = m.vertices[m.edges[edge].b];
-							const bool shipStraight = m.wall(edge) && m.wall(before) && straightCorner(b[0], b[2], a[0], a[2], n[0], n[2]);
-							row.shipStraight += shipStraight;
-							row.shipStraightBy[shipClass] += shipStraight;
+							row.shipStraightPoly += m.wall(edge) && m.wall(before) && straightCorner(b[0], b[2], a[0], a[2], n[0], n[2]);
+							if (m.wall(edge))
+								shipChain.add(m.interior() ? 1000 + (&m - meshes.data()) : static_cast<long long>(shipClass), a[0], a[2], n[0], n[2], shipClass, -1);
 							const std::int32_t opposite = m.edges[edge].oppositeFace;
 							if (opposite >= 0 && static_cast<std::size_t>(opposite) < m.faces.size())
 								dsu.join(i, static_cast<std::size_t>(opposite));
@@ -463,6 +660,8 @@ int main(int argc, char** argv)
 						}
 						Dsu dsu(polys), dsuShut(polys);
 						std::vector<double> areas(polys, 0.0);
+						std::vector<int> zoneSite(polys, -1); // per live polygon: the doodad site it lies on
+						std::vector<int> boundarySite; // per boundaryList entry
 						std::vector<std::vector<Poly>> shapes; // per tile, kept for the interactables' test
 						struct Covered { std::size_t interior, poly; double area; };
 						std::vector<Covered> covered;
@@ -488,6 +687,60 @@ int main(int argc, char** argv)
 						{
 							shapes.push_back(polysOfTile(tile));
 							const std::vector<Poly>& shape = shapes.back();
+							// NAVCHECK_HEIGHT_CHECK=1: heightAt against Detour's getPolyHeight at 20 points per polygon (a stderr line per tile; the selftest wants bad 0)
+							if (std::getenv("NAVCHECK_HEIGHT_CHECK"))
+							{
+								static dtNavMeshQuery query;
+								query.init(&nav, 16);
+								std::size_t samples = 0, bad = 0;
+								double worst = 0;
+								unsigned seed = 12345;
+								const auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.0; };
+								for (std::size_t i = 0; i < shape.size(); ++i)
+								{
+									const Poly& sp = shape[i];
+									if (tile->polys[i].getType() == DT_POLYTYPE_OFFMESH_CONNECTION || sp.xz.size() < 3)
+										continue;
+									double twice = 0;
+									for (std::size_t j = 0; j < sp.xz.size(); ++j)
+										twice += sp.xz[j][0] * sp.xz[(j + 1) % sp.xz.size()][1] - sp.xz[(j + 1) % sp.xz.size()][0] * sp.xz[j][1];
+									if (twice < 8) // slivers (under 4 u2): the float position decides the triangle
+										continue;
+									const dtPolyRef ref = nav.getPolyRefBase(tile) | static_cast<dtPolyRef>(i);
+									for (int n = 0; n < 20; ++n)
+									{
+										const std::size_t k = 1 + static_cast<std::size_t>(rnd() * (sp.xz.size() - 2));
+										double u = rnd(), v = rnd();
+										if (u + v > 1) { u = 1 - u; v = 1 - v; }
+										const P2 at{ sp.xz[0][0] + u * (sp.xz[k][0] - sp.xz[0][0]) + v * (sp.xz[k + 1][0] - sp.xz[0][0]), sp.xz[0][1] + u * (sp.xz[k][1] - sp.xz[0][1]) + v * (sp.xz[k + 1][1] - sp.xz[0][1]) };
+										const float pos[3] = { static_cast<float>(at[0]), 0.0f, static_cast<float>(at[1]) };
+										float h = 0;
+										if (dtStatusFailed(query.getPolyHeight(ref, pos, &h)))
+											continue; // a point on a seam the float rounding put outside
+										++samples;
+										const double diff = std::abs(heightAt(sp, { pos[0], pos[2] }) - h); // at the float position Detour was given
+										worst = std::max(worst, diff);
+										bad += diff > 0.01;
+									}
+								}
+								std::fprintf(stderr, "HEIGHTCHECK %d %d samples %zu bad %zu worst %.4f\n", x, z, samples, bad, worst);
+							}
+							// the doodad site a polygon lies on: a top polygon (kTopFlag, not interior) whose centre is within the site's reach; ground never (kenshi-k16.7.387)
+							std::vector<int> siteOf(shape.size(), -1);
+							for (std::size_t i = 0; i < shape.size() && !sites.empty(); ++i)
+							{
+								const dtPoly& tp = tile->polys[i];
+								if (tp.flags == 0 || tp.getType() == DT_POLYTYPE_OFFMESH_CONNECTION || !(tp.flags & knav::kTopFlag) || (tp.flags & knav::kInteriorFlag))
+									continue;
+								double cx = 0, cz = 0;
+								for (const P2& v : shape[i].xz)
+								{
+									cx += v[0];
+									cz += v[1];
+								}
+								if (!shape[i].xz.empty())
+									siteOf[i] = siteAt(cx / static_cast<double>(shape[i].xz.size()), cz / static_cast<double>(shape[i].xz.size()));
+							}
 							const auto dead = [&](int p) { return tile->polys[p].flags == 0 || tile->polys[p].getType() == DT_POLYTYPE_OFFMESH_CONNECTION; };
 							// a wall of the live mesh: no neighbour, or one the bake cut
 							const auto wall = [&](const dtPoly& poly, int e) { return poly.neis[e] == 0 || (!(poly.neis[e] & DT_EXT_LINK) && dead(poly.neis[e] - 1)); };
@@ -505,11 +758,13 @@ int main(int argc, char** argv)
 								if (poly.flags == 0)
 								{
 									row.cut += area; // cut by the bake (the world cull, a prune): not walkable
+									tally(siteOf[static_cast<std::size_t>(p)], [&](Tally& t) { t.cut += area; });
 									continue;
 								}
 								live.push_back(p);
 								const std::size_t at = base[tile] + static_cast<std::size_t>(p);
 								areas[at] = area;
+								zoneSite[at] = siteOf[static_cast<std::size_t>(p)];
 								row.ours += area;
 								bool flat = true;
 								for (double y : ring.ys)
@@ -523,6 +778,8 @@ int main(int argc, char** argv)
 								const bool thin = sliver(ring.xz, area);
 								row.slivers += thin;
 								row.sliverBy[cls] += thin;
+								if (thin)
+									tally(zoneSite[at], [&](Tally& t) { ++t.slivers; ++t.sliverBy[cls]; });
 								if (!uses.empty())
 								{
 									polyGrid.add(ring.x0, ring.z0, ring.x1, ring.z1, polyAt.size());
@@ -568,18 +825,23 @@ int main(int argc, char** argv)
 								for (int e = 0; e < poly.vertCount; ++e)
 								{
 									const unsigned short nei = poly.neis[e];
-									const int prev = (e + poly.vertCount - 1) % poly.vertCount;
 									const float* a = &tile->verts[poly.verts[e] * 3];
 									const float* b = &tile->verts[poly.verts[(e + 1) % poly.vertCount] * 3];
 									if (wall(poly, e))
 									{
-										const float* before = &tile->verts[poly.verts[prev] * 3];
-										const bool straightHere = wall(poly, prev) && straightCorner(before[0], before[2], a[0], a[2], b[0], b[2]);
-										row.straight += straightHere;
-										row.straightBy[cls] += straightHere;
+										ourChain.add(static_cast<long long>(cls), a[0], a[2], b[0], b[2], cls, zoneSite[at]);
+										const int prev = (e + poly.vertCount - 1) % poly.vertCount;
+										if (wall(poly, prev))
+										{
+											const float* before = &tile->verts[poly.verts[prev] * 3];
+											row.straightPoly += straightCorner(before[0], before[2], a[0], a[2], b[0], b[2]);
+										}
 										const auto q = [](float v) { return std::llround(v * kLattice); };
 										if (nei == 0)
+										{
 											boundaryList.push_back({ Quant{ { q(a[0]), q(a[2]), q(b[0]), q(b[2]) } }, { a[1], b[1] } });
+											boundarySite.push_back(zoneSite[at]);
+										}
 									} else if (nei & DT_EXT_LINK) {
 										bool linked = false;
 										for (unsigned int link = poly.firstLink; link != DT_NULL_LINK && !linked; link = tile->links[link].next)
@@ -589,12 +851,25 @@ int main(int argc, char** argv)
 										const float* hi = tile->header->bmax;
 										const auto on = [&](int axis, float edge) { return std::fabs(a[axis] - edge) < 0.01 && std::fabs(b[axis] - edge) < 0.01; };
 										const int dx = on(0, lo[0]) ? -1 : on(0, hi[0]) ? 1 : 0, dz = on(2, lo[2]) ? -1 : on(2, hi[2]) ? 1 : 0;
-										row.tileOpen += !linked && (dx != 0 || dz != 0) && nav.getTileAt(tile->header->x + dx, tile->header->y + dz, 0);
-									} else if (static_cast<int>(nei) - 1 > p) {
+										const bool stub = !linked && (dx != 0 || dz != 0) && nav.getTileAt(tile->header->x + dx, tile->header->y + dz, 0);
+										row.tileOpen += stub;
+										if (stub)
+											tally(sites.empty() ? -1 : siteAt((a[0] + b[0]) / 2, (a[2] + b[2]) / 2), [&](Tally& t) { ++t.tileOpen; });
+									} else if (nei != 0) {
+										// an internal neighbour must point back: a one-way edge is a wall to the clearance search from the far side
+										const dtPoly& far = tile->polys[nei - 1];
+										bool back = false;
+										for (int f = 0; f < far.vertCount && !back; ++f)
+											back = far.neis[f] == static_cast<unsigned short>(p + 1);
+										row.oneWay += !back;
+									}
+									if (!wall(poly, e) && !(nei & DT_EXT_LINK) && static_cast<int>(nei) - 1 > p) {
 										// an internal link: a riser when the partner's matching edge lies on another line in xz
 										const int q = nei - 1;
 										const dtPoly& other = tile->polys[q];
 										++row.links;
+										const int linkSite = siteOf[static_cast<std::size_t>(p)] >= 0 ? siteOf[static_cast<std::size_t>(p)] : siteOf[static_cast<std::size_t>(q)];
+										tally(linkSite, [&](Tally& t) { ++t.links; });
 										for (int f = 0; f < other.vertCount; ++f)
 											if (other.neis[f] == static_cast<unsigned short>(p + 1))
 											{
@@ -606,7 +881,10 @@ int main(int argc, char** argv)
 													const double dx = d0[0] - c0[0], dz = d0[2] - c0[2], l = std::hypot(dx, dz);
 													return l < 1e-9 ? std::hypot(p0[0] - c0[0], p0[2] - c0[2]) : std::abs((p0[0] - c0[0]) * dz - (p0[2] - c0[2]) * dx) / l;
 												};
-												row.steps += gap > kStepGap && std::max(across(a, c, d), across(b, c, d)) > kStepGap;
+												const bool riser = gap > kStepGap && std::max(across(a, c, d), across(b, c, d)) > kStepGap;
+												row.steps += riser;
+												if (riser)
+													tally(linkSite, [&](Tally& t) { ++t.steps; });
 												break;
 											}
 									}
@@ -625,6 +903,8 @@ int main(int argc, char** argv)
 										continue;
 									++row.foldPairs;
 									row.foldArea += area;
+									const int foldSite = siteOf[static_cast<std::size_t>(live[i])] >= 0 ? siteOf[static_cast<std::size_t>(live[i])] : siteOf[static_cast<std::size_t>(live[j])];
+									tally(foldSite, [&](Tally& t) { ++t.foldPairs; t.foldArea += area; });
 									row.foldWorst = std::max(row.foldWorst, area);
 								}
 						}
@@ -633,8 +913,10 @@ int main(int argc, char** argv)
 						for (const auto& [key, ys] : boundaryList)
 							byEnds[key].push_back(ys);
 						std::size_t pairedEdges = 0;
-						for (const auto& [key, ys] : boundaryList)
+						std::vector<std::size_t> pairedBySite(sites.size(), 0);
+						for (std::size_t entry = 0; entry < boundaryList.size(); ++entry)
 						{
+							const auto& [key, ys] = boundaryList[entry];
 							const auto other = byEnds.find(Quant{ { key.a[2], key.a[3], key.a[0], key.a[1] } });
 							if (other == byEnds.end() || (key.a[0] == key.a[2] && key.a[1] == key.a[3]))
 								continue;
@@ -642,16 +924,43 @@ int main(int argc, char** argv)
 								if (std::fabs(ys[0] - rys[1]) <= 0.3 && std::fabs(ys[1] - rys[0]) <= 0.3)
 								{
 									++pairedEdges; // seen from both sides: halved below
+									if (boundarySite[entry] >= 0)
+										++pairedBySite[static_cast<std::size_t>(boundarySite[entry])];
 									break;
 								}
 						}
 						row.open += pairedEdges / 2;
+						for (std::size_t i = 0; i < pairedBySite.size(); ++i)
+						{
+							row.dd.open += pairedBySite[i];
+							perSite[i].open += pairedBySite[i] / 2;
+						}
+						row.dd.open /= 2;
 						std::vector<double> parts;
 						components(dsu, areas, parts);
 						row.comps = parts.size();
 						row.island = outsideLargest(parts);
 						// reach: what joins the zone's largest component (its ground), with the doors open and with every door a wall
 						const std::size_t ground = largestRoot(dsu, areas), groundShut = largestRoot(dsuShut, areas);
+						// a component lying mostly on doodad footprints (never the ground's) is the doodad's: its count and area
+						{
+							std::unordered_map<std::size_t, std::array<double, 2>> byRoot; // area, area on a site
+							std::unordered_map<std::size_t, int> rootSite;
+							for (std::size_t i = 0; i < areas.size() && !sites.empty(); ++i)
+								if (areas[i] > 0)
+								{
+									auto& part = byRoot[dsu.find(i)];
+									part[0] += areas[i];
+									if (zoneSite[i] >= 0)
+									{
+										part[1] += areas[i];
+										rootSite.emplace(dsu.find(i), zoneSite[i]);
+									}
+								}
+							for (const auto& [root, part] : byRoot)
+								if (root != ground && part[1] * 2 > part[0])
+									tally(rootSite[root], [&](Tally& t) { ++t.comps; t.island += part[0]; });
+						}
 						for (const Covered& c : covered)
 						{
 							interiors[c.interior].reach += dsu.find(c.poly) == ground ? c.area : 0.0;
@@ -730,6 +1039,37 @@ int main(int argc, char** argv)
 						row.intCut += inner.cover > 0 && inner.reach < 0.95 * inner.cover;
 						row.intSealed += inner.cover > 0 && inner.reach >= 0.95 * inner.cover && inner.shut < 0.05 * inner.cover;
 					}
+				ourChain.straight([&](std::size_t cls, int site)
+				{
+					++row.straight;
+					++row.straightBy[cls];
+					if (site >= 0)
+					{
+						++row.dd.straight;
+						++row.dd.straightBy[cls];
+						++perSite[static_cast<std::size_t>(site)].straight;
+						++perSite[static_cast<std::size_t>(site)].straightBy[cls];
+					}
+				});
+				shipChain.straight([&](std::size_t cls, int) { ++row.shipStraight; ++row.shipStraightBy[cls]; });
+				// the columns are the rest: what lies off the doodad footprints (the dd_ columns hold the part on them)
+				const Tally dd = row.dd;
+				row.slivers -= dd.slivers;
+				row.straight -= dd.straight;
+				for (std::size_t k = 0; k < 3; ++k)
+				{
+					row.sliverBy[k] -= dd.sliverBy[k];
+					row.straightBy[k] -= dd.straightBy[k];
+				}
+				row.foldPairs -= dd.foldPairs;
+				row.foldArea -= dd.foldArea;
+				row.open -= dd.open;
+				row.tileOpen -= dd.tileOpen;
+				row.steps -= dd.steps;
+				row.links -= dd.links;
+				row.comps -= dd.comps;
+				row.island -= dd.island;
+				row.cut -= dd.cut;
 				const double ship = row.shipOut + row.shipInt;
 				std::printf("Z\t%d\t%d\t%s\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%zu\t%.3f\t%.3f\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%.0f\t%zu\t%.0f\t%zu\t%zu\t%zu\t%.3f\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu",
 					x, z, row.state.c_str(), row.hash.c_str(),
@@ -740,7 +1080,16 @@ int main(int argc, char** argv)
 					row.intCut, row.intSealed, row.useN, row.useEdge, row.useNone, row.useIsland, row.useOff, row.useSealed, row.shipUseOff);
 				for (const auto* by : { &row.sliverBy, &row.straightBy, &row.shipSliverBy, &row.shipStraightBy })
 					std::printf("\t%zu\t%zu\t%zu", (*by)[0], (*by)[1], (*by)[2]);
-				std::printf("\n");
+				dd.print();
+				std::printf("\t%zu\t%zu\t%zu\n", row.straightPoly, row.shipStraightPoly, row.oneWay);
+				// D: one row per doodad placement that holds any of the counts (the report names them)
+				for (std::size_t i = 0; i < perSite.size() && (row.state == "ok" || row.state == "noship"); ++i)
+					if (perSite[i].any())
+					{
+						std::printf("D\t%d\t%d\t%s\t%s\t%.0f\t%.0f", x, z, sites[i].source.c_str(), sites[i].name.c_str(), sites[i].x, sites[i].z);
+						perSite[i].print();
+						std::printf("\n");
+					}
 				if (row.state == "ok")
 					for (const ShipInterior& inner : interiors)
 						std::printf("I\t%d\t%d\t%s\t%s\t%.0f\t%.0f\t%.3f\t%.3f\t%.3f\n", x, z, inner.id.c_str(), inner.hash.c_str(), inner.cover, inner.area, inner.area > 0 ? inner.cover / inner.area : 0.0,

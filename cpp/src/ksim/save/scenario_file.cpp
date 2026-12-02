@@ -868,6 +868,17 @@ Placed apply(Simulation& sim, const kdata::GameData& gd, const CombatData& data,
 		box.x = box.useX = c.x;
 		box.y = box.useY = *ground;
 		box.z = box.useZ = c.z;
+		if (sim.navigation() != nullptr) // the use point is a mesh point (positions rule 3): the outdoor rule, or no use point
+		{
+			const std::optional<knav::MeshPoint> use = sim.navigation()->outdoorMesh(c.x, c.z);
+			box.hasUse = use.has_value();
+			if (use)
+			{
+				box.useX = use->x();
+				box.useY = use->y();
+				box.useZ = use->z();
+			}
+		}
 		box.ownerSid = c.owner == "player" ? sim.playerFactionSid() : c.owner;
 		state::Inventory stock;
 		stock.version = 1;

@@ -9,6 +9,7 @@
 #include "ksim/combat/combat_data.hpp"
 #include "ksim/ai/jobs.hpp"
 #include "ksim/ai/routines.hpp"
+#include "../src/ksim/world/world_resolvers.hpp"
 
 #include <algorithm>
 
@@ -239,6 +240,27 @@ void robotics()
 		flesh.tick(200);
 		test::require(flesh.entityOf(flesh.member).get<state::InteractTask>() == nullptr, "57: a robot kit went to a flesh injury");
 		std::cout << "  57: a medkit or a flesh-only patient gives the row nothing to do\n";
+	}
+	{
+		// k16.6.608 (rwh.226 section 2): a flesh-kit NPC medic counts a robotic injury on a patient in a bed or its own charge, not on one on the ground.
+		state::Fighter medic;
+		state::Fighter patient;
+		patient.parts.resize(1);
+		patient.parts[0].maxHealth = 100.0;
+		patient.parts[0].health = 50.0;
+		patient.parts[0].robotic = true;
+		const worldres::Kits fleshKit{true, false};
+		const auto treatable = [&](bool charge) { return worldres::treatableInjury(patient, fleshKit, worldres::bothCategories(medic, patient, charge)); };
+		test::require(treatable(false) == 0.0, "608: a flesh kit reached a robotic injury on the ground");
+		patient.machineUse.building = 7;
+		test::require(treatable(false) > 0.0, "608: a patient in a bed was not counted in both categories");
+		patient.machineUse = {};
+		test::require(treatable(true) > 0.0, "608: an own-faction charge was not counted in both categories");
+		medic.playerControlled = true;
+		test::require(treatable(true) == 0.0, "608: a player-controlled medic got the bypass");
+		medic.playerControlled = false;
+		test::require(!worldres::bothCategories(patient, patient, true), "608: self-aid got the bypass");
+		std::cout << "  608: the kit gate is bypassed for a bed or a charge, for an NPC medic only\n";
 	}
 }
 

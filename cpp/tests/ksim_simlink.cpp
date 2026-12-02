@@ -3390,7 +3390,7 @@ int main()
 			shooter->ranged = data->makeRanged(*crossbow, 0.5);
 			constexpr std::uint64_t kTurretKey = 0x1234567890abcdefULL;
 			// the arc's middle: toward +z, where the victim stands; mountTurret also puts the gunner in the turret machine (bit 26)
-			test::require(arena->mountTurret(rw.duel.player, kTurretKey, shooter->x, shooter->z, 0.0, shooter->ranged), "mountTurret refused the gunner");
+			test::require(arena->mountTurret(rw.duel.player, kTurretKey, shooter->x, shooter->y, shooter->z, 0.0, shooter->ranged), "mountTurret refused the gunner");
 			std::promise<int> portPromise;
 			ks::ServerOptions options;
 			options.onListening = [&portPromise](int listening) { portPromise.set_value(listening); };

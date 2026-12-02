@@ -736,6 +736,7 @@ void Simulation::runNewGame(const Command& command)
 		if (bounties[outcome.members.size()])
 			entity.set<state::CrimeRecord>(*bounties[outcome.members.size()]);
 		addPlayerMember(squad, id);
+		sheatheWeapon(id, true); // a start member idles with the weapon on the back, as the original's (k16.6.596)
 		if (outcome.members.empty())
 		{
 			const state::Fighter* leader = combat_->find(id);

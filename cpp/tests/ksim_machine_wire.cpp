@@ -304,7 +304,7 @@ int main()
 			gunner = sim.spawnFighter(std::move(f)).get<state::Id>()->value;
 			const kdata::RefCategory* gun = gd->find(turret->recordSid)->findRefs("gun turret");
 			test::require(gun != nullptr && !gun->entries.empty(), "the turret BUILDING names its gun");
-			test::require(const_cast<CombatArena*>(sim.combat())->mountTurret(gunner, turret->key, turret->x, turret->z, 0.0,
+			test::require(const_cast<CombatArena*>(sim.combat())->mountTurret(gunner, turret->key, turret->x, turret->y, turret->z, 0.0,
 				combatData->makeTurretGun(*gd, *gd->find(gun->entries.front().targetID))), "the gunner mounts the turret");
 		}
 

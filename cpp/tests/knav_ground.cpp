@@ -268,6 +268,68 @@ int main()
 		const kworld::Heightmap terrain = kworld::Heightmap::open(dataDir + "/newland/land/fullmap.tif");
 		const auto zoneBox = [](int zi, int zj, double& x0, double& z0) { x0 = kworld::kWorldMin + zi * kworld::kZoneSize; z0 = kworld::kWorldMin + zj * kworld::kZoneSize; };
 
+		// The slope rule cuts a too steep grid triangle beside a walkable one on the samples between the grid's (Params::slopeRefine, kenshi-ffmi.34).
+		// A made-up 9 x 9 grid of 36 u: flat to row 3; from row 3 to the half row after it a 30 degree foot, then 59 degrees up to row 4 and a wall
+		// beyond. On the grid's samples the triangles of row 3 are 48 degrees and go whole; cut, their foot (18 u deep) stays.
+		{
+			ground::Grid grid;
+			grid.nx = grid.nz = 9;
+			grid.step = 36;
+			const auto height = [](int j2) { return j2 <= 6 ? 0.0 : j2 == 7 ? 18 * std::tan(30 * 3.14159265358979 / 180) : 40.0 * (j2 - 6) / 2; };	// by half row
+			for (int j = 0; j < 9; ++j)
+				for (int i = 0; i < 9; ++i)
+					grid.y.push_back(height(2 * j));
+			for (int j = 0; j < 17; ++j)
+				for (int i = 0; i < 17; ++i)
+					grid.half.push_back(height(j));
+			const auto run = [&](bool refine, ground::Stats& stats)
+			{
+				ground::Params params;
+				params.slopeRefine = refine;
+				return ground::generate(grid, { { 144.0, 54.0 } }, {}, params, &stats);
+			};
+			const auto areaOf = [&](const knav::native::Mesh& mesh, bool& covered, double& worst)
+			{
+				double area = 0;
+				covered = false;
+				worst = 0;
+				for (const auto& f : mesh.faces)
+				{
+					const std::vector<P3> c = corners(mesh, f);
+					bool in = true;
+					for (std::size_t k = 0; k < c.size(); ++k)
+					{
+						const P3 &a = c[k], &b = c[(k + 1) % c.size()];
+						area += (a[0] * b[2] - b[0] * a[2]) / 2;
+						in = in && ((b[0] - a[0]) * (117.0 - a[2]) - (b[2] - a[2]) * (150.0 - a[0])) * ((b[0] - a[0]) * (c[(k + 2) % c.size()][2] - a[2]) - (b[2] - a[2]) * (c[(k + 2) % c.size()][0] - a[0])) >= 0;
+					}
+					covered = covered || in;
+					for (std::size_t k = 1; k + 1 < c.size(); ++k)
+					{
+						const P3 u{ c[k][0] - c[0][0], c[k][1] - c[0][1], c[k][2] - c[0][2] }, w{ c[k + 1][0] - c[0][0], c[k + 1][1] - c[0][1], c[k + 1][2] - c[0][2] };
+						const P3 n{ u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0] };
+						const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+						if (len > 1)
+							worst = std::max(worst, std::acos(std::min(1.0, std::fabs(n[1]) / len)) * 180 / 3.14159265358979);
+					}
+				}
+				return std::fabs(area);
+			};
+			ground::Stats off, on;
+			const knav::native::Mesh plain = run(false, off), cut = run(true, on);
+			bool coveredOff, coveredOn;
+			double worstOff, worstOn;
+			const double areaOff = areaOf(plain, coveredOff, worstOff), areaOn = areaOf(cut, coveredOn, worstOn);
+			std::cout << "slope foot: area " << areaOff << " -> " << areaOn << " u2, " << on.slopeRefined << " steep triangles kept a part (" << on.slopeRefinedArea << " u2), "
+				<< on.slopeRefinedWalkable << " walkable ones cut (" << on.slopeRefinedLost << " u2 lost), steepest " << worstOff << " -> " << worstOn << " deg\n";
+			test::require(std::fabs(areaOff - 8 * 3 * 36.0 * 36.0) < 1 && !coveredOff, "slope foot: without the rule the ground ends on grid row 3");
+			test::require(off.slopeRefined == 0 && on.slopeRefined >= 12, "slope foot: the too steep triangles of row 3 keep a part");
+			// the foot is 8 cells wide; the rule leaves the two triangles on the window rim whole
+			test::require(areaOn >= areaOff + 6 * 36.0 * 18.0 && areaOn <= areaOff + 8 * 36.0 * 18.0 + 1, "slope foot: the 18 u foot joins the ground, and nothing past it");
+			test::require(coveredOn, "slope foot: a point 9 u into the foot is on the ground");
+			test::require(worstOn <= 40.0 + kSlopeSlackDeg, "slope foot: no face is over the slope limit");
+		}
+
 		double x0, z0;
 		zoneBox(46, 16, x0, z0);
 		const Run zone = build(dataDir, terrain, x0, z0, x0 + kworld::kZoneSize, z0 + kworld::kZoneSize);

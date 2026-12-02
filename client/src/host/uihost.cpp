@@ -1279,6 +1279,15 @@ void update_ui(double dt)
 		{
 			printf("sim reply: %s\n", r.c_str());
 			if (ends(r, " REJECTED: no_room") && app.splitQuiet > 0) { app.splitQuiet--; continue; }	// the auto-split places it unit by unit
+			if (r.starts_with("sleep ") || r.starts_with("put in "))	// a bed's or a cage's (a carrier's order 60 action 9 is the put-in): worded here, never the raw label and key
+			{
+				const bool putIn = r.starts_with("put in ");
+				const char* text = nullptr;
+				if (ends(r, " REJECTED: occupied")) { text = putIn ? "The cage is full." : "That bed is taken."; }
+				else if (ends(r, " REJECTED: not_allowed")) { text = putIn ? "You can't put them in there now." : "You can't sleep there now."; }
+				else if (ends(r, " REJECTED: bad_target")) { text = putIn ? "That is not a cage." : "That is not a bed."; }
+				if (text) { printf("message: %s\n", text); ui::message(text); continue; }
+			}
 			if (ends(r, " REJECTED: no_room") || ends(r, " REJECTED: occupied")) { ui::message("No room for that item."); }
 			if (r.starts_with("item stats REJECTED")) { continue; }	// a stale version: the next INVENTORY's version is asked anew
 			if (ends(r, " REJECTED: stale")) { continue; }	// the gear queue's: re-sent once, then its own message (gear_orders_frame, k16.20.14.2)

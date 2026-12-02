@@ -11,6 +11,7 @@
 // (a floor / level id the sim has no model of) and building+0xc2 are not kept (UNSURE: see the selection's note).
 
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <vector>
 
@@ -40,6 +41,7 @@ struct Alarm
 	double x = 0.0; // +0x30
 	double z = 0.0;
 	double life = kLifetime; // +0x24
+	double y = std::numeric_limits<double>::quiet_NaN(); // the event's mesh height (positions 6, C2); NaN = none (an older save)
 };
 
 class Board
@@ -47,7 +49,7 @@ class Board
 public:
 	// 1409335e0: an existing alarm of this kind and owner is refreshed in place (building, raiser and position; NOT the lifetime),
 	// else a new one is made with the full lifetime. Returns the alarm.
-	const Alarm& raise(int town, std::uint8_t kind, double x, double z, std::uint64_t building, std::uint64_t owner, std::uint64_t raiser)
+	const Alarm& raise(int town, std::uint8_t kind, double x, double y, double z, std::uint64_t building, std::uint64_t owner, std::uint64_t raiser)
 	{
 		std::vector<Alarm>& list = towns_[town];
 		for (Alarm& held : list)
@@ -57,6 +59,7 @@ public:
 			held.building = building;
 			held.raiser = raiser;
 			held.x = x;
+			held.y = y;
 			held.z = z;
 			return held;
 		}
@@ -67,6 +70,7 @@ public:
 		made.raiser = raiser;
 		made.building = building;
 		made.x = x;
+		made.y = y;
 		made.z = z;
 		list.push_back(made);
 		return list.back();

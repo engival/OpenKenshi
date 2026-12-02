@@ -278,6 +278,18 @@ struct Resolver
 		return 0;
 	}
 
+	// A cage: a functionality whose `function` is 8 (the sim's routines::kFunctionCage; a Prisoner Cage, or a cage piece of a Slave Shop, Police Station, Prison or Faction HQ layout)
+	bool isCage(const kdata::Record& rec)
+	{
+		const kdata::RefCategory* functionality = rec.findRefs("functionality");
+		for (size_t i = 0; functionality && i < functionality->entries.size(); i++)
+		{
+			const kdata::Record* function = gd.find(functionality->entries[i].targetID);
+			if (function && function->intOr("function", 0) == 8) { return true; }
+		}
+		return false;
+	}
+
 	// MATERIAL_SPEC `tile X` / `tile Y`, which scale the mesh UVs (mesh.glsl v_uv = texcoord0 * tile.xy). A 0 is not a collapse: the only three
 	// records that say a zero tile are hanging lamps (indoor_lamp1 behind the Ceiling Lamp, Indoor_GAS LAMP, Old-World_Flouresc-Light, all tile Y 0)
 	// and the original draws their shade from the whole texture, not a single texel row (kenshi-k16.2.203.1). 0 reads as 1, as the light bake
@@ -640,10 +652,19 @@ void addFurniture(BuildingSet& set, Resolver& rs, const kdata::GameData& gd, con
 		std::tie(f.firstOwnLight, f.ownLightCount) = rs.ownLightsOf(*target);
 		std::tie(f.firstNode, f.nodeCount) = rs.nodesOf(*target);
 		f.animation = rs.animationOf(*target);
+		if (!exterior && rs.isCage(*target))
+		{
+			f.cageKey = key;
+			set.cageSlots[key]++;
+			const auto at = std::find(set.names.begin(), set.names.end(), target->name);
+			f.cageName = (uint32_t)(at - set.names.begin());
+			if (at == set.names.end()) { set.names.push_back(target->name); }
+		}
 		f.firstPart = (uint32_t)set.partRefs.size();
 		f.partCount = (uint32_t)chosen.size();
 		for (const uint32_t id : chosen) { set.partRefs.push_back(id); }
 		if (chosen.empty()) { set.meshless.push_back(f); set.furnitureInstances++; continue; }	// numbered after every drawn instance (loadBuildings)
+		if (f.cageKey) { set.cagePieces.push_back((uint32_t)set.instances.size()); }
 		(exterior ? set.cells : set.interiorCells)[kworld::zoneIndexOf(kworld::zoneCellOf(f.x, f.z))].push_back((uint32_t)set.instances.size());
 		set.instances.push_back(f);
 		set.furnitureInstances++;
@@ -706,6 +727,8 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 			std::tie(b.firstOwnLight, b.ownLightCount) = rs.ownLightsOf(*building);	// campfire light (read, drawn in slice 2)
 			std::tie(b.firstNode, b.nodeCount) = rs.nodesOf(*building);
 			b.animation = rs.animationOf(*building);
+			const uint64_t cageKey = kworld::doorKey(kworld::placementId(p));
+			if (rs.isCage(*building)) { b.cageKey = cageKey; b.cageName = b.nameId; set.cageSlots[cageKey]++; }
 			const uint32_t index = (uint32_t)set.instances.size();
 			const uint64_t key = kworld::doorKey(kworld::placementId(p));	// the wire's `building` for its doors, characters and layout containers
 			set.cells[kworld::zoneIndexOf(kworld::zoneCellOf(p.x, p.z))].push_back(index);
