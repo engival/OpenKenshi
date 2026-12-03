@@ -25,9 +25,28 @@ void write(const fs::path& path, const std::string& text)
 	std::ofstream(path) << text;
 }
 
+// Portable set / unset (MinGW has neither setenv nor unsetenv; an empty _putenv_s value removes the variable; kenshi-k16.15.106).
+void setVar(const char* name, const std::string& value)
+{
+#ifdef _WIN32
+	_putenv_s(name, value.c_str());
+#else
+	::setenv(name, value.c_str(), 1);
+#endif
+}
+
+void unsetVar(const char* name)
+{
+#ifdef _WIN32
+	_putenv_s(name, "");
+#else
+	::unsetenv(name);
+#endif
+}
+
 std::uint64_t keyWith(const fs::path& list)
 {
-	setenv("KSIM_SOLID_FEATURES", list.c_str(), 1);
+	setVar("KSIM_SOLID_FEATURES", list.string());
 	ksim::NativeCacheOptions cache;
 	cache.worldKey = 0x1234;
 	return ksim::MeshNavigator::cacheKey(cache);
@@ -72,10 +91,18 @@ int main(int argc, char**)
 		std::error_code ec;
 		const fs::path bin = scratch / "install";
 		fs::create_directories(bin);
-		fs::copy_file(kutil::executablePath(ec), bin / "t", fs::copy_options::overwrite_existing);
+#ifdef _WIN32
+		const fs::path copy = bin / "t.exe";
+#else
+		const fs::path copy = bin / "t";
+#endif
+		fs::copy_file(kutil::executablePath(ec), copy, fs::copy_options::overwrite_existing);
 		for (const char* name : { "solid_features.tsv", "roads.tsv", "roads_normalized.tsv" })
 			write(bin / "simdata" / "fixups" / name, header);
-		const int status = std::system(("env -u KSIM_SOLID_FEATURES -u KSIM_ROAD_FIXUPS -u KSIM_ROAD_NORMALIZED '" + (bin / "t").string() + "' child").c_str());
+		// The child inherits this environment: clear the overrides here (no `env -u` on Windows).
+		for (const char* name : { "KSIM_SOLID_FEATURES", "KSIM_ROAD_FIXUPS", "KSIM_ROAD_NORMALIZED" })
+			unsetVar(name);
+		const int status = std::system(("\"" + copy.string() + "\" child").c_str());
 		test::require(status == 0, "the install-tree child failed");
 		fs::remove_all(scratch);
 		return 0;
