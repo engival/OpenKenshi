@@ -2,27 +2,27 @@
 # ref: a bead id or `kenshi-bug` (the original does the same, left as is). The list may only shrink without a bead; knav_navvalid reports a listed case that now passes.
 key	ref	note
 0:door_on_mesh:1073-gamedata.base:*	kenshi-k16.7.467	mesh: 2 door(s) with no door polygons (gate Defensive Gate III) [Slave Farm]
-2:door_to_door:1073-gamedata.base:*	kenshi-k16.7.466	unexplained: 7 case(s), see docs/reviews/2026-12-03-navvalid-towns [Slave Farm]
+2:door_to_door:1073-gamedata.base:*	kenshi-k16.7.470	mesh: 7 case(s), Storm House door passes only a body under 4 u (exe clearance rule rwh.400); docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Slave Farm]
 0:door_on_mesh:1075-gamedata.base:*	kenshi-k16.7.468	mesh: 1 door(s) with no door polygons (gate Ancient Lab Ramp Gate) [Ancient Tech Lab]
 0:door_on_mesh:1075-gamedata.base#2:*	kenshi-k16.7.468	mesh: 1 door(s) with no door polygons (gate Ancient Lab Ramp Gate) [Ancient Tech Lab]
 0:door_on_mesh:1078-gamedata.base:*	kenshi-k16.7.467	mesh: 2 door(s) with no door polygons (gate Ancient Lab Ramp, gate Makeshift Gate) [Heft]
-2:door_to_gate_out:1081-gamedata.base:*	kenshi-k16.7.466	unexplained: 24 case(s), see docs/reviews/2026-12-03-navvalid-towns [Manhunter Base]
-2:gate_out_to_door:1081-gamedata.base:*	kenshi-k16.7.466	unexplained: 24 case(s), see docs/reviews/2026-12-03-navvalid-towns [Manhunter Base]
+2:door_to_gate_out:1081-gamedata.base:*	kenshi-k16.7.467	mesh: 24 case(s), Defensive Gate II door polygons cover only the slab ends; docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Manhunter Base]
+2:gate_out_to_door:1081-gamedata.base:*	kenshi-k16.7.467	mesh: 24 case(s), Defensive Gate II door polygons cover only the slab ends; docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Manhunter Base]
 0:door_on_mesh:1082-gamedata.base:*	kenshi-k16.7.467	mesh: 2 door(s) with no door polygons (gate Defensive Gate III, gate Lagoon Platform) [Flats Lagoon]
 0:door_on_mesh:1200-gamedata.base:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [Tengu's Vault]
 0:door_on_mesh:1201-gamedata.base:*	kenshi-k16.7.467	mesh: 2 door(s) with no door polygons (gate Makeshift Gate) [Mud Town]
 0:door_on_mesh:1220-gamedata.base:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [Port North]
 0:door_on_mesh:1222-gamedata.base#2:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [Fishing Village]
-1:gate_out_reaches_door:1222-gamedata.base#2:*	kenshi-k16.7.466	unexplained: 1 case(s), see docs/reviews/2026-12-03-navvalid-towns [Fishing Village]
-2:door_to_door:1222-gamedata.base#2:*	kenshi-k16.7.466	unexplained: 9 case(s), see docs/reviews/2026-12-03-navvalid-towns [Fishing Village]
+1:gate_out_reaches_door:1222-gamedata.base#2:*	kenshi-k16.7.472	mesh: 1 case(s), door set is an island (door strip slivers / upper floor cut off); docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Fishing Village]
+2:door_to_door:1222-gamedata.base#2:*	kenshi-k16.7.472	mesh: 9 case(s), door set is an island (door strip slivers / upper floor cut off); docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Fishing Village]
 0:door_on_mesh:12628-Newwworld.mod:*	kenshi-k16.7.468	mesh: 1 door(s) with no door polygons (building Stationhouse) [Blister Hill]
-2:door_to_gate_out:12628-Newwworld.mod:*	kenshi-k16.7.466	unexplained: 22 case(s), see docs/reviews/2026-12-03-navvalid-towns [Blister Hill]
-2:gate_out_to_door:12628-Newwworld.mod:*	kenshi-k16.7.466	unexplained: 22 case(s), see docs/reviews/2026-12-03-navvalid-towns [Blister Hill]
+2:door_to_gate_out:12628-Newwworld.mod:*	kenshi-k16.7.471	mesh: 22 case(s), gate 854809: inner gate or ring gap; docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Blister Hill]
+2:gate_out_to_door:12628-Newwworld.mod:*	kenshi-k16.7.471	mesh: 22 case(s), gate 854809: inner gate or ring gap; docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Blister Hill]
 0:door_on_mesh:1365-gamedata.base#2:*	kenshi-k16.7.468	mesh: 1 door(s) with no door polygons (gate Wall B Solo Gate) [Empty Ruin]
 0:door_on_mesh:1532821-rebirth.mod:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [Free Settlement]
 0:door_on_mesh:1785-gamedata.base:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [Stone Camp]
-1:gate_out_reaches_door:18923-Newwworld.mod#2:*	kenshi-k16.7.466	unexplained: 1 case(s), see docs/reviews/2026-12-03-navvalid-towns [Holy Military Base]
-2:door_to_door:18923-Newwworld.mod#2:*	kenshi-k16.7.466	unexplained: 8 case(s), see docs/reviews/2026-12-03-navvalid-towns [Holy Military Base]
+1:gate_out_reaches_door:18923-Newwworld.mod#2:*	kenshi-k16.7.470	mesh: 1 case(s), Storm House door passes only a body under 4 u (exe clearance rule rwh.400); docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Holy Military Base]
+2:door_to_door:18923-Newwworld.mod#2:*	kenshi-k16.7.470	mesh: 8 case(s), Storm House door passes only a body under 4 u (exe clearance rule rwh.400); docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Holy Military Base]
 0:door_on_mesh:18948-Newwworld.mod:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Makeshift Gate) [Holy Mines]
 0:door_on_mesh:18948-Newwworld.mod#2:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [Holy Mines]
 0:door_on_mesh:18948-Newwworld.mod#3:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [Holy Mines]
@@ -34,8 +34,8 @@ key	ref	note
 0:door_on_mesh:44853-rebirth.mod:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [Dust King Tower]
 0:door_on_mesh:46401-Newwworld.mod#2:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Makeshift Gate) [Gatherer Village]
 0:door_on_mesh:49365-rebirth.mod:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [Berserker Village]
-2:door_to_gate_out:49368-rebirth.mod:*	kenshi-k16.7.466	unexplained: 9 case(s), see docs/reviews/2026-12-03-navvalid-towns [Flotsam Village]
-2:gate_out_to_door:49368-rebirth.mod:*	kenshi-k16.7.466	unexplained: 9 case(s), see docs/reviews/2026-12-03-navvalid-towns [Flotsam Village]
+2:door_to_gate_out:49368-rebirth.mod:*	kenshi-k16.7.467	mesh: 9 case(s), Defensive Gate II door polygons cover only the slab ends; docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Flotsam Village]
+2:gate_out_to_door:49368-rebirth.mod:*	kenshi-k16.7.467	mesh: 9 case(s), Defensive Gate II door polygons cover only the slab ends; docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Flotsam Village]
 0:door_on_mesh:49369-rebirth.mod:*	kenshi-k16.7.468	mesh: 1 door(s) with no door polygons (gate Ancient Lab Ramp) [Suspicious Lab]
 0:door_on_mesh:49386-rebirth.mod:*	kenshi-k16.7.467	mesh: 2 door(s) with no door polygons (gate Defensive Gate III) [World's End]
 0:door_on_mesh:49942-rebirth.mod:*	kenshi-k16.7.467	mesh: 2 door(s) with no door polygons (gate Defensive Gate III) [Okran's Fist]
@@ -53,8 +53,8 @@ key	ref	note
 0:door_on_mesh:55651-rebirth.mod:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Makeshift Gate) [Sho-Battai]
 0:door_on_mesh:55657-rebirth.mod:*	kenshi-k16.7.467	mesh: 2 door(s) with no door polygons (gate Defensive Gate III) [Okran's Shield]
 0:door_on_mesh:55661-rebirth.mod:*	kenshi-k16.7.468	mesh: 1 door(s) with no door polygons (gate Ancient Lab Ramp) [Trader's Edge]
-1:gate_out_reaches_door:55661-rebirth.mod:*	kenshi-k16.7.466	unexplained: 1 case(s), see docs/reviews/2026-12-03-navvalid-towns [Trader's Edge]
-2:door_to_door:55661-rebirth.mod:*	kenshi-k16.7.466	unexplained: 4 case(s), see docs/reviews/2026-12-03-navvalid-towns [Trader's Edge]
+1:gate_out_reaches_door:55661-rebirth.mod:*	kenshi-k16.7.473	mesh: 1 case(s), door set is an island (door strip slivers / upper floor cut off); docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Trader's Edge]
+2:door_to_door:55661-rebirth.mod:*	kenshi-k16.7.473	mesh: 4 case(s), door set is an island (door strip slivers / upper floor cut off); docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Trader's Edge]
 0:door_on_mesh:55662-rebirth.mod:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [The Bastion]
 0:door_on_mesh:58703-rebirth.mod:*	kenshi-k16.7.468	mesh: 1 door(s) with no door polygons (gate Ancient Lab Ramp) [Crumbling Labs]
 0:door_on_mesh:63140-rebirth.mod:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [The Old Prison]
@@ -70,16 +70,16 @@ key	ref	note
 0:door_on_mesh:96390-Dialogue.mod:*	kenshi-k16.7.468	mesh: 1 door(s) with no door polygons (gate Ancient Lab Ramp) [Island Lab]
 0:door_on_mesh:964-gamedata.base:*	kenshi-k16.7.467	mesh: 2 door(s) with no door polygons (gate Defensive Gate III, gate Makeshift Gate) [Eyesocket]
 0:door_on_mesh:96519-Dialogue.mod:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [Black Dog HQ]
-1:gate_out_reaches_door:97071-Dialogue.mod:*	kenshi-k16.7.466	unexplained: 1 case(s), see docs/reviews/2026-12-03-navvalid-towns [Cult Village]
-2:door_to_door:97071-Dialogue.mod:*	kenshi-k16.7.466	unexplained: 5 case(s), see docs/reviews/2026-12-03-navvalid-towns [Cult Village]
-2:door_to_gate_out:97071-Dialogue.mod:*	kenshi-k16.7.466	unexplained: 6 case(s), see docs/reviews/2026-12-03-navvalid-towns [Cult Village]
-2:gate_out_to_door:97071-Dialogue.mod:*	kenshi-k16.7.466	unexplained: 5 case(s), see docs/reviews/2026-12-03-navvalid-towns [Cult Village]
+1:gate_out_reaches_door:97071-Dialogue.mod:*	kenshi-k16.7.472	mesh: 1 case(s), door set is an island (door strip slivers / upper floor cut off); docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Cult Village]
+2:door_to_door:97071-Dialogue.mod:*	kenshi-k16.7.472	mesh: 5 case(s), door set is an island (door strip slivers / upper floor cut off); docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Cult Village]
+2:door_to_gate_out:97071-Dialogue.mod:*	kenshi-k16.7.467	mesh: 6 case(s), Defensive Gate II door polygons cover only the slab ends; docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Cult Village]
+2:gate_out_to_door:97071-Dialogue.mod:*	kenshi-k16.7.467	mesh: 5 case(s), Defensive Gate II door polygons cover only the slab ends; docs/reviews/2026-12-03-navvalid-towns/unexplained.md [Cult Village]
 0:door_on_mesh:98552-rebirth.mod:*	kenshi-k16.7.467	mesh: 1 door(s) with no door polygons (gate Defensive Gate III) [Expedition 5]
 0:door_on_mesh:95726-rebirth.mod:*	kenshi-k16.7.468	mesh: 1 gate (Tower of Abuse) with no door polygons; its placement id has a space
-2:door_to_gate_out:1533492-__world reactions Slavers.mod:*	kenshi-k16.7.466	unexplained: 21 case(s), see docs/reviews/2026-12-03-navvalid-towns
-2:door_to_gate_out:1533495-__world reactions Slavers.mod:*	kenshi-k16.7.466	unexplained: 12 case(s), see docs/reviews/2026-12-03-navvalid-towns
-2:gate_out_to_door:1533492-__world reactions Slavers.mod:*	kenshi-k16.7.466	unexplained: 21 case(s), see docs/reviews/2026-12-03-navvalid-towns
-2:gate_out_to_door:1533495-__world reactions Slavers.mod:*	kenshi-k16.7.466	unexplained: 12 case(s), see docs/reviews/2026-12-03-navvalid-towns
+2:door_to_gate_out:1533492-__world reactions Slavers.mod:*	kenshi-k16.7.467	mesh: 21 case(s), Defensive Gate II door polygons cover only the slab ends; docs/reviews/2026-12-03-navvalid-towns/unexplained.md
+2:door_to_gate_out:1533495-__world reactions Slavers.mod:*	kenshi-k16.7.467	mesh: 12 case(s), Defensive Gate II door polygons cover only the slab ends; docs/reviews/2026-12-03-navvalid-towns/unexplained.md
+2:gate_out_to_door:1533492-__world reactions Slavers.mod:*	kenshi-k16.7.467	mesh: 21 case(s), Defensive Gate II door polygons cover only the slab ends; docs/reviews/2026-12-03-navvalid-towns/unexplained.md
+2:gate_out_to_door:1533495-__world reactions Slavers.mod:*	kenshi-k16.7.467	mesh: 12 case(s), Defensive Gate II door polygons cover only the slab ends; docs/reviews/2026-12-03-navvalid-towns/unexplained.md
 2:door_to_gate_out:1222-gamedata.base#2:*	kenshi-k16.7.467	mesh: consequence of the town's gate door without door polygons (cannot be shut): 10 case(s)
 2:door_to_gate_out:55661-rebirth.mod:*	kenshi-k16.7.467	mesh: consequence of the town's gate door without door polygons (cannot be shut): 5 case(s)
 2:gate_out_to_door:1222-gamedata.base#2:*	kenshi-k16.7.467	mesh: consequence of the town's gate door without door polygons (cannot be shut): 9 case(s)
