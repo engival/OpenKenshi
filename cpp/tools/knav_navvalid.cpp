@@ -3,7 +3,8 @@
 //   knav_navvalid TREE REVIEWED GENERATED KNOWN TOWN_ID...     rows on stdout, the summary per level too; exit 1 on a failure not in KNOWN
 //   knav_navvalid --header                                      the header lines alone
 // REVIEWED: cpp/tests/nav_towns.tsv (enclosed per town; '#' lines before the header). GENERATED: tools/nav_towns.py's output (gates, buildings).
-// KNOWN: cpp/tests/nav_known_failures.tsv: key, bead (or `kenshi-bug`), note; key = level:rule:town_id:from:to:doors.
+// KNOWN: cpp/tests/nav_known_failures.tsv: key, bead (or `kenshi-bug`), note; key = level:rule:town_id:from:to:doors; a key ending in `*` lists
+// every case that starts with it (one row for a town's cases of one cause).
 // Every route is planned as the sim plans one (knav::planRoute, body radius 4 u); "reaches" is as in knav_navroutes. A source's floods are the
 // planned routes to every target of its level (a town's few dozen doors; the 4 u clearance search is the sim's own, not a plain component label).
 // Points: a building door is the centre of its mesh door polygons (key = doorKey("<placement>#<index>")); a gate's in / out point is the
@@ -338,11 +339,14 @@ int main(int argc, char** argv)
 			for (const Case& c : cases)
 			{
 				const std::string key = keyName(c, id);
-				const bool listed = known.count(key) != 0;
-				seen.insert(key);
+				std::string hit = known.count(key) != 0 ? key : "";
+				for (const auto& [k, ref] : known)
+					if (hit.empty() && k.size() > 1 && k.back() == '*' && key.compare(0, k.size() - 1, k, 0, k.size() - 1) == 0) hit = k;
+				const bool listed = !hit.empty();
+				seen.insert(hit.empty() ? key : hit);
 				unlisted += listed ? 0 : 1;
 				std::printf("F\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%.1f\t%.1f\t%s\n", listed ? "known" : "NEW", c.level, c.rule.c_str(), id.c_str(), c.from.c_str(), c.to.c_str(),
-					c.doors.c_str(), c.result.c_str(), c.x, c.y, c.z, listed ? known[key].c_str() : "");
+					c.doors.c_str(), c.result.c_str(), c.x, c.y, c.z, listed ? known[hit].c_str() : "");
 			}
 			for (const auto& [lr, t] : tally)
 				std::printf("S\t%d\t%s\t%s\t%d\t%d\t\n", lr.first, lr.second.c_str(), id.c_str(), t.first, t.second);

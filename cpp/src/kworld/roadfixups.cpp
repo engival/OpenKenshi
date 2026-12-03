@@ -526,7 +526,7 @@ std::vector<RoadFixupResult> applyImpl(std::vector<RoadNetwork::Road>& roads, co
 				continue;
 			}
 			// A run end may be a point on one of road_b's segments (a T), so the guard is the distance to road_b's polyline.
-			const auto far = [&](const Marker& a)
+			const auto offRoadB = [&](const Marker& a) // not `far`: a windows.h macro (kutil/executable.hpp pulls it in on Windows, kenshi-k16.15.104)
 			{
 				double best = 1.0e30;
 				for (int k = 0; k + 1 < countB; ++k)
@@ -537,7 +537,7 @@ std::vector<RoadFixupResult> applyImpl(std::vector<RoadNetwork::Road>& roads, co
 				}
 				return best > kPairGuard;
 			};
-			if (far(base[row.index]) || far(base[row.indexEnd]))
+			if (offRoadB(base[row.index]) || offRoadB(base[row.indexEnd]))
 			{
 				result.why = "guard mismatch: the run ends do not lie on road_b";
 				continue;

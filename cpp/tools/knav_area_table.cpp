@@ -32,10 +32,10 @@
 #include <unordered_map>
 #include <vector>
 
+#include "tool_args.hpp"
 #ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
-#include "tool_args.hpp"
 #endif
 
 namespace
