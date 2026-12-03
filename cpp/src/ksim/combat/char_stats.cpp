@@ -337,7 +337,7 @@ Simulation::CharStats Simulation::charStats(std::uint64_t id) const
 	if (f.dead)
 		stats.state = 4;
 	else if (f.cageBuilding != 0)
-		stats.state = cageDoorLocked(f.cageBuilding) ? 5 : 6;
+		stats.state = cageDoorLocked(f.cageBuilding, f.cageSlot) ? 5 : 6;
 	else if (f.unconscious)
 		stats.state = 3;
 	else if (f.asleep)

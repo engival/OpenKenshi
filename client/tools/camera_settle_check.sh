@@ -8,6 +8,7 @@
 # correction's; a 70 u/s sprint is 1.2 u a frame; on the base the eye steps the whole 10 u in the nudge frame). The nudge must have hit.
 # Settle off (look.settle_tau 0 = the base behaviour) must FAIL: pass SETTLE_TAU=0 to see it (the check then exits 1).
 # Exit 0 PASS, 1 FAIL.  usage: camera_settle_check.sh OUT_DIR [PORT]   (PORT in 47830-47839)
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/../.." && pwd)

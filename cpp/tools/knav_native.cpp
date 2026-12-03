@@ -11,6 +11,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -24,6 +25,7 @@ int usage()
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_native OUT [--navtiles DIR] [--region RX RZ [RX1 RZ1]]", { "--navtiles", "--region" });
 	try
 	{
 		if (argc < 2)

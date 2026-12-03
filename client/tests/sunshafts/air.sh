@@ -4,6 +4,7 @@
 # ON_SHAFTS, default 1; render.dust_motes ON_MOTES, default 1) and the off state (both 0), in the overlap mode and, with LOCK=1 (default), in lockstep.
 # Measure: the mean grey of the 1280x720 shot's air (rows 0..500, the minimap box masked) must beat the off state by MIN_SUN (default 8) for the shaft and MIN_MOTES (default 2) for the motes.
 # ON_SHAFTS=0 ON_MOTES=0 forces the "broken" state: the check must then FAIL. Needs a game-data tree (SKIP otherwise). Exit 1 on a failure.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../need_data.sh"

@@ -2,6 +2,7 @@
 # Animation notify sounds (kenshi-h2v.29.6): run.sh walkrun|fight OUT. walkrun: bar_lure_stealth_arrows, the Wanderer walks / runs (sneak toggled, RUN clicked);
 # fight: dismember_fight, the Wanderer attacks the bandit (its id comes from a probe run, charids.sh: the script names it @Dust bandit@; exit 4 when the scenario has no such character). OUT gets client.log (`notify:` lines and the audio
 # thread's voices) and OUT/mix.wav (KAUDIO_WAV); peaks.py WAV LOG prints each world voice's L/R peak. Port: PORT (default: a free port).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"

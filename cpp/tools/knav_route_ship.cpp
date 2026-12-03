@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <exception>
 #include <vector>
+#include "tool_args.hpp"
 
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined
@@ -56,6 +57,7 @@ void report(const char* side, const knav::NavMesh& mesh, double radius, double s
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_route_ship RADIUS SX SZ GX GZ [SX SZ GX GZ ...]");
 	if (argc < 6 || (argc - 2) % 4 != 0)
 	{
 		std::fputs("usage: knav_route_ship RADIUS SX SZ GX GZ [...]\n", stderr);

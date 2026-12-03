@@ -403,6 +403,7 @@ namespace
 {
 
 constexpr std::uint64_t kCrimeStepTicks = static_cast<std::uint64_t>(crime::kStepSeconds / kTickSeconds + 0.5);
+constexpr std::uint64_t kCrimePhase = 13; // the second's pass off tick % 20 == 0, with the other 1 Hz passes (k16.6.869)
 
 // Faction facts for one step: the FACTION record's flags and the relation of two factions by sid.
 class FactionView
@@ -898,7 +899,7 @@ void Simulation::stepCrime(std::uint64_t now)
 			continue;
 		reportCrime(note.attacker, crime::kAssault, victimSide->factionSid, note.victim, crime::kTimerAssault);
 	}
-	if (now % kCrimeStepTicks != 0)
+	if (now % kCrimeStepTicks != kCrimePhase)
 		return;
 
 	// ---- once a second ----

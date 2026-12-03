@@ -10,6 +10,7 @@
 # OUT/orders.log) must hold the two `move_to` orders for that id.
 # A walk is ~0.25-1 u a rendered frame here (the headless run's frame is longer than the script's 1/60 s), so a snap reads well over it.
 # Shots: stand_start.png / walk_end.png (OUT). Port: PORT (47835).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

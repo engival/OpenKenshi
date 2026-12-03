@@ -2,6 +2,7 @@
 # options_groups (kenshi-k16.2.244.1): every declared option has a section (a known tab) and a group. `kclient --check-options` lists the
 # options that have none and exits 1; run.sh also checks that --print-defaults is written under "# Section / Group" headers and that no key
 # line comes before the first header. Needs the built client, no game data, no display. Usage: run.sh OUT (BUILD as for the other checks).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)

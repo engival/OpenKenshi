@@ -27,6 +27,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -61,6 +62,7 @@ std::string templateName(const ksim::World& world, std::string_view sid)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_run [--seed N] [--ticks N] [--load F] [--save F] [--snapshot F] [--mods LIST] [--force]", { "--force", "--load", "--mods", "--save", "--seed", "--snapshot", "--ticks" });
 	Options options;
 	try
 	{

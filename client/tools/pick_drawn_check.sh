@@ -19,6 +19,7 @@
 #   D  (kenshi-k16.2.259.3) the click's own record (camera, pointer, ray, pick, skipped, ghosts) in the log and the sidecar's `clicks:` block, and `click replay`
 #      of case A's record in a second run reaching the same pick.
 # Exit 0 PASS, 1 FAIL.  usage: pick_drawn_check.sh OUT_DIR [PORT]   (PORT in this worker's 47830-47839 range; without PORT demo.sh picks a free port per run)
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/../.." && pwd)

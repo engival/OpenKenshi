@@ -22,6 +22,10 @@ Output: one line per clone region, `TOKENS  FILE:LINE == FILE:LINE`; the most
 clone-heavy files are summarized on stderr. See
 docs/history/REVIEW_CODE_ROT_2026-11-09.md for the review that used it.
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import argparse
 import os
 import re

@@ -1,6 +1,7 @@
 #!/bin/bash
 # lampbeams (kenshi-jj3.28.1): run.sh OUT. Five headless runs of bar.txt on the bar_lure scenario: render.lamp_beams 0, 0.3, 1 (OUT/b0, b0.3, b1), 1 with render.sun_shafts 1 (OUT/b1_sun)
 # and, with LAMPS=1, render.lamp_occlusion alone as the null (OUT/occ). Each writes night.png and day.png. Port: PORT (47834).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -54,6 +54,18 @@ struct CollisionModel
 // not a collision collection or a cooked blob does not decode.
 CollisionModel parseCollisionXml(std::string_view text);
 
+// The triangles of an Ogre binary .mesh (a drawn mesh) as one open shape, every triangle-list submesh together. Throws Error when the
+// bytes are not a mesh or hold no triangles. For a map feature with no collision file (the solid features list).
+CollisionModel parseOgreMeshShell(std::string_view bytes);
+
+// The solid features list (data/fixups/solid_features.tsv; kenshi-ffmi.38, user 2026-12-03: "by whitelist"): the MAP_FEATURES records
+// with a drawn mesh and no collision file that are solid for us. First line "# kenshi-solid-features 1", then one record per line:
+// stringID, a tab, a note (lines starting with # and blank lines skipped). Returns the stringIDs; "" or a missing file gives none.
+// Throws Error on a file without the first line.
+std::vector<std::string> readSolidFeatures(std::string_view path);
+// $KSIM_SOLID_FEATURES (an empty value = no list), else simdata/fixups/solid_features.tsv beside the executable, else the source tree's data/fixups/solid_features.tsv when it exists, else empty.
+std::string defaultSolidFeaturesPath();
+
 // BUILDING `path mode` (fcs.def: IGNORE, PROJECTED, OBSTACLE, WALKABLE; the
 // integer order is that of the description, confirmed by the data: 0 holds
 // signs and tents, 1 small tables and barrels, 2 doors and ovens, 3 houses,
@@ -218,7 +230,17 @@ public:
 	// Appends the collision of one map feature (features.dat) whose record names a `collision` file: placed with its pose and
 	// per-axis scale, NavUse::Walkable, unfilled (a bridge is walked under as well as over, BRIDGE_FEATURE.md). False when the
 	// record has no readable collision (hidden markers, render-only pieces) or the rotation is not finite.
+	// A record on the solid features list (below) with a mesh and no collision file adds its drawn mesh as an open NavUse::Obstacle shell (below).
 	bool addFeature(const FeaturePlacement& placement, std::vector<WorldShape>& out);
+	// Solid features (kenshi-ffmi.38, user 2026-12-03: "There's no reason to be teleporting through solid rock"; "by whitelist"): a
+	// MAP_FEATURES record on the list (readSolidFeatures; the constructor reads defaultSolidFeaturesPath) with a mesh and no collision
+	// file cuts the ground with its drawn mesh, as an obstacle with no walkable top. The original has no body for these and walks
+	// through them (the pillar at Squin's wall end, -63499, 17330; Greyshelf, 42930, 65067). The ground's band rule decides what is
+	// cut: only ground inside the mesh, so a mesh under the terrain cuts nothing. A record not on the list stays as the original has
+	// it: 109 records have a mesh and no collision file, many placed where a body would break the ground
+	// (docs/reference/MAP_FEATURE_NOCOLLISION_STATIC.md). Set before the first gather: it changes what addFeature and featureReach return.
+	void setSolidFeatures(std::vector<std::string> recordIds);
+	const std::vector<std::string>& solidFeatures() const { return solidFeatures_; }
 	// How far from its position a placed feature's collision can reach (the largest vertex distance of its model times the largest scale
 	// axis), 0 when it has no readable collision. Lets a window gather a feature whose bound spans into it from a farther cell
 	// (kenshi-k16.7.197).
@@ -230,8 +252,11 @@ private:
 	// nullptr when the record names no file, the file is absent or bad.
 	const CollisionModel* model(const std::string& recordPath, bool& unreadable);
 	bool partHasMesh(const kdata::Record& part) const;
+	// The file a feature record's shapes come from: its collision file, else for a record on the solid list its drawn mesh (`drawn` set), else "".
+	std::string featureFile(const kdata::Record& record, bool& drawn) const;
 
 	const kdata::GameData& gameData_;
+	std::vector<std::string> solidFeatures_; // sorted stringIDs
 	mutable std::mutex modelMutex_; // models_ and reach_: gathers run in parallel (kenshi-k16.24.14); model pointers stay valid until dropModels
 	std::unordered_map<std::string, double> reach_; // collision file -> largest vertex distance (featureReach)
 	std::unordered_map<std::string, std::string> files_; // lower-case relative path -> path

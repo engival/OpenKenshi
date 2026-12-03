@@ -5,6 +5,7 @@
 # smoke (default): ends with a scripted `quit`. menu (kenshi-379.12): ends with the title's EXIT button after Escape -> EXIT GAME -> YES; the script has
 # no quit command, so the run must end by itself within 90 s and the exit 0 must follow the click within 2 s (the `kclient: quit:` line).
 # Exit 0 = the run ended by itself (no hang on exit); the last line counts [sg][error] lines.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

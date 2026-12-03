@@ -547,7 +547,7 @@ void Simulation::adoptScheduler()
 std::size_t Simulation::worldRuntimeEntries() const
 {
 	return worldTaskBlocks_.size() + carryIdleSince_.size() + eatenBites_.size() + eatenQueue_.size() + eatenUntil_.size() + tortureStrip_.size()
-		+ lockOrders_.size() + buildOrders_.size() + smashOrders_.size() + cropOrders_.size() + standingRun_.size()
+		+ lockOrders_.size() + buildOrders_.size() + smashOrders_.size() + cageLockOrders_.size() + cropOrders_.size() + standingRun_.size()
 		+ limbPlay_.size() + alarmDwell_.size() + announced_.size() + fightPairs_.size() + memberScores_.size()
 		+ occupiers_.size() + raidLeaders_.size() + talkSeqs_.size() + buyback_.size() + (dialogue_ != nullptr ? dialogue_->worldEntries() : 0);
 }
@@ -555,6 +555,7 @@ std::size_t Simulation::worldRuntimeEntries() const
 bool Simulation::holdsOrder(std::uint64_t id) const
 {
 	return lockOrders_.count(id) != 0 || buildOrders_.count(id) != 0 || arrestOrdered(id) || smashOrders_.count(id) != 0
+		|| cageLockOrders_.count(id) != 0
 		|| cropOrders_.count(id) != 0 || standingRun_.count(id) != 0;
 }
 
@@ -624,6 +625,7 @@ SaveLoadResult Simulation::reload(std::istream& in, bool force)
 		wild_.reset();
 	stepUnlocks(); // a save with no completed research gets `_Default Start` before the first snapshot
 	furnishedZones_.clear(); // the entities are the save's: the covered zones are checked again, nothing is spawned twice
+	furnishStamp_ = static_cast<std::size_t>(-1);
 	for (const std::uint32_t zone : promotionSaved_.furnished)
 		furnishedZones_.insert(static_cast<int>(zone));
 	syncNavCoverage();
@@ -1290,10 +1292,15 @@ void Simulation::tick()
 	ensureBlackboards(); // a command may have spawned squads
 	if (navCoverageNow_)
 		syncNavCoverage(); // a SetPlayerAreas / NEW_GAME command moved the areas: the coverage follows at once (the per-tick spread runs after stepPlayerAreas)
+	KSIM_PROFILE_SUB(CsTail); // nothing: the sub clock starts here
 	stepUnlocks();
+	KSIM_PROFILE_SUB(SetUnlocks);
 	stepDiscovery(false);
+	KSIM_PROFILE_SUB(SetDiscovery);
 	stepKnownFactions();
+	KSIM_PROFILE_SUB(SetFactions);
 	syncDoorPaint(); // a load, or a door changed by a command, repaints before anyone is routed
+	KSIM_PROFILE_SUB(SetDoorPaint);
 	KSIM_PROFILE_MARK(Setup);
 	// Intervals are on the absolute Clock tick, so a loaded save keeps its
 	// phase.
@@ -1319,14 +1326,17 @@ void Simulation::tick()
 	}
 	KSIM_PROFILE_MARK(Wild);
 	stepGateBinding();
+	KSIM_PROFILE_SUB(GateBinding);
 	stepGateCrewPosts();
+	KSIM_PROFILE_SUB(GatePosts);
 	if (ai_ != nullptr)
 	{
 		if (now % kStrategicIntervalTicks == 0 && ai_->strategicStep(ecs, now))
 			instancesChanged();
+		KSIM_PROFILE_SUB(Strategic);
 		KSIM_PROFILE_MARK(AiStrategic);
 		ensureBlackboards(); // the respawns and the strategic step may have built squads
-		if (barTablesDue_ || now % kSquadIntervalTicks == 0)
+		if (barTablesDue_ || now % kSquadIntervalTicks == kBarTablesPhase)
 		{
 			barTablesDue_ = false;
 			attachBarTables();
@@ -1344,6 +1354,7 @@ void Simulation::tick()
 					fighting.insert(m.fighter.squad);
 		}
 		ai_->setCadenceScale(cadence_, std::move(fighting));
+		KSIM_PROFILE_SUB(SqRefresh); // the fighting set; the refresh stays in SquadStep
 		ai_->squadStep(ecs, *regions_, now);
 		KSIM_PROFILE_SUB(SquadStep);
 		logDeliveryFailures();
@@ -1409,7 +1420,9 @@ void Simulation::tick()
 	KSIM_PROFILE_SUB(StealthKo);
 	KSIM_PROFILE_MARK(Residents);
 	stepCrime(now);
+	KSIM_PROFILE_SUB(StepCrime);
 	stepDialogue(now);
+	KSIM_PROFILE_SUB(Dialogue);
 	KSIM_PROFILE_MARK(Crime);
 	stepIndividualGoals();
 	stepRunAwayGoals();
@@ -1489,6 +1502,9 @@ void Simulation::enableAi(AiSystem::Config config)
 		}
 	}
 	ai_ = std::make_unique<AiSystem>(std::move(config), seed_);
+	if (DoorSystem* doors = ai_->doorSystem(); doors != nullptr && !gateClosedSaved_.empty())
+		doors->restoreClosedStamps(gateClosedSaved_);
+	gateClosedSaved_.clear();
 	barTablesDue_ = true;
 }
 
@@ -1622,12 +1638,18 @@ void Simulation::disableLineOfSight() noexcept
 void Simulation::readPromotionSaved()
 {
 	promotionSaved_ = PromotionSaved{};
+	gateClosedSaved_.clear();
 	travelKnown_ = false;
+	arriveUntil_ = 0;
 	const state::RunStates* run = world_.ecs().get<state::RunStates>();
 	if (run == nullptr)
 		return;
+	arriveUntil_ = run->arriveUntil;
 	promotionSaved_ = {run->promotions, run->streaming, run->navZones, run->navFurnished, run->hasLos, run->losRegions};
+	for (const state::RunStates::GateClosed& gate : run->gateClosed)
+		gateClosedSaved_.emplace_back(gate.key, gate.since);
 	furnishedZones_.clear();
+	furnishStamp_ = static_cast<std::size_t>(-1);
 	for (const std::uint32_t zone : run->navFurnished)
 		furnishedZones_.insert(static_cast<int>(zone));
 	travelKnown_ = run->travelKnown;

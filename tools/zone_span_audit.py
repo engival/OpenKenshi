@@ -11,6 +11,10 @@ and the N widest objects, with tools/name_site.py-style names for where they sit
 The span depends on where the box falls on the grid: a 5000 u object covers 2 or 3 cells along an axis. So the widest
 extents are listed as well as the spans.
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import argparse, collections, math, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kmod, collision, ogre_mesh, terrain, kenshi_install

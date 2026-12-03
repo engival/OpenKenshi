@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -23,6 +24,7 @@ bool parseCoordinate(const char* text, double& value)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "kheight X Z [KENSHI_DATA_ROOT]");
 	if (argc < 3 || argc > 4)
 	{
 		std::cerr << "usage: kheight <x> <z> [KENSHI_DATA_ROOT]\n";

@@ -437,11 +437,31 @@ void NavMesh::applyDoors(const DoorBook& book)
 	for (auto& [at, polys] : paintDoors())
 	{
 		revision_ = nextRevision();
+		noteChange({ at.first, at.second });
 		TileLog& log = tileLogs_[at];
 		log.patches.push_back({ ++log.version, std::move(polys) });
 		if (log.patches.size() > kMaxTilePatches)
 			log.patches.erase(log.patches.begin());
 	}
+}
+
+void NavMesh::noteChange(TileCoord at)
+{
+	constexpr std::size_t kKept = 1u << 16;
+	if (changeLog_.size() >= 2 * kKept)
+	{
+		changeLog_.erase(changeLog_.begin(), changeLog_.begin() + static_cast<std::ptrdiff_t>(kKept));
+		changeBase_ += kKept;
+	}
+	changeLog_.push_back(at);
+}
+
+bool NavMesh::changesSince(std::uint64_t from, std::vector<TileCoord>& out) const
+{
+	if (from < changeBase_ || from > changeCount())
+		return false;
+	out.insert(out.end(), changeLog_.begin() + static_cast<std::ptrdiff_t>(from - changeBase_), changeLog_.end());
+	return true;
 }
 
 std::uint32_t NavMesh::tileVersion(int x, int z) const noexcept
@@ -635,6 +655,7 @@ void NavMesh::replaceTiles(const std::vector<TileCoord>& removed, std::vector<Ba
 	geometryRevision_ = revision_;
 	for (const TileCoord& at : touched)
 	{
+		noteChange(at);
 		TileLog& log = tileLogs_[{ at.x, at.z }];
 		++log.version;
 		log.patches.clear();
@@ -1408,7 +1429,7 @@ struct NavQuery::ClearanceCache
 {
 	ClearanceMap known;
 	std::uint64_t revision = 0; // the mesh revision `known` was computed on
-	std::map<std::pair<int, int>, std::uint32_t> versions; // the tile set (x, z -> tileVersion) `known` was computed on
+	std::uint64_t changes = 0; // the mesh's changeCount() `known` is current to
 	// Clearance components (refusedByComponents): per radius, a label per polygon, kept per Detour tile slot (labels[radius][slot][poly]; the ids
 	// are opaque). A rebake that swaps a few tiles (replaceTiles) relabels only a window round them (updateLabels), not the whole mesh (kenshi-k16.7.203).
 	struct RadiusLabels
@@ -1448,11 +1469,14 @@ struct NavQuery::ClearanceCache
 };
 
 NavQuery::NavQuery(const NavMesh& mesh, int maxNodes)
-	: mesh_(mesh), query_(dtAllocNavMeshQuery()), maxNodes_(maxNodes), clearance_(std::make_unique<ClearanceCache>())
+	: mesh_(mesh), query_(dtAllocNavMeshQuery()), wallQuery_(dtAllocNavMeshQuery()), maxNodes_(maxNodes), clearance_(std::make_unique<ClearanceCache>())
 {
-	if (dtStatusFailed(query_->init(&mesh.detour(), maxNodes)))
+	// findDistanceToWall explores only the polygons within the radius of a point (a few dozen), so a 2048-node pool never runs dry and
+	// answers as the big one does; its clear() is a 512 B memset, not the 16 KB of a 32768-node pool (kenshi-k16.6.867).
+	if (dtStatusFailed(query_->init(&mesh.detour(), maxNodes)) || dtStatusFailed(wallQuery_->init(&mesh.detour(), 2048)))
 	{
 		dtFreeNavMeshQuery(query_);
+		dtFreeNavMeshQuery(wallQuery_);
 		throw kworld::Error("dtNavMeshQuery::init failed");
 	}
 }
@@ -1460,6 +1484,7 @@ NavQuery::NavQuery(const NavMesh& mesh, int maxNodes)
 NavQuery::~NavQuery()
 {
 	dtFreeNavMeshQuery(query_);
+	dtFreeNavMeshQuery(wallQuery_);
 }
 
 PolyComponents::PolyComponents(const NavMesh& mesh, std::uint16_t flags)
@@ -2200,21 +2225,18 @@ NavQuery::ClearanceCache& NavQuery::clearanceFor() const
 	// of their eight neighbours and keeps the rest: a streamed-in region no longer starts every label build from nothing.
 	if (clearance_->revision != mesh_.revision())
 	{
-		std::map<std::pair<int, int>, std::uint32_t> now;
-		for (const BakedTile& tile : mesh_.tiles())
-			now[{ tile.x, tile.z }] = mesh_.tileVersion(tile.x, tile.z);
+		// The tiles that stepped since the cache was last made current come from the mesh's change log, not from comparing every tile
+		// (a whole-world mesh is 1.3 M tiles: the comparison cost 500-650 ms on the first route after each door repaint, kenshi-k16.6.872).
+		// A cache older than the log keeps is emptied: an entry is a pure function of the mesh, so dropping more only recomputes.
+		std::vector<TileCoord> stepped;
 		std::set<std::pair<int, int>> changed;
-		for (const auto& [at, version] : now)
-		{
-			const auto before = clearance_->versions.find(at);
-			if (before == clearance_->versions.end() || before->second != version)
-				changed.insert(at);
-		}
-		for (const auto& entry : clearance_->versions)
-			if (now.count(entry.first) == 0)
-				changed.insert(entry.first);
+		if (!mesh_.changesSince(clearance_->changes, stepped))
+			clearance_->known.clear();
+		for (const TileCoord& at : stepped)
+			if (!clearance_->known.empty())
+				changed.insert({ at.x, at.z });
 		const dtNavMesh& nav = mesh_.detour();
-		for (auto it = clearance_->known.begin(); it != clearance_->known.end();)
+		for (auto it = clearance_->known.begin(); !changed.empty() && it != clearance_->known.end();)
 		{
 			const dtPolyRef ref = static_cast<dtPolyRef>(it->first >> 32);
 			bool drop = !nav.isValidPolyRef(ref);
@@ -2231,7 +2253,7 @@ NavQuery::ClearanceCache& NavQuery::clearanceFor() const
 			}
 			it = drop ? clearance_->known.erase(it) : std::next(it);
 		}
-		clearance_->versions = std::move(now);
+		clearance_->changes = mesh_.changeCount();
 		clearance_->revision = mesh_.revision();
 	}
 	return *clearance_;
@@ -2592,7 +2614,7 @@ bool NavQuery::buildComponents(float radius, int budget) const
 					float left[3];
 					float right[3];
 					portalOf(*tile, poly, link, left, right);
-					if (portalFits(*query_, ref, left, right, radius)) // not through the shared `known` map: 24 M polygons' portals made it GBs and its rehashes stalled the tick 0.1-0.6 s (k16.24.28)
+					if (portalFits(*wallQuery_, ref, left, right, radius)) // not through the shared `known` map: 24 M polygons' portals made it GBs and its rehashes stalled the tick 0.1-0.6 s (k16.24.28)
 						parent[a] = b;
 				}
 			}

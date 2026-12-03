@@ -5,6 +5,10 @@ Like heft_probe.py, plus: after a start delay it sends a move_to for the player 
 writes every SNAPSHOT_END arrival and the player's CHAR_DYNAMIC arrivals (wall time, sim tick, x, z) to OUT.
 Usage: walk_probe.py PORT SECONDS SPEED GOALX GOALZ OUT [CX CZ RADIUS]
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import socket
 import struct
 import sys

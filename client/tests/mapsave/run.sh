@@ -5,6 +5,7 @@
 # stripped (an older client's), loaded from a fresh client's title LOAD GAME; the map must open at the default overview.
 # Checks: the `dump map` lines of live (the reopened view equals the one before the close; the loaded view equals the saved one and differs from
 # the one moved away from) and oldsave's view equals live's default. Usage: run.sh live OUT, then run.sh oldsave OUT. Port: PORT (47837).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -2,6 +2,7 @@
 # Run one sellburst script against a fresh OpenKenshi-server (the sellburst.kscen fixture) and a headless kclient.
 # Usage: run.sh SCRIPT OUT  (SCRIPT: a .txt name here without .txt, e.g. burst20hz). Port: PORT (default: a free port). Fixture: KSCEN (default sellburst; windows.txt wants sellbox).
 # OUTDIR in the script is replaced by OUT; @Name@ by the character's wire id (charids.sh, a probe run; exit 4 when missing) and @box@ by the sellbox fixture's own container. Binaries: client/build of this tree (BUILD overrides) (target ksim_server, kclient).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"

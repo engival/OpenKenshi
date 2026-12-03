@@ -9,6 +9,10 @@ Towns: the townlist instances of the leveldata layers (WORLD_LAYOUT.md "Towns"),
 Directions are map directions: +x east, +z south (the areas map row 0 is z minimum, at the top of the in-game map).
 Records are merged base -> Newwworld -> Dialogue -> rebirth, later wins (precedence not verified, WORLD_LAYOUT.md).
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import argparse, math, os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kmod, kenshi_install

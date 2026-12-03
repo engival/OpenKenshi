@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include "kutil/executable.hpp"
+
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -880,28 +882,39 @@ std::uint64_t foldRoadFixups(std::uint64_t dataHash, std::string_view path)
 	return table == 0 ? dataHash : (dataHash ^ table) * 1099511628211ull;
 }
 
+std::string fixupFilePath(const char* envName, const char* file, const char* sourceDefault)
+{
+	if (const char* env = std::getenv(envName))
+		return env;
+	std::error_code error;
+	const std::filesystem::path exe = kutil::executablePath(error);
+	if (!error)
+	{
+		const std::string beside = (exe.parent_path() / "simdata" / "fixups" / file).string();
+		if (std::filesystem::is_regular_file(beside, error))
+			return beside;
+	}
+	if (sourceDefault != nullptr && std::filesystem::is_regular_file(sourceDefault, error))
+		return sourceDefault;
+	return {};
+}
+
 std::string defaultRoadNormalizedPath()
 {
-	std::error_code error;
-	if (const char* env = std::getenv("KSIM_ROAD_NORMALIZED"))
-		return env;
 #ifdef KSIM_ROAD_NORMALIZED_DEFAULT
-	if (std::filesystem::is_regular_file(KSIM_ROAD_NORMALIZED_DEFAULT, error))
-		return KSIM_ROAD_NORMALIZED_DEFAULT;
+	return fixupFilePath("KSIM_ROAD_NORMALIZED", "roads_normalized.tsv", KSIM_ROAD_NORMALIZED_DEFAULT);
+#else
+	return fixupFilePath("KSIM_ROAD_NORMALIZED", "roads_normalized.tsv", nullptr);
 #endif
-	return {};
 }
 
 std::string defaultRoadFixupsPath()
 {
-	std::error_code error;
-	if (const char* env = std::getenv("KSIM_ROAD_FIXUPS"))
-		return env;
 #ifdef KSIM_ROAD_FIXUPS_DEFAULT
-	if (std::filesystem::is_regular_file(KSIM_ROAD_FIXUPS_DEFAULT, error))
-		return KSIM_ROAD_FIXUPS_DEFAULT;
+	return fixupFilePath("KSIM_ROAD_FIXUPS", "roads.tsv", KSIM_ROAD_FIXUPS_DEFAULT);
+#else
+	return fixupFilePath("KSIM_ROAD_FIXUPS", "roads.tsv", nullptr);
 #endif
-	return {};
 }
 
 } // namespace kworld

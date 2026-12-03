@@ -20,7 +20,7 @@ struct SquadCaches
 	bool shopDirty = true; // shopSquad: TraderStock / Inventory / MemberOf / Fighter / Id, and a member's homeBuilding
 	std::unordered_map<std::uint64_t, std::uint64_t> characterSquads;
 	PlayerSquadsView view;
-	std::unordered_map<std::uint64_t, flecs::entity> shops; // building -> its merchant squad (invalid = none), filled on demand
+	std::unordered_map<std::uint64_t, flecs::entity> shops; // building -> its merchant squad (absent = none), all filled when shopDirty was set
 };
 
 } // namespace ksim

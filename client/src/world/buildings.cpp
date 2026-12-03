@@ -733,6 +733,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 			const uint64_t key = kworld::doorKey(kworld::placementId(p));	// the wire's `building` for its doors, characters and layout containers
 			set.cells[kworld::zoneIndexOf(kworld::zoneCellOf(p.x, p.z))].push_back(index);
 			set.byKey[key] = index;
+			if (b.cageKey) { set.cagePieces.push_back(index); }	// a thin cage (a Prisoner Pole): the click lands on the ground beside it (kenshi-fyo79)
 			set.instances.push_back(b);
 			if (b.maxFloor > 0) { set.floorable.push_back(index); }
 			// The building's `doors` (child buildings modelled in the parent's frame: the leaf slab in the gap, kworld collision.cpp): one instance per
@@ -787,6 +788,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 		}
 		for (const kdata::Record* r : gd.byType(kworld::itemTypeByName("BUILDING")))
 		{
+			if (rs.isCage(*r)) { set.cageRecords[r->stringID] = r->name; }
 			if (!r->boolOr("has inventory", false)) { continue; }
 			if (const kdata::RefCategory* fn = r->findRefs("functionality"))
 			{

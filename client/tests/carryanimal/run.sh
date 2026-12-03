@@ -3,6 +3,7 @@
 # ordinary-race ragdoll with its anchor body pinned to the carrier (Ragdolls::hang). OUT/client.log: count `off the shoulder` lines per carry; shots stand_/walk_/turn_/back_.
 # SCRIPT=lying.txt: the KO'd goat lying (no carry). Port: PORT (47834). KSCEN overrides the scenario. The script names characters as @Name@
 # (charids.sh: a probe run's `dump chars`; a name it lacks exits 4); exit is non-zero also when a scripted shot is missing (runcheck.sh).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"

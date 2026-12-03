@@ -891,7 +891,7 @@ void Simulation::seedKnownFactions(flecs::entity player)
 
 void Simulation::stepKnownFactions()
 {
-	if (clockTick() % kFactionRelationsIntervalTicks != 0 || combat_ == nullptr)
+	if (clockTick() % kFactionRelationsIntervalTicks != kKnownFactionsPhase || combat_ == nullptr)
 		return;
 	const FactionHandle handle = firstPlayerFaction(world_.ecs());
 	if (handle.id == 0)

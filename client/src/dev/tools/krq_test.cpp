@@ -1,5 +1,6 @@
 // The render-side resource job queue's unit check (renderqueue.hpp, docs/RENDER_THREAD.md §7.2): no sokol, no window.
 //   krq_test   exit 0 and "krq_test: ok" when every check holds
+#include "app/helpflag.hpp"
 #include <chrono>
 #include <cstdio>
 #include <string>
@@ -18,8 +19,9 @@ void check(bool ok, const char* what)
 }
 }
 
-int main()
+int main(int argc, char** argv)
 {
+	if (helpflag::wanted(argc, argv)) { return helpflag::print("krq_test: unit check of the render-side resource job queue. No sokol, no window.\nusage: krq_test [--help]\nEnv: none.\n"); }
 	std::vector<std::string> log;
 	const auto job = [&](const char* s) { return [&log, s] { log.push_back(s); }; };
 

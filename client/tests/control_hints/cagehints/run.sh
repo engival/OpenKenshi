@@ -4,6 +4,7 @@
 # click prints `click hint: <kind>` (the kind of the action that ran) then its `sim click` line, so the label's kind and the behaviour are one thing.
 # expected.txt names the characters @Alpha@ ... (charids.sh fills their wire ids in from a probe run before the diff; exit 4 when one is missing).
 # Usage: run.sh OUT   (OUT: output dir). PORT (default: a free port), BUILD (default client/build of this tree).
+. "$(dirname "${BASH_SOURCE[0]}")/../../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../../charids.sh"

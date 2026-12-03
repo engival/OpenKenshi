@@ -6,6 +6,10 @@ kmod record container (version 15, no header) followed by a trailing "handle poo
 Format notes: SAVE_FORMAT.md.  Game-data names (items, towns, packages) are resolved from
 --game=DIR (default: kenshi_install.py finds it: $KENSHI / $KENSHI_DATA, Steam, GOG).
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import sys, os, re, glob, struct, collections, hashlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kmod

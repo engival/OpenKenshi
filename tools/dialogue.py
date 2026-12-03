@@ -15,6 +15,10 @@ merge per (category, target sid), v0=v1=v2=0x7fffffff removes an entry, a record
 Enum tables below are copied from the FCS decompile (reference/fcs/forgotten_construction_set/*Enum.cs), whose
 numbering is the one the data stores (EV_NONE = 0 first).
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import sys, os, struct, collections
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kmod

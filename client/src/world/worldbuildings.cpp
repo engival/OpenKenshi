@@ -18,6 +18,7 @@
 #include "app/config.hpp"
 #include "app/eventlog.hpp"
 #include "interiormask.glsl.h"
+#include "kworld/collision.hpp"
 #include "kworld/coords.hpp"
 #include "mesh.glsl.h"
 #include "stb_image.h"
@@ -1644,5 +1645,13 @@ bool WorldBuildings::machineSlot(uint8_t space, uint64_t building, uint16_t piec
 		rotate(q, pz, face);
 	}
 	yaw = std::atan2(face[0], face[2]);
+	return true;
+}
+
+bool WorldBuildings::playerCageName(const std::string& recordSid, std::string& name) const
+{
+	const auto it = data_.cageRecords.find(recordSid);
+	if (it == data_.cageRecords.end()) { return false; }
+	name = it->second;
 	return true;
 }

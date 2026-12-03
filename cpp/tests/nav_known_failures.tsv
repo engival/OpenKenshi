@@ -1,0 +1,3 @@
+# Navmesh validation known failures (docs/reference/NAV_VALIDATION.md "Report and list"; kenshi-k16.7.457): one row per failed case, key = level:rule:town_id:from:to:doors.
+# ref: a bead id or `kenshi-bug` (the original does the same, left as is). The list may only shrink without a bead; knav_navvalid reports a listed case that now passes.
+key	ref	note

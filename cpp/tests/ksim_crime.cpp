@@ -714,6 +714,8 @@ void lawEnforcementCarry(const Data& w)
 		const auto knockOut = [&] { rig.f(thief).unconscious = true; rig.f(thief).koTimer = 600.0; };
 		if (!kidnap)
 			knockOut();
+		else
+			rig.f(guard).skills.assassination = 200.0; // order 246 rolls its start on the conscious thief (140885600, k16.6.544): a sure start
 		rig.tick(20 * 3);
 		check(rig.sim->orderArrest(guard, thief, lift), "the lift order is accepted");
 		if (kidnap)

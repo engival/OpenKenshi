@@ -5,6 +5,10 @@ Order: (a) the tool's own --game / --data argument (passed to install()/data_dir
 libraryfolders.vdf, (d) the usual GOG places. An explicit argument or env value that is not an
 install is an error, never a silent fall-through. No match: exit with a message naming KENSHI.
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import os, re, sys
 
 STEAM_ROOTS = ('~/.steam/steam', '~/.local/share/Steam')

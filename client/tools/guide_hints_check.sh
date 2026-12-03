@@ -3,6 +3,7 @@
 # each phrase must appear (case-insensitive, whitespace-folded) in docs/PLAYER_GUIDE.md section 5 ("Orders, selection and the camera (the mouse)").
 # A kind whose phrase is missing fails the check, so a new hover action cannot land without its guide line.
 # Usage: guide_hints_check.sh [OUT]   (OUT: output dir, default a temp dir). BUILD (default client/build of this tree).
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../.." && pwd)

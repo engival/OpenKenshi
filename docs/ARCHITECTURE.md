@@ -548,6 +548,17 @@ PROVISIONAL unless marked; code `cpp/include/ksim/{placement,ai}.hpp`.
     last corpse destroyed, see "Corpses" below; a squad whose members are all dead or KO'd stays, non-intact at 0.5: see "Squad liveness" below) free quota; the next step queues its replacement. The timers, the stream
     and the nest counter are state (`WildernessState`, save v4); quotas are
     recomputed from data and the two multipliers.
+  - **Three phases: new game / load / running** (kenshi-k16.6.549; rwh.236). *New game* (`Simulation::newGame`): the one set-up of
+    the initial world: `spawnDefaultWorld` (towns, factions, default squads), `placeWilderness`, `WildernessSpawner::seed` (instances every
+    quota at once: the deliberate whole-world deviation). *Load* (`Simulation::restore`): `readSave`, then only a `WildernessSpawner`
+    is built, with no `seed`, no `placeWilderness`, no `spawnDefaultWorld`; the saved squads, timers, stream and nest counter are the
+    state, and a pass right after a load spawns nothing (`ksim_wilderness_gates`). *Running*: the hourly `step` tops quotas up on
+    their timers. **World-state gates are judged at each pick, never when the spawner is built** (the exe re-filters its candidate
+    lists on every squad-template and nest pick, rwh.236): `run` reads the facts (`collectStatuses`) when a pass starts, and
+    `spawnHomeless` / `spawnNest` keep the candidates whose `world state` holds (`forEachNestSource` is the one nest-candidate walk;
+    `forEachLiveNest`, used by placement, adds the TOWN's gate). A slot with no live candidate has no quota that pass. So a flip in play
+    (the west hive queen dies) acts at the next refill, a reloaded save agrees, and the slot set never depends on the facts at build.
+    Created nests are left alone when a gate later turns off (the exe never re-tests an existing nest TOWN).
   - **Squad liveness** (kinspect s71_static.md 5, BQ4, s79_static.md 2 / bq15_corpse_cleanup.md b, c; `ksim/squad_alive.*`, `squadVitals`; no
     save field). The exe's "intact" test (`1407ac7b0` -> `14079acf0`), as of 2026-11-02 (BQ15):
     - **Effective member** = not dead, and (not down, or injury severity strictly `< 0.2`). Down (`1405c9e10`) = dead, carried, ragdoll

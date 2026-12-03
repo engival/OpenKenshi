@@ -35,6 +35,7 @@
 #ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
+#include "tool_args.hpp"
 #endif
 
 namespace
@@ -112,6 +113,7 @@ double areaOf(const std::vector<std::array<double, 2>>& poly)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_area_table [--jobs N] [--join ...] (see tools/knav_area_table.py)", { "--jobs", "--join" });
 	int jobs = 1;
 	if (argc >= 3 && std::string(argv[1]) == "--jobs")
 	{

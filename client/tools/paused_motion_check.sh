@@ -11,6 +11,7 @@
 #   clock the shimmer's, and the move between +1 s and +30 s grows).
 #   SCENARIO defaults to scenarios/spectate_fight.kscen (two NPC patrols, nothing ordered); bar_lure_hostile.kscen works too.
 #   PORT must be one of this worker's (47830-47839). +1 s / +10 s / +30 s are 60 / 600 / 1800 frames at 60 fps (headless runs 50-60).
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 CLIENT=$(cd "$HERE/.." && pwd)	# the client tree (client/)

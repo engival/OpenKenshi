@@ -3,6 +3,10 @@
 The ctest pid (our parent) is also exported as KSIM_CTEST_PID, so the check judges only the tests of its own ctest run.
 CPU = user+sys of the test and every descendant it waited for (wait4 rusage), so it does not depend on the load of the box.
 Usage: test_cpu_wrap.py <test> <log> <command> [args...]"""
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import os, signal, subprocess, sys
 
 name, log, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]

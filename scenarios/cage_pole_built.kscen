@@ -1,0 +1,9 @@
+KSCEN 2
+scenario title=Built%20Prisoner%20Pole%20put-in setup=x look_for=y bead=kenshi-jhqmm metrics=fight_s
+source save=playtest game=1.0.68 radius=150 centre=-47084,-56225 leader=Wanderer
+clock day=1 hour=11 minute=0
+squad id=1 name=Wanderer faction=204-gamedata.base player=1 money=815
+char id=1 squad=1 name=Wanderer template=1533662-rebirth.mod faction=204-gamedata.base x=-47060 y=815 z=-56250 yaw=0 leader=1 player=1 chase=1 ranged=1
+char id=2 squad=1 name=Sleeper template=1533662-rebirth.mod faction=204-gamedata.base x=-47062 y=815 z=-56253 yaw=0 player=1 ko=100000 unconscious=1
+char id=3 squad=1 name=Sleeper2 template=1533662-rebirth.mod faction=204-gamedata.base x=-47058 y=815 z=-56253 yaw=0 player=1 ko=100000 unconscious=1
+building sid=18913-small_changes_otto.mod x=-47030 z=-56225 yaw=0 built=1 stand=1 id=10

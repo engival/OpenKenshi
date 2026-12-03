@@ -765,15 +765,56 @@ void cageWarden(const kworld::LoadOrder& order, const std::shared_ptr<const Comb
 	}
 	std::printf("  caught in %.1f game-s, caged in the home (slot %u)\n", ticks * kTickSeconds, static_cast<unsigned>(slave.cageSlot));
 
-	// The evening cage lock (195): inside the shop, at the Leader's 22-24 window, the cages are locked once for the squad.
+	// The evening cage lock (195, kenshi-k16.6.12.10): inside the shop, at the Leader's 22-24 window, the keeper locks the cages one at a time
+	// through real 77 Lock orders - the first unlocked cage first, walking to each - and each lock is saved. Not an instant act.
+	const std::vector<std::uint16_t> slots = sim.cageSlotsOf(home);
+	test::require(slots.size() >= 2, "the Slave Shop has several cages (" + std::to_string(slots.size()) + ")");
+	for (const std::uint16_t slot : slots)
+		test::require(!sim.cageKeyLocked(home, slot), "a cage starts unlocked before the keeper's round");
+	std::vector<std::uint16_t> lockedOrder; // the cage slots in the order the task log says they were locked
+	std::size_t seen = 0;
+	bool walked = false; // a keeper was away from a cage it was then sent to lock
+	// The cage is empty for the round (a keeper watching a held slave stands at the cage's side of the bars, outside the building, and the
+	// finder fires from inside the home only), so 195 alone drives the keeper.
+	const_cast<state::Fighter&>(fighterOf(sim, catchable)).cageBuilding = 0;
+	// The keepers are standing in the shop for the round (the finder fires from inside the home: the member walks in and out of it all day here).
+	for (const flecs::entity member : membersOf(sim, squadIn(sim, kHeft)))
+	{
+		state::Fighter& keeper = const_cast<state::Fighter&>(fighterOf(sim, idOf(member)));
+		const knav::Position inside = floor(0.0);
+		keeper.x = inside.x;
+		keeper.y = inside.y;
+		keeper.z = inside.z;
+		keeper.clearRoute();
+		keeper.building = home;
+	}
 	sim.setClockTick(tickAt(2, 22, 30));
-	runUntil(sim, [&] { return squadIn(sim, kHeft).get<state::SquadRoutine>()->cagesLocked != 0; }, 1200, "the warden never locked the cages (195)");
-	test::require(sim.townScorerStats().cagesLocked >= 1, "the cage lock was not counted");
-	// A prisoner picked the cage open (the Lock record's open flag, dt38 Q2): 195 takes the unlocked cage again and 77 locks it.
+	constexpr std::size_t kRound = 6; // the first six cages of the round: the shop has dozens, and each lock is a walk and a work time
+	runUntil(sim, [&]
+		{
+			if (sim.cageLockOrderCount() != 0 && lockedOrder.empty())
+				walked = true; // the order exists before the first lock lands: the lock takes time and a walk, it is not instant
+			for (; seen < taskLog.size(); ++seen)
+			{
+				const std::string marked = "locked cage " + std::to_string(home) + ":";
+				if (const std::size_t at = taskLog[seen].find(marked); at != std::string::npos)
+					lockedOrder.push_back(static_cast<std::uint16_t>(std::stoul(taskLog[seen].substr(at + marked.size()))));
+			}
+			return lockedOrder.size() >= kRound;
+		}, 9000, "the keeper never locked the cages one by one (195 + 77)");
+	test::require(walked, "the first cage was locked in no time (an instant lock, not a Lock order)");
+	test::require(std::equal(lockedOrder.begin(), lockedOrder.begin() + kRound, slots.begin()), "the cages were not locked first unlocked cage first (slot order)");
+	for (std::size_t i = 0; i < slots.size(); ++i)
+		if (i < kRound)
+			test::require(sim.cageKeyLocked(home, slots[i]) && sim.cageDoorLocked(home, slots[i]), "a cage the keeper locked does not read locked");
+	test::require(!sim.cageKeyLocked(home, slots.back()), "the last cage is locked before the keeper reached it (all at once)");
+	test::require(sim.townScorerStats().cagesLocked >= kRound, "the cage locks were not counted");
+	// A prisoner picked the cage open (the Lock record's open flag, dt38 Q2): 195 takes the unlocked cage again - every cage of the building
+	// the open covers, one by one - and 77 locks it.
 	sim.lockEnsure(false, home).open = true;
-	test::require(!sim.cageDoorLocked(home), "an opened cage reads locked");
+	test::require(!sim.cageDoorLocked(home, static_cast<int>(slots.front())), "an opened cage reads locked");
 	runUntil(sim, [&] { return sim.lockFind(false, home) == nullptr; }, 1200, "the warden never re-locked the opened cage (195 + 77)");
-	test::require(sim.cageDoorLocked(home), "the re-locked cage reads open");
+	test::require(sim.cageDoorLocked(home, static_cast<int>(slots.front())), "the re-locked cage reads open");
 	std::cout << "cage warden ok\n";
 }
 

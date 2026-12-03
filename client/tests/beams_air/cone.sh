@@ -5,6 +5,7 @@
 # world position (the free camera, yaw 0 = -z, 90 = +x): BELOW, 15 u under the bulb end of the fixture (13 u under the light record's position): the cone must be there (mean >= MIN, default
 # 20 of 255); ABOVE, in the cord 6 u under the record's position and 4 u aside: air the old cone filled from its apex at the record's position, a cone from the bulb does not reach (<= RATIO x
 # BELOW, default 0.25). Measured (old: apex at the record's position / new: apex at the bulb) in the log of the task item. Needs the game data (SKIP otherwise). Port: PORT. Exit 1 on a failure.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../need_data.sh"

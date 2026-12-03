@@ -2,6 +2,7 @@
 # interiorlight (kenshi-jj3.2.1): run.sh OUT [EXPOSURE [SAVE]] (SCRIPT=inside2: the acceptance views, kenshi-jj3.2.2). A client with its own local server loads SAVE (default: KENSHI_TEST_SAVE, a Wanderer in the Storm House) from the
 # title and shoots the same views with render.interior_light 1 and 0 (OUT/off_*.png = the original lighting, the effect off; OUT/on_*.png = the effect full) at a fixed exposure (default 1). The bake takes a few seconds on a worker thread
 # the first time (the cache after). XDG_DATA_HOME is OUT/xdg (the saves); the lightbake cache stays the user's.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

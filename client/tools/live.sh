@@ -7,6 +7,7 @@
 # nothing the server is built from (client/tools/shared_server.sh), else SERVER_TREE/cpp/build/OpenKenshi-server. It prints as
 # 'server: shared PATH' / 'server: built (reason)'.
 # Fails (exit 3) when the server does not reach "listening" (bind errors: another server holds the port).
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 root=$(cd "$(dirname "$0")/../.." && pwd)	# the kenshi tree this script is in (its client build runs)
 . "$root/client/tools/server_bin.sh"	# pick_server (kenshi-k16.2.306.1)
 tree=$1 out=$2 script=$3 secs=235

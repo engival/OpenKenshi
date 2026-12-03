@@ -1,4 +1,5 @@
 #!/bin/sh
+case "${1:-}" in -h|--help) echo "usage: ${0##*/} [args]"; sed -n '2,9{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;; esac # early --help / -h (kenshi-k16.15.98)
 # Whole-world navmesh check (kenshi-k16.7.329): a baked cache tree against the shipped navtiles, zone by zone, plus the ratchet against a baseline tree.
 # Reads the trees, never bakes and never writes into them. Docs: docs/formats/NAVMESH_CACHE.md "Whole-world navmesh check".
 # Usage: tools/navcheck.sh TREE [BASELINE_TREE]       TREE = .../w<recipe>_<worldKey>

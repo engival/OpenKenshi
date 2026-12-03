@@ -655,7 +655,7 @@ void ground_hints(Hover& h, const Pick& p, const Context& ctx)
 	if (p.cage && selection_carries(ctx.sim))	// the carry layer for a cage: the exe turns any order on a cage into put-in-cage (0x6c); the same wire order as a bed's put-in (60 action 9, k16.6.739)
 	{
 		const int taken = (int)std::count_if(ctx.sim.decoder().cages.begin(), ctx.sim.decoder().cages.end(), [&](const auto& kv) { return kv.second.cage == p.cage; });
-		const bool full = p.cageSlots > 0 && taken >= p.cageSlots;	// the wire's CAGES frame lists every caged body by its cage key
+		const bool full = p.cageSlots > 0 && taken >= p.cageSlots;	// CAGES names each caged body's cage by its wire BUILDING id for a player building and by the placement key for a zone cage (SIMLINK CAGES), the same key the pick holds
 		const std::string name = p.cageName.empty() ? "#" + ull(p.cage) : p.cageName;
 		order_rows(h, "put_in_cage", "put_in_cage_queue", "Put in " + name + (full ? " (occupied)" : ""), "use", "put in cage " + ull(p.cage),
 			[to = ctx.thingOrder, key = p.cage](bool queue) { return to && to(key, 9, queue); });

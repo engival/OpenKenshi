@@ -4,6 +4,7 @@
 # stays; the Wanderer is ordered `interact <door> 2` (Close). The check logs the Occupant's and Wanderer's position and the door
 # state every 30 frames for ~45 s and takes a frame sequence of the close (free camera over the gateway). The sim under test is KSIM_SERVER.
 # usage: KSIM_SERVER=<server> gate_close_check.sh OUT_DIR [PORT]     (Wanderer 40842 / Occupant 40843 / door 1099511627900 are this save's ids)
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); TREE=$(cd "$HERE/../.." && pwd)
 OUT=${1:?usage: gate_close_check.sh OUT_DIR [PORT]}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)

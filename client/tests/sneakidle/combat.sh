@@ -2,6 +2,7 @@
 # Combat idle check (kenshi-k16.2.162.1, rwh101_idle_pick_static.md section 3): the combat picker is the first maximum over the idle list in the original's order (the sid hash walk),
 # which must reproduce the two picks logged earlier: a sabre holder draws guard5 (over guard4 main), a blunt weapon holder guard 1h. Scene characters (--character), `dump idle`.
 # Usage: client/tests/sneakidle/combat.sh OUT. Exit 0 = pass, 1 = fail (loud).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)

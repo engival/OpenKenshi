@@ -1,4 +1,5 @@
 // Inspect focus skill-in-use row (kenshi-5j3n): every CHAR_STATS row 6 kind, incl. 4 (ranged) and 6 (swimming) which the sim does not send yet.
+#include "app/helpflag.hpp"
 #include <cstdio>
 #include "host/skillrow.hpp"
 
@@ -11,8 +12,9 @@ static void check(uint8_t kind, uint8_t skill, float extra, const char* label, c
 	const bool ok = none ? info.state.empty() : (info.state.size() == 1 && info.state[0].label == label && info.state[0].value == value);
 	if (!ok) { ++fails; std::printf("FAIL kind %d skill %d: got %s\n", kind, skill, info.state.empty() ? "<none>" : (info.state[0].label + " " + info.state[0].value).c_str()); }
 }
-int main()
+int main(int argc, char** argv)
 {
+	if (helpflag::wanted(argc, argv)) { return helpflag::print("kskillrow_test: the Inspect focus skill-in-use row kinds. No window.\nusage: kskillrow_test [--help]\nEnv: none.\n"); }
 	check(0, 0xFF, 5, nullptr, nullptr);
 	check(1, 16, 54.6f, "Stealth:", "55");
 	check(2, 3, 12.2f, "Athletics:", "12");

@@ -57,12 +57,15 @@ inline constexpr std::array<const char*, kSections> kSectionNames = {"setup", "s
 
 // Dev probe (docs/PROFILING.md "Heft under live load"): finer stages inside the sections, written only to the per-tick CSV that
 // KSIM_PROFILE_TICKS=<path> asks for (nothing is timed without it). Each charges the time since the previous sub mark.
-inline constexpr std::array<const char*, 37> kSubNames = {"carry_prep", "bar_depots", "squad_step", "delivery_log", "world_squads", "stragglers",
+inline constexpr std::array<const char*, 47> kSubNames = {"carry_prep", "bar_depots", "squad_step", "delivery_log", "world_squads", "stragglers",
 	"token_fights", "stored_medical", "corpses", "drop_gone", "intruders", "crime_goals", "slave_trade", "slave_state", "corpse_pot", "world_tasks",
-	"torture", "gate_crews", "player_areas", "residents", "routines", "rearm", "shopping", "stealth_ko", "wt_prelude", "wt_orders", "wt_in_hand", "wt_fight_goals", "combat_pre", "combat_step", "combat_mirror", "cs_index", "cs_sense", "cs_env", "cs_separate", "cs_update", "cs_tail"};
+	"torture", "gate_crews", "player_areas", "residents", "routines", "rearm", "shopping", "stealth_ko", "wt_prelude", "wt_orders", "wt_in_hand", "wt_fight_goals", "combat_pre", "combat_step", "combat_mirror", "cs_index", "cs_sense", "cs_env", "cs_separate", "cs_update", "cs_tail",
+	// kenshi-k16.6.869: the 1 Hz passes outside the squad pass, one mark each
+	"set_unlocks", "set_discovery", "set_factions", "set_doorpaint", "gate_binding", "gate_posts", "strategic", "sq_refresh", "stepcrime", "dialogue"};
 enum class Sub : std::size_t
 {
-	CarryPrep, BarDepots, SquadStep, DeliveryLog, WorldSquads, Stragglers, TokenFights, StoredMedical, Corpses, DropGone, Intruders, CrimeGoals, SlaveTrade, SlaveState, CorpsePot, WorldTasks, Torture, GateCrews, PlayerAreas, Residents, Routines, Rearm, Shopping, StealthKo, WtPrelude, WtOrders, WtInHand, WtFightGoals, CombatPre, CombatStep, CombatMirror, CsIndex, CsSense, CsEnv, CsSeparate, CsUpdate, CsTail
+	CarryPrep, BarDepots, SquadStep, DeliveryLog, WorldSquads, Stragglers, TokenFights, StoredMedical, Corpses, DropGone, Intruders, CrimeGoals, SlaveTrade, SlaveState, CorpsePot, WorldTasks, Torture, GateCrews, PlayerAreas, Residents, Routines, Rearm, Shopping, StealthKo, WtPrelude, WtOrders, WtInHand, WtFightGoals, CombatPre, CombatStep, CombatMirror, CsIndex, CsSense, CsEnv, CsSeparate, CsUpdate, CsTail,
+	SetUnlocks, SetDiscovery, SetFactions, SetDoorPaint, GateBinding, GatePosts, Strategic, SqRefresh, StepCrime, Dialogue
 };
 
 inline constexpr std::size_t kSubs = kSubNames.size();

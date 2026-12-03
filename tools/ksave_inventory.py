@@ -5,6 +5,10 @@ Counts every record type in quick.save, platoon/*.platoon and zone/*.zone (throu
 groups (field names with digit runs collapsed to `#`, so `relationSID17` and `relation17` read `relationSID#` / `relation#`) with
 the number of records that carry the group. Used by docs/reference/SAVE_IMPORT.md.
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import sys, os, glob, re, collections
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kmod

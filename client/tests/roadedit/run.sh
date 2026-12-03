@@ -2,6 +2,7 @@
 # roadedit (kenshi-ix9r): run.sh OUT. A headless `--fly --debug --at Hub` client, the overlay on, `roads next`: the dumped suspect must be the Hub spike
 # (road 1542 (424-Newwworld) marker 3, at -51032.7 1539.6 2782.9, the top of desktop-findings/roads_export/audit/road_suspects.tsv), and the second `roads next`
 # then `roads prev` must come back to it. Shots in OUT. No server. Prints "roadedit: PASS" or exits 1.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

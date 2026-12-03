@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 """kenshi-1fxq: per shot, the wire parts (dump medical) against the drawn bar layers (pixels). usage: analyze.py RUNDIR"""
+import sys as _sys
+if _sys.argv[1:2] in (["-h"], ["--help"]):
+	print(__doc__.strip())
+	raise SystemExit(0)
 import re, sys
 from PIL import Image
 d = sys.argv[1]

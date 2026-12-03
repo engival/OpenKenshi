@@ -8,6 +8,10 @@ others = their own). Prints per squad: bubbles, the most bubbles on screen at on
 line repeated inside its record's repeat delay (the line's `repetition limit` from the game data: 1 = 2 h, 2 = 6 h, 3 = 48 h, 4 = 168 h, 5 = 5000 h, 6 = 0.33 h,
 one game hour = 109.1 s at 1x; a line repeated in the log at all is listed with its limit, "repeat" when the gap is under the limit).
 """
+import sys as _sys
+if _sys.argv[1:2] in (["-h"], ["--help"]):
+	print(__doc__.strip())
+	raise SystemExit(0)
 import re, sys, os, collections
 HOURS = {0: 0.0, 1: 2.0, 2: 6.0, 3: 48.0, 4: 168.0, 5: 5000.0, 6: 0.33}
 TICK_S = 0.05	# one sim tick = 0.05 game s: the client's `tick N` stamp (kenshi-jtnm) replaces the wall time when present

@@ -319,10 +319,9 @@ void testTrip(const kworld::LoadOrder& order, const std::shared_ptr<const Combat
 			if (!shopper.is_valid() && member.get<state::CharacterInstance>() != nullptr && member.get<state::Inventory>() != nullptr)
 				shopper = member;
 		});
-		return shopper.is_valid();
-	}, 4000, "a promoted town member before the trip");
+		return shopper.is_valid() && merchantShop(straight).has_value(); // the resident pass promotes a few squads a tick: the merchant may come later
+	}, 4000, "a promoted town member and a merchant squad before the trip");
 	test::require(shopper.is_valid(), "the Hub has a promoted member");
-
 	const std::optional<Shop> shop = merchantShop(straight);
 	test::require(shop.has_value(), "the Hub has a merchant squad with a home building");
 	std::uint16_t function = 0;

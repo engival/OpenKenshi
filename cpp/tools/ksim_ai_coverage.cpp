@@ -23,9 +23,11 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_ai_coverage [--table F] [--seed N] [--top N] [--aggressive] [--all]", { "--aggressive", "--all", "--seed", "--table", "--top" });
 	std::string table = KSIM_AI_TABLE;
 	std::uint64_t seed = 1;
 	std::size_t top = 40;

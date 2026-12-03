@@ -1,0 +1,7 @@
+# kenshi-k16.6.710: a finished player house placed with its doors; `locked=1` starts them locked (ksim_kscen_doors). Heft slave shop ground, as progress_bars.
+KSCEN 2
+source save=playtest game=1.0.68 radius=0 centre=68331.3,-71228.1 leader=Wanderer
+clock day=1 hour=11 minute=0
+squad id=1 name=Wanderer faction=204-gamedata.base player=1 money=0
+char id=1 squad=1 name=Wanderer template=1533662-rebirth.mod faction=204-gamedata.base x=68331 y=1174.3 z=-71190 yaw=0 leader=1 player=1
+building id=1 sid=4028-TwoStorey.mod x=68322 z=-71160 yaw=0 built=1 locked=1

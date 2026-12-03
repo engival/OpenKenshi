@@ -5,6 +5,7 @@
 # position unchanged) and carry on from there. gait.txt keeps the "gait" lines; the summary gives, per stall window, the biggest phase and position
 # change between consecutive frames inside it, and the biggest jump in the 5 frames after it.
 # usage: stall_anim_check.sh OUT_DIR [PORT]
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 CLIENT=$(cd "$HERE/.." && pwd)

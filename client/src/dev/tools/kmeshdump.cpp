@@ -1,6 +1,7 @@
 // kmeshdump [--resolve INSTALL_ROOT] FILE.mesh... : one line per mesh in tools/ogre_mesh.py's CLI format, then one line per submesh.
 // Used for the parity test against ogre_mesh.py (client/README.md).
 #include <cstdio>
+#include "app/helpflag.hpp"
 
 #include <cstring>
 
@@ -10,6 +11,7 @@
 
 int main(int argc, char** argv)
 {
+	if (helpflag::wanted(argc, argv, true)) { return helpflag::print("kmeshdump: one line per .mesh file (tools/ogre_mesh.py's CLI format), then one line per submesh; the parity test against ogre_mesh.py.\nusage: kmeshdump [--resolve INSTALL_ROOT] FILE.mesh...\n  --resolve ROOT  also read ROOT's resources.cfg and load its materials, and report which each submesh finds\nEnv: none. No window.\n"); }
 	int bad = 0, first = 1;
 	ResourceIndex res;
 	MaterialLib mats;

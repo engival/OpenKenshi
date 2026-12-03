@@ -1,5 +1,6 @@
 // The 2D draw list's unit check (drawlist.hpp, render hook 8, kenshi-k16.2.205.12.28): the recorder only, no sokol, no window.
 //   kdl_test   exit 0 and "kdl_test: ok" when every check holds
+#include "app/helpflag.hpp"
 #include <cstdio>
 #include <thread>
 #include <vector>
@@ -26,8 +27,9 @@ uint32_t sglPack(float r, float g, float b, float a)
 bool same(const dl::Rect& a, const dl::Rect& b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; }
 }
 
-int main()
+int main(int argc, char** argv)
 {
+	if (helpflag::wanted(argc, argv)) { return helpflag::print("kdl_test: unit check of the 2D draw list recorder. No sokol, no window.\nusage: kdl_test [--help]\nEnv: none.\n"); }
 	// Colour packing: sgl's truncation, clamping and byte order.
 	bool packOk = true;
 	for (float v : { -1.0f, 0.0f, 0.001f, 0.25f, 0.5f, 0.6f, 0.999f, 1.0f, 2.0f })

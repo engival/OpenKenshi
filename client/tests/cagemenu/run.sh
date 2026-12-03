@@ -3,6 +3,7 @@
 # Usage: run.sh SCRIPT OUT  (SCRIPT: a .txt name here without .txt, e.g. hover). Port: PORT (default: a free port). Scenario: KSCEN (a .kscen path; default cage_alone.kscen here: scenarios/cage_prisoner without the slavers).
 # OUTDIR in the script is replaced by OUT, and @Name@ by that character's id (charids.sh: a probe run's `dump chars`; a name it lacks exits 4).
 # Binaries: client/build of this tree (BUILD overrides).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"

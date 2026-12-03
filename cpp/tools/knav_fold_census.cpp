@@ -18,11 +18,13 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 using namespace knav::scan;
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_fold_census [--eps E] [--gap G] [--gaps] [--dy D] [--dump] [--list] [--box ...]", { "--box", "--dump", "--dy", "--eps", "--gap", "--gaps", "--list" });
 	try
 	{
 		double eps = 0.01, maxDy = 0.3, gapMin = 0.25;
@@ -145,7 +147,7 @@ int main(int argc, char** argv)
 						worst = std::max(worst, area);
 						any = true;
 						if (list)
-							std::printf("  tile %d,%d polys %zu %zu: %.3f u2 at %.2f,%.2f heights %.2f %.2f (%zu / %zu corners)\n", baked.x, baked.z, a, b, area, at[0], at[1], ha, hb, pa.xz.size(), pb.xz.size());
+							std::printf("  tile %d,%d polys %zu %zu: %.3f u2 at %.2f,%.2f heights %.2f %.2f (%zu / %zu corners) flags %x %x\n", baked.x, baked.z, a, b, area, at[0], at[1], ha, hb, pa.xz.size(), pb.xz.size(), (unsigned)tile->polys[a].flags, (unsigned)tile->polys[b].flags);
 					}
 				tilesWith += any;
 			}

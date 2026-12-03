@@ -13,6 +13,7 @@
 # 20 u; 22 allows the pitch blend's own term). "snap" is a jump the ease could not deliver in a frame (the window missed a fast move; a normal-speed
 # rotation expects 0); "clamp" is the length held at the view direction's own allow (never past the world), which every frame of a held tilt key is
 # (the target moves under the ease by ~0.2 u a frame - a smooth curve, not a jump).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

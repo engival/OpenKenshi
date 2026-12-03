@@ -3,6 +3,7 @@
 // asserted. The positions are the captures' own: the Storm House staircase's foot and top (the feet heights 1098-1100 and 1140.2
 // from stairs_top_hotspot_timing/), its flight fitted to the measured tread 4.1 u and rise 3.9 u (11 treads over 44.5 u of run).
 //   kfloor_test   exit 0 and "kfloor_test: ok" when every trace holds
+#include "app/helpflag.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -467,8 +468,9 @@ void reasonNames()
 }
 }
 
-int main()
+int main(int argc, char** argv)
 {
+	if (helpflag::wanted(argc, argv)) { return helpflag::print("kfloor_test: table-driven traces of the floor view model (world/floorfollow). No GL, no data, no window.\nusage: kfloor_test [--help]\nEnv: none.\n"); }
 	run();
 	reasonNames();
 	if (gFails) { fprintf(stderr, "kfloor_test: %d failed\n", gFails); return 1; }

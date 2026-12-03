@@ -1,4 +1,5 @@
 #include "knav/native_tiles.hpp"
+#include "knav/ground.hpp"
 
 #include <DetourAlloc.h>
 #include <DetourNavMesh.h>
@@ -889,44 +890,87 @@ void snapLinks(const std::vector<native::Mesh>& meshes, std::vector<std::vector<
 		std::map<std::pair<long long, long long>, std::vector<std::uint32_t>> copies;
 		for (std::size_t v = 0; v < vertices[m].size(); ++v)
 			copies[{ std::llround(vertices[m][v][0] / kCell), std::llround(vertices[m][v][2] / kCell) }].push_back(static_cast<std::uint32_t>(v));
+		// One corner each (kenshi-k16.7.422, as ground::latticeMesh's doorway snap): a corner of the other mesh takes the nearest of this mesh's link
+		// corners only. The second nearest stays where it is: sent there too it crossed its own face (23,18: the end of a link edge 0.47 u from the
+		// zone's seam corner, which the interior's own copy of that corner already lay on, 0.55 u2 folded).
+		struct Claim
+		{
+			std::uint32_t vertex;
+			const Corner* match;
+			double apart;
+			bool only;	// no other corner of the other mesh within reach
+		};
+		std::vector<Claim> claims;
+		std::map<const Corner*, double> taken;
 		for (const native::Edge& edge : meshes[m].edges)
 		{
 			if (!edge.linked)
 				continue;
 			for (const std::uint32_t v : { edge.a, edge.b })
 			{
-				std::array<double, 3>& at = vertices[m][v];
+				const std::array<double, 3>& at = vertices[m][v];
 				const long long cx = cellOf(at[0]), cy = cellOf(at[1]), cz = cellOf(at[2]);
 				// the nearest (kenshi-k16.7.306; it was the first seen: a doorway corner lying exactly on its twin went 0.45 u onto the corner beside it,
 				// and the interior lay over its zone side along a 60 u edge, 12.9 u2 at the Hub)
 				const Corner* match = nullptr;
 				double nearest = kLinkSnap;
+				std::vector<const Corner*> within;
 				for (long long dx = -1; dx <= 1; ++dx)
 					for (long long dy = -1; dy <= 1; ++dy)
 						for (long long dz = -1; dz <= 1; ++dz)
 							if (const auto it = grid.find(cellKey(cx + dx, cy + dy, cz + dz)); it != grid.end())
 								for (const Corner& corner : it->second)
 									if (const double apart = std::hypot(corner.at[0] - at[0], corner.at[1] - at[1], corner.at[2] - at[2]);
-										corner.mesh != m && (meshes[m].interior() || meshes[corner.mesh].interior()) && apart < nearest)
+										corner.mesh != m && (meshes[m].interior() || meshes[corner.mesh].interior()) && apart < kLinkSnap)
 									{
-										match = &corner;
-										nearest = apart;
+										within.push_back(&corner);
+										if (apart < nearest)
+										{
+											match = &corner;
+											nearest = apart;
+										}
 									}
-				if (match)
-				{
-					if (moved != nullptr && (match->at[0] != at[0] || match->at[2] != at[2]))
-					{
-						++moved->first;
-						moved->second = std::max(moved->second, std::hypot(match->at[0] - at[0], match->at[2] - at[2]));
-					}
-					const std::array<double, 3> from = at;
-					for (const std::uint32_t copy : copies[{ std::llround(from[0] / kCell), std::llround(from[2] / kCell) }])
-						if (std::fabs(vertices[m][copy][1] - from[1]) < kCollapse)
-							vertices[m][copy] = match->at;
-				} else
-					grid[cellKey(cx, cy, cz)].push_back({ m, at });
+				claims.push_back({ v, match, nearest, std::all_of(within.begin(), within.end(), [&](const Corner* corner) { return corner->at == match->at; }) });
+				if (match != nullptr)
+					if (const auto [it, fresh] = taken.try_emplace(match, nearest); !fresh)
+						it->second = std::min(it->second, nearest);
 			}
 		}
+		// the moves first: the grid's corners stay where `match` points until every one is made
+		for (const Claim& claim : claims)
+		{
+			if (claim.match == nullptr || claim.apart > taken[claim.match])
+				continue;
+			const std::array<double, 3> from = vertices[m][claim.vertex];
+			if (moved != nullptr && (claim.match->at[0] != from[0] || claim.match->at[2] != from[2]))
+			{
+				++moved->first;
+				moved->second = std::max(moved->second, std::hypot(claim.match->at[0] - from[0], claim.match->at[2] - from[2]));
+			}
+			for (const std::uint32_t copy : copies[{ std::llround(from[0] / kCell), std::llround(from[2] / kCell) }])
+				if (std::fabs(vertices[m][copy][1] - from[1]) < kCollapse)
+					vertices[m][copy] = claim.match->at;
+		}
+		// ... and the other end of an edge of this mesh that ends on the corner taken, at its height, where the other mesh has no second corner for it:
+		// the two are one corner of the doorway on two lattice points (37,52: 0.05 u apart; the one left behind held its 37 u edge 0.17 u2 over the
+		// zone's face). With a second corner in reach (12,5) or across a step (52,41: a floor 0.87 u over the ramp top outside) each stays its own.
+		for (const Claim& claim : claims)
+		{
+			const std::array<double, 3> from = vertices[m][claim.vertex];
+			if (claim.match == nullptr || from == claim.match->at || !claim.only || std::fabs(from[1] - claim.match->at[1]) >= kCollapse)
+				continue;
+			const auto joins = [&](std::uint32_t a, std::uint32_t b)
+			{
+				return vertices[m][a][0] == from[0] && vertices[m][a][2] == from[2] && vertices[m][b] == claim.match->at;
+			};
+			if (std::any_of(meshes[m].edges.begin(), meshes[m].edges.end(), [&](const native::Edge& edge) { return joins(edge.a, edge.b) || joins(edge.b, edge.a); }))
+				for (const std::uint32_t copy : copies[{ std::llround(from[0] / kCell), std::llround(from[2] / kCell) }])
+					if (std::fabs(vertices[m][copy][1] - from[1]) < kCollapse)
+						vertices[m][copy] = claim.match->at;
+		}
+		for (const Claim& claim : claims)
+			if (const std::array<double, 3>& at = vertices[m][claim.vertex]; claim.match == nullptr || at != claim.match->at)
+				grid[cellKey(cellOf(at[0]), cellOf(at[1]), cellOf(at[2]))].push_back({ m, at });
 	}
 }
 
@@ -938,7 +982,7 @@ using LinkSplits = std::unordered_map<std::uint64_t, std::vector<std::array<doub
 
 LinkSplits splitLinkedEdges(const std::vector<native::Mesh>& meshes, const std::vector<std::vector<std::array<double, 3>>>& vertices)
 {
-	constexpr double kLine = 0.4; // an end this close to the other edge's line (xz) is on it
+	const double kLine = 0.4; // an end this close to the other edge's line (xz) is on it
 	constexpr double kEnd = 0.05; // ... and this far from that edge's own ends is a split, not a corner
 	constexpr double kLevel = 3.0; // the edges must be at one height there
 	struct Link
@@ -962,12 +1006,16 @@ LinkSplits splitLinkedEdges(const std::vector<native::Mesh>& meshes, const std::
 	LinkSplits splits;
 	const auto lengthOf = [](const Link& l) { return std::hypot(l.b[0] - l.a[0], l.b[2] - l.a[2]); };
 	// The end `p` of `from` as a split of `onto`, when it lies on onto's line strictly inside it.
-	const auto offer = [&](const Link& onto, const std::array<double, 3>& p)
+	// (and only when `from` runs along `onto`: the end of an edge that turns off the line, within kLine of it, is no point of it, and split there the
+	// edge bent over the other mesh's faces, kenshi-k16.7.422)
+	const auto offer = [&](const Link& onto, const Link& from, const std::array<double, 3>& p)
 	{
 		const double length = lengthOf(onto);
 		if (length < 1e-6)
 			return;
 		const double dx = (onto.b[0] - onto.a[0]) / length, dz = (onto.b[2] - onto.a[2]) / length;
+		if (!ground::runsAlong(from.a, from.b, dx, dz))
+			return;
 		const double along = (p[0] - onto.a[0]) * dx + (p[2] - onto.a[2]) * dz;
 		const double off = std::fabs((p[0] - onto.a[0]) * dz - (p[2] - onto.a[2]) * dx);
 		if (off > kLine || along < kEnd || along > length - kEnd)
@@ -991,10 +1039,10 @@ LinkSplits splitLinkedEdges(const std::vector<native::Mesh>& meshes, const std::
 			if (std::max(mine.a[0], mine.b[0]) < std::min(other.a[0], other.b[0]) - kLine || std::min(mine.a[0], mine.b[0]) > std::max(other.a[0], other.b[0]) + kLine
 				|| std::max(mine.a[2], mine.b[2]) < std::min(other.a[2], other.b[2]) - kLine || std::min(mine.a[2], mine.b[2]) > std::max(other.a[2], other.b[2]) + kLine)
 				continue;
-			offer(other, mine.a);
-			offer(other, mine.b);
-			offer(mine, other.a);
-			offer(mine, other.b);
+			offer(other, mine, mine.a);
+			offer(other, mine, mine.b);
+			offer(mine, other, other.a);
+			offer(mine, other, other.b);
 		}
 	for (auto& [key, list] : splits)
 	{

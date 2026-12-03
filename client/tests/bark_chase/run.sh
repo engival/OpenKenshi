@@ -4,6 +4,7 @@
 #   KSIM_SERVER=<server binary> LABEL=prefix client/tools/../tests/bark_chase/run.sh OUT/prefix
 # then python3 client/tests/bark_chase/count.py OUT/prefix/client.log [...]. Port: PORT (a free one). SHOT_EVERY (frames, default 240), SHOT_FROM (default 240), SHOT_TO (3600).
 # A probe run on a throwaway server resolves the Wanderer's id first: a scenario that fights on its own loses the fight before the measured client joins (the id probe runs the world).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)

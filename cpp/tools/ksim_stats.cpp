@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -34,8 +35,9 @@ void row(const char* label, std::size_t value)
 
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_stats (no arguments)");
 	try
 	{
 		const ksim::World world = ksim::World::load(KENSHI_DATA);

@@ -172,6 +172,7 @@ struct BuildingSet
 	// a world-placed building of that record is (WorldBuildings::setProps, Prop::building). height / nameId as BuildingInstance's.
 	struct Shell { uint32_t first = 0, count = 0, nameId = 0; float height = 100; };
 	std::unordered_map<std::string, Shell> shells;
+	std::unordered_map<std::string, std::string> cageRecords;	// every BUILDING record with a function-8 functionality (a Prisoner Pole, Cage ...) -> its name: a player's building of one is a cage for the carry layer (kenshi-fyo79)
 	std::unordered_set<std::string> shopCounters;	// the has-inventory records whose `functionality` has `function` 9 (a shop counter, docs/formats/TOWN_ROUTINE_DATA.md): CURSORS_LIVE B4b's building type 9 (UNSURE: the exe's type and this function id are taken as one)
 	// Ground items (the sim's kind 2 things): one part per item record, its `ground mesh`, else `mesh` for ITEM / NEST_ITEM, textured by its
 	// `material` spec or the mesh's own script materials. By record stringID. Weapons and crossbows wait for the wire (their texture and scale are

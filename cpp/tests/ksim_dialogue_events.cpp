@@ -406,7 +406,8 @@ struct Rig
 		instance.templateSid = templateSid;
 		instance.homeBuilding = homeBuilding;
 		squad.set<state::SquadInstance>(std::move(instance));
-		squad.set<state::SquadRoutine>(state::SquadRoutine{ 0, 0, static_cast<std::uint8_t>(cagesLocked ? 1 : 0) });
+		squad.set<state::SquadRoutine>(state::SquadRoutine{});
+		sim->setCageKeyLocked(homeBuilding, 0, cagesLocked); // the keeper's Lock order on the cage the speaker is in (slot 0)
 		return squad;
 	}
 	// `character` joins `squad` (state::MemberOf, the Fighter's squad id).
@@ -2087,8 +2088,8 @@ void townsAndWalls(const Data& w)
 //
 // DC_WEARING_LOCKED_SHACKLES (64) and DC_IS_IN_LOCKED_CAGE (63) on the sim's captivity state: the Hungry bandit's "unlocked - still
 // have shackles" (5405) and "- still has cage" (5406) under EV 13, held by the starving bandits' package (3781). The item is the
-// data's Prisoner Shackles (ARMOUR slot 9, `is locked`), the cage is the warden squad's cage lock (state::SquadRoutine::cagesLocked,
-// task AE; OURS: one flag per squad, not a per-cage lock).
+// data's Prisoner Shackles (ARMOUR slot 9, `is locked`), the cage is a warden's cage lock (LockStates::cages, task
+// k16.6.12.10: one mark per cage).
 void captivity(const Data& w)
 {
 	const auto line = [&](const char* root, bool shackles, bool cages, bool locked)

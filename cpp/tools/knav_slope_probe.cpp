@@ -23,6 +23,7 @@
 #include <numeric>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -98,6 +99,7 @@ Key keyOf(const float* v)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_slope_probe [--regions ...] [--strips N] [--lo A] [--hi B]", { "--hi", "--lo", "--regions", "--strips" });
 	if (argc < 2)
 	{
 		std::cerr << "usage: knav_slope_probe OUT.tsv [--regions RX0 RZ0 RX1 RZ1] [--lo DEG] [--hi DEG]\n";

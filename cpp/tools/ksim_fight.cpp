@@ -43,6 +43,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined
@@ -779,6 +780,7 @@ void writeDistribution(const Options& options, const scenario::File& file, const
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_fight [--runs N] [--seed N] [--max-seconds S] [--out F] [--navworld DIR] [--mods LIST] [--check] [--trace...] [--no-ai] [--no-trigger] ...", { "--check", "--fight-stride", "--idle-stride", "--max-seconds", "--medical-clock", "--mods", "--navworld", "--no-ai", "--no-trigger", "--optional", "--out", "--relations", "--runs", "--seed", "--trace", "--trace-all", "--trace-deaths", "--trace-targets" });
 	Options options;
 	for (int i = 1; i < argc; ++i)
 	{

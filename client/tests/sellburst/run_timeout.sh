@@ -3,6 +3,7 @@
 # the client's 0.5 s wait opens the menu with Talk offered (the older-server path). The freeze follows the client's frame log (a `hud:`
 # line every 300 frames) so it lands before the script's right-click (frame 401), not at a wall-time guess.
 # Usage: run_timeout.sh OUT  (OUT is created; logs OUT/server.log, OUT/client.log). Port: PORT (default 47834).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 export KCLIENT_FRAMELOG=hud	# the "hud" log lines this test parses are opt-in (kenshi-jvhw)
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"

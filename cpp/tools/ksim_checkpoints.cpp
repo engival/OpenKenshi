@@ -31,6 +31,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined
@@ -59,6 +60,7 @@ int usage()
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_checkpoints [--bake DIR] [--kscen F] [--import-save F] [--seed N] [--seconds N] [--out F]", { "--bake", "--import-save", "--kscen", "--out", "--seconds", "--seed" });
 	std::string bake;
 	std::string kscen;
 	std::string importPath;

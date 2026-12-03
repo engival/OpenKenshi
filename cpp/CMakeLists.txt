@@ -239,11 +239,19 @@ add_library(kworld
 	src/kworld/buildingparts.cpp
 	src/kworld/navhash_source.cpp
 	src/kworld/ogreskeleton.cpp
+	src/kworld/ogremesh.cpp
 )
 target_include_directories(kworld PUBLIC include)
-# The source tree's road fixup table (docs/formats/ROAD_FIXUPS.md), the default of kworld::defaultRoadFixupsPath.
-target_compile_definitions(kworld PRIVATE KSIM_ROAD_FIXUPS_DEFAULT="${CMAKE_CURRENT_SOURCE_DIR}/../data/fixups/roads.tsv")
-target_compile_definitions(kworld PRIVATE KSIM_ROAD_NORMALIZED_DEFAULT="${CMAKE_CURRENT_SOURCE_DIR}/../data/fixups/roads_normalized.tsv")
+# The source tree's fixup tables as the last fallback of kworld::fixupFilePath (env, then simdata/fixups beside the exe, then these): road fixups
+# (docs/formats/ROAD_FIXUPS.md, defaultRoadFixupsPath), the solid features list (collision.hpp readSolidFeatures), the normalized roads. Compiled in
+# only with KSIM_BAKE_DATA_PATH, as KENSHI_DATA is: a release binary carries no developer path (kenshi-379.13; the OFF kclient held all three,
+# kenshi-v4p9f) and finds the tables beside the exe, where the install puts them.
+if(KSIM_BAKE_DATA_PATH)
+	target_compile_definitions(kworld PRIVATE
+		KSIM_ROAD_FIXUPS_DEFAULT="${CMAKE_CURRENT_SOURCE_DIR}/../data/fixups/roads.tsv"
+		KSIM_SOLID_FEATURES_DEFAULT="${CMAKE_CURRENT_SOURCE_DIR}/../data/fixups/solid_features.tsv"
+		KSIM_ROAD_NORMALIZED_DEFAULT="${CMAKE_CURRENT_SOURCE_DIR}/../data/fixups/roads_normalized.tsv")
+endif()
 # stb_image (PNG only) decodes biomemap.png; vendored, public domain / MIT.
 target_include_directories(kworld SYSTEM PRIVATE third_party/stb)
 target_link_libraries(kworld PUBLIC kdata kutil)
@@ -712,6 +720,8 @@ endif()
 install(TARGETS ksim_server RUNTIME DESTINATION .)
 install(DIRECTORY data/behaviour DESTINATION simdata)
 install(FILES data/ksim_ai_behaviours.tsv DESTINATION simdata)
+# The fixup tables (kworld::fixupFilePath looks in simdata/fixups/ beside the exe before the source tree).
+install(DIRECTORY ../data/fixups DESTINATION simdata FILES_MATCHING PATTERN "*.tsv")
 kdata_warnings(ksim_server)
 
 # ksim_server_lib (task 379.5): parseServerArgs and runServer without the process around them.
@@ -1120,6 +1130,25 @@ target_compile_definitions(ksim_kscen_fight PRIVATE
 kdata_warnings(ksim_kscen_fight)
 add_test(NAME ksim_kscen_fight COMMAND ksim_kscen_fight ${KSIM_NAVWORLD})
 set_tests_properties(ksim_kscen_fight PROPERTIES SKIP_RETURN_CODE 77)
+
+# kenshi-k16.6.710: a .kscen building row places its doors; locked=1 starts them locked.
+add_executable(ksim_kscen_doors tests/ksim_kscen_doors.cpp)
+target_link_libraries(ksim_kscen_doors PRIVATE ksim)
+target_compile_definitions(ksim_kscen_doors PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+)
+kdata_warnings(ksim_kscen_doors)
+add_test(NAME ksim_kscen_doors COMMAND ksim_kscen_doors ${KSIM_NAVWORLD})
+set_tests_properties(ksim_kscen_doors PROPERTIES SKIP_RETURN_CODE 77)
+# kenshi-k16.6.874 (client kenshi-m8cv9): the same house through a Session on the --navworld mesh (openWorld): its doors reach the interactables stream.
+add_executable(ksim_kscen_doors_server tests/ksim_kscen_doors_server.cpp)
+target_link_libraries(ksim_kscen_doors_server PRIVATE ksim)
+target_compile_definitions(ksim_kscen_doors_server PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+)
+kdata_warnings(ksim_kscen_doors_server)
+add_test(NAME ksim_kscen_doors_server COMMAND ksim_kscen_doors_server ${KSIM_NAVWORLD})
+set_tests_properties(ksim_kscen_doors_server PROPERTIES SKIP_RETURN_CODE 77)
 # Task CC: a fighter's dice key hangs on its stable identity, not its Id: flat1's fight is bit-identical with an unrelated entity
 # spawned first (the Ids all move by one).
 add_executable(ksim_stable_dice tests/ksim_stable_dice.cpp)
@@ -1969,6 +1998,13 @@ kdata_warnings(knav_refpack)
 add_executable(knav_navroutes tools/knav_navroutes.cpp)
 target_link_libraries(knav_navroutes PRIVATE knav kworld)
 kdata_warnings(knav_navroutes)
+# kenshi-k16.7.457: navmesh validation levels 0-2 per town (docs/reference/NAV_VALIDATION.md), rule rows and the known-failures list
+add_executable(knav_navvalid tools/knav_navvalid.cpp)
+target_link_libraries(knav_navvalid PRIVATE knav kworld)
+kdata_warnings(knav_navvalid)
+add_executable(knav_navvalid_fixture tests/knav_navvalid_fixture.cpp)
+target_link_libraries(knav_navvalid_fixture PRIVATE knav)
+kdata_warnings(knav_navvalid_fixture)
 add_executable(knav_navcheck_trees tests/knav_navcheck_trees.cpp)
 target_link_libraries(knav_navcheck_trees PRIVATE knav)
 kdata_warnings(knav_navcheck_trees)
@@ -2311,6 +2347,11 @@ target_link_libraries(ksim_nav_cache_canary PRIVATE ksim)
 target_compile_definitions(ksim_nav_cache_canary PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(ksim_nav_cache_canary)
 # The cache tree key folds the bake source hash (injected here, kenshi-k16.7.161).
+add_executable(ksim_fixups_ship tests/ksim_fixups_ship.cpp)
+target_link_libraries(ksim_fixups_ship PRIVATE ksim)
+kdata_warnings(ksim_fixups_ship)
+add_test(NAME ksim_fixups_ship COMMAND ksim_fixups_ship)
+
 add_executable(ksim_nav_cache_key tests/ksim_nav_cache_key.cpp)
 target_link_libraries(ksim_nav_cache_key PRIVATE ksim)
 target_compile_definitions(ksim_nav_cache_key PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -3614,6 +3655,11 @@ target_link_libraries(ksim_nest_sources PRIVATE ksim)
 target_compile_definitions(ksim_nest_sources PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(ksim_nest_sources)
 add_test(NAME ksim_nest_sources COMMAND ksim_nest_sources)
+add_executable(ksim_wilderness_gates tests/ksim_wilderness_gates.cpp)
+target_link_libraries(ksim_wilderness_gates PRIVATE ksim)
+target_compile_definitions(ksim_wilderness_gates PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_wilderness_gates)
+add_test(NAME ksim_wilderness_gates COMMAND ksim_wilderness_gates)
 
 # Crowd spacing (BAR_FIGHT_LOOP.md Finding 0e): avoidance comfort radii, KO'd bodies, depenetration floor, hit-list threats, waiting attackers.
 add_executable(ksim_crowd_spacing tests/ksim_crowd_spacing.cpp)
@@ -3996,6 +4042,15 @@ target_compile_definitions(ksim_carry_cage PRIVATE
 kdata_warnings(ksim_carry_cage)
 add_test(NAME ksim_carry_cage COMMAND ksim_carry_cage ${KSIM_NAVWORLD})
 set_tests_properties(ksim_carry_cage PROPERTIES SKIP_RETURN_CODE 77)
+# kenshi-k16.6.863: the client case B (lift, then put-in at the Heft shop cage piece) on the sim.
+add_executable(ksim_cage_putin_shop tests/ksim_cage_putin_shop.cpp)
+target_link_libraries(ksim_cage_putin_shop PRIVATE ksim)
+target_compile_definitions(ksim_cage_putin_shop PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+)
+kdata_warnings(ksim_cage_putin_shop)
+add_test(NAME ksim_cage_putin_shop COMMAND ksim_cage_putin_shop ${KSIM_NAVWORLD})
+set_tests_properties(ksim_cage_putin_shop PROPERTIES SKIP_RETURN_CODE 77)
 # kenshi-k16.7.397: a contained character's place is the object's slot point from data (rule 9); the cage target height is data.
 add_executable(ksim_contained_place tests/ksim_contained_place.cpp)
 target_link_libraries(ksim_contained_place PRIVATE ksim)
@@ -4273,6 +4328,14 @@ kdata_warnings(knav_route_shared)
 add_test(NAME knav_route_shared COMMAND knav_route_shared ${KSIM_NAVWORLD})
 set_tests_properties(knav_route_shared PROPERTIES SKIP_RETURN_CODE 77)
 
+# Raised doors up outside stairs (kenshi-k16.7.440, client kenshi-b7qnv): the Hub Lone Shack and the Squin Watchtower.
+add_executable(knav_raised_door tests/knav_raised_door.cpp)
+target_link_libraries(knav_raised_door PRIVATE ksim)
+target_compile_definitions(knav_raised_door PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_raised_door)
+add_test(NAME knav_raised_door COMMAND knav_raised_door ${KSIM_NAVWORLD})
+set_tests_properties(knav_raised_door PROPERTIES SKIP_RETURN_CODE 77)
+
 add_executable(ksim_stair_click tests/ksim_stair_click.cpp)
 target_link_libraries(ksim_stair_click PRIVATE ksim RecastNavigation::Detour)
 target_compile_definitions(ksim_stair_click PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -4310,6 +4373,7 @@ add_test(NAME ksim_stand_at_node COMMAND ksim_stand_at_node)
 # long tests"). Workers run `ctest -LE slow` plus the slow tests their change touches; the sim lead runs the full suite on each ksim head
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
+	ksim_wilderness_gates
 	ksim_contained_place
 	knav_sidecar
 	knav_ground_objects
@@ -4375,6 +4439,7 @@ set(KSIM_SLOW_TESTS
 	ksim_bw_orders
 	ksim_cage_capture
 	ksim_cage_scenario
+	ksim_cage_putin_shop
 	ksim_cage_wire
 	ksim_cannibal_pot
 	ksim_capture_actions
@@ -4675,7 +4740,7 @@ option(KSIM_NAV_TESTS "run the navmesh tests (off while the navmesh rework lands
 if(NOT KSIM_NAV_TESTS)
 	foreach(test IN LISTS allTests)
 		if(test MATCHES "^(knav_|ksim_nav_|ksim_native_|ksim_door_(sweep|plan)$|ksim_foyer_route$|ksim_storm_door$|ksim_route_|ksim_path_walk$|ksim_walk_kinematics$|ksim_stair_|ksim_move_(detour|no_route)$|ksim_offmesh_travel$|ksim_siv_|ksim_stand_building$)"
-			AND NOT test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|hub|native_tiles|door|storm_house|sidecar|surrounded|resident_trim|stand_deferred|tile_codec|components_sliced|walk_world_point|positions_points)$")
+			AND NOT test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|hub|native_tiles|door|storm_house|sidecar|surrounded|resident_trim|stand_deferred|tile_codec|components_sliced|walk_world_point|positions_points|raised_door|navvalid)$")
 			set_tests_properties(${test} PROPERTIES DISABLED TRUE)
 		endif()
 	endforeach()
@@ -4739,7 +4804,7 @@ if(NOT KSIM_NAV_TESTS)
 	foreach(test IN LISTS fenceTests)
 		get_test_property(${test} FIXTURES_REQUIRED testFixtures)
 		get_test_property(${test} DISABLED testDisabled)
-		if(testDisabled OR test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|native_tiles|door|storm_house|sidecar|surrounded|resident_trim|stand_deferred|tile_codec|components_sliced|walk_world_point|positions_points)$")
+		if(testDisabled OR test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|longhouse_door|native_tiles|door|storm_house|sidecar|surrounded|resident_trim|stand_deferred|tile_codec|components_sliced|walk_world_point|positions_points|raised_door|navvalid)$")
 			continue()
 		endif()
 		if(testFixtures MATCHES "knav_" OR test MATCHES "^(knav_hub|ksim_(bw_orders|empty_machine|gate_crew|medic|self_aid|mine_node_cut|newgame_settled|reload_hygiene|road_exe_rule|road_lookahead|server_import|server_native_default|simlink|world_hub|cheat_slavers|shackle_orders))$" OR test MATCHES "(fight|combat|brawl|melee|duel|chase|aggro|attack|raid|army|squad|patrol|offscreen|off_screen|wild|hunt|caravan|travel|walk|route|move|follow|crowd|scen|town|guard|arrest|capture|slave|cage|carry|bar_|door|stair|nav|interact|path|stride|detail|token|promot|spawn|resident|home|bed|sleep)")
@@ -4803,10 +4868,30 @@ endif()
 # kenshi-k16.7.329: the whole-world navmesh check (knav_navcheck, tools/navcheck.sh, tools/navcheck_report.py) on two hand-made cache trees:
 # the reader's figures, the ratchet, a world row, an absolute row and its exception, a zone baked before and gone now. Data-free.
 if(NOT WIN32 AND Python3_FOUND)
+	add_test(NAME knav_navvalid COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../tools/navvalid_selftest.sh ${CMAKE_CURRENT_BINARY_DIR})
+	set_property(TEST knav_navvalid PROPERTY FIXTURES_REQUIRED worker_guard)
 	add_test(NAME ksim_navcheck_trees COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../tools/navcheck_selftest.sh ${CMAKE_CURRENT_BINARY_DIR})
 	set_property(TEST ksim_navcheck_trees PROPERTY FIXTURES_REQUIRED worker_guard)
 else()
-	list(APPEND KSIM_PLATFORM_ABSENT_TESTS ksim_navcheck_trees) # its validity row stays valid on Windows (GitHub CI, kenshi-k16.24.17)
+	list(APPEND KSIM_PLATFORM_ABSENT_TESTS ksim_navcheck_trees knav_navvalid) # its validity row stays valid on Windows (GitHub CI, kenshi-k16.24.17)
+endif()
+
+# NAV_VALIDATION phase 0 (kenshi-k16.7.455): tools/nav_towns.py writes the town record database from the install; the check runs it, re-reads
+# the TSV and compares its rows with the townlist. Skips (77) without the game data. cpp/tests/nav_towns.tsv is the reviewed file (kenshi-k16.7.456).
+if(NOT WIN32 AND Python3_FOUND)
+	add_test(NAME ksim_nav_towns COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/../tools/nav_towns.py --check --data ${KENSHI_DATA})
+	set_tests_properties(ksim_nav_towns PROPERTIES SKIP_RETURN_CODE 77 FIXTURES_REQUIRED worker_guard)
+else()
+	list(APPEND KSIM_PLATFORM_ABSENT_TESTS ksim_nav_towns)
+endif()
+
+# Every hand-run utility answers --help (kenshi-k16.15.98): tools/help_sweep.py runs each script in tools/ and each built tool (a list written
+# at the end of this file from every executable whose source is in tools/ or src/ksim/dev/) with --help, and the tools with an unknown option.
+if(NOT WIN32 AND Python3_FOUND)
+	add_test(NAME ksim_help_sweep COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/../tools/help_sweep.py ${CMAKE_CURRENT_BINARY_DIR}/help_tools.txt ${CMAKE_CURRENT_SOURCE_DIR}/../tools)
+	set_property(TEST ksim_help_sweep PROPERTY FIXTURES_REQUIRED worker_guard)
+else()
+	list(APPEND KSIM_PLATFORM_ABSENT_TESTS ksim_help_sweep)
 endif()
 
 # Validity labels (kenshi-k16.15.26): golden / pin / infra (+ unverified, wrong) per test, generated from cpp/tests/validity/*.tsv, the one home
@@ -4869,6 +4954,7 @@ set(KSIM_SMOKE_TESTS
 	ksim_item_stats
 	ksim_ranged_fire
 	ksim_spawn
+	ksim_help_sweep
 )
 foreach(smoke_test IN LISTS KSIM_SMOKE_TESTS)
 	if(TEST ${smoke_test})
@@ -4933,4 +5019,18 @@ if(KSIM_DEV)
 	target_link_libraries(ksim_verify_interiors PRIVATE ksim)
 	target_compile_definitions(ksim_verify_interiors PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 	kdata_warnings(ksim_verify_interiors)
+endif()
+
+# The tool list of ksim_help_sweep: every executable built from tools/ or src/ksim/dev/ (a new tool lands in it by its source path).
+if(NOT WIN32 AND Python3_FOUND)
+	get_property(helpTargets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+	set(helpExes "")
+	foreach(t IN LISTS helpTargets)
+		get_target_property(helpType ${t} TYPE)
+		get_target_property(helpSrcs ${t} SOURCES)
+		if(helpType STREQUAL "EXECUTABLE" AND helpSrcs MATCHES "(^|;)(tools|src/ksim/dev)/")
+			string(APPEND helpExes "$<TARGET_FILE:${t}>\n")
+		endif()
+	endforeach()
+	file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/help_tools.txt CONTENT "${helpExes}")
 endif()

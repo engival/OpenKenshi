@@ -1,4 +1,8 @@
 """Summarise a KSIM_PROFILE_TICKS per-tick CSV: heft_ticks.py FILE.csv BUDGET_US (docs/PROFILING.md "Heft under live load")."""
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import csv, sys
 
 name, budget = sys.argv[1], float(sys.argv[2])

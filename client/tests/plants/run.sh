@@ -3,6 +3,7 @@
 # (KDATA_LIB, default client/build/cpp/libkdata.a), then asserts on the shipped game data (KENSHI_DATA, default the
 # CMake path) that the user's rock and the other rocks, wrecks and props are static, that palms, trees, bushes and
 # grass clumps bend, and that every id in client/data/foliage_plants.txt exists in the game data.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 CLIENT=$(cd "$HERE/.." && pwd)

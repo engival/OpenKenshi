@@ -12,6 +12,7 @@
 #   scenarios/venge_beams.kscen. PORT must be 47830-47839.
 #   Exit: 0 every ground fire sat at its beam's foot inside its burst; 1 the check failed (see the FAIL lines); 2/3/4 setup, server or
 #   shot failure.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 CLIENT=$(cd "$HERE/.." && pwd)	# the client tree (client/)

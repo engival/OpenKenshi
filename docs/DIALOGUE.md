@@ -705,7 +705,7 @@ memory across a save/load).
 three gate lists the sim already had state for. `DC_WEARING_LOCKED_SHACKLES` 64: an ARMOUR piece marked `is locked` worn in the
 boots (9) or body (5) slot; the data's three locked records are the prisoner shackles (`world_tasks.cpp` wears SHACKLES in slot 9).
 `DC_IS_IN_LOCKED_CAGE` 63: `Fighter::cageBuilding != 0` and the warden squad whose `SquadInstance::homeBuilding` is that cage has
-`SquadRoutine::cagesLocked` (task AE; OURS: one flag per squad, the cage's own lock level is not modelled). `DC_NEARLY_KO` 30 /
+`Simulation::cageDoorLocked` on the speaker's cage (k16.6.12.10: a warden's 77 Lock order marks each cage; the cage's own lock level is not modelled). `DC_NEARLY_KO` 30 /
 `DC_IS_NEARLY_KO` 42: the medical minimum of (health - stun) / max over the organic parts, clamped at 1, below 0.1
 (DIALOGUE_CONDITIONS_LIVE (d); UNSURE: a severed limb reads as nearly KO by that formula). `DC_NUM_BACKPACKS` 37: the squad members
 wearing a CONTAINER in the BACKPACK slot (the data's bags are CONTAINER records with `slot` 12). `DC_CARRYING_SOMEONE_TO_ENSLAVE`

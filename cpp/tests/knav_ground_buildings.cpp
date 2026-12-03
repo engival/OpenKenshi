@@ -213,6 +213,34 @@ void synthetic()
 		test::require(groundLinks(o) > 0 && dropped < 1e-6, "the ramp joins the ground where it comes out of it, nothing else is dropped");
 		test::require(kept > 600 && kept < 760, "the ramp's emerged part stays (about 710 u2)");
 	}
+	// kenshi-k16.7.448: an interior's floor ends on a line that leaves a wall at a shallow angle: the ground between the two is a wedge of 90 u2,
+	// under the convex border rule's 100, and its tip is where the ground meets the floor's edge. The ground's border on an interior's outline is
+	// a seam and stays, so the floor's edge keeps ground along it (but the tip's last 17 u, under 2 u wide, which the trim takes).
+	{
+		const ground::Grid g = flatGrid(0);
+		const ground::Cutter wall = wedge(60, 100, 80, 120, [](double) { return 30.0; }, -8, "wall");
+		const Mesh floor = meshOf(std::vector<std::vector<P3>>{ { { 120, 0, 86 }, { 60, 0, 74 }, { 100, 0, 40 } } }, [](const P3& m) { return m[0] < 100 && m[2] > 60; });	// the edge (120, 86) - (60, 74) is the doorway
+		for (const bool held : { true, false })
+		{
+			ground::Cutter cut = ground::interiorFloorCutter(floor, "floor", 0.3);
+			if (!held)
+				cut.outline.clear();
+			const Out o = run(g, { wall, cut });
+			double along = 0;	// the ground's border on the floor's edge from (60, 74) to the wall at (90, 80)
+			for (const auto& e : o.mesh.edges)
+			{
+				const P3& a = o.mesh.vertices[e.a], & b = o.mesh.vertices[e.b];
+				const auto on = [](const P3& p) { return std::fabs((p[0] - 60) * 0.2 - (p[2] - 74)) < 1e-3 && p[0] > 60 - 1e-3 && p[0] < 90 + 1e-3; };
+				if (e.oppositeFace < 0 && on(a) && on(b))
+					along += std::hypot(b[0] - a[0], b[2] - a[2]);
+			}
+			std::cout << "wedge at a floor's edge, outline " << held << ": " << along << " u of the ground's border on the edge\n";
+			if (held)
+				test::require(along > 13, "the ground keeps its border on an interior floor's edge (13.7 u of 30.6; the rest is the trim's)");
+			else
+				test::require(along < 1, "without the outline the convex border rule takes the wedge (the fixture's premise)");
+		}
+	}
 }
 
 // ---- real buildings ----

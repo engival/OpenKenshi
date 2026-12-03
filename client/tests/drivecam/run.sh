@@ -5,6 +5,7 @@
 #   custom  SCRIPT=file: script lines after the follow setup (dump shapes X Z R thin lists thin props; set dist D sets the follow distance)
 #   walk  W held 4 s ("boom:" per frame); SCEN=other.kscen puts the character elsewhere / facing elsewhere
 # The followed character is the Wanderer: the script names it @Wanderer@ and a probe run (charids.sh) fills its id in (exit 4 when the scenario has none).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 export KCLIENT_FRAMELOG=boom	# the "boom" log lines this test parses are opt-in (kenshi-jvhw)
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"

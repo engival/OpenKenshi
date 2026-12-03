@@ -455,7 +455,7 @@ void Simulation::stepResidents()
 				residentData_->queued.emplace_back(found->second, saved.world);
 		promotionSaved_.queue.clear();
 	}
-	if (clockTick() % routines::kResidentIntervalTicks != 0)
+	if (clockTick() % routines::kResidentIntervalTicks != routines::kResidentPhase)
 	{
 		promoteQueued(); // the rest of the pass's promotions, a few a tick
 		return;
@@ -855,7 +855,7 @@ void Simulation::promoteResidents(flecs::entity squad)
 			member.set<state::Allegiance>(allegiance);
 		state::Routine routine;
 		routine.since = now;
-		routine.nextScore = now;
+		routine.nextScore = routines::scorePhase(now, id);
 		// OURS: the initial tiredness, now minus U(0, 24) h from the keyed hash (TOWN_LIFE_SLICE 5.3).
 		routine.lastSleep = trader::gameHours(now) - 24.0 * RngStream(streamSeed(base, 0)).uniform01();
 		member.set<state::Routine>(std::move(routine));

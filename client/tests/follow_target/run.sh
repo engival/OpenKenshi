@@ -6,6 +6,7 @@
 #   - wheel zoom, Q / E rotation and a middle-button orbit drag keep the follow; a pan key (W) ends it.
 # The squad is the progress_bars scenario's squad 1: Wanderer, Lockpicker, Sawyer (their tasks keep them where they stand).
 # Usage: run.sh OUT   (OUT: output dir). PORT (default: a free port), BUILD (default client/build of this tree).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

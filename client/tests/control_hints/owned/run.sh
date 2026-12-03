@@ -1,5 +1,6 @@
 #!/bin/bash
 # kenshi-db9v: control hints for an automatic producer (Ore Drill III) and a container of ours, placed by owned.kscen (the Heft slave shop world). `hints thing ID` lists, `thingclick [right] [shift] [label] ID` clicks; every click prints `click hint: <kind>` then its `sim click` line, checked against expected.txt. Usage: run.sh OUT (PORT, BUILD as in ../things/run.sh).
+. "$(dirname "${BASH_SOURCE[0]}")/../../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../../charids.sh"

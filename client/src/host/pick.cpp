@@ -573,6 +573,8 @@ static void classify_drawn(Pick& p, uint32_t inst)
 			p.kind = Pick::Ground;	// the player's building, like a world building: Ground with `building` (k16.2.36.1)
 			p.building = true;
 			p.id = id;
+			// a built Prisoner Pole (a function-8 record) is a cage like a placed one; the sim's put-in takes its wire BUILDING id (kenshi-jhqmm)
+			if (app.buildings.playerCageName(app.sim.decoder().str(b->second.record), p.cageName)) { p.cage = id; p.cageSlots = 1; }
 			return;
 		}
 		else { continue; }
@@ -669,6 +671,15 @@ Pick pick_at(const double dir[3], std::vector<PickSkip>* skipped)
 	const auto cost0 = std::chrono::steady_clock::now();
 #endif
 	const uint64_t bodyId = app.sim.pickBody(from, dir, &t, charHidden, capsules);
+	// a built Prisoner Pole is as thin: the ground hit within reach of a player's cage building is the put-in too (kenshi-fyo79)
+	if (p.kind == Pick::Ground && !p.cage && std::any_of(app.sim.selected().begin(), app.sim.selected().end(), [](uint64_t id) { return app.sim.carries(id); }))
+	{
+		for (const auto& [id, b] : app.sim.decoder().buildings)
+		{
+			if (!app.sim.playerBuilding(b) || std::hypot(b.pos[0] - p.hit[0], b.pos[2] - p.hit[2]) > 9.0) { continue; }
+			if (app.buildings.playerCageName(app.sim.decoder().str(b.record), p.cageName)) { p.cage = id; p.cageSlots = 1; break; }
+		}
+	}
 #ifdef KCLIENT_DEV_TOOLS
 	if (app.opt.debug && kPickLog)	// the character half's cost (kenshi-1rnr): median / p99 over 300 picks, one line each
 	{

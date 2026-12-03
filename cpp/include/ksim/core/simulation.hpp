@@ -288,6 +288,17 @@ struct WorldRuntime
 		double elapsed = 0.0; // the time since the last blow
 	};
 	std::map<std::uint64_t, SmashOrder> smashOrders_; // actor -> its smash order (unsaved)
+	struct CageLockOrder
+	{
+		std::uint64_t building = 0;
+		std::uint16_t slot = 0;
+		double x = 0.0; // the cage's walk spot
+		double z = 0.0;
+		std::uint64_t since = 0;
+		double elapsed = 0.0; // the lock's work time (kUnlockSeconds, as the door's)
+		bool arrived = false; // the walk ended as near as the mesh gets (inside the cage's building)
+	};
+	std::map<std::uint64_t, CageLockOrder> cageLockOrders_; // keeper -> its 77 LOCK_DOOR order on one cage (unsaved; the result is LockStates::cages)
 	struct CropOrder
 	{
 		std::uint64_t plot = 0;
@@ -328,6 +339,13 @@ public:
 	// The once-a-second passes spread over the second (OURS, k16.6.232): an id is stepped on the tick whose phase is id % kSquadIntervalTicks, so
 	// each squad / member keeps its 1 s period but a tick carries about 1/20 of the work, not all of it.
 	static constexpr bool inSlice(std::uint64_t now, std::uint64_t id) { return now % kSquadIntervalTicks == id % kSquadIntervalTicks; }
+	// The once-a-second passes that are one global step, not a loop over squads, each on its own tick of the second (OURS, k16.6.869) instead
+	// of all on tick % 20 == 0 with the squad pass's own second (list refresh, doors, goalless squads): a lump of 0.2-1 ms on each tick.
+	// The resident pass is on phase 10 (routines::kResidentPhase); the crime step's is kCrimePhase (crime.cpp).
+	static constexpr std::uint64_t kDiscoveryPhase = 3;
+	static constexpr std::uint64_t kBarTablesPhase = 5;
+	static constexpr std::uint64_t kKnownFactionsPhase = 7;
+	static constexpr std::uint64_t kWorldTaskSecondPhase = 9; // stepWorldTasks' passes over everyone (graft, raid leaders, occupancy map)
 	// Game speed is a command (k16.6.633): above 1 the decision cadences of NPCs not in a fight stretch by min(speed, 3), whole steps only
 	// (1.5 -> 1, 2 -> 2, 5 -> 3). Speed 1 leaves every cadence as it was. Not saved; the client re-sends it.
 	void setGameSpeed(double speed) noexcept;
@@ -724,7 +742,7 @@ public:
 	// the wearer `target`, "operate" the producer `target`, "build" the site `target`), or "shackle" puts locked shackles on `actor`. "" = started,
 	// else the refusal. The walk is not planned: the character stands at its work.
 	std::string scenarioTask(std::uint64_t actor, const std::string& task, std::uint64_t target);
-	std::uint64_t placeScenarioBuilding(const std::string& recordSid, double x, double z, double yaw, bool built, const std::string& faction, std::string& reason);
+	std::uint64_t placeScenarioBuilding(const std::string& recordSid, double x, double z, double yaw, bool built, const std::string& faction, std::string& reason, bool stand = false, bool locked = false);
 	// The town that refuses a site (the rule of buildings.hpp: the nearest town T, k 2.5 or 1.0, the 2000 floor, the narrow re-test for a record
 	// whose `creates player town` is false; `faction` is the placing player faction's Id, whose own towns never block): the TOWN sid, or
 	// "player:<id>" for another faction's player town; "" when nothing blocks. Pure.
@@ -1458,9 +1476,19 @@ public:
 	// A cage a scenario put a prisoner into reads Locked whatever its warden squad did (imprisonScenario; cageDoorLocked): the warden that streams in later has not
 	// run its lock task. Transient (not saved), cleared by newWorld.
 	void setScenarioLocked(std::uint64_t cageBuilding) { scenarioLockedCages_.insert(cageBuilding); }
-	// Whether a cage building's door is locked: its warden squad locked its cages (195; OURS - one flag per squad), unless a lock task opened it
-	// since the last prisoner went in. 207 / 256 / 133's precondition isDoorLocked = 0.
-	bool cageDoorLocked(std::uint64_t cageBuilding) const;
+	// Whether a cage's door is locked (`slot` < 0: any cage of the building): a warden's Lock order locked it (195 / 77, LockStates::cages), unless a lock
+	// task opened the building since. 207 / 256 / 133's precondition isDoorLocked = 0.
+	bool cageDoorLocked(std::uint64_t cageBuilding, int slot = -1) const;
+	// The keeper's lock mark on one cage (saved); `setCageKeyLocked(.., false)` with slot < 0 clears every cage of the building.
+	bool cageKeyLocked(std::uint64_t building, std::uint16_t slot) const;
+	void setCageKeyLocked(std::uint64_t building, int slot, bool locked);
+	// 195 LOCK_ALL_THE_CAGES step: the first cage of the home that is not locked (dt38 Q2: unlocked, broken or opened), in slot order; null when all are.
+	const routines::SiteEntry* firstUnlockedCage(std::uint64_t home, const routines::SiteIndex& sites) const;
+	// 77 LOCK_DOOR on one cage as a real order: walk to the cage's spot, work the lock, then mark it locked. True while the order runs or was just given.
+	bool orderCageLock(std::uint64_t keeper, const routines::SiteEntry& cage);
+	// The slots of a building's cage sites, in slot order (the layout's cages; empty for a building with none).
+	std::vector<std::uint16_t> cageSlotsOf(std::uint64_t building) const;
+	std::size_t cageLockOrderCount() const noexcept { return cageLockOrders_.size(); }
 	// The lock fields of the shackles `wearer` has on (their ARMOUR record's `lock level` / `hardness`; lock_tasks.cpp).
 	const kdata::Record* shackleRecord(std::uint64_t wearer) const;
 	double shackleLockLevel(std::uint64_t wearer) const;
@@ -1904,7 +1932,12 @@ public:
 	const routines::SiteEntry* bedOf(std::uint64_t id) const;
 	// Order 60 on a cage building's key (kenshi-k16.6.739): the building's first free cage slot, else its first slot (taken), else nullptr
 	// (no cage there). `cageTaken` says whether a character is caged in that slot.
-	const routines::SiteEntry* cageOf(std::uint64_t key) const;
+	// A cage named by either form (kenshi-k16.6.862): a zone placement key, or a player building's wire BUILDING id -> its placement key.
+	// Every order that takes a cage runs its id through cageKey; CAGES sends cageWireId (the BUILDING id for a player building).
+	std::uint64_t cageKey(std::uint64_t id) const;
+	bool idClashesKey(std::uint64_t id, double x, double z) const; // a new BUILDING id against the placement keys, both ways
+	std::uint64_t cageWireId(std::uint64_t key) const;
+	const routines::SiteEntry* cageOf(std::uint64_t id) const;
 	// The cage building's `use range` (moving; x2 stopped), the put-in's reach (rwh.321).
 	double cageUseRange(const routines::SiteEntry& cage, const BuildingSite& building) const;
 	// Where and how near a put-in works (rwh.321 section 1): the building's origin XZ and its use range (x2 stopped); the player's order and the AI's
@@ -2544,8 +2577,10 @@ private:
 		std::vector<std::uint32_t> regions;
 	};
 	PromotionSaved promotionSaved_;
+	std::vector<std::pair<std::uint64_t, std::uint64_t>> gateClosedSaved_; // a v148 save's crew reopen stamps, handed to the DoorSystem at enableAi
 	void readPromotionSaved();
 	std::size_t unusableSpawned_ = 0;
+	std::size_t furnishStamp_ = static_cast<std::size_t>(-1); // MeshNavigator::coverageStamp() of the last furnishNavCoverage pass
 	std::set<int> furnishedZones_; // zone indices whose doors and containers were spawned (furnishNavCoverage); derived
 	std::shared_ptr<const CombatData> combatData_;
 	std::vector<flecs::entity_t> combatEntities_; // parallel to the arena's members
@@ -2722,6 +2757,7 @@ private:
 	void stepCrops();
 	bool cropEdible(const state::CropPlot& plot) const;
 	void stepCropOrders(const std::function<bool(std::uint64_t, double, double)>& walk);
+	void stepCageLockOrders(const std::function<bool(std::uint64_t, double, double)>& walk);
 	// The lift variants the task id selects (goap::liftRule), shared by the runner's lift step and the arrest side executor.
 	// liftStart: the 246 start rules; liftStep: gates, snatch, the carry order. Ended = the lift's order is over; Carrying = the body is in the arms.
 	LiftStatus liftStart(std::uint64_t id, std::uint64_t victimId, std::uint16_t task, LiftRun& run);

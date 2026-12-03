@@ -27,6 +27,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include "tool_args.hpp"
 
 // Bump when the bake's output can change without a source change (an input outside the hashed sources).
 constexpr int kBakeRecipeVersion = 2;
@@ -35,7 +36,8 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// --dump-faces X0 Z0 X1 Z1 (kenshi-k16.7.317): the faces of the zone mesh before the weld, after it, and as nativeTiles got it, whose box meets this rectangle
+// --dump-faces X0 Z0 X1 Z1 (kenshi-k16.7.317): the faces of the zone mesh before the weld, after it, and as nativeTiles got it, whose box meets this rectangle;
+// then each interior's mesh before its lattice pass and as nativeTiles got it (kenshi-k16.7.422)
 double gDumpBox[4] = {};
 bool gDump = false;
 
@@ -96,6 +98,11 @@ std::vector<knav::BakedTile> bakeRange(knav::AreaGatherer& gatherer, const kworl
 				dumpFaces("before the weld", report.preWeldWorld);
 				dumpFaces("after the weld", report.weldedWorld);
 				dumpFaces("given to nativeTiles", report.finalWorld);
+				for (std::size_t m = 1; m < report.finalMeshes.size(); ++m)
+				{
+					dumpFaces(("interior " + std::to_string(m) + " before the lattice").c_str(), report.preLatticeMeshes[m]);
+					dumpFaces(("interior " + std::to_string(m) + " " + report.finalMeshes[m].info + " given to nativeTiles").c_str(), report.finalMeshes[m]);
+				}
 			}
 			if (report.overfullTiles != 0)
 				std::cerr << "knav_bake: zone " << x << "," << z << ": " << report.overfullTiles << " tiles over " << knav::kMaxPolysPerTile << " polygons left out\n";
@@ -198,6 +205,7 @@ int bakeSingle(const std::string& dataDir, const std::string& out, kworld::ZoneC
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_bake [--out DIR] [--threads N] [--cache DIR | --no-cache] [--world DIR] [--regions X0 Z0 X1 Z1] [--zones ...] [--dump-faces]", { "--out", "--threads", "--cache", "--no-cache", "--world", "--regions", "--zones", "--dump-faces" });
 	std::string out = "hub.knav";
 	std::string worldDir;
 	int regions[4] = { 0, 0, kworld::kZoneCellsPerAxis / knav::kRegionZones - 1, kworld::kZoneCellsPerAxis / knav::kRegionZones - 1 };

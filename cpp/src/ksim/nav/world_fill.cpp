@@ -45,7 +45,7 @@ WorldFillSurvey surveyWorldFill(const NativeCacheOptions& cache, const std::vect
 	if (!survey.cacheOff)
 	{
 		char name[64];
-		std::snprintf(name, sizeof name, "w%u_%016llx", MeshNavigator::nativeCacheRecipe(), static_cast<unsigned long long>(cache.worldKey));
+		std::snprintf(name, sizeof name, "w%u_%016llx", MeshNavigator::nativeCacheRecipe(), static_cast<unsigned long long>(MeshNavigator::cacheKey(cache)));
 		survey.treeName = name;
 		survey.privateTree = trees.empty() ? std::string() : trees.front();
 		survey.sharedTree = trees.size() > 1 ? trees.back() : std::string();

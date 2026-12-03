@@ -7,6 +7,7 @@
 # (ksim/saves) and the client's sidecars (kclient/cameras) stay inside the run and out of the user's own files. Each mode writes OUT/client-MODE.log
 # (live / paused / newgame: also server-MODE.log) and OUT/script-MODE.txt.
 # Usage: run.sh live OUT, then run.sh restart OUT / run.sh delete OUT / run.sh newgame OUT; or run.sh paused OUT on its own. Port: PORT (47835).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

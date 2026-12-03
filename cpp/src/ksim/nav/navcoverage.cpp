@@ -168,6 +168,10 @@ void Simulation::furnishNavCoverage()
 {
 	if (navigation_ == nullptr || !navigation_->streaming())
 		return;
+	const std::size_t stamp = navigation_->coverageStamp();
+	if (stamp == furnishStamp_)
+		return; // the covered set is as the last pass left it (a per-tick rebuild of a set over every resident zone was ~0.5 ms)
+	furnishStamp_ = stamp;
 	bool fresh = false;
 	for (const kworld::ZoneCell zone : navigation_->coveredZones())
 		fresh = furnishedZones_.insert(kworld::zoneIndexOf(zone)).second || fresh;

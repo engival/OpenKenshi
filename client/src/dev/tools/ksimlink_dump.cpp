@@ -1,6 +1,7 @@
 // ksimlink_dump: decodes a recorded SIMLINK server byte stream (docs/formats/SIMLINK.md) and prints a summary; --selftest decodes a synthetic stream.
 //   ksimlink_dump FILE.bin
 //   ksimlink_dump --selftest
+#include "app/helpflag.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -331,6 +332,7 @@ static int selftest()
 
 int main(int argc, char** argv)
 {
+	if (helpflag::wanted(argc, argv, true)) { return helpflag::print("ksimlink_dump: decode a recorded sim link stream (a kclient --simlink capture) and print every message.\nusage: ksimlink_dump FILE.bin | --selftest | --help\n  --selftest  encode/decode round-trip checks; prints \"selftest ok\"\nEnv: none. No window, no network.\n"); }
 	if (argc == 2 && !strcmp(argv[1], "--selftest")) { return selftest(); }
 	if (argc != 2) { fprintf(stderr, "usage: ksimlink_dump FILE.bin | --selftest\n"); return 2; }
 	FILE* f = fopen(argv[1], "rb");

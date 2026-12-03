@@ -9,6 +9,10 @@ under its scale and rotation, and the height it stands above the terrain (max ov
 that vertex). Writes PREFIX.tsv (per record) and PREFIX_placements.tsv (per placement); a sibling is a record that has a collision file
 and a mesh with the same vertex bounds (to 1%).
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import argparse, collections, math, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kmod, collision, ogre_mesh, terrain, kenshi_install

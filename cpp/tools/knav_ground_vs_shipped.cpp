@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include <vector>
 #include <array>
+#include "tool_args.hpp"
 
 namespace
 {
@@ -385,6 +386,7 @@ void featureReport(const Mesh& m, const std::vector<ground::Material>& mat, cons
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_ground_vs_shipped [--base] [--depth=N] [--area=N] [--concave=N] [--buildings=N] [--weld] [--features] [--bake] [--nomaterial] [--nocorridor] [ZX,ZZ...]", { "--area", "--bake", "--base", "--buildings", "--concave", "--depth", "--features", "--nocorridor", "--nomaterial", "--weld" });
 	try
 	{
 		bool base = false, noCorridor = false, noMaterial = false;

@@ -11,6 +11,7 @@
 # usage: container_pick_check.sh OUT_DIR [PORT]   (PORT one of this worker's 47830-47839; the runs are sequential: two clients at once time the
 #        server handshake out). TOL (mesh units, default 0.05) and MIN (default 1) are env.
 # The dump decodes every part's mesh in one frame (dev only): ~9 s of stall for the 146 containers the Heft case prints.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/../.." && pwd)

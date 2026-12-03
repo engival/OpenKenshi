@@ -49,6 +49,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "tool_args.hpp"
 
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined
@@ -517,6 +518,7 @@ knav::NavMesh loadNav(const std::string& source, kworld::ZoneCell cell)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_navcoll_export --list X Z R | --find NAME | --place ... | --stand ... (see the source)", { "--aabb", "--at", "--find", "--inst", "--list", "--name", "--place", "--solve-yaw", "--stand" });
 	try
 	{
 		if (argc >= 5 && std::string(argv[1]) == "--list")

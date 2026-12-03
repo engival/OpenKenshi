@@ -3,6 +3,7 @@
 # Builds a tiny driver from the real datasetting.cpp + libkdata (KDATA_LIB, default build/cpp/libkdata.a) + datapicker.cpp + tinyfiledialogs (no dev KENSHI_DATA default, so the miss path is reachable).
 # Cases: no dialog (KCLIENT_NO_DIALOG, no display, KCLIENT_CONFIG=none), wrong folder then a good one (saved, second start silent), install
 # root accepted, cancel, no zenity at all.
+. "$(dirname "${BASH_SOURCE[0]}")/../tools/help.sh"; help_flag "$@"
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)

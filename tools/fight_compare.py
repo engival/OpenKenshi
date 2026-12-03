@@ -15,6 +15,10 @@ Measures (the hero is the one character of the side that is fought; default: the
   bandits that swung   other chars with att hit + block + dodge > 0
   part loss      sum of part_loss; top parts = the three largest; bandit part loss = sum over the other chars; bandits KO = others with ko or dead set
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import glob, json, math, os, re, sys
 
 CROWD_DOC = """

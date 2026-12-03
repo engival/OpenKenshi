@@ -147,12 +147,11 @@ int main(int argc, char** argv)
 		const Trail tr = walk(0.0, 67047.0, 1269.0, -72097.0, 65406.0, -50249.0, 1088.0, 1500.0);
 		test::require(orderMarkers.size() >= 56, "the Heft order's chain has " + std::to_string(orderMarkers.size()) + " markers");
 		std::size_t missed = 0;
-		// Chain #6, #26, #27: our mesh ends short of them and outside their width, so the exe's own rule applies ('Skip road node'): mesh holes (kenshi-k16.7.154).
-		const std::set<std::size_t> meshHoles = {6, 26, 27};
+		// No marker is exempt: the original's rebaked mesh (rwh.362 pack) has a polygon under #6, #10, #26 and #27, and so has ours; #6 and #10 are
+		// skipped by the follower because the route ends 3.1 / 2.7 u short of the marker (more than kClickExact), so this stays red until the new
+		// generator's snap lands them (kenshi-k16.15.82, findings/navmesh/heft_road).
 		for (std::size_t i = 0; i < orderMarkers.size(); ++i)
 		{
-			if (meshHoles.count(i) != 0)
-				continue;
 			if (std::hypot(orderMarkers[i].x - 65406.0, orderMarkers[i].z + 50249.0) < 547.7)
 				continue; // within 547.7 u of the goal the exe drops the route (rwh.268)
 			const double width = orderMarkers[i].width > 0.0 ? orderMarkers[i].width : 100.0;

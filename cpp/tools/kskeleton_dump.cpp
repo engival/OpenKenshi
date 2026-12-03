@@ -8,9 +8,11 @@
 #include <cstring>
 #include <exception>
 #include <string>
+#include "tool_args.hpp"
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "kskeleton_dump FILE.skeleton [--motion BONE]", { "--motion" });
 	std::string path;
 	std::string motionBone;
 	for (int i = 1; i < argc; ++i)

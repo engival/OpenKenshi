@@ -26,7 +26,8 @@
 // (relation <= -30); a factionless squad is Hostile, a town with no owner treats everyone as Neutral. It does not gate any door.
 //
 // Saved: the explicit door overrides (state::DoorOverrides). The book itself is derived from those, the world data and
-// the live relations, and rebuilt after a load. The crews' reopen timers are not saved (they restart after a load).
+// the live relations, and rebuilt after a load. Of the crews' reopen timers, closedSince_ (a player's state::Door close) is saved
+// (RunStates::gateClosed, v148, k16.6.709); shutSince_ (the override path) is not and restarts after a load (kenshi-k16.6.873).
 //
 // Determinism: update() runs in the serial strategic step; everything is ordered by state::Id.
 
@@ -38,6 +39,7 @@
 
 #include <flecs.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -193,6 +195,15 @@ private:
 	std::unordered_map<std::uint64_t, std::uint64_t> shutSince_; // gate door key -> tick the crew started on it
 	std::unordered_map<std::uint64_t, std::uint64_t> closedSince_; // gate door key -> tick its state::Door was found shut
 	DoorStats stats_;
+public:
+	// The crew's reopen stamps (gate door key -> tick found shut), ascending by key, for the save; and the load's way back in (k16.6.709).
+	std::vector<std::pair<std::uint64_t, std::uint64_t>> closedStamps() const
+	{
+		std::vector<std::pair<std::uint64_t, std::uint64_t>> out(closedSince_.begin(), closedSince_.end());
+		std::sort(out.begin(), out.end());
+		return out;
+	}
+	void restoreClosedStamps(const std::vector<std::pair<std::uint64_t, std::uint64_t>>& stamps) { closedSince_.clear(); closedSince_.insert(stamps.begin(), stamps.end()); }
 };
 
 } // namespace ksim

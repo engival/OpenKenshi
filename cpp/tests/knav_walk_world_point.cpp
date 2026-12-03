@@ -263,11 +263,13 @@ int main(int argc, char** argv)
 		while ((sim.clockTick() + 1) % Simulation::kSquadIntervalTicks == 0)
 			sim.run(1);
 		// A town resident (SquadRoutine) keeps a pull goal; a wilderness squad's package has no row for it and the window test ends it.
-		squad.entity.set<state::SquadRoutine>(state::SquadRoutine{0, 0, 0});
+		squad.entity.set<state::SquadRoutine>(state::SquadRoutine{0, 0});
 		state::Routine routine;
 		routine.goal = routines::task::LootContainer; // 284: walk to a storage box and pull from it
 		routine.since = sim.clockTick();
-		routine.nextScore = sim.clockTick();
+		// The goal is forced, not scored: its timer is a full period out, so a look before the task's own first step cannot score it
+		// away (since k16.6.232 the run-up can end on any tick; a look 5 ticks on picked StayInHome before the walk began).
+		routine.nextScore = routines::scorePhase(sim.clockTick() + routines::kScoreIntervalTicks, squad.carrier);
 		routine.chainTarget = box;
 		entityOf(sim, squad.carrier).set<state::Routine>(routine);
 		bool routed = false;

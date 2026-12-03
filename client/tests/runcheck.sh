@@ -4,6 +4,7 @@
 #     true when RC is 0 and every `screenshot PATH` line the filled SCRIPT asks for is a non-empty file (and there are at least MIN_SHOTS of
 #     them, default 0). Prints the counts; each missing shot goes to stderr. A script with no screenshot op needs MIN_SHOTS 0 and a check of
 #     its own.
+. "$(dirname "${BASH_SOURCE[0]}")/../tools/help.sh"; help_flag "$@"
 run_status() {
 	local rc=$1 script=$2 min=${3:-0} want=0 have=0 f
 	while IFS= read -r f

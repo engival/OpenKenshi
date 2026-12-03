@@ -4,6 +4,7 @@
 # The cone region is the air under the lamp, left of the lit wall (x 300..750, y 200..450 of the 1280x720 shot, no wall, no HUD): mean(b1 - b0) there must reach MIN
 # (default 12). Measured: 7.2 on the broken build (the floor cut clipped every ray that starts above the cut plane: the lamp light only showed on the wall), 20.7 fixed.
 # Needs a game-data tree like lampbeams (SKIP otherwise). Port: PORT (47834). Exit 1 on a failure.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/../need_data.sh"

@@ -27,6 +27,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -439,6 +440,7 @@ std::string num(double v)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_object_probe [--tol T] [--only NAME] ...", { "--only", "--tol" });
 	if (argc < 2)
 	{
 		std::fprintf(stderr, "usage: knav_object_probe CENSUS_RECORDS_TSV [--tol T] [--only zone|feature|foliage] [DATA_DIR]\n");

@@ -12,6 +12,7 @@
 #   The server needs no navworld bake (it builds its runtime navmesh from the shipped navtiles); KENSHI_NAVWORLD=DIR, if set, is passed as --navworld.
 #   Exit: 0 the trails stayed inside their context and nothing dropped out of the default one; 1 an sgl context filled (see the log line);
 #   2/3/4 setup, server or shot failure.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 CLIENT=$(cd "$HERE/.." && pwd)	# the client tree (client/)

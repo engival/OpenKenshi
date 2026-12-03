@@ -9,6 +9,7 @@
 # and at least one shot of the take burst was written. Exit 0 pass, 1 fail (the log says why), 3 the tooling did.
 # usage: run.sh OUT_DIR [CLIENT_SECONDS]	(PORT/... stay live.sh's: it picks a free port)
 #   BASKET="id=N|NAME" overrides the probe's basket; WITNESS_CHECK=0 skips nothing (the events are the check)
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)

@@ -47,6 +47,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -79,6 +80,7 @@ long peakMemoryMb()
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_soak [--days N] [--seed N] [--regions ...] [--bake DIR] [--log F] [--csv F] [--save F] ... (see RUNBOOK)", { "--bake", "--campaign-victory-ai", "--csv", "--days", "--dialogue", "--economy", "--event-log", "--graph", "--import-save", "--log", "--nests", "--no-doors", "--no-factions", "--npc-raids", "--offscreen-fights", "--offscreen-medical", "--per-template", "--player-nav", "--population", "--profile-json", "--provoke", "--raid-frequency", "--regions", "--save", "--seed", "--table", "--token-speeds", "--workers" });
 	std::string bake;
 	std::string savePath;
 	std::string graphPath;

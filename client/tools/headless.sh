@@ -12,6 +12,7 @@
 # HEADLESS_REFRESH=N: gamescope -r N, the nested display's refresh in Hz (kenshi-k16.2.418.1: vsync pacing at a fixed refresh); unset = gamescope's default.
 # HEADLESS_TIMEOUT (seconds, default 600, 0 = no bound) bounds the run: on expiry gamescope and the client are killed
 # together and headless.sh exits 124 with a "TIMEOUT" line, so a hung run ends the call instead of the job (kenshi-k16.2.219).
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 W=1280
 H=720
 GPU_ONLY=0

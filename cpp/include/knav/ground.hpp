@@ -80,6 +80,9 @@ struct Cutter
 	// Set, the cutter has no triangles: a ground piece whose centre lies inside the hull (+-0.1 u, no height window) is dropped, whatever its
 	// height over the ground; `min` / `max` are the hull's box.
 	std::shared_ptr<const std::vector<std::array<float, 4>>> carve;
+	// An interior's floor (interiorFloorCutter): its doorway edges (`linked`, no face across). The ground this cutter leaves beside one is that edge's other side (the
+	// world ring's vertices are the interior's own, rwh.383), so the ground's border vertices on it stay through the simplifier as a top's seam does.
+	std::vector<std::array<std::array<double, 3>, 2>> outline;
 };
 
 // What owns a piece of border: a building's shapes, the terrain, a map feature, foliage (the original's path material: building 1, terrain and
@@ -234,8 +237,11 @@ std::vector<Material> wallMaterials(const native::Mesh& m, const std::vector<Cut
 // `linked` boundary edges (the seam to the interior) as `seam`.
 Cutter zoneSideCutter(const native::Mesh& zoneSide, const std::string& label);
 
-// A building's interior mesh as a cutter of the ground: its floor triangles as a slab of `reach` over and under them.
-Cutter interiorFloorCutter(const native::Mesh& interior, const std::string& label, double reach);
+// A building's interior mesh as a cutter of the ground: its floor triangles as a slab of `reach` over and under them. A triangle with a corner outside
+// `hull` (the mask carver's planes; a floor kept past it, rwh.383) takes `outsideReach` instead: the ground under it is the carver's to cut, not left folded.
+// The mesh's `linked` boundary edges (the doorways: the seam to the world) are its `outline`.
+Cutter interiorFloorCutter(const native::Mesh& interior, const std::string& label, double reach, const std::vector<std::array<float, 4>>* hull = nullptr,
+	double outsideReach = 0.0);
 
 // Two neighbouring windows' meshes meet on the line coordinate `edge` of axis `axis` (0: x, 2: z). Every vertex of one on that line that lies inside a
 // boundary edge of the other on it is inserted there (the height along that edge), both ways: no T-junction across the seam, the rim vertex sets equal
@@ -306,6 +312,7 @@ struct LatticeStats
 	std::size_t earsCut = 0; // corners a face gave up to the sliver triangle that lay over them
 	std::size_t crossed = 0; // corners made where a face's outline crossed itself on the lattice
 	std::size_t linkSnapped = 0; // doorway corners moved onto the other mesh's (LatticeLinks::snap)
+	std::size_t seamTaken = 0; // corners put where the other mesh's pass put its copy of them (LatticeLinks::moved)
 	std::size_t linkLed = 0; // corners made on a streaming-link edge where the other mesh has one
 	std::size_t pairedAcross = 0; // edge pairs made opposites over one xz run at two heights (a spike between them went)
 	double areaIn = 0, areaOut = 0; // xz area of the faces before and after
@@ -340,12 +347,24 @@ struct TileLines
 struct LatticeLinks
 {
 	std::vector<std::array<double, 3>> corners;
+	// the other mesh's streaming-link edges (the ends of `corners`, edge by edge): a corner is led into an edge of this mesh only as the end of an edge
+	// that runs along it. Empty: every corner counts.
+	std::vector<std::array<std::array<double, 3>, 2>> edges;
+	// where the other mesh's pass put a corner the two meshes were made with (from, to): this mesh's copy of it goes there too, before anything else
+	std::vector<std::array<std::array<double, 3>, 2>> moved;
 	double snap = 0;
 	double on = 0.4;
 	double level = 3.0;
 };
 // The corners of a mesh's streaming-link edges, but those of an edge along a tile line (a zone seam).
 std::vector<std::array<double, 3>> linkCorners(const native::Mesh& m, const TileLines& tiles);
+// The same edges, each as its two ends.
+std::vector<std::array<std::array<double, 3>, 2>> linkEdges(const native::Mesh& m, const TileLines& tiles);
+// Whether an edge a -> b runs along the line of direction (dx, dz) rather than across it (nearer parallel than square, in xz).
+inline bool runsAlong(const std::array<double, 3>& a, const std::array<double, 3>& b, double dx, double dz)
+{
+	return std::fabs((b[0] - a[0]) * dx + (b[2] - a[2]) * dz) >= std::fabs((b[0] - a[0]) * dz - (b[2] - a[2]) * dx);
+}
 LatticeStats latticeMesh(native::Mesh& m, double cell, double meet = 0.101, double layer = 1.0, const TileLines& tiles = {}, double join = 0.04, const LatticeLinks* links = nullptr);
 
 // Edges whose opposite's opposite is not themselves, or whose oppositeFace is not the face holding the opposite edge: an invariant of a mesh the weld

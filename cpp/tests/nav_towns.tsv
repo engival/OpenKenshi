@@ -1,0 +1,107 @@
+# Navmesh validation phase 0: reviewed values per walled or gated town (docs/reference/NAV_VALIDATION.md "Phase 0"; kenshi-k16.7.456).
+# Keyed by the townlist TOWN sid (`#n` = the n-th placement of one record); the generated columns come from tools/nav_towns.py at run time.
+# enclosed: with every gate shut, is the inside meant to be cut off (yes: level 2 sealing applies; partly / no: building-to-building only).
+# gates_expected: the gates the exe binds to the town (radius-cover rule, oracle kenshi-rwh.397); gateways (Lagoon Platform) count.
+town_id	name	enclosed	gates_expected	shares_walls_with	note
+18919-Newwworld.mod	The Hub	no	0		walls, no gate: nothing to shut, no sealing rule (71 pieces, 12/16 sectors); UNSURE: ring may be closed, the way in not found (kenshi-rwh.399)
+18921-Newwworld.mod	Rebirth	partly	4		UNSURE: wall 9/16 sectors, terrain closure not looked at (kenshi-k16.7.460); gates: 4 by the exe radius rule, 5 by ksim no-cutoff rule (kenshi-k16.6.875)
+18925-Newwworld.mod	Stack	partly	2		UNSURE: wall 13/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+44883-rebirth.mod	Deadhive Overrun	no	0		walls, no gate: nothing to shut, no sealing rule (7 pieces, 7/16 sectors)
+1076-gamedata.base	Bark	partly	2		UNSURE: wall 13/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+55657-rebirth.mod	Okran's Shield	yes	2		wall ring 16/16 sectors
+18923-Newwworld.mod	Holy Military Base	partly	2		UNSURE: wall 9/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+18923-Newwworld.mod#2	Holy Military Base	partly	1		UNSURE: wall 13/16 sectors, terrain closure not looked at (kenshi-k16.7.460); one record placed again (key #n, placement order)
+18948-Newwworld.mod	Holy Mines	partly	1		UNSURE: wall 13/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+44885-rebirth.mod	Holy Mine Ruin	no	0		walls, no gate: nothing to shut, no sealing rule (13 pieces, 7/16 sectors)
+44885-rebirth.mod#2	Holy Mine Ruin	no	0		walls, no gate: nothing to shut, no sealing rule (23 pieces, 11/16 sectors); one record placed again (key #n, placement order)
+18021-Newwworld.mod	Bad Teeth	partly	3		UNSURE: wall 10/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+18948-Newwworld.mod#2	Holy Mines	partly	1		UNSURE: wall 12/16 sectors, terrain closure not looked at (kenshi-k16.7.460); one record placed again (key #n, placement order)
+18948-Newwworld.mod#3	Holy Mines	partly	1		UNSURE: wall 9/16 sectors, terrain closure not looked at (kenshi-k16.7.460); one record placed again (key #n, placement order)
+18948-Newwworld.mod#4	Holy Mines	partly	1		UNSURE: wall 12/16 sectors, terrain closure not looked at (kenshi-k16.7.460); one record placed again (key #n, placement order)
+18948-Newwworld.mod#5	Holy Mines	partly	1		UNSURE: wall 7/16 sectors, terrain closure not looked at (kenshi-k16.7.460); one record placed again (key #n, placement order)
+18022-Newwworld.mod	Mongrel	yes	2		wall ring 15/16 sectors
+1222-gamedata.base	Fishing Village	no	0		walls, no gate: nothing to shut, no sealing rule (69 pieces, 16/16 sectors); UNSURE: ring may be closed, the way in not found (kenshi-rwh.399)
+12628-Newwworld.mod	Blister Hill	yes	3		wall ring 15/16 sectors
+46401-Newwworld.mod#2	Gatherer Village	partly	1		UNSURE: wall 13/16 sectors, terrain closure not looked at (kenshi-k16.7.460); one record placed again (key #n, placement order)
+42272-Newwworld.mod#2	Swamp Village	yes	1		wall ring 16/16 sectors; one record placed again (key #n, placement order)
+44854-rebirth.mod	Waystation	no	0		walls, no gate: nothing to shut, no sealing rule (8 pieces, 6/16 sectors)
+44852-rebirth.mod	Ruined Holy Outpost	no	0		walls, no gate: nothing to shut, no sealing rule (12 pieces, 6/16 sectors)
+44853-rebirth.mod	Dust King Tower	partly	1		UNSURE: wall 4/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+44854-rebirth.mod#2	Waystation	no	0		walls, no gate: nothing to shut, no sealing rule (36 pieces, 16/16 sectors); UNSURE: ring may be closed, the way in not found (kenshi-rwh.399); one record placed again (key #n, placement order)
+96157-Dialogue.mod	Crab Village	yes	1		wall ring 14/16 sectors
+96157-Dialogue.mod#2	Crab Village	no	0		walls, no gate: nothing to shut, no sealing rule (39 pieces, 16/16 sectors); UNSURE: ring may be closed, the way in not found (kenshi-rwh.399); one record placed again (key #n, placement order)
+96390-Dialogue.mod	Island Lab	no	1		lab/tower: the gate is the lab ramp door, no wall ring
+96389-Dialogue.mod	Fish Isle	yes	1		wall ring 15/16 sectors
+96499-Dialogue.mod	New Kralia	no	0		walls, no gate: nothing to shut, no sealing rule (10 pieces, 2/16 sectors)
+96519-Dialogue.mod	Black Dog HQ	partly	0		UNSURE: wall 10/16 sectors, terrain closure not looked at (kenshi-k16.7.460); gates: 0 by the exe radius rule, 1 by ksim no-cutoff rule (kenshi-k16.6.875)
+97071-Dialogue.mod	Cult Village	yes	1		wall ring 16/16 sectors
+66515-Dialogue.mod	Stone Rat Village	partly	1		UNSURE: wall 13/16 sectors, terrain closure not looked at (kenshi-k16.7.460); gates: 1 by the exe radius rule, 2 by ksim no-cutoff rule (kenshi-k16.6.875)
+66517-Dialogue.mod	Rot	yes	1		wall ring 16/16 sectors
+96148-Dialogue.mod	Reaver Camp	yes	1		wall ring 15/16 sectors
+96148-Dialogue.mod#2	Reaver Camp	yes	1		wall ring 15/16 sectors; one record placed again (key #n, placement order)
+96148-Dialogue.mod#3	Reaver Camp	yes	1		wall ring 15/16 sectors; one record placed again (key #n, placement order)
+96219-rebirth.mod	Old Control Tower	no	1		lab/tower: the gate is the lab ramp door, no wall ring
+63140-rebirth.mod	The Old Prison	partly	1		UNSURE: wall 12/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+55662-rebirth.mod	The Bastion	partly	1		UNSURE: wall 6/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+961-gamedata.base	Farming Village	partly	1		UNSURE: wall 12/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+95726-rebirth.mod	Tower of Abuse	no	1		lab/tower: the gate is the lab ramp door, no wall ring
+56152-rebirth.mod	Waystation Ruins	no	0		walls, no gate: nothing to shut, no sealing rule (7 pieces, 7/16 sectors)
+1081-gamedata.base	Manhunter Base	yes	2		wall ring 16/16 sectors
+963-gamedata.base	Mourn	partly	1		UNSURE: wall 12/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+1073-gamedata.base	Slave Farm	partly	1		UNSURE: wall 11/16 sectors, terrain closure not looked at (kenshi-k16.7.460); gates: 1 by the exe radius rule, 2 by ksim no-cutoff rule (kenshi-k16.6.875)
+55661-rebirth.mod	Trader's Edge	yes	2	1074-gamedata.base	wall ring 14/16 sectors; twin of Heng; rebirth.mod's Gate IV at (50190,-42610) binds here by the radius rule (rwh.397); UNSURE whether rebirth's wall pieces close one ring with Heng's
+1221-gamedata.base	Abandoned Town	no	0		walls, no gate: nothing to shut, no sealing rule (9 pieces, 8/16 sectors)
+44854-rebirth.mod#3	Waystation	no	0		walls, no gate: nothing to shut, no sealing rule (26 pieces, 11/16 sectors); one record placed again (key #n, placement order)
+51398-rebirth.mod	Ancient Labs	no	1		lab/tower: the gate is the lab ramp door, no wall ring
+55396-rebirth.mod	Port South	partly	1		UNSURE: wall 12/16 sectors, terrain closure not looked at (kenshi-k16.7.460); gates: 1 by the exe radius rule, 2 by ksim no-cutoff rule (kenshi-k16.6.875)
+1220-gamedata.base	Port North	yes	0		wall ring 14/16 sectors; gates: 0 by the exe radius rule, 1 by ksim no-cutoff rule (kenshi-k16.6.875)
+55653-rebirth.mod	Drin	partly	1		UNSURE: wall 13/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+1200-gamedata.base	Tengu's Vault	no	1		gate, no wall pieces
+55649-rebirth.mod	Fort Simion	yes	1		wall ring 16/16 sectors
+55656-rebirth.mod	Black Scratch	yes	1		wall ring 15/16 sectors
+962-gamedata.base	Brink	partly	2		UNSURE: wall 6/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+55651-rebirth.mod	Sho-Battai	yes	2		wall ring 16/16 sectors
+1074-gamedata.base	Heng	partly	1	55661-rebirth.mod	UNSURE: wall 7/16 sectors, terrain closure not looked at (kenshi-k16.7.460); twin of Trader's Edge, 1.9 k apart, own Gate IV each; no shared-ring code in the exe (rwh.397)
+2601-gamedata.base	Stoat	yes	4		wall ring 16/16 sectors
+964-gamedata.base	Eyesocket	yes	2		wall ring 15/16 sectors
+1224-gamedata.base#4	Cannibal Village	no	0		walls, no gate: nothing to shut, no sealing rule (29 pieces, 13/16 sectors); UNSURE: ring may be closed, the way in not found (kenshi-rwh.399); one record placed again (key #n, placement order)
+1078-gamedata.base	Heft	yes	4		wall ring 16/16 sectors
+58703-rebirth.mod	Crumbling Labs	no	1		lab/tower: the gate is the lab ramp door, no wall ring
+62789-rebirth.mod	Crab Town	no	1		gate, no wall pieces
+1532814-rebirth.mod	Expedition 4	no	0		walls, no gate: nothing to shut, no sealing rule (18 pieces, 6/16 sectors)
+56152-rebirth.mod#2	Waystation Ruins	no	0		walls, no gate: nothing to shut, no sealing rule (6 pieces, 5/16 sectors); one record placed again (key #n, placement order)
+49369-rebirth.mod	Suspicious Lab	no	1		lab/tower: the gate is the lab ramp door, no wall ring
+49365-rebirth.mod	Berserker Village	partly	1		UNSURE: wall 2/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+1785-gamedata.base	Stone Camp	yes	1		wall ring 14/16 sectors
+51398-rebirth.mod#3	Ancient Labs	no	1		lab/tower: the gate is the lab ramp door, no wall ring; one record placed again (key #n, placement order)
+1365-gamedata.base#2	Empty Ruin	partly	0		UNSURE: wall 1/16 sectors, terrain closure not looked at (kenshi-k16.7.460); gates: 0 by the exe radius rule, 1 by ksim no-cutoff rule (kenshi-k16.6.875); one record placed again (key #n, placement order)
+98552-rebirth.mod	Expedition 5	partly	1		UNSURE: wall 9/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+1532821-rebirth.mod	Free Settlement	partly	1		UNSURE: wall 8/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+49386-rebirth.mod	World's End	partly	2		UNSURE: wall 9/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+49368-rebirth.mod	Flotsam Village	yes	1		wall ring 16/16 sectors
+50522-rebirth.mod	Cannibal Capital	no	0		walls, no gate: nothing to shut, no sealing rule (25 pieces, 11/16 sectors)
+49935-rebirth.mod#9	Lost Armoury	no	0		walls, no gate: nothing to shut, no sealing rule (13 pieces, 9/16 sectors); one record placed again (key #n, placement order)
+1532822-rebirth.mod	Barrier Tower	no	0		walls, no gate: nothing to shut, no sealing rule (6 pieces, 2/16 sectors)
+1533495-__world reactions Slavers.mod	Slave Farm South	yes	2		wall ring 16/16 sectors
+1533492-__world reactions Slavers.mod	South Stone Camp	yes	3		wall ring 15/16 sectors
+1222-gamedata.base#2	Fishing Village	yes	2		wall ring 15/16 sectors; one record placed again (key #n, placement order)
+1075-gamedata.base	Ancient Tech Lab	no	1		lab/tower: the gate is the lab ramp door, no wall ring
+49942-rebirth.mod	Okran's Fist	partly	1		UNSURE: wall 10/16 sectors, terrain closure not looked at (kenshi-k16.7.460); gates: 1 by the exe radius rule, 2 by ksim no-cutoff rule (kenshi-k16.6.875)
+50321-rebirth.mod	Shark	partly	0		UNSURE: wall 11/16 sectors, terrain closure not looked at (kenshi-k16.7.460); gates: 0 by the exe radius rule, 1 by ksim no-cutoff rule (kenshi-k16.6.875)
+1201-gamedata.base	Mud Town	yes	2		wall ring 15/16 sectors
+33-gamedata.quack	Catun	partly	2		UNSURE: wall 13/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+2608-gamedata.base	Admag	yes	1		wall ring 15/16 sectors
+1079-gamedata.base	Squin	yes	2		wall + cliffs (6/16 sectors of wall): the Squin wall-end leak (squin_wall_leak.py) is a sealing failure; first town of levels 0-2 (kenshi-k16.7.457)
+51005-rebirth.mod	The Great Fortress	no	1		gate, no wall pieces
+51004-rebirth.mod	Old Frontlines	no	0		walls, no gate: nothing to shut, no sealing rule (25 pieces, 11/16 sectors)
+50994-rebirth.mod	Last Stand	partly	2		UNSURE: wall 9/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+1075-gamedata.base#2	Ancient Tech Lab	no	1		lab/tower: the gate is the lab ramp door, no wall ring; one record placed again (key #n, placement order)
+51396-rebirth.mod	Narko's Trap	partly	3		UNSURE: wall 12/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+1364-gamedata.base	Clownsteady	partly	2		UNSURE: wall 13/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+51398-rebirth.mod#4	Ancient Labs	no	1		lab/tower: the gate is the lab ramp door, no wall ring; one record placed again (key #n, placement order)
+51402-rebirth.mod	Drifter's Last	partly	1		UNSURE: wall 11/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+51381-rebirth.mod	Grayflayer Village	yes	1		wall ring 15/16 sectors
+1082-gamedata.base	Flats Lagoon	partly	2		UNSURE: wall 2/16 sectors, terrain closure not looked at (kenshi-k16.7.460)
+1080-gamedata.base	Slave Markets	no	0		walls, no gate: nothing to shut, no sealing rule (41 pieces, 16/16 sectors); UNSURE: ring may be closed, the way in not found (kenshi-rwh.399)
+44854-rebirth.mod#4	Waystation	no	0		walls, no gate: nothing to shut, no sealing rule (26 pieces, 13/16 sectors); UNSURE: ring may be closed, the way in not found (kenshi-rwh.399); one record placed again (key #n, placement order)
+51383-rebirth.mod	Swamped Lab	no	1		lab/tower: the gate is the lab ramp door, no wall ring

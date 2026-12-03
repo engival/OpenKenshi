@@ -10,6 +10,8 @@
 #include "ksim/economy/trader.hpp"
 
 #include <algorithm>
+#include <unordered_map>
+#include <vector>
 #include <cmath>
 #include <span>
 
@@ -51,34 +53,35 @@ flecs::entity Simulation::shopSquad(std::uint64_t building) const
 	if (combat_ == nullptr || building == 0)
 		return {};
 	SquadCaches& caches = *squadCaches_;
+	// One pass fills every building (k16.6.245): the per-building lookup walked every trader squad with a query built per squad, ~8 ms a
+	// miss at Heft, and a shopping pass asks each shop of the town after any invalidation. A building's merchant squad is the lowest
+	// squad id with a member homed there, as the per-building walk chose.
 	if (caches.shopDirty)
 	{
 		caches.shops.clear();
 		caches.shopDirty = false;
-	}
-	if (const auto cached = caches.shops.find(building); cached != caches.shops.end())
-		return cached->second;
-	const flecs::world& ecs = world().ecs();
-	flecs::entity best;
-	std::uint64_t bestId = 0;
-	ecs.each([&](flecs::entity squad, const state::TraderStock&, const state::Id& squadId, const state::Inventory&)
-	{
-		if (best.is_valid() && squadId.value >= bestId)
-			return;
-		bool homed = false;
-		ecs.query_builder<const state::Id>().with<state::MemberOf>(squad).build().each([&](const state::Id& member)
+		std::vector<std::pair<flecs::entity, std::uint64_t>> traders;
+		world().each([&](flecs::entity squad, const state::TraderStock&, const state::Id& squadId, const state::Inventory&)
 		{
-			const state::Fighter* fighter = combat_->find(member.value);
-			homed = homed || (fighter != nullptr && fighter->homeBuilding == building);
+			traders.emplace_back(squad, squadId.value);
 		});
-		if (homed)
-		{
-			best = squad;
-			bestId = squadId.value;
-		}
-	});
-	caches.shops.emplace(building, best);
-	return best;
+		std::unordered_map<std::uint64_t, std::uint64_t> lowest;
+		for (const auto& [squad, squadId] : traders)
+			world().eachMember(squad, [&](flecs::entity, const state::Id& member)
+			{
+				const state::Fighter* fighter = combat_->find(member.value);
+				if (fighter == nullptr || fighter->homeBuilding == 0)
+					return;
+				const auto [at, fresh] = lowest.emplace(fighter->homeBuilding, squadId);
+				if (fresh || squadId < at->second)
+				{
+					at->second = squadId;
+					caches.shops[fighter->homeBuilding] = squad;
+				}
+			});
+	}
+	const auto cached = caches.shops.find(building);
+	return cached != caches.shops.end() ? cached->second : flecs::entity();
 }
 
 void Simulation::stepShopping()

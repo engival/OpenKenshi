@@ -2,7 +2,7 @@
 
 // A gate crew (GATES_CARRY_LIVE.md a, DOORS.md section 8): the squad-level state::GateCrew (the post and its binding, stepGateBinding)
 // and MAN_THE_GATE 180, which the squad layer takes from the squad's package row (ai.cpp candidates(): goalsel over the 180 row, the
-// goap row's utility) and holds at the gate's outside point (door centre + 15 n, GateSite). The old full-detail GateDuty system
+// goap row's utility) and holds at the gate's outside point (door centre + 15 n, GateSite). The old full-detail gate-duty system
 // (stepGateCrews) is gone: nothing in production set it. The component is kept in the save list, unused (removing it is a save bump).
 
 #include "ksim/world/world.hpp"
@@ -16,6 +16,7 @@ namespace ksim {
 // The crew looks at its gate this often (ticks): once a game-second. The measured "~600 frame" reopen is plan latency; this adds
 // at most one second of it. UNSURE.
 inline constexpr std::uint64_t kGateCrewIntervalTicks = 20;
+inline constexpr std::uint64_t kGateBindingPhase = 15; // the binding pass off tick % 20 == 0 (k16.6.869); the posts run per crew on its own tick
 // The members (task 51 STAND_AT_NODE, GATE_CREWS_LIVE.md section 2): outside + 33 u at v = -34, -19, +19, +34 along the door axis,
 // u = n (the outside direction), v = (-nz, nx). Filled in that order. UNSURE: the order, and the sign of v (the exe's door axis
 // orientation was not read; the slots are symmetric, so only which member takes which side is affected). A fifth member and

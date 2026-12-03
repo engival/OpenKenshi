@@ -2,6 +2,7 @@
 # bark_chase run_walk (kenshi-jtnm): run_walk.sh OUT. The user's 1js4 walk: newgame at the Hub, a far move order to Stack's west gate, the sim sped up, a bounded headless run.
 # The client's `speech:` / `speech_end:` lines (with the sim tick) go to OUT/client.log; count them with count.py. Env: KSIM_SERVER (the server binary, default the shared one / this build),
 # TEMPLATE (a script template beside this file, default walk.txt; walk_attack.txt adds the crime and the run), REORDER_UNTIL (frame), SHOT_FROM (frame), REORDER (frames: re-issue the far move order every N frames, default off), SIMSPEED (default 8), FRAMES (script length in frames, default 14000), SHOT_EVERY (frames, default 1500), WALL (wall-clock bound in s, default 420), WANDERER (id, default: probed).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)

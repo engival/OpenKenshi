@@ -12,6 +12,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -57,6 +58,7 @@ std::string typeName(std::int32_t type)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "kmerge OUT.tsv FILE...");
 	if (argc < 3)
 	{
 		std::cerr << "usage: kmerge <out.tsv> <file>...\n";

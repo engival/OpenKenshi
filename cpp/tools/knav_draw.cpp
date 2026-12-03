@@ -4,6 +4,7 @@
 // (and prints the count); --probe X Z lists the drawn polygons over that point (height range, corners), for any source.
 // --native draws the original's shipped navtiles over the box instead (knav::native, the grader): faces grey, doors green
 // (open) / dark green (closed), interiors light purple, wall edges (no opposite face, no streaming link) white; no --path.
+// KNAV_REFPACK=FILE with --native: the original's regenerated meshes (the reference pack) in place of the shipped tiles.
 // --height colours every polygon by its mean height across the --y band instead (blue low, red high), for stairs.
 // One pixel per U world units (default 0.5), z downward. Polygons by area: Land grey, Edge (the wall band) orange, Shallow
 // light blue, Swim blue, doors green (open) / dark green (closed), pruned (flags 0: no seed reaches them) dark red; the
@@ -28,6 +29,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -139,6 +141,7 @@ int usage()
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_draw [--navworld DIR] [--mesh F] [--probe ...] [--native] [--links] [--components] [--height] [--box ...] [--scale S] [--y Y] [--radius R] [--path ...]", { "--box", "--components", "--height", "--links", "--mesh", "--native", "--navworld", "--path", "--probe", "--radius", "--scale", "--y" });
 	if (argc < 2)
 		return usage();
 	try
@@ -223,7 +226,9 @@ int main(int argc, char** argv)
 			{
 				for (int i = zoneOf(box[0]) - 1; i <= zoneOf(box[2]) + 1; ++i)
 				{
-					for (const knav::native::Mesh& m : knav::native::loadTile(dir, i, j))
+					// KNAV_REFPACK=FILE: the original's regenerated meshes (the reference pack) in place of the shipped tile
+					const char* pack = std::getenv("KNAV_REFPACK");
+					for (const knav::native::Mesh& m : pack != nullptr ? knav::native::loadRefPackZone(pack, i, j) : knav::native::loadTile(dir, i, j))
 					{
 						for (const knav::native::Face& face : m.faces)
 						{

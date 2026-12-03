@@ -1,5 +1,6 @@
 // imagewrite's round trip (kenshi-k16.2.470.1): a bottom-first RGBA buffer written as .webp (lossless, exact) and as .png decodes back to the
 // same pixels, top row first, alpha 0 pixels keeping their RGB. No sokol, no window.
+#include "app/helpflag.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -11,8 +12,9 @@
 #include <webp/decode.h>
 #endif
 
-int main()
+int main(int argc, char** argv)
 {
+	if (helpflag::wanted(argc, argv)) { return helpflag::print("kimagewrite_test: imagewrite round trip (.webp lossless and .png of a bottom-first RGBA buffer decode back to the same pixels).\nusage: kimagewrite_test [--help]\nWrites its scratch files under the temp directory; no window. Env: none.\n"); }
 	const int w = 97, h = 53;	// odd sizes: no block alignment hides a row error
 	std::vector<unsigned char> px((size_t)w * h * 4);
 	unsigned s = 12345;

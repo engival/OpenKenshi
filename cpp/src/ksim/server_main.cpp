@@ -373,7 +373,7 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 			}
 			if (arg == "--help" || arg == "-h")
 			{
-				usage(err);
+				usage(options.log != nullptr ? *options.log : std::cout); // stdout: --help is a request, not an error
 				return 0;
 			}
 			if (arg == "--data" && hasValue)

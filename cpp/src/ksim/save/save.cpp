@@ -281,6 +281,23 @@ std::size_t componentKinds(std::uint32_t version)
 	return typeCount(state::SavedComponents{}) - (version < 101 ? 3 : version < 102 ? 2 : version < 105 ? 1 : 0);
 }
 
+// A save older than v146 has a retired component kind between GateCrew and CrimeRecord (the full-detail gate leader's duty record, never
+// set since kenshi-k16.6.12.3): the kind list has one more name there, later presence bits sit one higher, and an entity may carry its block.
+// GateDuty, removed v146 (k16.6.497); read and discarded for older files.
+constexpr std::size_t kRetiredGateDuty = 20;
+constexpr std::string_view kRetiredName = "GateDuty";
+
+bool hasRetiredKind(std::uint32_t version)
+{
+	return version < kGateDutyGoneVersion;
+}
+
+// The file's presence bit for the current list's kind `bit`.
+std::size_t fileBit(std::size_t bit, std::uint32_t version)
+{
+	return hasRetiredKind(version) && bit >= kRetiredGateDuty ? bit + 1 : bit;
+}
+
 template <typename List>
 void writeKindNames(Encoder& out, List list, std::size_t kinds)
 {
@@ -333,7 +350,15 @@ static std::vector<std::uint8_t> encodeStateAt(const flecs::world& ecs, std::uin
 	const state::Ids* ids = ecs.get<state::Ids>();
 	out.u64(clock != nullptr ? clock->tick : 0);
 	out.u64(ids != nullptr ? ids->next : 1);
-	writeKindNames(out, state::SavedComponents{}, componentKinds(version));
+	const std::size_t kinds = componentKinds(version);
+	out.u32(static_cast<std::uint32_t>(kinds + (hasRetiredKind(version) ? 1 : 0)));
+	forEachType(state::SavedComponents{}, [&]<typename T>(std::size_t at)
+	{
+		if (hasRetiredKind(version) && at == kRetiredGateDuty)
+			out.str(kRetiredName);
+		if (at < kinds)
+			out.str(T::kName);
+	});
 	writeKindNames(out, state::SavedRelations{}, typeCount(state::SavedRelations{}));
 	writeKindNames(out, state::SavedSingletons{}, typeCount(state::SavedSingletons{}));
 
@@ -346,7 +371,7 @@ static std::vector<std::uint8_t> encodeStateAt(const flecs::world& ecs, std::uin
 		forEachType(state::SavedComponents{}, [&]<typename T>(std::size_t bit)
 		{
 			if (bit < componentKinds(version) && entity.get<T>() != nullptr)
-				mask |= 1ull << bit;
+				mask |= 1ull << fileBit(bit, version);
 		});
 		out.u64(mask);
 		forEachType(state::SavedComponents{}, [&]<typename T>(std::size_t bit)
@@ -638,7 +663,19 @@ SaveLoadResult readSave(std::istream& in, flecs::world& ecs,
 
 	const std::uint64_t tick = save.u64();
 	const std::uint64_t nextId = save.u64();
-	readKindNames(save, state::SavedComponents{}, "component", componentKinds(version));
+	{
+		const std::size_t kinds = componentKinds(version);
+		bool matches = save.u32() == kinds + (hasRetiredKind(version) ? 1 : 0);
+		forEachType(state::SavedComponents{}, [&]<typename T>(std::size_t at)
+		{
+			if (matches && hasRetiredKind(version) && at == kRetiredGateDuty && save.str() != kRetiredName)
+				matches = false;
+			if (matches && at < kinds && save.str() != T::kName)
+				matches = false;
+		});
+		if (!matches)
+			throw SaveError("saved component list differs from this build's (version " + std::to_string(kSaveVersion) + ")");
+	}
 	readKindNames(save, state::SavedRelations{}, "relationship", typeCount(state::SavedRelations{}));
 	readKindNames(save, state::SavedSingletons{}, "singleton", typeCount(state::SavedSingletons{}));
 
@@ -661,13 +698,24 @@ SaveLoadResult readSave(std::istream& in, flecs::world& ecs,
 		const std::uint64_t mask = save.u64();
 		forEachType(state::SavedComponents{}, [&]<typename T>(std::size_t bit)
 		{
-			if ((mask & (1ull << bit)) == 0)
+			if (hasRetiredKind(version) && bit == kRetiredGateDuty && (mask & (1ull << kRetiredGateDuty)) != 0)
+			{
+				std::uint64_t gate = 0;
+				double post = 0.0;
+				std::uint8_t phase = 0;
+				save(gate);
+				save(post);
+				save(post);
+				save(post);
+				save(phase);
+			}
+			if ((mask & (1ull << fileBit(bit, version))) == 0)
 				return;
 			T value;
 			T::fields(save, value);
 			entity.set<T>(std::move(value));
 		});
-		if ((mask >> typeCount(state::SavedComponents{})) != 0)
+		if ((mask >> (typeCount(state::SavedComponents{}) + (hasRetiredKind(version) ? 1 : 0))) != 0)
 			throw SaveError("unknown component bit in a presence mask");
 	}
 

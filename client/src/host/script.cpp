@@ -881,7 +881,7 @@ void exec_cmd(const Cmd& c)
 	{
 		if (!app.sim.attack(strtoull(a[0].c_str() + 3, nullptr, 10))) { script_error(c); }
 	}
-	else if (c.op == "move" && a.size() == 2)	// move X Z: move_to for the selection, no height: the sim's walkable surface nearest in xz (a walk too far to aim with the pointer)
+	else if (c.op == "move" && a.size() == 2)	// move X Z: move_to for the selection, no height: the sim seeds an outdoor point from the terrain (ARCHITECTURE Positions rule 6), never a floor or stair; use move X Y Z for those
 	{
 		const double at[3] = { atof(a[0].c_str()), app.hm->height(atof(a[0].c_str()), atof(a[1].c_str())), atof(a[1].c_str()) };
 		const SimView::Click click{ "script" };

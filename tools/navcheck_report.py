@@ -15,6 +15,10 @@ wilderness objects of cpp/tests/navcheck_doodads.tsv) and dd_<metric> (on them).
 row read on dd_<metric> puts the zone under JUDGE (listed with the doodad records and sites, not a FAIL). A `ratchet dd_<metric> world` row is the sanity row: a
 class-wide jump still fails. D rows (one per doodad placement holding counts) name the doodads.
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import os
 import sys
 

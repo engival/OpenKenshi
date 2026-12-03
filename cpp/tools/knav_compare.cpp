@@ -36,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -323,6 +324,7 @@ int usage()
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_compare [--navworld DIR] [--navtiles DIR] [--live] [--list] [--zone X Z] [--box ...] [--at X Z] [--radius R] [--cell C] [--tol T] [--y Y] [--ppm FILE]", { "--at", "--box", "--cell", "--list", "--live", "--navtiles", "--navworld", "--ppm", "--radius", "--tol", "--y", "--zone" });
 	try
 	{
 		std::string navworld, ppm;

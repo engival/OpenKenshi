@@ -25,6 +25,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -218,6 +219,7 @@ int printPackage(const DialogueBook& book, const std::string& key, const std::st
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_dialogue_coverage [--data DIR] [--package P]... [--facts F] [--sets F]", { "--data", "--facts", "--package", "--sets" });
 	std::string dataDir = KENSHI_DATA;
 	std::vector<std::string> packages;
 	std::string facts;

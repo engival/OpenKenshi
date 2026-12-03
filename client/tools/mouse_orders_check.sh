@@ -11,6 +11,7 @@
 # single frame (crosses the threshold at once: its first-frame yaw step is at most the eased share) and a 40-frame drag at 30 counts a frame give 0 move orders
 # and a yaw change (the camera still before the burst, the whole 0.5 + 3.0 rad nearly settled at the end); a plain right click is exactly 1 order; the middle part is as above.
 # MODE=real: `set framedt real` + gfx.fps_cap=30 (about 30 fps). Exit 0 PASS, 1 FAIL.  usage: mouse_orders_check.sh OUT_DIR [PORT] (MODE=fixed|real)
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/../.." && pwd)

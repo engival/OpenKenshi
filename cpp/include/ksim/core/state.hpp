@@ -922,30 +922,6 @@ struct GateCrew
 	}
 };
 
-// UNUSED since kenshi-k16.6.12.3 (the system that set it, stepGateCrews, is deleted; kept only so the save component list is unchanged).
-// MAN_THE_GATE for one full-detail character (the squad leader of a gate crew, gatecrew.cpp): the gate's first door key (the
-// state::Door's `key`) and the outside point it stands on. `phase`, for observers: 0 standing at / walking to the post, 1 working
-// the shut gate (UNLOCK, then OPEN), 2 walking back. On the leader's entity.
-struct GateDuty
-{
-	static constexpr std::string_view kName = "GateDuty";
-	std::uint64_t gate = 0;
-	double postX = 0.0;
-	double postY = 0.0;
-	double postZ = 0.0;
-	std::uint8_t phase = 0;
-
-	template <typename Archive, typename Self>
-	static void fields(Archive& ar, Self& self)
-	{
-		ar(self.gate);
-		ar(self.postX);
-		ar(self.postY);
-		ar(self.postZ);
-		ar(self.phase);
-	}
-};
-
 // A character's open conversation (DIALOGUE.md 3.1, slice 1 step 5: monologues only; the exe's `dlg` per character). On the speaker that
 // opened it; an interjecting squad mate speaks a line (`voice`) without one of its own. Records by sid (the book's indices are derived).
 // The line holds until `until` (the speech timer, DIALOGUE.md 3.2), then the next child is picked or the conversation ends. A busy speaker
@@ -2535,6 +2511,21 @@ struct RunStates
 		}
 	};
 	std::vector<Promotion> promotions;
+	// v148 (k16.6.709): DoorSystem::closedSince_, the tick a crewed gate's state::Door was found shut (door key, tick), ascending by key, so a save
+	// taken before the crew's reopen reopens on the straight run's tick.
+	struct GateClosed
+	{
+		std::uint64_t key = 0;
+		std::uint64_t since = 0;
+
+		template <typename Archive, typename Self>
+		static void fields(Archive& ar, Self& self)
+		{
+			ar(self.key);
+			ar(self.since);
+		}
+	};
+	std::vector<GateClosed> gateClosed;
 	bool streaming = false;
 	std::vector<std::uint32_t> navZones;
 	std::vector<std::uint32_t> navFurnished;
@@ -2545,6 +2536,7 @@ struct RunStates
 	double travelZ = 0.0;
 	double headX = 0.0;
 	double headZ = 0.0;
+	std::uint64_t arriveUntil = 0; // the walk-in window end (clock tick); 0 = none
 
 	template <typename Archive, typename Self>
 	static void fields(Archive& ar, Self& self)
@@ -2572,6 +2564,10 @@ struct RunStates
 		}
 		if (ar.version >= kRunAwayVersion)
 			ar(self.runAways);
+		if (ar.version >= kArriveWindowVersion)
+			ar(self.arriveUntil);
+		if (ar.version >= kGateClosedVersion)
+			ar(self.gateClosed);
 	}
 };
 
@@ -2786,22 +2782,24 @@ struct Routine
 };
 
 // On the squad entity of a squad whose members run a town routine (present while they are promoted). `homeLocked` is the original's
-// pkg+0xe8 (one member locking covers the squad); `barTable` the squad's claimed table (Site.object), 0 = none. `cagesLocked` (v68,
-// T3e2) is 1 once a warden locked the cages of its home (195); nothing unlocks one yet.
+// pkg+0xe8 (one member locking covers the squad); `barTable` the squad's claimed table (Site.object), 0 = none. The warden's cage locks
+// (v68 `cagesLocked`, one flag per squad) are per cage now (v145, LockStates::cages); an older save's flag is read and dropped.
 struct SquadRoutine
 {
 	static constexpr std::string_view kName = "SquadRoutine";
 	std::uint8_t homeLocked = 0;
 	std::uint64_t barTable = 0;
-	std::uint8_t cagesLocked = 0;
 
 	template <typename Archive, typename Self>
 	static void fields(Archive& ar, Self& self)
 	{
 		ar(self.homeLocked);
 		ar(self.barTable);
-		if (ar.version >= 68)
-			ar(self.cagesLocked);
+		if (ar.version >= 68 && ar.version < kCageLockVersion)
+		{
+			std::uint8_t retiredCagesLocked = 0;
+			ar(retiredCagesLocked);
+		}
 	}
 };
 
@@ -3298,12 +3296,29 @@ struct LockStates
 		}
 	};
 	std::vector<Entry> entries;
+	// The cages a keeper's Lock order locked (v145, 195 / 77): one per cage site (building, slot). A prisoner's pick, cut or force (an
+	// `open` entry above) opens every cage of its building, and the keeper's next lock clears those marks first.
+	struct CageLock
+	{
+		std::uint64_t building = 0;
+		std::uint16_t slot = 0;
+
+		template <typename Archive, typename Self>
+		static void fields(Archive& ar, Self& self)
+		{
+			ar(self.building);
+			ar(self.slot);
+		}
+	};
+	std::vector<CageLock> cages;
 
 	template <typename Archive, typename Self>
 	static void fields(Archive& ar, Self& self)
 	{
 		if (ar.version >= 87)
 			ar(self.entries);
+		if (ar.version >= kCageLockVersion)
+			ar(self.cages);
 	}
 };
 
@@ -3409,7 +3424,7 @@ struct BoardStates
 // format version bump, docs/formats/RUNTIME_SAVE.md).
 using SavedComponents = TypeList<FactionState, TownState, SquadInstance,
 	CharacterInstance, Position, Mover, GroupAI, FactionAI, Fighter, Door, GroundItem, Inventory,
-	InteractTask, OrderQueue, Allegiance, DoorStep, Container, CarryStep, TakeOut, GateCrew, GateDuty, CrimeRecord,
+	InteractTask, OrderQueue, Allegiance, DoorStep, Container, CarryStep, TakeOut, GateCrew, CrimeRecord,
 	PlayerFaction, PlayerSquad, Jobs, ProspectTask, PlayerBuilding, PlayerTown, TraderStock, TraderTrip, MemberRole, Routine, SquadRoutine, Producer, CorpseDecay, Conversation, DialogueMemory, ItemNode,
 	TownStock, EconomyProducer, CaravanOrder, SupplyBoard, CropPlot, TalkHold, MemberDelta, MemberSlot, StragglerOf, ExtraTown>;
 using SavedRelations = TypeList<MemberOf, Relation>;

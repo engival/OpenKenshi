@@ -13,9 +13,11 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include "../../../tools/tool_args.hpp"
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "nav_recode IN_TREE OUT_TREE [THREADS] | --time TREE", { "--time" });
 	if (argc < 3)
 	{
 		std::fprintf(stderr, "usage: nav_recode IN_TREE OUT_TREE [THREADS]\n");

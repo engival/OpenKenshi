@@ -5,6 +5,7 @@
 #   centred on Wanderer (labels name the follow target, first in squad order); driving: direct drive on Wanderer (`follow 1`... via key V).
 # expected.txt names the characters @Wanderer@ / @Lockpicker@ / @Sawyer@: charids.sh fills their wire ids in from a probe run before the diff (exit 4 when one is missing).
 # Usage: run.sh OUT   (OUT: output dir). PORT (default 47831), BUILD (default client/build of this tree).
+. "$(dirname "${BASH_SOURCE[0]}")/../../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../../charids.sh"

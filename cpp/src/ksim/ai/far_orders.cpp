@@ -149,6 +149,16 @@ bool Simulation::planRoadLookahead(const state::Fighter& f, FarOrder& order, con
 		Route r = navigation_->routeFarFrom(from, gx, gz, std::nullopt, false, traveller, true);
 		if (!r.found || r.points.empty())
 			continue;
+		// The aim is the zone's edge toward the walker: a walker a hair outside the zone (25.02 u) has the aim on its own spot, and a leg of one point
+		// never moves it into the zone, so every tick planned the same empty leg and it stood for good (kenshi-k16.15.79, ksim_trade). Nowhere left to
+		// walk toward this point is arrival.
+		if (routePointsLength(r, from) < 1.0)
+		{
+			order.reachedArc = std::max(order.reachedArc, p.arc);
+			order.lo = std::max(order.lo, p.next - 1);
+			order.tgtArc = -1.0;
+			continue;
+		}
 		// A goal the mesh cannot reach (the path ends short of the zone): not a target, whatever the arc.
 		if (!r.clamped && std::hypot(r.points.back().x - gx, r.points.back().z - gz) > 2.0 * kRoadZone)
 			continue;
@@ -204,11 +214,11 @@ bool Simulation::planFarLeg(const state::Fighter& f, FarOrder& order, const knav
 		}
 		// A player's order is not planned: a locked door is a wall to it. The goal keeps its click height; a marker has none.
 		leg = navigation_->routeFarFrom(from, tx, tz, atGoal ? order.goalY : std::nullopt, false, traveller, true);
-		if (!leg.found || leg.points.empty() || (!atGoal && leg.approach && !leg.clamped))
+		if (!leg.found || leg.points.empty())
 		{
 			if (atGoal)
 				return false;
-			++order.next; // "Skip road node" (14065ffa0): a marker the mesh cannot reach is dropped
+			++order.next; // "Skip road node" (14065ffa0): only a failed pather request (status 3) drops a marker; a route that ends short is walked (rwh.394)
 			continue;
 		}
 		++order.legs;

@@ -97,13 +97,15 @@ std::vector<int> Simulation::postSlots(flecs::entity squad, const std::vector<st
 
 void Simulation::stepGateCrewPosts()
 {
-	if (combat_ == nullptr || combat_->empty() || navigation_ == nullptr || clockTick() % kGateCrewIntervalTicks != 0)
+	if (combat_ == nullptr || combat_->empty() || navigation_ == nullptr)
 		return;
-	flecs::world& ecs = ecsMutable();
-	if (ecs.count<state::GateCrew>() == 0)
-		return;
+	// Each crew once a second, on its own tick (inSlice, k16.6.869): the whole pass on one tick was 5 ms of the 1 Hz tick at Heft.
 	std::vector<std::pair<flecs::entity, std::uint64_t>> crews;
-	ecs.each([&](flecs::entity squad, const state::GateCrew& crew) { crews.emplace_back(squad, crew.gate); });
+	forSquadsInSlice(clockTick(), [&](flecs::entity squad, const state::Id&, const state::SquadInstance&)
+	{
+		if (const state::GateCrew* crew = squad.get<state::GateCrew>())
+			crews.emplace_back(squad, crew->gate);
+	});
 	for (const auto& [squad, gate] : crews)
 	{
 		const GateSite* site = nullptr;
@@ -115,7 +117,7 @@ void Simulation::stepGateCrewPosts()
 		if (state::GateCrew* post = squad.get_mut<state::GateCrew>(); post != nullptr && post->postY != site->y)
 			post->postY = site->y; // an older save carries no height
 		std::vector<std::pair<std::uint64_t, flecs::entity>> members;
-		ecs.query_builder<const state::Id>().with<state::MemberOf>(squad).build().each([&](flecs::entity member, const state::Id& id)
+		world().eachMember(squad, [&](flecs::entity member, const state::Id& id) // a query built per crew costs more than the walk
 		{
 			const state::Fighter* f = combat_->find(id.value);
 			if (f != nullptr && !f->dead && !f->playerControlled)
@@ -216,7 +218,7 @@ void Simulation::removeGate(std::uint64_t doorKey)
 // takes the new gate's outside point as its post and re-selects, so it walks there.
 void Simulation::stepGateBinding()
 {
-	if (clockTick() % kGateCrewIntervalTicks != 0)
+	if (clockTick() % kGateCrewIntervalTicks != kGateBindingPhase)
 		return;
 	flecs::world& ecs = ecsMutable();
 	if (ecs.count<state::GateCrew>() == 0) // the uncached ecs.each() below walks every table; most worlds have no crews

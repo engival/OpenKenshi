@@ -7,6 +7,7 @@
 # open, and `dump pick` of a click at the centre of the NON-selected character's house, camera over its upper floor, says the pick skipped what is
 # above the floor cut of a building ours are in (the cut must not follow the selection; peek / glass rules are not touched).
 # Exit 0 PASS, 1 FAIL.  usage: multi_cut_check.sh OUT_DIR [PORT]   (PORT in this worker's 47830-47839 range; without PORT demo.sh picks a free port per run)
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/../.." && pwd)

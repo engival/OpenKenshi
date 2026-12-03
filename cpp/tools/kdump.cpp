@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -344,6 +345,7 @@ void dumpOne(const std::string& path)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "kdump FILE...");
 	if (argc < 2)
 	{
 		std::cerr << "usage: kdump <file>...\n";

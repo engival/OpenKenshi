@@ -1,4 +1,5 @@
 #!/bin/bash
+case "${1:-}" in -h|--help) echo "usage: ${0##*/} [args]"; sed -n '2,9{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;; esac # early --help / -h (kenshi-k16.15.98)
 # Measures every registered ctest alone (kenshi-k16.15.54): one test per ctest call, wall + CPU (user+sys of the whole process tree) from
 # /usr/bin/time, the dev load average before the run, and the phase lines of KSIM_TEST_PHASES (include/ksim/dev/test_phases.hpp).
 # Usage: tools/test_times.sh <outdir> [lock-file [test-list-file]]   (build dir: cpp/build of this checkout; rebuild first; run it in the background)

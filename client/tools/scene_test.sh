@@ -11,6 +11,7 @@
 # drivers differ by a few counts over the whole frame (kenshi-k16.2.207). Exit 0 = rendered
 # cleanly (no sg errors, nothing left loading); pixel changes are reported, not failed.
 # Renders the display base: no post.* effect is on by default (k16.2.82), so the baselines match the original.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 HERE=$(cd "$(dirname "$0")" && pwd)
 GPU=$("$HERE/headless.sh" --gpu)
 BASE="${KCLIENT_SCENE_BASELINE:-$HOME/.cache/kclient/scene-baseline${GPU:+-$GPU}}"

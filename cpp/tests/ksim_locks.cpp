@@ -68,6 +68,32 @@ void give(Rig& rig, std::uint64_t id, const std::string& sid, int slot)
 	entity.set<state::Inventory>(std::move(pack));
 }
 
+// Wears a carried piece through the sim's equip path (order 67: Simulation::wearOnto), so the Fighter's armour rows follow the slot too.
+void wear(Rig& rig, std::uint64_t id, const std::string& sid)
+{
+	flecs::entity entity = rig.entityOf(id);
+	state::Inventory carried = *entity.get<state::Inventory>();
+	state::Inventory::Entry piece;
+	piece.itemSid = sid;
+	piece.count = 1;
+	piece.quality = CombatData::rollQuality(*rig.gd, *rig.gd->find(sid), 0.75, 0.0);
+	carried.items.push_back(std::move(piece));
+	++carried.version;
+	entity.set<state::Inventory>(std::move(carried));
+	const state::Inventory pack = rig.sim.settledInventory(id);
+	InventoryOrder order;
+	order.kind = 67;
+	order.id = id;
+	order.version = InventoryOrder::kAnyVersion;
+	order.flag = 1;
+	for (std::size_t i = 0; i < pack.items.size(); ++i)
+		if (pack.items[i].itemSid == sid && pack.items[i].slot == state::Inventory::kCarried)
+			order.index = static_cast<std::uint16_t>(i);
+	test::require(rig.sim.checkInventoryOrder(order).empty(), "equip order refused for " + sid);
+	rig.sim.enqueue(Command::inventoryOrder(order));
+	rig.tick(2);
+}
+
 std::string sidOf(Rig& rig, const char* name)
 {
 	const kdata::Record* record = rig.gd->find(name);
@@ -231,6 +257,35 @@ void shackleTasks()
 	rig.sim.orderLockTask(weak, routines::task::BruteForceShackles, 0);
 	rig.tick(4);
 	test::require(rig.sim.shacklesWorn(weak) && !rig.sim.shacklesLocked(weak), "186: strength above 3 x shackle hardness did not break the shackles (and leave them on)");
+	// rwh.205: the Faulty pair (slot 9) and the Hive pair (SHACKLES-BODY, slot 5) carry their own lock fields; the order rows use them.
+	{
+		const std::uint64_t faulty = standAt(rig, 24.0, 20.0);
+		give(rig, faulty, sidOf(rig, "5255-gamedata.base"), state::Inventory::kArmourBase + 9);
+		rig.fighterOf(faulty).slaveState = 1;
+		test::require(rig.sim.shacklesWorn(faulty) && rig.sim.shackleLockLevel(faulty) == 5.0 && rig.sim.shackleHardness(faulty) == 10.0, "Faulty shackles: lock level 5 / hardness 10");
+		rig.fighterOf(faulty).skills.strength = 30.0;
+		rig.sim.orderLockTask(faulty, routines::task::BruteForceShackles, 0);
+		rig.tick(4);
+		test::require(rig.sim.shacklesLocked(faulty), "186: strength = 3 x Faulty hardness broke the shackles");
+		rig.fighterOf(faulty).skills.strength = 31.0;
+		rig.sim.orderLockTask(faulty, routines::task::BruteForceShackles, 0);
+		rig.tick(4);
+		test::require(rig.sim.shacklesWorn(faulty) && !rig.sim.shacklesLocked(faulty), "186: strength above 3 x Faulty hardness did not break them");
+		const std::uint64_t hive = standAt(rig, 36.0, 20.0);
+		wear(rig, hive, sidOf(rig, "SHACKLES-BODY"));
+		rig.fighterOf(hive).slaveState = 1;
+		const auto slot5 = [&] { return std::count_if(rig.fighterOf(hive).armour.begin(), rig.fighterOf(hive).armour.end(), [](const state::FighterArmour& p) { return p.slot == 5; }); };
+		test::require(slot5() == 1, "Hive shackles: no slot 5 armour row after the equip");
+		test::require(rig.sim.shacklesWorn(hive) && rig.sim.shacklesLocked(hive), "Hive shackles (slot 5) are not seen as worn and locked");
+		test::require(rig.sim.shackleLockLevel(hive) == 20.0 && rig.sim.shackleHardness(hive) == 20.0, "Hive shackles: lock level 20 / hardness 20");
+		rig.fighterOf(hive).skills.lockpicking = 100.0;
+		rig.sim.orderLockTask(hive, routines::task::PickLockOnShackles, 0);
+		test::require(rig.until(120.0, [&] { return !rig.sim.shacklesLocked(hive); }), "201: the Hive shackles never came open");
+		rig.sim.orderLockTask(hive, routines::task::TakeOffMyShackles, 0);
+		rig.tick(4);
+		test::require(!rig.sim.shacklesWorn(hive), "219: the unlocked Hive shackles are still worn");
+		test::require(slot5() == 0, "219: the Hive shackles' slot 5 armour row stayed on the fighter");
+	}
 	std::cout << "  201 / 219 / 185 / 186: pick, take off, cut, brute force on worn shackles\n";
 }
 

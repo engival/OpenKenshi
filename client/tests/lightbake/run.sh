@@ -2,6 +2,7 @@
 # lightbake (kenshi-jj3.1.1): run.sh OUT. Two headless runs of storm.txt (OUT/run1: bakes; OUT/run2: the cache), debug.light_probes on, no sim. Each prints the
 # `light_bake:` lines; run1 must say "(baked)", run2 "(from the cache)". run1 starts without the cache (XDG_CACHE_HOME = OUT/cache). run3 is the same
 # scene with the switch off: its screenshot must equal the same frame of a build without the change (scene_test covers it).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

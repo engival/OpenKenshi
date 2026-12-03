@@ -1,6 +1,7 @@
 #!/bin/bash
 # creatorkeys (kenshi-k16.2.472.1): New game -> Guy with a Dog -> BEGIN with the client's own local server, types names into the creator (member 1 and
 # the dog) and bound letters; check.sh judges client.log. Usage: run.sh OUT. OUT/client.log, OUT/check.txt (the verdict); exit 0 = PASS.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

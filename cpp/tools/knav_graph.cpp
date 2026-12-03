@@ -22,6 +22,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -36,6 +37,7 @@ double secondsSince(Clock::time_point from)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_graph [--world DIR] [--out FILE] [--threads N] [--regions ...] [--route ...] [--dry]", { "--dry", "--out", "--regions", "--route", "--threads", "--world" });
 	std::string dir;
 	std::string out = "world.kgraph";
 	int threads = 4;

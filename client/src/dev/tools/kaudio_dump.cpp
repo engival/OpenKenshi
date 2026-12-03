@@ -8,6 +8,7 @@
 //	kaudio_dump amb AUDIO_DIR ZONE OUT.wav|- SECONDS [T:key[=value]]... [seed=N]   the game's zone ambience, offline, with a timeline of changes
 //	kaudio_dump mix BANK OUT.wav SECONDS ID[@PAN]...   render looping voices through the mixer at 48 kHz, offline
 //	kaudio_dump play BANK SECONDS ID[@PAN]...          the same on the default output device
+#include "app/helpflag.hpp"
 #include "audio/mixer.hpp"
 #include "audio/music.hpp"
 #include "audio/sound.hpp"
@@ -583,6 +584,7 @@ static int play(const char* bankPath, double seconds, int n, char** ids)
 
 int main(int argc, char** argv)
 {
+	if (helpflag::wanted(argc, argv, true)) { fprintf(stdout, "kaudio_dump: inspect, check and render Wwise soundbanks (.bnk) offline.\n"); fprintf(stdout, "usage: kaudio_dump list BANK... | check BANK... | hirc BANK... | tree NAMES BANK... | wav BANK MEDIA_ID OUT.wav | mix BANK OUT.wav SECONDS ID[@PAN]... | play BANK SECONDS ID[@PAN]... | music AUDIO_DIR BIOME OUT.wav|- MINUTES [night=S] [freq=MIN] [seed=N] | amb AUDIO_DIR ZONE OUT.wav|- SECONDS [T:key[=value]]... [seed=N]\n"); fprintf(stdout, "Writes only the OUT.wav named; no window. Env: none.\n"); return 0; }
 	if (argc < 3) return usage();
 	if (!strcmp(argv[1], "list")) return list(argc - 2, argv + 2);
 	if (!strcmp(argv[1], "check")) return check(argc - 2, argv + 2);

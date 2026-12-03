@@ -5,6 +5,7 @@
 # (kind 7, the `use` cursor); stepped down to floor 0 (the floor-1 beds are cut away) the cursor on the upper stair treads and on the lower
 # stairs is the ground (kind 1, walk): the hidden bed must not pick. Exit 0 PASS, 1 FAIL.
 # usage: bed_pick_check.sh OUT_DIR [PORT]   (PORT one of this worker's 47830-47839)
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/../.." && pwd)

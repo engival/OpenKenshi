@@ -31,6 +31,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined
@@ -144,6 +145,7 @@ void dump(Simulation& sim, const char* label, double cx, double cz, double radiu
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_hub_census [--x X] [--z Z] [--radius R] [--seconds S] [--seed N]", { "--radius", "--seconds", "--seed", "--x", "--z" });
 	try
 	{
 		if (argc < 2)

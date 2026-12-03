@@ -12,6 +12,7 @@
 # --screenshot` (the title with its own server, a shot, quit); the new-game step starts a OpenKenshi-server on the `newgame` scenario, joins it
 # with `--simlink HOST:PORT --screenshot` (the shot and the quit come 3 frames after the first world frame). Both run under
 # tools/headless.sh. Exit 0: all passed; 1: a check failed (the log paths are printed); 2: usage.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -u
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)

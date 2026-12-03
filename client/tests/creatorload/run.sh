@@ -1,6 +1,7 @@
 #!/bin/bash
 # creatorload (kenshi-k16.2.133.1): New game -> Wanderer -> BEGIN from the title with the client's own local server; newgame.txt takes a shot every
 # 0.5 s (session.loading_screen=2: scripted runs have no loading screen by default). Usage: run.sh OUT. OUT/s00..s23.png, OUT/client.log (the `creator:` / `session:` / `first_world_frame` lines say when the scene was drawn).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

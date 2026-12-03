@@ -26,6 +26,7 @@
 #                 runs the client headless (kenshi-k16.2.314); play.sh scenario / game / spectate pass it through.
 # The server always runs with --debug-view (the debug frames: weather, time, spawns; loopback only, as here).
 # On client exit or Ctrl-C only the server started here is killed.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)

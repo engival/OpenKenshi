@@ -5,6 +5,7 @@
 #include "ksim/combat/combat.hpp"
 #include "ksim/economy/inventory_grid.hpp"
 #include "ksim/economy/producers.hpp"
+#include "ksim/world/interact.hpp"
 #include "ksim/world/prospect.hpp"
 #include "ksim/ai/routines.hpp"
 #include "ksim/core/simulation.hpp"
@@ -710,7 +711,7 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 	if (judge.record == nullptr)
 		return "locked";
 	const kdata::Record& record = *judge.record;
-	if (*siteSupport(record, functionalityOf(*gameData_, record)) != '\0')
+	if (!(order.scenario && order.stand) && *siteSupport(record, functionalityOf(*gameData_, record)) != '\0') // a `stand=1` scenario line stands a furniture piece (a pole) whose placement test is unbuilt
 		return "unsupported_site";
 	// The town test (Q2, Q3): the nearest town, unless it is the faction's own.
 	if (!order.scenario && !townBlocker(order.x, order.z, record.boolOr("creates player town", true), judge.faction).empty())
@@ -793,6 +794,19 @@ std::string Simulation::checkBuildPlace(const BuildOrder& order) const
 	return judgeBuild(order, judge);
 }
 
+bool Simulation::idClashesKey(std::uint64_t id, double x, double z) const
+{
+	if (world_.buildingSite(id) != nullptr)
+		return true;
+	kworld::PlacedInstance placed;
+	placed.instanceID = "player/" + std::to_string(id);
+	placed.cell = kworld::zoneCellOf(x, z);
+	const std::uint64_t key = kworld::doorKey(kworld::placementId(placed));
+	bool taken = false;
+	world_.ecs().each([&](const state::Id& other) { taken = taken || other.value == key; });
+	return taken;
+}
+
 std::string Simulation::runBuildPlace(const BuildOrder& order, bool commit)
 {
 	BuildJudge judge;
@@ -840,7 +854,15 @@ std::string Simulation::runBuildPlace(const BuildOrder& order, bool commit)
 		town.set<state::PlayerTown>(state::PlayerTown{kDefaultTownName, judge.faction, order.x, order.z, kPlayerTownDefault, {}});
 	}
 	flecs::entity entity = state::createInstance(ecs);
-	const std::uint64_t id = entity.get<state::Id>()->value;
+	std::uint64_t id = entity.get<state::Id>()->value;
+	// The BUILDING id space and the zone placement keys never meet (SIMLINK CAGES): an id that is a placement key, or whose own placement key
+	// is an existing Id, is burned and the next one taken (a 64-bit hash against a small counter: it does not happen, the guard makes it a rule).
+	while (idClashesKey(id, order.x, order.z))
+	{
+		entity.destruct();
+		entity = state::createInstance(ecs);
+		id = entity.get<state::Id>()->value;
+	}
 	if (town.is_valid())
 	{
 		building.town = town.get<state::Id>()->value;
@@ -858,10 +880,11 @@ std::string Simulation::runBuildPlace(const BuildOrder& order, bool commit)
 		t->z = shape.z;
 		t->radius = shape.radius;
 	}
-	if (!order.scenario)
+	const bool stands = !order.scenario || order.stand;
+	if (stands)
 		building.placement = "player/" + std::to_string(id);
 	entity.set<state::PlayerBuilding>(std::move(building));
-	if (!order.scenario)
+	if (stands)
 	{
 		kworld::PlacedInstance placed;
 		placed.instanceID = "player/" + std::to_string(id);
@@ -873,13 +896,14 @@ std::string Simulation::runBuildPlace(const BuildOrder& order, bool commit)
 		placed.qx = order.qx;
 		placed.qy = order.qy;
 		placed.qz = order.qz;
+		placed.ownerFaction = playerFactionSid(); // its doors are the player's (a lock order and the door menu key on the owner)
 		standBuilding(std::move(placed));
 		rebuildLineOfSight();
 	}
 	return "";
 }
 
-std::uint64_t Simulation::placeScenarioBuilding(const std::string& recordSid, double x, double z, double yaw, bool built, const std::string& faction, std::string& reason)
+std::uint64_t Simulation::placeScenarioBuilding(const std::string& recordSid, double x, double z, double yaw, bool built, const std::string& faction, std::string& reason, bool stand, bool locked)
 {
 	const kdata::Record* record = gameData_ != nullptr ? gameData_->find(recordSid) : nullptr;
 	const std::optional<double> ground = groundHeight(x, z);
@@ -922,6 +946,7 @@ std::uint64_t Simulation::placeScenarioBuilding(const std::string& recordSid, do
 	order.qw = std::cos(yaw * 0.5);
 	order.qy = std::sin(yaw * 0.5);
 	order.scenario = true;
+	order.stand = stand || locked; // a locked building has doors to lock, so it stands
 	std::uint64_t before = 0;
 	ecsMutable().each([&](const state::Id& i, const state::PlayerBuilding&) { before = std::max(before, i.value); });
 	reason = runBuildPlace(order, true);
@@ -947,6 +972,28 @@ std::uint64_t Simulation::placeScenarioBuilding(const std::string& recordSid, do
 	}
 	b->status = statusOf(*b);
 	++b->version;
+	// A standing, finished building gets its doors' entities (shut, as a new game's); `locked` then starts them locked (state 2).
+	if ((stand || locked) && built && navigation_ != nullptr && !b->placement.empty())
+	{
+		kworld::PlacedInstance standing;
+		standing.instanceID = b->placement;
+		standing.buildingID = record->stringID;
+		standing.positionCell = standing.cell = kworld::zoneCellOf(order.x, order.z);
+		const std::uint64_t buildingKey = kworld::doorKey(kworld::placementId(standing));
+		spawnMeshDoors(*this, *navigation_);
+		if (locked)
+		{
+			ecsMutable().each([&](state::Door& door)
+			{
+				if (door.building == buildingKey && door.state != 3)
+				{
+					door.state = 2;
+					++door.version;
+				}
+			});
+			syncDoorPaint();
+		}
+	}
 	return placed;
 }
 

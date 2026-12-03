@@ -1,6 +1,7 @@
 #!/bin/bash
 # Reads the `creator: shown ...` dump lines of a creatorkeys run (client.log): PASS when the typed names took (member 1 and the dog) and no game
 # panel opened under the creator, typing with a box focused or with nothing focused (kenshi-k16.2.472.1). Usage: check.sh client.log
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 log=${1:?client.log}
 mapfile -t L < <(grep '^creator: shown' "$log")
 fail=0

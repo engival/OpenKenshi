@@ -6,6 +6,10 @@ LAYERS_FILE (written by client/CMakeLists.txt at configure) has one "dir:library
 #include "dir/file" in SRC_DIR/<dir>/ must name a directory whose library <dir>'s library declares in its DEPS, so an upward or
 sideways include fails the build here, and the library link order (static libraries, declared deps) fails the symbols the headers
 don't show. Exit 1 with one line per offending include."""
+import sys as _sys
+if _sys.argv[1:2] in (["-h"], ["--help"]):
+	print(__doc__.strip())
+	raise SystemExit(0)
 import os, re, sys
 
 src, layers = sys.argv[1], sys.argv[2]

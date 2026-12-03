@@ -319,7 +319,9 @@ File parseFile(const std::string& path)
 			b.z = r.needNum("z");
 			b.yaw = r.num("yaw", 0.0);
 			b.built = r.num("built", 1.0) != 0.0;
+			b.stand = r.num("stand", 0.0) != 0.0;
 			b.faction = r.str("faction");
+			b.locked = r.num("locked", 0.0) != 0.0;
 			b.id = static_cast<int>(r.num("id", static_cast<double>(file.buildings.size() + 1)));
 			for (const Building& other : file.buildings)
 				if (other.id == b.id)
@@ -847,7 +849,7 @@ Placed apply(Simulation& sim, const kdata::GameData& gd, const CombatData& data,
 	for (const Building& b : file.buildings)
 	{
 		std::string reason;
-		const std::uint64_t id = sim.placeScenarioBuilding(b.sid, b.x, b.z, b.yaw, b.built, b.faction, reason);
+		const std::uint64_t id = sim.placeScenarioBuilding(b.sid, b.x, b.z, b.yaw, b.built, b.faction, reason, b.stand, b.locked);
 		if (id == 0)
 			throw std::runtime_error("scenario: building " + std::to_string(b.id) + " (" + b.sid + ") could not be placed at " + std::to_string(b.x) + ", " + std::to_string(b.z) + ": " + reason);
 		placed.buildingOf[b.id] = id;

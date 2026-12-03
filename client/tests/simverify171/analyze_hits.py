@@ -3,6 +3,10 @@
 # for (the player's), so the proxy is each attacker's victim sequence. Per attacker: hits, target changes (victim differs from the attacker's previous hit),
 # the time from a hit on a victim to the first hit on a different one (the lock held at least that long, s; ticks at 20/s), the shortest such gap, how many
 # gaps are under 1.0 s. Also the Wanderer's own AI-tail target per dump (lock.txt's dump chars). Usage: analyze_hits.py client.log
+import sys as _sys
+if _sys.argv[1:2] in (["-h"], ["--help"]):
+	print("kenshi-k16.2.183: target lock from the wire's EVENT 1 hits (`log hits on`): the wire carries an NPC's target only for the characters the client asked CHAR_STATS\nfor (the player's), so the proxy is each attacker's victim sequence. Per attacker: hits, target changes (victim differs from the attacker's previous hit),\nthe time from a hit on a victim to the first hit on a different one (the lock held at least that long, s; ticks at 20/s), the shortest such gap, how many\ngaps are under 1.0 s. Also the Wanderer's own AI-tail target per dump (lock.txt's dump chars). Usage: analyze_hits.py client.log")
+	raise SystemExit(0)
 import re, sys, collections
 T = 20.0
 hits = collections.defaultdict(list)

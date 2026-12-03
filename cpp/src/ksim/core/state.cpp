@@ -119,7 +119,6 @@ void registerComponents(flecs::world& ecs)
 	ecs.component<CarryStep>();
 	ecs.component<TakeOut>();
 	ecs.component<GateCrew>();
-	ecs.component<GateDuty>();
 	ecs.component<DoorOverrides>();
 	ecs.component<ViewFocus>();
 	ecs.component<WeatherRegions>();

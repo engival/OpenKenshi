@@ -553,6 +553,7 @@ public:
 	// the props by the next setProps. A moved or turned platform (the editor's orbit, k16.2.433.1) moves its instance in place instead: the props are
 	// rebuilt only when the sim's things change, so the instance setProps added is where the platform follows the character.
 	void setEditor(bool on, const double pos[3] = nullptr, const float q[4] = nullptr);
+	bool playerCageName(const std::string& recordSid, std::string& name) const;	// a player-built BUILDING record that is a cage (function 8): its name; the put-in target is the wire BUILDING id (kenshi-jhqmm)
 	bool isShopCounter(const std::string& sid) const { return data_.shopCounters.count(sid) != 0; }
 	bool hasMesh(uint64_t id) const { return propMeshes_.count(id) != 0; }
 	int propInstance(uint64_t id) const { const auto it = propMeshes_.find(id); return it == propMeshes_.end() ? -1 : (int)it->second; }	// the instance a prop (or a player's building) is drawn by, -1 none

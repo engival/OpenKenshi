@@ -131,7 +131,7 @@ bool implemented(std::uint16_t task) noexcept
 	case routines::task::CaptureSlaves: // T3e2: the scorer picks the target, stepSlaveTrade chains and lifts it (carry.cpp)
 	case routines::task::FindCageAndPutIn: // T3e2: the cage walk is walked, the put-in is stepSlaveTrade's
 	case routines::task::SlaveWatching: // T3e2: stand at a cage of the home that holds a slave
-	case routines::task::LockAllMyCages: // T3e2: instant, from inside the home
+	case routines::task::LockAllMyCages: // T3e2: from inside the home; one real Lock order (77) per unlocked cage, walked to
 	case routines::task::CarryWoundedSlaves: // T3e2: the chain's own lift (stepSlaveTrade); never planned here
 	case routines::task::StripSlaves: // T3e2: no package carries it (merged data); no stripping is modelled (5.19)
 	case routines::task::DeadGuysInThePot: // the corpse pot: the scorer finds the machine and the body, stepCorpsePot lifts and feeds
@@ -1061,7 +1061,8 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 		double factor = 1.0; // the finder's own resolverScore (SHOPPING 118: 1.0 counter, 0.4 stall)
 		std::uint64_t shop = 0; // SHOPPING 118: the shop building the goal is at (Routine::shoppingShop)
 		bool getOut = false; // 208 GET_OUT_OF_BED_IF_ITS_EMERGENCY: an instant act on the sleeper itself, no site and no walk
-		bool cageStep = false; // T3e2: LOCK_ALL_THE_CAGES 195, an instant act from inside the home (no walk)
+		bool cageStep = false; // T3e2: LOCK_ALL_THE_CAGES 195: the first unlocked cage of the home gets a 77 Lock order (orderCageLock)
+		const routines::SiteEntry* cageToLock = nullptr; // ... the cage it is
 		std::uint64_t chainTarget = 0; // T3e2: the character CAPTURE_NEW_SLAVES 167 picked (Routine::chainTarget)
 		std::vector<std::uint16_t> plan; // G4: the GOAP chain of a goal that has one (167, 112); Routine::plan
 		std::uint64_t searchBuilding = 0; // task patrol: the building RUN_AROUND_TOWN_LOOKING_FOR_PEOPLE 216 searches
@@ -2190,14 +2191,12 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 		}
 		case routines::task::LockAllMyCages:
 		{
-			// The evening cage lock (5.8): only from inside the building, and only while a cage of the home is unlocked. The cage's own
-			// lock (open, broken, level < 1) is not modelled: the cages the data places carry no level, and one key covers them all
-			// (OURS, 5.19). `SquadRoutine::cagesLocked` follows like `homeLocked` does.
-			// dt38 Q2: 195 takes the first cage whose own lock is unlocked / broken; a cage a prisoner picked, cut or forced open (the Lock
-			// record's open flag, lock_tasks.cpp) is one, so the evening lock runs again for it and 77 re-locks it (below).
-			const LockRecord* opened = lockFind(false, homeKey);
-			skip = !realHome || f.building != homeKey || (routineSquad.cagesLocked != 0 && (opened == nullptr || !opened->open))
-				|| data.sites.sitesOf(homeKey, routines::SiteKind::Cage).empty();
+			// The evening cage lock (5.8): only from inside the building, and only while a cage of the home is not locked. dt38 Q2: 195 takes
+			// the first cage whose own lock is unlocked / broken (a cage a prisoner picked, cut or forced open is one: the Lock record's open
+			// flag opens the building's cages, lock_tasks.cpp); the step orders 77 on it, cage by cage. The cages the data places carry no
+			// level (OURS, 5.19).
+			e.cageToLock = realHome && f.building == homeKey ? firstUnlockedCage(homeKey, data.sites) : nullptr;
+			skip = e.cageToLock == nullptr;
 			e.cageStep = true;
 			e.x = anchorX;
 			e.z = anchorZ;
@@ -2684,8 +2683,6 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 	}
 	if (best->lockAlso)
 		applyDoors(true); // 239 only reaches here as a placement (a walking member gets the door step first)
-	// The warden's cage lock (T3e2): one key, every cage of the home locked at once; the squad flag follows like homeLocked. The goal acts
-	// from inside the home (its precondition), so there is no walk to make; the next look is soon, to move on.
 	// The emergency wake (208): the shared get-out action, then the next look is at once - the bed claim is gone, so the sleeper scores
 	// its day again (the bed's own 180-minute cooldown keeps it from lying straight back down).
 	if (best->getOut)
@@ -2696,16 +2693,16 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 	}
 	if (best->cageStep)
 	{
-		lockErase(false, f.building); // 77 LOCK_DOOR on the cage: the open flag of a picked / cut / forced lock is gone (dt38 Q2)
-		if (routineSquad.cagesLocked == 0)
+		// The Lock order walks to the cage and locks it (stepCageLockOrders); the next look is soon, to order the next cage.
+		if (placement)
 		{
-			routineSquad.cagesLocked = 1;
-			if (haveSquadRoutine)
-				squad.set<state::SquadRoutine>(routineSquad);
-			++townStats_.cagesLocked;
-		}
-		if (!placement)
-		{
+			// A placed member has no time to walk: the placement's own instant lock of every cage (kenshi-k16.6.12.11: flagged).
+			lockErase(false, f.building);
+			setCageKeyLocked(f.building, -1, false);
+			for (const routines::SiteEntry* cage : data.sites.sitesOf(f.building, routines::SiteKind::Cage))
+				setCageKeyLocked(f.building, cage->site.slot, true);
+		} else {
+			orderCageLock(id, *best->cageToLock);
 			r.nextScore = now + kLookTicks;
 			member.set<state::Routine>(std::move(r));
 			return;
@@ -2783,7 +2780,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 		}
 		++townStats_.placed;
 		// The stagger: members spread over the interval.
-		r.nextScore = now + scoreInterval(f) + id % scoreInterval(f);
+		r.nextScore = routines::scorePhase(now + scoreInterval(f), id);
 		member.set<state::Routine>(std::move(r));
 		return;
 	}
@@ -2931,7 +2928,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 				beginInteract(id, best->site.object, static_cast<std::uint8_t>(InteractAction::Use), 0, {}, false);
 		}
 	}
-	r.nextScore = now + scoreInterval(f);
+	r.nextScore = routines::scorePhase(now + scoreInterval(f), id);
 	member.set<state::Routine>(std::move(r));
 }
 
@@ -3228,8 +3225,41 @@ std::string Simulation::machineRefusal(std::uint64_t actor, const MachineSite& s
 	return others >= info.maxWorkers ? "no_slot" : std::string();
 }
 
-const routines::SiteEntry* Simulation::cageOf(std::uint64_t key) const
+std::uint64_t Simulation::cageKey(std::uint64_t id) const
 {
+	// The one mapping (kenshi-k16.6.862): a zone placement key is itself; the wire BUILDING id of a player building names its placement's key.
+	if (world_.buildingSite(id) != nullptr)
+		return id;
+	const std::string* placement = nullptr;
+	world_.ecs().each([&](const state::Id& value, const state::PlayerBuilding& building)
+	{
+		if (value.value == id)
+			placement = &building.placement;
+	});
+	if (placement != nullptr && !placement->empty())
+		for (const kworld::PlacedInstance& placed : world_.placements())
+			if (placed.instanceID == *placement)
+				return kworld::doorKey(kworld::placementId(placed));
+	return id;
+}
+
+std::uint64_t Simulation::cageWireId(std::uint64_t key) const
+{
+	// The reverse, for CAGES: a player building's placement is "player/<BUILDING id>"; a zone key (or a key with no such building) goes out as it is.
+	for (const kworld::PlacedInstance& placed : world_.placements())
+	{
+		constexpr std::string_view kPrefix = "player/";
+		if (placed.instanceID.compare(0, kPrefix.size(), kPrefix) != 0 || kworld::doorKey(kworld::placementId(placed)) != key)
+			continue;
+		const std::uint64_t id = std::strtoull(placed.instanceID.c_str() + kPrefix.size(), nullptr, 10);
+		return cageKey(id) == key ? id : key; // a clash with a zone key (runBuildPlace never mints one) falls back to the key
+	}
+	return key;
+}
+
+const routines::SiteEntry* Simulation::cageOf(std::uint64_t id) const
+{
+	const std::uint64_t key = cageKey(id);
 	if (gameData_ == nullptr || combat_ == nullptr || world_.buildingSite(key) == nullptr)
 		return nullptr;
 	if (residentData_ == nullptr)
@@ -3982,10 +4012,13 @@ std::optional<Simulation::SiteChoice> Simulation::pickSite(const state::Routine&
 
 void Simulation::stepRoutines()
 {
-	if (!townScorer_ || combat_ == nullptr || gameData_ == nullptr || clockTick() % kLookTicks != 0)
+	if (!townScorer_ || combat_ == nullptr || gameData_ == nullptr)
 		return;
+	// The look (every member's rechecks) is every kLookTicks. Between looks only the members on this tick's phase (id % 20) are visited, and
+	// scored when due: their timers sit on their own phase (routines::scorePhase), so a look no longer scores them all at once (k16.6.232).
+	const bool look = clockTick() % kLookTicks == 0;
 	flecs::world& ecs = ecsMutable();
-	if (ecs.count<state::Routine>() == 0)
+	if (look && ecs.count<state::Routine>() == 0)
 		return;
 	// After a load stepResidents has not run yet (it looks once a second): the scorer must not wait for it, or a loaded run would skip the
 	// passes that fall between, and differ from the uninterrupted one.
@@ -3997,7 +4030,15 @@ void Simulation::stepRoutines()
 	bool targetedBuilt = false;
 	for (std::size_t i = 0; i < members.size(); ++i)
 	{
+		if (!look && members[i].id % routines::kScoreIntervalTicks != now % routines::kScoreIntervalTicks)
+			continue;
 		flecs::entity entity = ecs.entity(combatEntities_[i]);
+		if (!look)
+		{
+			const state::Routine* due = entity.get<state::Routine>();
+			if (due == nullptr || due->nextScore > now)
+				continue;
+		}
 		const state::TalkHold* talkHold = entity.get<state::TalkHold>();
 		if (talkHold != nullptr && talkHold->until <= now)
 		{
@@ -4090,11 +4131,11 @@ void Simulation::stepRoutines()
 			|| (f.walking() && f.routeSeq != 0)
 			|| f.goal.kind != state::IndividualKind::None || f.fleeing
 			|| entity.has<state::InteractTask>() || entity.has<state::DoorStep>() || (entity.has<state::CarryStep>() && !chainedCarry)
-			|| entity.has<state::TakeOut>() || (routine->goal == routines::task::GatePost && squad.has<state::GateCrew>()) || arrestRaised(*routine)
+			|| entity.has<state::TakeOut>() || (routine->goal == routines::task::GatePost && squad.has<state::GateCrew>()) || arrestRaised(*routine) || cageLockOrders_.count(members[i].id) != 0
 			|| talkHold != nullptr) // the player is talking to it: it stands still (state::TalkHold)
 		{
 			state::Routine r = *routine;
-			r.nextScore = now + scoreInterval(f);
+			r.nextScore = routines::scorePhase(now + scoreInterval(f), members[i].id);
 			entity.set<state::Routine>(std::move(r));
 			// Fighting, being downed or carried, or any order wakes a sleeper (the bed's preconditions above catch the fight and the
 			// carry first; this is the rest).

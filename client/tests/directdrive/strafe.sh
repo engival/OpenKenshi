@@ -5,6 +5,7 @@
 # The driven character is CHAR (default Wanderer: the id the script hard-coded, 41253, was this scenario's lead before the wire ids moved;
 # today 41253 is Green, CHAR=Green runs it that way). Its id comes from a probe run of the fresh scenario (charids.sh, kenshi-k16.2.308);
 # a scenario without that name exits 4.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"

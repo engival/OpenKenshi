@@ -1,5 +1,9 @@
 # nav_inset.py (kenshi-k16.7.138): navmesh boundary-edge inset vs collision shapes. Dev script; inputs are the kenshi-rwh.265 export layout (col_shapes.tsv + col_*.obj) and edge lists (knav_hkt_dump edges, or a live nav_edges.tsv).
 # usage: nav_inset.py SHAPEDIR EDGEFILE shipped|live [INSTANCE]  -- XZ distance from boundary-edge samples to collision in the body band [y+3,y+17]; 0 = on or inside the footprint
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+    print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+    raise SystemExit(0)
 import sys, numpy as np
 # usage: inset.py SHAPEDIR EDGEFILE KIND(shipped|live|ours) [INST]
 sd, ef, kind = sys.argv[1:4]

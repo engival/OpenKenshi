@@ -21,17 +21,9 @@ flecs::entity wardenSquad(Rig& rig, std::uint64_t building, bool locked)
 	state::SquadInstance instance;
 	instance.homeBuilding = building;
 	warden.set<state::SquadInstance>(std::move(instance));
-	state::SquadRoutine routine;
-	routine.cagesLocked = locked ? 1 : 0;
-	warden.set<state::SquadRoutine>(routine);
+	warden.set<state::SquadRoutine>(state::SquadRoutine{});
+	rig.sim.setCageKeyLocked(building, 0, locked); // the keeper's Lock order on the cage (cage() puts the prisoner in slot 0)
 	return warden;
-}
-
-state::SquadRoutine lockedRoutine()
-{
-	state::SquadRoutine routine;
-	routine.cagesLocked = 1;
-	return routine;
 }
 
 void cage(Rig& rig, std::uint64_t building)
@@ -80,7 +72,7 @@ void escapes(std::uint16_t task, const char* name)
 	for (int i = 0; i < 120; ++i)
 	{
 		// The sim drops a SquadRoutine of a squad with nobody promoted; the warden squad of a bare world is kept locked by hand.
-		warden.set<state::SquadRoutine>(lockedRoutine());
+		warden.set<state::SquadRoutine>(state::SquadRoutine{});
 		rig.tick(1);
 	}
 	test::require(rig.fighterOf(rig.member).cageBuilding == building->key, std::string(name) + ": left a locked cage");
@@ -89,7 +81,8 @@ void escapes(std::uint16_t task, const char* name)
 	// The warden opens: the goal is offered again and the member leaves.
 	test::require(rig.until(10.0, [&]
 		{
-			warden.set<state::SquadRoutine>(state::SquadRoutine{}); // promoted, its lock task never run (kept by hand, as above)
+			rig.sim.setCageKeyLocked(building->key, -1, false); // the warden's lock task never run
+			warden.set<state::SquadRoutine>(state::SquadRoutine{}); // promoted (kept by hand, as above)
 			return rig.fighterOf(rig.member).cageBuilding == 0;
 		}),
 		std::string(name) + ": did not leave the unlocked cage");

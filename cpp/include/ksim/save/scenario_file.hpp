@@ -137,7 +137,9 @@ struct Building
 	double z = 0.0;
 	double yaw = 0.0;
 	bool built = true;
+	bool stand = false; // `stand=1`: stood in the world as a real build (placement, collision, nav, cage site), not a bare scenario entity
 	std::string faction; // a producer's owner faction sid, "" = wild
+	bool locked = false; // `locked=1`: the finished building's doors are placed and start locked (placed unlocked-shut otherwise)
 };
 
 // `town` (KSCEN 2): the world's TOWN of that record name (the one nearest the file's centre) changes hands to the player faction (`owner=player`), so a faction's campaign can pick it.

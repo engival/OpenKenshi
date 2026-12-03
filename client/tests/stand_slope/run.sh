@@ -5,6 +5,7 @@
 # last third of the run and asserts: every drawn character with a ray result and no shape over it (ray result 1 from the heightmap, or the open-ground
 # result) stands within MAXOFF (0.3 u) of the terrain, and the open-ground "no collision" misses (drawn == wire y, wire != terrain) are ~0.
 # Usage: run.sh OUT   (OUT: output dir). PORT, BUILD as floor_threshold/run.sh. Prints the miss distribution too (the report's numbers).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

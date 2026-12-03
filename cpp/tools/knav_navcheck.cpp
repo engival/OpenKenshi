@@ -50,6 +50,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "tool_args.hpp"
 
 using namespace knav::scan;
 
@@ -364,6 +365,7 @@ struct ShipInterior
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_navcheck [--navtiles DIR | --ref PACK] [--doodads TSV] [--doodad-sites FILE] [--use-sites FILE] TREE [X0 Z0 X1 Z1] | --header", { "--header", "--navtiles", "--ref", "--doodads", "--doodad-sites", "--use-sites" });
 	if (argc == 2 && std::strcmp(argv[1], "--header") == 0)
 	{
 		std::printf("#Z\tx\tz\tstate\thash\t%s\n#I\tx\tz\tid\thash\tours\tship\tratio\treach\tshut\n#D\tx\tz\tsource\tname\tpx\tpz%s\n", kColumns, std::strstr(kColumns, "\tdd_slivers"));

@@ -1,5 +1,6 @@
 // kwindowgeom_test: unit check of the window geometry memory's pure half (windowgeom.hpp): the layout fingerprint and the rect parse.
 // Run: kwindowgeom_test (exit 0 and "kwindowgeom_test ok").
+#include "app/helpflag.hpp"
 #include <cstdio>
 
 #include "platform/windowgeom.hpp"
@@ -9,8 +10,9 @@ using namespace windowgeom;
 static int fails = 0;
 static void check(bool ok, const char* what) { if (!ok) { fprintf(stderr, "kwindowgeom_test FAIL: %s\n", what); fails++; } }
 
-int main()
+int main(int argc, char** argv)
 {
+	if (helpflag::wanted(argc, argv)) { return helpflag::print("kwindowgeom_test: unit check of the window geometry memory's pure half (layout fingerprint, rect parse). No window.\nusage: kwindowgeom_test [--help]\nEnv: none.\n"); }
 	const std::vector<Monitor> a = { { "DP-1", 0, 0, 2560, 1440 }, { "HDMI-1", 2560, 0, 1920, 1080 }, { "eDP-1", -1920, 0, 1920, 1200 } };
 	const std::vector<Monitor> b = { a[2], a[0], a[1] }, c = { a[1], a[2], a[0] };
 	const std::string fa = fingerprint(a);

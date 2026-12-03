@@ -19,6 +19,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include "tool_args.hpp"
 
 namespace
 {
@@ -57,6 +58,7 @@ double percentile(std::vector<double> values, double q)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_bake_world [--threads N] [--max-gb N] [--window ...] [--at X Z]", { "--at", "--max-gb", "--threads", "--window" });
 	if (argc < 2)
 	{
 		std::cerr << "usage: ksim_bake_world CACHEDIR [--threads N|auto] [--max-gb G] [--at ZX ZZ]\n";

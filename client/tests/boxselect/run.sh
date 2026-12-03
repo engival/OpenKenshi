@@ -4,6 +4,7 @@
 # "boxselect: PASS". STYLE=original draws the game's own box (ui.style=original: the original's Kenshi_SelectionPanel, k16.2.230.3) into the
 # same shots; the default is ours. Port: PORT (47831). The script names characters as @Name@ (charids.sh: a probe run's `dump chars` fills
 # their ids in; exit 4 when one is missing).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 export KCLIENT_FRAMELOG=cursor	# the "cursor" log lines this test parses are opt-in (kenshi-jvhw)
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"

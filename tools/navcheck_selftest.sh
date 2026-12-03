@@ -1,4 +1,5 @@
 #!/bin/sh
+case "${1:-}" in -h|--help) echo "usage: ${0##*/} [args]"; sed -n '2,9{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;; esac # early --help / -h (kenshi-k16.15.98)
 # Test of the whole-world navmesh check on two hand-made trees (ctest ksim_navcheck_trees, kenshi-k16.7.329): the reader, tools/navcheck.sh and
 # the report together, data-free (an empty shipped-tile directory: every zone "noship", our own figures only).
 # Usage: tools/navcheck_selftest.sh BUILD_DIR      (knav_navcheck and knav_navcheck_trees in it)

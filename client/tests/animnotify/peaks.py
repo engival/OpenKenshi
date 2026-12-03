@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # peaks.py WAV LOG: per world post in LOG ("audio: object N event ... voices" + "world sound ... at T s"), the L/R peak of the KAUDIO_WAV render
 # over the window [T, T + 1.2 s] of each voice (48 kHz stereo float32). Prints one line per voice and the max per distance.
+import sys as _sys
+if _sys.argv[1:2] in (["-h"], ["--help"]):
+	print('peaks.py WAV LOG: per world post in LOG ("audio: object N event ... voices" + "world sound ... at T s"), the L/R peak of the KAUDIO_WAV render\nover the window [T, T + 1.2 s] of each voice (48 kHz stereo float32). Prints one line per voice and the max per distance.')
+	raise SystemExit(0)
 import re, struct, sys, array, collections
 
 wav, log = sys.argv[1], sys.argv[2]

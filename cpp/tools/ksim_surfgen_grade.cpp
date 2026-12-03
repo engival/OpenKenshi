@@ -30,6 +30,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined
@@ -128,6 +129,7 @@ bool inside(const std::vector<P3>& ring, double x, double z)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_surfgen_grade [--capture F] [--instance N] [--out F] [--cell C] [--side S]", { "--capture", "--cell", "--instance", "--out", "--side" });
 	try
 	{
 		if (argc < 2)

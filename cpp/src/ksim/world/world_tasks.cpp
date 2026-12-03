@@ -13,6 +13,7 @@
 
 #include "ksim/world/factions.hpp"
 #include "ksim/core/simulation.hpp"
+#include "ksim/core/shackles.hpp"
 #include "ksim/world/squad_caches.hpp"
 #include "ksim/law/crime.hpp"
 
@@ -217,14 +218,7 @@ constexpr double kLootStorableSeconds = 3.0;
 // weapon hand and the inventory sections; the shackles alone stand in for them.
 bool wearsShackles(const kdata::GameData& data, flecs::entity who)
 {
-	const kdata::Record* shackles = data.find("SHACKLES");
-	const state::Inventory* pack = who.get<state::Inventory>();
-	if (shackles == nullptr || pack == nullptr)
-		return false;
-	for (const state::Inventory::Entry& entry : pack->items)
-		if (entry.itemSid == shackles->stringID && entry.slot == state::Inventory::kArmourBase + 9)
-			return true;
-	return false;
+	return wornLockedShackle(&data, who.get<state::Inventory>()) != nullptr;
 }
 
 // One goal's target: a character, or a cage (its site). `cage` selects which field.
@@ -830,9 +824,10 @@ bool Simulation::stripArmour(std::uint64_t id)
 	if (held == nullptr)
 		return false;
 	// The worn armour: every equipped piece but the backpack and a slave's shackles (their own unlock removes those).
-	const auto worn = std::find_if(held->items.begin(), held->items.end(), [](const state::Inventory::Entry& e)
+	const state::Inventory::Entry* shackle = wornLockedShackle(gameData_.get(), held);
+	const auto worn = std::find_if(held->items.begin(), held->items.end(), [&](const state::Inventory::Entry& e)
 		{ return e.slot >= state::Inventory::kArmourBase && e.slot != state::Inventory::kBackpackSlot && e.slot != state::Inventory::kSheathed
-			&& e.slot != state::Inventory::kArmourBase + 9; });
+			&& &e != shackle; });
 	if (worn == held->items.end())
 	{
 		tortureStrip_.erase(f.cageBuilding);
@@ -1410,6 +1405,8 @@ void Simulation::stepWorldTasks()
 		stepConstructionOrders(walkToPoint);
 	if (!smashOrders_.empty())
 		stepSmashOrders(walkToPoint);
+	if (!cageLockOrders_.empty())
+		stepCageLockOrders(walkToPoint);
 	stepCrops();
 	if (!cropOrders_.empty())
 		stepCropOrders(walkToPoint);
@@ -2421,7 +2418,7 @@ void Simulation::stepWorldTasks()
 				endTask();
 				continue;
 			}
-			if (cageDoorLocked(f.cageBuilding))
+			if (cageDoorLocked(f.cageBuilding, f.cageSlot))
 			{
 				const std::uint16_t step = r.step < r.plan.size() ? r.plan[r.step] : 0;
 				if (step == routines::task::UnequipWeapon)
@@ -3454,7 +3451,7 @@ void Simulation::stepWorldTasks()
 
 	KSIM_PROFILE_SUB(WtFightGoals);
 	// From here the second's work is per squad slice (forSquadsInSlice below, k16.6.232); the passes over everyone stay at the second.
-	const bool secondTick = now % kSquadIntervalTicks == 0;
+	const bool secondTick = now % kSquadIntervalTicks == kWorldTaskSecondPhase;
 	// A player's slave scores only through the graft: once the row is gone, the state leaves 1 or it sneaks, the goal it holds ends too.
 	for (std::size_t i = 0; secondTick && i < members.size(); ++i)
 	{
@@ -4974,8 +4971,10 @@ void Simulation::syncBoardStates() const
 	ecs.set<state::BoardStates>(std::move(states));
 	const bool streaming = navigation_ != nullptr && navigation_->streaming() && !navigation_->resident(); // a resident mesh saves no zone list: every load is the whole world
 	const bool treesBuilt = los_ != nullptr && los_->loadedRegions() > 0; // line of sight enabled but with no tree built is the same as off: a load need not enable it
-	const bool inFlight = streaming || treesBuilt || travelKnown_ || (residentData_ != nullptr && !residentData_->queued.empty());
-	if (limbPlay_.empty() && alarms_.empty() && alarmDwell_.empty() && alarms_.last() == 0 && farOrders_.empty() && runAway_.empty() && !inFlight)
+	const DoorSystem* doorSystem = ai_ != nullptr ? ai_->doorSystem() : nullptr;
+	const auto gateClosed = doorSystem != nullptr ? doorSystem->closedStamps() : std::vector<std::pair<std::uint64_t, std::uint64_t>>{};
+	const bool inFlight = !gateClosed.empty() || streaming || treesBuilt || travelKnown_ || (residentData_ != nullptr && !residentData_->queued.empty());
+	if (limbPlay_.empty() && alarms_.empty() && alarmDwell_.empty() && alarms_.last() == 0 && farOrders_.empty() && runAway_.empty() && !inFlight && arriveUntil_ <= clockTick())
 		return;
 	state::RunStates run;
 	// The region promotion's work in flight (v126): what a pass queued, the zones and trees the spread has done so far, the heading.
@@ -4985,6 +4984,8 @@ void Simulation::syncBoardStates() const
 			if (squad.is_alive() && squad.get<state::Id>() != nullptr)
 				run.promotions.push_back({squad.get<state::Id>()->value, world});
 	}
+	for (const auto& [key, since] : gateClosed)
+		run.gateClosed.push_back({key, since});
 	run.streaming = streaming;
 	if (streaming)
 	{
@@ -5006,6 +5007,7 @@ void Simulation::syncBoardStates() const
 	run.travelZ = travelZ_;
 	run.headX = headX_;
 	run.headZ = headZ_;
+	run.arriveUntil = arriveUntil_ > clockTick() ? arriveUntil_ : 0;
 	run.lastAlarm = alarms_.last();
 	for (const auto& [member, play] : limbPlay_)
 		run.plays.push_back({member, play.x, play.z, play.picks});

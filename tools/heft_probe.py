@@ -5,6 +5,10 @@ Connects to a running OpenKenshi-server, answers HELLO with the server's own dat
 speed, keeps the session alive with PING, counts SNAPSHOT_END arrivals and asks for PROFILE (order 120) every few seconds.
 Usage: heft_probe.py PORT SECONDS SPEED [X Z [RADIUS]]   (default: the cage_prisoner Wanderer, interest 2000)
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import socket
 import struct
 import sys

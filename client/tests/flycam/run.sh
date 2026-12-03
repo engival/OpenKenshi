@@ -6,6 +6,7 @@
 #   keys: while flying C / R / Space are swallowed by the camera; after Ctrl+F (no longer flying) they fire their game actions
 #   G  (game phase, boxselect.kscen server, game.txt; kenshi-2n7o) in a game Space pauses and the height is unchanged, R still lifts the camera
 # Prints "flycam: PASS" or exits 1. The --fly phases need no server.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

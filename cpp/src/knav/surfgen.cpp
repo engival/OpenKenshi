@@ -760,6 +760,10 @@ Poly faceXz(const Face& f)
 
 double faceArea(const Face& f) { return area(faceXz(f)); }
 
+// The side split's carve test (rwh.383 / rwh.381): how far outside the mask hull a piece's centroid may lie and the piece still be the interior's (the
+// exe tests a 0.1 u box round the centroid; we take the distance to the worst plane).
+constexpr double kCarveCentre = 0.1;
+
 // A piece of one surface on one side, painted or not, before it is cut into faces.
 struct Part
 {
@@ -1856,6 +1860,64 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			const Poly h = section(area0, S.plane, hullPlanes);
 			inside = h.size() >= 3 ? tidy(c2::Intersect(S.region, { grid.path(h) }, c2::FillRule::NonZero)) : c2::Paths64{};
 			outside = c2::Difference(S.region, inside, c2::FillRule::NonZero);
+			// The original clips nothing to the hull (rwh.383 steps 1-2, rwh.381): each job tests a generated piece by its centroid and keeps or drops it
+			// whole, the interior job keeping those inside the hull, the zone job the rest. Its piece is what the cutters leave of one input triangle;
+			// ours is the same: what the surface's region holds of one source piece (a triangle of an open mesh; a convex solid's top fanned into
+			// triangles from its first corner), per connected part. So a piece that straddles a hull plane goes whole to the side its centroid is on
+			// (the Armoury's door sill reaches 4.96 u past the plane in the original). Where two pieces overlap the first decides; what the weld's closing
+			// added between pieces keeps the exact split. A ruin and a ruined gate keep the exact split.
+			if (boundaryArea.empty() && !input.noInterior && !inside.empty() && !outside.empty())
+			{
+				const auto beyond = [&](const P2& q)
+				{
+					double worst = -1e30;
+					for (const auto& h : hullPlanes)
+						worst = std::max(worst, (h[0] * q[0] + h[1] * S.plane.at(q[0], q[1]) + h[2] * q[1] - h[3]) / std::sqrt(double(h[0]) * h[0] + double(h[1]) * h[1] + double(h[2]) * h[2]));
+					return worst;
+				};
+				c2::Paths64 decided, toInterior, toZone;
+				for (const std::size_t pi : S.pieces)
+				{
+					const Poly& poly = pieces[pi].poly;
+					bool in = false, out = false;
+					for (const P2& v : poly)
+						(beyond(v) > 0.0 ? out : in) = true;
+					if (!in || !out)
+						continue; // wholly on one side of the hull's section, or outside one plane: the exact split is the piece's
+					for (std::size_t k = 1; k + 1 < poly.size(); ++k)
+					{
+						const c2::Paths64 mine = c2::Difference(c2::Intersect(S.region, { grid.path({ poly[0], poly[k], poly[k + 1] }) }, c2::FillRule::NonZero), decided, c2::FillRule::NonZero);
+						for (const c2::Path64& outer : mine)
+						{
+							if (c2::Area(outer) <= 0.0)
+								continue; // a hole: it goes with its outer
+							const c2::Paths64 part = c2::Intersect(mine, { outer }, c2::FillRule::NonZero);
+							const P2 o = grid.from(outer[0]);
+							double a2 = 0, cx = 0, cz = 0;
+							for (const c2::Path64& path : part)
+								for (std::size_t j = 0; j < path.size(); ++j)
+								{
+									const P2 u = grid.from(path[j]), v = grid.from(path[(j + 1) % path.size()]);
+									const double cross = (u[0] - o[0]) * (v[1] - o[1]) - (v[0] - o[0]) * (u[1] - o[1]);
+									a2 += cross;
+									cx += (u[0] + v[0] - 2.0 * o[0]) * cross;
+									cz += (u[1] + v[1] - 2.0 * o[1]) * cross;
+								}
+							if (a2 <= 0.0)
+								continue;
+							c2::Paths64& side = beyond({ o[0] + cx / (3.0 * a2), o[1] + cz / (3.0 * a2) }) <= kCarveCentre ? toInterior : toZone;
+							side.insert(side.end(), part.begin(), part.end());
+							decided.insert(decided.end(), part.begin(), part.end());
+						}
+						decided = c2::Union(decided, c2::FillRule::NonZero);
+					}
+				}
+				if (!decided.empty())
+				{
+					inside = tidy(c2::Union(c2::Difference(inside, toZone, c2::FillRule::NonZero), toInterior, c2::FillRule::NonZero));
+					outside = c2::Difference(S.region, inside, c2::FillRule::NonZero);
+				}
+			}
 			// a ruin's floor in the hull beyond its walls is in neither mesh: no zone face may meet the ring, off the hull's planes
 			if (!boundaryArea.empty())
 				inside = tidy(c2::Intersect(inside, boundaryArea, c2::FillRule::NonZero));

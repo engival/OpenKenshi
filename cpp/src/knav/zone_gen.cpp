@@ -24,6 +24,10 @@ namespace knav
 
 namespace
 {
+// How far over an interior floor kept past the mask hull the ground is cut (rwh.383 step 4: the ground under it is the carver's, whatever its height; the
+// Armoury's door sill lies up to 1.2 u under the ground it meets). Inside the hull the carver has taken the ground already.
+constexpr double kInteriorCutReach = 4.0;
+
 std::atomic<void (*)()> workerInit{ nullptr };
 void runWorkerThreadInit()
 {
@@ -657,7 +661,12 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 				cutters.push_back(ground::zoneSideCutter(one.zoneSide, one.building->id));
 		for (const GeneratedBuilding& one : generated)
 			if (!one.interior.faces.empty() && one.max[0] >= x0 - 16.0 && one.min[0] <= x1 + 16.0 && one.max[1] >= z0 - 16.0 && one.min[1] <= z1 + 16.0)
-				cutters.push_back(ground::interiorFloorCutter(one.interior, one.building->id, 0.3));
+			{
+				std::vector<std::array<float, 4>> hull;
+				if (one.building->mask && !one.building->mask->empty())
+					hull = kworld::interiorMaskHull(*one.building->mask);
+				cutters.push_back(ground::interiorFloorCutter(one.interior, one.building->id, 0.3, &hull, kInteriorCutReach));
+			}
 		if (!logWindows)
 			return ground::generate(grid, seeds, cutters, params, stats);
 		// one stderr line per window: what it was given and where its time went (kenshi-k16.7.212: finds the slow window and its phase)
@@ -851,10 +860,23 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	// the doorways: the zone's mesh takes the interiors' doorway corners into its link edges; each interior then takes the zone's (below)
 	ground::LatticeLinks doorways;
 	for (const GeneratedBuilding& one : generated)
+	{
 		for (const std::array<double, 3>& corner : ground::linkCorners(one.interior, tileLines))
 			doorways.corners.push_back(corner);
+		for (const auto& edge : ground::linkEdges(one.interior, tileLines))
+			doorways.edges.push_back(edge);
+	}
+	// where this pass puts the zone's seam corners: an interior made with a corner on the same point takes the same place (one corner set, decided here)
+	std::vector<std::pair<std::uint32_t, std::array<double, 3>>> seamBefore;
+	for (const native::Edge& e : world.edges)
+		if (e.linked && e.oppositeFace < 0)
+			for (const std::uint32_t v : { e.a, e.b })
+				seamBefore.push_back({ v, world.vertices[v] });
 	local.lattice = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04, &doorways);
 	doorways.corners = ground::linkCorners(world, tileLines);
+	doorways.edges = ground::linkEdges(world, tileLines);
+	for (const auto& [v, from] : seamBefore)
+		doorways.moved.push_back({ from, world.vertices[v] });
 	doorways.snap = 1.0;
 	const ground::WeldStats weld = ground::weldMesh(world);
 	local.collinearDropped = ground::dropCollinearWallVertices(world, 0.01, 0.05, tileLines);
@@ -954,6 +976,7 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 				local.interiorLattice.earsCut += made.earsCut;
 				local.interiorLattice.linkSnapped += made.linkSnapped;
 				local.interiorLattice.linkLed += made.linkLed;
+				local.interiorLattice.seamTaken += made.seamTaken;
 				local.interiorLattice.ledToLink += made.ledToLink;
 				local.interiorLattice.nearEdges += made.nearEdges;
 				local.interiorLattice.areaIn += made.areaIn;

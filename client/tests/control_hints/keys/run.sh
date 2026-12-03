@@ -4,6 +4,7 @@
 # buttons, the floor and move speed diamonds and BUILD; then `set key.speed_2 F9` / `key.focus_char X` rebinds and the lists are read again (the new key
 # shows, the old one is gone), and `set key.speed_3 ""` unbinds (no row). expected.txt is the whole `hints shown` output.
 # Usage: run.sh OUT   (OUT: output dir). PORT (default 47832), BUILD (default client/build of this tree).
+. "$(dirname "${BASH_SOURCE[0]}")/../../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../../../tools/ports.sh"	# server_listening

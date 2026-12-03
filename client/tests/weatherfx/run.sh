@@ -11,6 +11,7 @@
 #             point, so the dump is the evidence; see README).
 #   off       ash again with --no-particles: nothing of the above is drawn.
 # Usage: run.sh MODE OUT. KCLIENT=<binary> renders with another build. XDG_DATA_HOME is OUT/xdg (events, no user files touched).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -8,6 +8,7 @@
 #   OUTDIR   logs: client.log, agent.log, report.json; env KCLIENT_FOLLOW_LOG=1 gives one follow-cam line per frame
 # env: RESTART=records2 plays that second record file on a new agent after the first agent is killed (the reconnect check; KILL_AT seconds in, default 30)
 # The server child is the shared master build when client/tools/shared_server.sh has one (KSIM_SERVER overrides), else client/build/cpp/OpenKenshi-server.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 SAVE=$1 REC=$2 OUT=$3 PORT=${4:-47830}

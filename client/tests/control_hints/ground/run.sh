@@ -2,6 +2,7 @@
 # kenshi-hvp9: control hints step 8: the ground (container_body: the Hub Storm House bar, the Carrier selected) and a player's building. `hints ground X Z [building ID]` prints the list,
 # `groundclick [right] [shift] X Z [building ID]` the click (sim_click with that ground point forced as the pick): every click prints `click hint: <kind>` then its `sim click` line,
 # checked against expected.txt, so the label's kind and the behaviour are one thing. A player's building needs one in the world: the scenario has none, so that case is a note on the bead.
+. "$(dirname "${BASH_SOURCE[0]}")/../../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../../charids.sh"

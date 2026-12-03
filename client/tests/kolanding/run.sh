@@ -3,6 +3,7 @@
 # on a fresh OpenKenshi-server and a headless kclient (free camera over the fight, sim at SPEED x), then tabulates the ragdoll log:
 # `ragdolls: <id> pull starts X u ...` and `ragdolls: <id> settled Y u from the rest point, Z across, at T s` -> OUT/table.txt.
 # Usage: run.sh OUT   (PORT, BUILD, SPEED default 3, SHOTS = script lines to add, e.g. "300 screenshot OUT/a.png"; OUTDIR in them is OUT)
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../runcheck.sh"

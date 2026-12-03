@@ -103,7 +103,7 @@ goap::Plan Simulation::planSlaveChain(std::uint64_t actor, std::uint16_t goal, s
 		case goap::Sym::CarriedDudeIsDead: return (carried != nullptr && carried->dead) || (dude != nullptr && dude->dead);
 		case goap::Sym::CagesAreAllFull: return !cageFree || cageObject == 0;
 		case goap::Sym::IAmImprisoned: return self->cageBuilding != 0; // 172: the actor itself is in a cage
-		case goap::Sym::IsDoorLocked: return self->cageBuilding != 0 && cageDoorLocked(self->cageBuilding); // 207 / 256 (OURS, UNSURE)
+		case goap::Sym::IsDoorLocked: return self->cageBuilding != 0 && cageDoorLocked(self->cageBuilding, self->cageSlot); // 207 / 256 (OURS, UNSURE)
 		// The lock rows (task ds/shackles-locks). A caged actor with no plan target stands at its own cage's lock.
 		case goap::Sym::HasTools: return carriesKit(actor, 9); // ITEM function 9 TOOL (UNSURE: the exe's evaluator is not decoded)
 		case goap::Sym::LockSkillOk:
@@ -620,7 +620,7 @@ goap::Plan Simulation::planHomebase(std::uint64_t actor, std::uint16_t goal, dou
 		case goap::Sym::IsWorkingPretend: return false; // the effect of 190, the step the plan puts in front of 275
 		case goap::Sym::IsFullyRested: return false; // no fatigue model (the effect only)
 		case goap::Sym::IsInBed: return inBed; // 83: asleep in a bed (a floor sleeper has none)
-		case goap::Sym::IsDoorLocked: return self->cageBuilding != 0 && cageDoorLocked(self->cageBuilding); // 207 / 256 (OURS, UNSURE)
+		case goap::Sym::IsDoorLocked: return self->cageBuilding != 0 && cageDoorLocked(self->cageBuilding, self->cageSlot); // 207 / 256 (OURS, UNSURE)
 		case goap::Sym::CanGetUp: return !self->dead && !self->unconscious && !self->down && self->carriedBy == 0; // 45: UNSURE, not decoded
 		default: break;
 		}

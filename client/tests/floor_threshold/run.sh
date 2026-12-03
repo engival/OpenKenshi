@@ -9,6 +9,7 @@
 # The follows the original has (camera_rts.md 5): V (the hover / drive camera, `follow char`) and Z (focus_char: the RTS camera centred on the
 # character; F is floor_down, ui/keys.cpp). The Storm House: the front door sets floor 0, the stairs' top step floor 1.
 # Usage: run.sh OUT   (OUT: output dir). PORT (default: a free port), BUILD (default client/build of this tree).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

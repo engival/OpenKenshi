@@ -98,9 +98,13 @@ std::uint64_t roadFixupsHash(std::string_view path);
 // `dataHash` with the table's hash mixed in (unchanged when roadFixupsHash is 0): a save taken with another table differs.
 std::uint64_t foldRoadFixups(std::uint64_t dataHash, std::string_view path);
 
-// $KSIM_ROAD_FIXUPS, else the source tree's data/fixups/roads.tsv when it exists, else empty.
+// A shipped fixup table (data/fixups/<file>): $envName when set (empty = none), else simdata/fixups/<file> beside the executable (the
+// install tree), else sourceDefault (the source tree's copy, nullptr = none) when it exists, else empty.
+std::string fixupFilePath(const char* envName, const char* file, const char* sourceDefault);
+
+// $KSIM_ROAD_FIXUPS (or simdata/fixups/ beside the exe), else the source tree's data/fixups/roads.tsv when it exists, else empty.
 std::string defaultRoadFixupsPath();
-// $KSIM_ROAD_NORMALIZED, else the source tree's data/fixups/roads_normalized.tsv (kroads_normalize) when it exists, else empty.
+// $KSIM_ROAD_NORMALIZED (or simdata/fixups/ beside the exe), else the source tree's data/fixups/roads_normalized.tsv (kroads_normalize) when it exists, else empty.
 std::string defaultRoadNormalizedPath();
 
 } // namespace kworld

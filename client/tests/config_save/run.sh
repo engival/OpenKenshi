@@ -5,6 +5,7 @@
 # runs the base build's file through it (an away value outlives a changed default). Then `kclient --print-defaults`: exit 0 with no
 # window and no game data, the static default of a key printed although the config file sets another value, and the file untouched.
 # Needs no game data and no display. Usage: run.sh OUT (CXX, BUILD as for the other checks).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)

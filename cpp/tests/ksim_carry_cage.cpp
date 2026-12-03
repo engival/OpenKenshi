@@ -302,6 +302,26 @@ int main(int argc, char** argv)
 			test::require(fighter(held).cageBuilding == poleKey && fighter(wanderer).carrying == 0, "the carried body is not on the pole");
 			test::require(fighter(held).machineUse.in() && fighter(held).machineUse.building == poleKey, "the body on the pole is not in its cage machine");
 		}
+		// k16.6.860: a scenario `stand=1` pole is a cage site, and the put-in takes the wire BUILDING id (not the sim's placement key).
+		{
+			constexpr const char* kPole = "18913-small_changes_otto.mod";
+			const std::uint64_t body = fighter(wanderer).carrying != 0 ? fighter(wanderer).carrying : spare;
+			sim.leaveCage(body, 0, false); // the earlier pole's occupant is free again
+			if (fighter(wanderer).carrying == 0)
+				lift(wanderer, body);
+			std::string why;
+			const double px = fighter(wanderer).x + 40.0, pz = fighter(wanderer).z;
+			const std::uint64_t wireId = sim.placeScenarioBuilding(kPole, px, pz, 0.0, true, "", why, true);
+			test::require(wireId != 0, "the scenario pole was not placed: " + why);
+			fighter(wanderer).x = px + 10.0;
+			fighter(wanderer).z = pz;
+			wire.run(2);
+			const std::string reply2 = wire.interact(wanderer, wireId, 9);
+			test::require(reply2.empty(), "the put-in by the wire building id was refused: " + reply2);
+			for (int i = 0; i < 1800 && fighter(body).cageBuilding == 0; ++i)
+				wire.run(1);
+			test::require(fighter(body).cageBuilding != 0 && fighter(body).machineUse.in() && fighter(wanderer).carrying == 0, "the body is not in the scenario-built pole");
+		}
 		// Not a cage key: bad_target.
 		test::require(wire.interact(wanderer, freeKey + 1, 9) == "bad_target", "an order on a non-cage key is not bad_target");
 		std::cout << "ksim_carry_cage: ok\n";

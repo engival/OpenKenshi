@@ -11,6 +11,7 @@
 #     thing), and when a machine has no visible view at all it is listed as "hidden" (a wall or the terrain covers it from every heading; shoot it).
 # Also FAILS when the camp sent fewer than MIN machines (the sim or the wire lost them).
 # usage: machine_pick_check.sh OUT_DIR [PORT]   (PORT one of this worker's 47830-47839). MIN (default 10) is env. Exit 0 PASS, 1 FAIL.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/../.." && pwd)

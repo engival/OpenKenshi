@@ -6,6 +6,7 @@
 # usage: trails_trade_check.sh OUT_DIR [PORT] [KCLIENT]
 #   OUT_DIR gets client.log (every `dump trade` and `dump trails` line), server.log, check.txt and trade_open/trade_sold/trade_bought/
 #   trade_closed/trade_reopened .png. KCLIENT defaults to client/build/kclient; point it at an unfixed build to see the failure.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 CLIENT=$(cd "$HERE/.." && pwd)	# the client tree (client/)

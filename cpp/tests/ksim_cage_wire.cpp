@@ -418,7 +418,7 @@ int main(int argc, char** argv)
 			test::require(wire.interact(cast.wanderer, cast.prisoner, kPickCageAction) == "bad_target", "action 18 on a character id is bad_target");
 			test::require(wire.interact(cast.wanderer, kHeftCage + 1, kPickCageAction) == "bad_target", "action 18 on a building nobody is caged in is bad_target");
 			test::require(wire.interact(cast.wanderer, kHeftCage, kPickCageAction, 1) == "bad_value", "action 18 queued is bad_value");
-			test::require(wire.interact(cast.wanderer, kHeftCage, 21) == "bad_value", "action 21 is bad_value");
+			test::require(wire.interact(cast.wanderer, kHeftCage, 22) == "bad_value", "action 22 is bad_value");
 
 			// Below the chance floor the pick is unplannable (rwh.178): accepted, then nothing: no walk, so no event 13 ends it in 600 ticks.
 			fighter(cast.wanderer).skills.lockpicking = 0.0; // a fresh lookup: `me` may point at a moved arena slot
@@ -514,6 +514,36 @@ int main(int argc, char** argv)
 			const End* picked = wire.runToEnd(kPickCageAction, 6000);
 			test::require(picked != nullptr && picked->who == cast.prisoner && picked->target == kHeftCage && picked->result == 0, "the caged prisoner picks its own cage open");
 			std::cout << "own cage: opened\n";
+		}
+
+		// ---- run E (kenshi-k16.6.862): a scenario-built pole (`building ... built=1 stand=1`): CAGES carries its wire BUILDING id, and the orders take either form ----
+		{
+			const Cast cast = load();
+			sim.leaveCage(cast.prisoner, 0, false);
+			std::string why;
+			const state::Fighter& me = fighter(cast.wanderer);
+			const std::uint64_t wireId = sim.placeScenarioBuilding("18913-small_changes_otto.mod", me.x + 30.0, me.z, 0.0, true, "", why, true);
+			test::require(wireId != 0, "the scenario pole was not placed: " + why);
+			const routines::SiteEntry* poleCage = sim.cageOf(wireId);
+			test::require(poleCage != nullptr, "the scenario pole is not a cage site");
+			const std::uint64_t poleKey = poleCage->site.object;
+			test::require(poleKey != wireId && sim.cageKey(wireId) == poleKey && sim.cageKey(poleKey) == poleKey && sim.cageWireId(poleKey) == wireId
+				&& sim.cageOf(poleKey) == poleCage, "the BUILDING id and the placement key do not map to each other in one place");
+			state::Fighter& body = fighter(cast.prisoner);
+			body.cageBuilding = poleKey;
+			body.cageSlot = poleCage->site.slot;
+			Wire wire(sim, rig.context);
+			wire.run(2);
+			test::require(wire.cages.size() == 1 && wire.cages[0].id == cast.prisoner, "CAGES does not list the prisoner on the pole");
+			test::require(wire.cages[0].cage == wireId, "CAGES names the pole by its placement key, not its BUILDING id");
+			const std::string byId = wire.interact(cast.wanderer, wireId, kPickCageAction);
+			const std::string byKey = wire.interact(cast.wanderer, poleKey, kPickCageAction);
+			test::require(byId == byKey, "action 18 differs by form: '" + byId + "' vs '" + byKey + "'");
+			test::require(byId != "bad_target", "action 18 on the pole's BUILDING id is bad_target");
+			test::require(wire.menuQuery(cast.wanderer, wireId).empty(), "order 99 on the pole's BUILDING id was refused");
+			const std::uint32_t entriesById = wire.menu.entries;
+			test::require(wire.menuQuery(cast.wanderer, poleKey).empty() && wire.menu.entries == entriesById, "order 99 answers differently by key");
+			std::cout << "built pole: CAGES cage " << wireId << " (key " << poleKey << ")\n";
 		}
 
 		std::cout << "ksim_cage_wire ok\n";

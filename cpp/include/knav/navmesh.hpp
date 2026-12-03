@@ -232,6 +232,11 @@ public:
 	std::uint64_t revision() const noexcept { return revision_; }
 	// Steps only when tiles are added or removed (a door repaint changes flags, not shapes): what the clearance components are keyed on.
 	std::uint64_t geometryRevision() const noexcept { return geometryRevision_; }
+	// The tile version steps so far, as a running count, and the tiles stepped since count `from` (appended to `out`); false when `from` is
+	// older than the log keeps (the caller then treats every tile as changed). What a cache keyed on tile versions reads, so a revision step
+	// costs the changed tiles, not a walk of the whole mesh (kenshi-k16.6.872).
+	std::uint64_t changeCount() const noexcept { return changeBase_ + changeLog_.size(); }
+	bool changesSince(std::uint64_t from, std::vector<TileCoord>& out) const;
 	// The patches that took the tile to its current version, oldest first (only the last kMaxTilePatches are kept; a tile
 	// whose chain from a given version is cut must be sent whole).
 	const std::vector<TilePatch>& tilePatches(int x, int z) const noexcept;
@@ -307,6 +312,10 @@ private:
 	std::map<DoorKey, std::vector<dtPolyRef>> doorRefs_; // Detour polygon refs
 	std::unordered_map<dtPolyRef, DoorKey> doorOfRef_;
 	std::map<std::pair<int, int>, TileLog> tileLogs_;
+	// Every tile version step (a repaint that changed a tile, a rebuilt / added / removed tile), oldest first; the front is trimmed.
+	std::vector<TileCoord> changeLog_;
+	std::uint64_t changeBase_ = 0; // steps trimmed off the front so far
+	void noteChange(TileCoord at);
 	std::size_t polyCount_ = 0;
 	void regrowLinks(const std::vector<TileCoord>& touched);
 	bool shareTileData_ = false;
@@ -494,6 +503,7 @@ private:
 
 	const NavMesh& mesh_;
 	dtNavMeshQuery* query_;
+	dtNavMeshQuery* wallQuery_; // a small node pool for portalFits: the clear of query_'s big pool per call was half the label build
 	int maxNodes_;
 	std::unique_ptr<ClearanceCache> clearance_;
 	// planPath's working buffers, kept between calls (a NavQuery is single-threaded: query_ is too). Each was a fresh

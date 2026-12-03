@@ -11,6 +11,8 @@
 #include "ksim/world/interact.hpp"
 #include "ksim/nav/navigator.hpp"
 #include "ksim/ai/perception.hpp"
+#include "ksim/combat/stealth_ko.hpp"
+#include "ksim/law/alarm.hpp"
 #include "ksim/ai/routines.hpp"
 #include "ksim/core/simulation.hpp"
 #include "ksim/world/towncircle.hpp"
@@ -255,15 +257,15 @@ void Simulation::dropCarried(std::uint64_t carrierId)
 	mirrorFighter(carrierId);
 }
 
-bool Simulation::cageDoorLocked(std::uint64_t cageBuilding) const
+bool Simulation::cageDoorLocked(std::uint64_t cageBuilding, int slot) const
 {
 	// A lock picked, cut or forced open stays open until the next prisoner goes in (the put-in locks it again: item28 b1) - lock_tasks.cpp.
 	if (const LockRecord* lock = lockFind(false, cageBuilding); lock != nullptr && lock->open)
 		return false;
 	// A cage with a prisoner is locked unless opened (OURS: who locks a cage in the exe is unread). Opened is: every door of the cage's
-	// building destroyed (state 3, open for ever); or the warden's squad promoted and its lock task never having run (cagesLocked 0 -
-	// town residents who never lock lose prisoners). A warden squad that is not promoted keeps no SquadRoutine, so a camp, a nest or a
-	// jail away from the player stays locked.
+	// building destroyed (state 3, open for ever); or the warden's squad promoted and its Lock order on this cage never having run (the
+	// cage's mark, LockStates::cages - town residents who never lock lose prisoners). A warden squad that is not promoted keeps no
+	// SquadRoutine, so a camp, a nest or a jail away from the player stays locked.
 	std::size_t doors = 0;
 	std::size_t broken = 0;
 	world_.ecs().each([&](const state::Door& door)
@@ -278,15 +280,17 @@ bool Simulation::cageDoorLocked(std::uint64_t cageBuilding) const
 	if (scenarioLockedCages_.count(cageBuilding) != 0)
 		return true;
 	bool promotedWarden = false;
-	bool locked = false;
-	world_.ecs().each([&](const state::SquadInstance& instance, const state::SquadRoutine& routine)
+	world_.ecs().each([&](const state::SquadInstance& instance, const state::SquadRoutine&)
 	{
-		if (instance.homeBuilding != cageBuilding)
-			return;
-		promotedWarden = true;
-		locked = locked || routine.cagesLocked != 0;
+		promotedWarden = promotedWarden || instance.homeBuilding == cageBuilding;
 	});
-	return promotedWarden ? locked : true;
+	if (!promotedWarden)
+		return true;
+	if (slot >= 0)
+		return cageKeyLocked(cageBuilding, static_cast<std::uint16_t>(slot));
+	const state::LockStates* held = world_.ecs().get<state::LockStates>();
+	return held != nullptr && std::any_of(held->cages.begin(), held->cages.end(),
+		[&](const state::LockStates::CageLock& mark) { return mark.building == cageBuilding; });
 }
 
 std::optional<knav::Position> Simulation::placeOnGround(double x, double y, double z, double reach)
@@ -1146,8 +1150,8 @@ auto Simulation::liftStart(std::uint64_t id, std::uint64_t victimId, std::uint16
 	if (!goap::liftRule(task).startNotice || victim == nullptr)
 		return LiftStatus::Proceed;
 	// Task_Kidnapping's start (vf1 14034ffa0) fails for a target already down or dead, and the tick after a failed start (vf2 1403552d0)
-	// runs once more: both force-notice the lifter from the target (rwh.76; aware 1). OURS (UNSURE): the start roll 140885600 for a
-	// conscious target is not decoded, so a conscious target is not failed here; it waits to be downed as every lift does.
+	// runs once more: both force-notice the lifter from the target (rwh.76; aware 1). A conscious target rolls 140885600 (rwh.77,
+	// stealthko::kidnapChance): rand(0,100) <= chance starts the lift, else the failure below.
 	if (run.gaveUp)
 	{
 		perception::notice(*victim, id);
@@ -1159,6 +1163,25 @@ auto Simulation::liftStart(std::uint64_t id, std::uint64_t victimId, std::uint16
 		if (victim->unconscious || victim->dead)
 		{
 			perception::notice(*victim, id);
+			run.gaveUp = true;
+			return LiftStatus::Waiting;
+		}
+		const double roll = static_cast<double>(rng_[static_cast<std::size_t>(Subsystem::FullDetail)].between(0, 99999)) / 1000.0;
+		const state::Fighter* lifter = combat_->find(id);
+		if (lifter != nullptr && roll > stealthko::kidnapChance(*lifter, *victim))
+		{
+			// The failed start (vf1 14034ffa0, rwh.77 section 2): the notice, the 250 s crime timer, town alarm 0xf, the victim's dialogue
+			// event 8 and its alert spread (1405cb0a0: the lifter is its temp enemy), then flagImpossible: the order ends next tick.
+			// UNSURE: the victim reaction event 0x74 (1405d20d0) has no counterpart here.
+			perception::notice(*victim, id);
+			state::CrimeRecord record;
+			if (const state::CrimeRecord* held = fighterEntity(id).get<state::CrimeRecord>())
+				record = *held;
+			record.timer = 250.0;
+			fighterEntity(id).set<state::CrimeRecord>(std::move(record));
+			raiseAlarm(alarm::kKindKidnapping, lifter->x, lifter->z, id, victimId);
+			fireDialogue(victimId, id, 8);
+			combat_->markHostile(victimId, id);
 			run.gaveUp = true;
 			return LiftStatus::Waiting;
 		}

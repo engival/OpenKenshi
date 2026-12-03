@@ -13,6 +13,7 @@
 #                                             logged on stderr ("port retry: ..."). Any other failure to listen stops the script (exit 3).
 #   launch_server LOG WANT CMD... / bind_retry LOG WANT TRY   the two halves of that, for a caller with its own wait loop (demo.sh).
 # Also runnable: client/tools/ports.sh [PORT]  prints the port.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 port_busy() { ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
 pick_port()
 {

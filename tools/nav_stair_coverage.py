@@ -2,6 +2,10 @@
 # Hub bar stair tread coverage (k16.7.139): share of the stair hull top face (col_46 of ksim_navcoll_export hubbar) that nav polygons cover.
 # usage: nav_stair_coverage.py EXPORT_DIR [YTOL=8] [HULL_OBJ] [land]   (land = area 0 only; HULL_OBJ defaults to EXPORT_DIR/col_46.obj;
 # for the original export pass our col_46.obj: same hull, the original names it col_58). Game-derived output: never commit it.
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+    print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+    raise SystemExit(0)
 import sys, numpy as np
 d = sys.argv[1]; hull = sys.argv[3] if len(sys.argv)>3 else d+'/col_46.obj'; ytol = float(sys.argv[2]) if len(sys.argv) > 2 else 8; only0 = len(sys.argv)>4 and sys.argv[4]=='land'
 V=[]

@@ -22,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined
@@ -238,6 +239,7 @@ bool tileCell(const std::string& name, kworld::ZoneCell& cell)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_navhash [--world | --zones | --check | --stale [--zones] | --trees X Z | X Z]", { "--check", "--stale", "--trees", "--world", "--zones" });
 	try
 	{
 		if (!fs::is_directory(knav::native::navtilesDir(KENSHI_DATA)))

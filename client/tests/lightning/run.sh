@@ -12,6 +12,7 @@
 #            psys (its particle count is in each shot's `particles N drawn: world Lightning_Bolt x1.00 M` line) runs out.
 # OUT holds the PNGs (fNNN.png), the generated script, the client log (the framestats line prints the live particle
 # counts) and OUT/xdg. PORT must stay in this worker's range (47830-47839).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -13,6 +13,7 @@
 #   OUT_DIR        logs (default client/build/lockstep-check)
 # Needs client/build/kclient with the dev tools and the scene baseline (scene_test.sh --bless from the base build when missing or stale).
 # Exit 0: all passed; 1: a check failed (the log path is printed); 2: usage / no kclient. Two game runs at most, one after the other.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -u
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

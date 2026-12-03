@@ -335,10 +335,10 @@ int main(int argc, char** argv)
 		// ---- the order-time refusals ----
 		test::require(rig.interact(self, self, kPick, 1) == "bad_value", "queue 1 was not bad_value");
 		test::require(rig.interact(self, self, kPick, 0, 1) == "bad_value", "a flag was not bad_value");
-		test::require(rig.interact(self, self, 21) == "bad_value", "action 21 was not bad_value");
+		test::require(rig.interact(self, self, 22) == "bad_value", "action 22 was not bad_value");
 		test::require(rig.interact(self, 987654321ull, kPick) == "bad_target", "no such character was not bad_target");
 		test::require(rig.interact(self, other, kPick) == "not_allowed", "a wearer with no shackles was not not_allowed");
-		std::printf("ok  refusals: queue 1 / a flag / action 21 bad_value, no such character bad_target, no shackles not_allowed\n");
+		std::printf("ok  refusals: queue 1 / a flag / action 22 bad_value, no such character bad_target, no shackles not_allowed\n");
 
 		// ---- 17: too little strength ends with event 13 result 1, the shackles stay locked; then enough strength breaks them ----
 		test::require(rig.interact(self, self, kBreak).empty(), "the break order was refused");
@@ -445,6 +445,34 @@ int main(int argc, char** argv)
 		test::require(rig.runToEnd(kPick, 10) && rig.ends.back().result == 4, "a KO'd actor did not end the pick with 4");
 		test::require(rig.interact(self, self, kPick) == "not_allowed", "a KO'd actor's order was not not_allowed");
 		std::printf("ok  a replacing order ends the running one with 5, a KO'd actor with 4, and a KO'd actor's order is not_allowed\n");
+
+		// ---- ITEM_LOCK names the entry the sim reads the lock from: a Hive pair in slot 5, alone or with boots in slot 9 ----
+		{
+			rig.unshackle(self);
+			std::string boots;
+			for (const kdata::Record* record : gd->byType(kworld::itemTypeByName("ARMOUR")))
+				if (boots.empty() && record->intOr("slot", -1) == 9 && !record->boolOr("is locked", false))
+					boots = record->stringID;
+			test::require(!boots.empty(), "no ARMOUR record for the boots slot");
+			const auto slotIndex = [&](std::uint8_t slot)
+			{
+				const std::vector<std::uint8_t>& s = rig.slots[self];
+				return static_cast<std::size_t>(std::find(s.begin(), s.end(), slot) - s.begin());
+			};
+			rig.put(self, boots, state::Inventory::kArmourBase + 9);
+			rig.run(2);
+			test::require(rig.locks[self].n == 0, "ITEM_LOCK: unlocked boots in slot 9 are named as shackles");
+			rig.put(self, gd->find("SHACKLES-BODY")->stringID, state::Inventory::kArmourBase + 5);
+			rig.run(2);
+			test::require(rig.locks[self].n == 1 && rig.locks[self].index == slotIndex(state::Inventory::kArmourBase + 5) && (rig.locks[self].flags & 1) == 1,
+				"ITEM_LOCK: a Hive pair with boots does not name the slot 5 entry");
+			test::require(rig.locks[self].index != slotIndex(state::Inventory::kArmourBase + 9), "ITEM_LOCK: names the boots");
+			rig.unshackle(self);
+			rig.put(self, gd->find("SHACKLES-BODY")->stringID, state::Inventory::kArmourBase + 5);
+			rig.run(2);
+			test::require(rig.locks[self].n == 1, "ITEM_LOCK: a Hive pair with no boots is not on the wire");
+			std::printf("ok  ITEM_LOCK: a Hive pair names its slot 5 entry, alone or with boots\n");
+		}
 
 		std::printf("ksim_shackle_orders: ok\n");
 		return 0;

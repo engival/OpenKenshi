@@ -11,9 +11,11 @@
 #include <cstdio>
 #include <exception>
 #include <iostream>
+#include "tool_args.hpp"
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_diag_check ZX,ZZ... (reads the shipped navtiles)");
 	try
 	{
 		const std::string data = KENSHI_DATA;

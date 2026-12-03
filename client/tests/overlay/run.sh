@@ -3,6 +3,7 @@
 # overlay's logic-recorded blocks on: the nav overlay, trails, sim markers, the --debug HUD and minimap, the full map. Shots in OUT, the client log in
 # OUT/client.log. KCLIENT=<binary> runs another build (a base build to compare with); ARGS adds client arguments (e.g. "--set render.thread=lockstep").
 # The script names Charlie as @Charlie@ (charids.sh: a probe run fills the id in; exit 4 when missing). Port: PORT (47852). Exit 0 when the client ran to its quit with no sg error and the three shots exist.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"

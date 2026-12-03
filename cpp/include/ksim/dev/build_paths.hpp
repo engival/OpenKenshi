@@ -24,6 +24,7 @@ const char* binPath(const char* rel);
 #define KWORLD_REF_TOOLS ksim::dev::srcPath("../tools")
 #define KDATA_KMOD ksim::dev::srcPath("../tools/kmod.py")
 #define KSIM_KSCEN_FIXTURE ksim::dev::srcPath("tests/data/flat1.kscen")
+#define KSIM_KSCEN_DOORS ksim::dev::srcPath("tests/data/door_locked.kscen")
 #define KSIM_COMBAT_FIGHTS ksim::dev::srcPath("../docs/reference/combat/fights")
 #define KSIM_SAMPLE_BIN ksim::dev::binPath("simlink_sample.bin")
 #define KSIM_SCENARIO_FIXTURE_DIR ksim::dev::srcPath("tests/data/scenarios")

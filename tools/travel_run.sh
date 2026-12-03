@@ -1,4 +1,5 @@
 #!/bin/bash
+case "${1:-}" in -h|--help) echo "usage: ${0##*/} [args]"; sed -n '2,9{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;; esac # early --help / -h (kenshi-k16.15.98)
 # travel_run.sh NAME PORT WALLSECS SPEED DX: a KSIM_PROFILE server on a new game "Guy with a dog" driven by travel_probe.py (one far move_to DX
 # units east, the view following the leader), kenshi-k16.6.604. Writes NAME.{ticks.csv,server.log,probe.txt,meta} in the current directory.
 # Run in the heavy lane: tools/wheavy.sh tools/travel_run.sh ...

@@ -1627,7 +1627,9 @@ per zone, `*` or `world`; `except` rows: zones an `abs` row skips, each with its
 
 Kinspect's harvest (kenshi-rwh.362: a fresh new game, no player buildings; one `zone<I>.<J>.knm` per zone, KNM1, 4096 zones, 5335 meshes, 1239 interiors, about 780 MB) is the
 original's own regenerated mesh, stitched, interiors included. `knav_refpack HARVEST_DIR OUT.knrp` (cpp/tools/knav_refpack.cpp) packs it into one file; the harvest and the pack are
-game-derived and stay on the dev box (the standing pack, built from rwh.362's harvest, is `rwh362_world.knrp` in the dev box's `navref` scratch directory; ksim keeps it), never in a repo.
+game-derived and never go in a repo. The standing pack, built from rwh.362's harvest, is `rwh362_world.knrp` (ksim keeps it): on the dev box in its `navref` scratch
+directory (`tools/ci_navcheck.sh`'s default, `NAVCHECK_REFPACK` overrides it); on the desktop beside its harvest in kenshi-inspect's `findings/` (to be git-ignored there: kenshi-rwh.396). Both are built
+from the same harvest and are byte-identical; repacking from the harvest takes seconds, so rebuild rather than copy. Readers take the path: `KNAV_REFPACK=FILE`, `knav_navcheck --ref FILE`.
 
 **KNRP format** (little-endian): `'KNRP'`, u32 version (1), u32 zones per axis (64); then 4096 index entries in row order (`z * 64 + x`), each u64 offset + u64 size (0 / 0 = no zone); then the
 blobs, each one unchanged KNM1 file (format: the rwh.362 findings; `knav::native::loadKnm` reads it). Reading zone (x, z) is one seek: `knav::native::loadRefPackZone(pack, x, z)`

@@ -555,3 +555,131 @@ Findings:
 - **The walk is mostly far followers**: 72 % of the arena's updates are `follow` and 72 % are beyond 3,250 u of any player character; only 17 % are near. Heft is the opposite: 70 % of updates are idle Hub/Done members and 75 % are near (the whole bar crowd).
 - **Heft's ~234 picks a tick are the idle Hub -> Done flip.** Idle updates are 433 per tick (two steps) and Hub picks are 219: one pick per idle member per two steps. `pick_done` is 0 and the Done entry runs `setState(Hub)` with no pick, so an idle member alternates Hub (pick, nothing found, Done) and Done (-> Hub) every other step. The p99 of 225 and max of 234 match the idle population, so it is a steady per-member cost, not a burst.
 - The pick is not the Heft cost on the walk: Hub picks there are 11 a tick.
+
+### One routine score at Heft: the 8 ms was `shopSquad` (kenshi-k16.6.245)
+
+Base ksim c939acfe9 (recipe 136), `KSIM_PROFILE`, cage_prisoner at Heft, 5x, via `tools/wheavy.sh tools/heft_run.sh`. Box quiet: load 1-8 (before 4.9 -> 5.1; after 1.2 -> 1.2), server CPU 600 s of 600 s both. Routing time is not chased (the mesh is still changing).
+
+**Cause.** Temporary per-stage timers in `scoreMember` (removed) over a 300 s 5x run: a pass is slow in one of two places. (a) **The candidate loop, SHOPPING 118 (the "goal 214 / 36 / 43" members, 15 passes of 63 ms each, e.g. member 1152):** `Simulation::shopSquad(building)` is cached per building, but the cache is cleared by any `Id` / `Fighter` / `MemberOf` / `TraderStock` / `Inventory` change or `touchHomes()`, and a miss walked every trader squad with a `query_builder` built per squad: 8.3-13 ms a miss, one miss per shop of the town (7 at Heft) per pass after each invalidation = 59-67 ms. `planShopping` is not it (under 0.5 ms). (b) **The move section (route plan), 4-24 ms and up to 160 ms** for goals 43 / 38 / 157 / 36 (`rest` in the timers; 168 + 72 + 46 + 35 passes over 5 min): routing, left alone.
+
+**Fix.** One pass per invalidation fills every building's merchant squad (the lowest squad id with a member homed there, as the per-building walk chose), `World::each` / `eachMember` instead of a query per squad. Same answers, so no hash change expected.
+
+| 300 s 5x, timers on | before | after |
+|---|---|---|
+| passes over 3 ms in the candidate loop (goal 214 / 43) | 17 at ~63 ms | 3 at ~5 ms |
+| `shopSquad` misses over 0.5 ms | 105, 8.8 ms mean (13 ms max) | 0 |
+| passes over 3 ms in the move section (goals 43 / 38 / 157 / 36) | 322 at 4-24 ms mean | 341, unchanged |
+
+| 600 s 5x, no timers | before | after |
+|---|---|---|
+| ticks (first 100 dropped) / sim time | 26,523 / 1,326 s | 27,079 / 1,354 s |
+| tick mean / p50 / p99 (us) | 21,124 / 15,941 / 72,296 | 20,737 / 15,791 / 74,020 |
+| ticks over 20 ms | 5,908 (22.3%) | 5,328 (19.7%) |
+| `sub_routines` mean / p99 (us) | 627 / 12,643 | 600 / 11,867 |
+
+Both runs are far slower than the k16.6.230 numbers (tick mean 21 ms against 9): `sub_player_areas` is 5.5 ms of it, `sub_wt_in_hand` 3.5 ms, and `squadStep` / world squads give 0.6-1.2 s ticks (the worst ten, same ticks in both runs). Not part of this item. Promotion bursts were not measured separately.
+
+### Heft tick mean 21 ms against 9: the three costs (kenshi-k16.6.867)
+
+Base ksim 7955f8f45 (recipe 136), `KSIM_PROFILE`, cage_prisoner at Heft via `tools/wheavy.sh tools/heft_run.sh`, 600 s runs, same start state (ticks 76,465 on), the per-tick CSV by `tools/heft_ticks.py` (first 100 ticks dropped; the "same range" rows cut both runs at the same tick). Load average before / after: base 1x 9.5 / 0.9, base 5x 1.0 / 1.2, new 1x 4.4 / 0.4, new 5x 0.8 / 1.0; server CPU of the 600 s: 295 / 600 / 241 / 600 s (the 1x CPU includes the bake threads and the label slices).
+
+**`sub_player_areas` (5.2-6.5 ms, 25-30% of the tick): the clearance-label slice, plus a per-tick set rebuild.** The mark covers `stepPlayerAreas` (1 in 20 ticks, cheap), `syncNavCoverage` and `advanceLabels`. Stack samples of the live main thread (`eu-stack`, 120 samples at 5x): 24 of 120 sat in `NavQuery::buildComponents` -> `portalFits` -> `findDistanceToWall`, 15 of those 24 in `dtNodePool::clear()`'s memset; 10 of 120 in `furnishNavCoverage` (building `coveredZones()` and inserting every resident zone into `furnishedZones_`, every tick, though the whole mesh is resident and nothing changes). The label build is a *transient by design* (k16.24.5 / k16.24.28: 1,024 polygons a tick, so the whole-world mesh of ~24 M polygons takes ~23,000 ticks per radius and the server pays a slice every tick until then); the dev note says ~1.1 ms a slice on a quiet box, here it was 5-6 ms. Why: `portalFits` ran on the navigator's query with a 32,768-node pool, whose `clear()` zeroes a 16 KB hash table on **every** `findDistanceToWall` call (one per portal sample, several per polygon). Fix 1: a small 2,048-node query (`NavQuery::wallQuery_`, 512 B to clear) for `portalFits` inside `buildComponents`: `findDistanceToWall` explores only the polygons within the body radius of the point, a few dozen, so the pool never runs dry and the answer is the same. Fix 2: `furnishNavCoverage` returns on an unchanged `MeshNavigator::coverageStamp()` (zone count and added + removed totals); `Simulation::furnishStamp_` is reset wherever `furnishedZones_` is.
+
+**`sub_wt_in_hand` (3.4 ms at 5x, 0.5 ms at 1x): routing, not the task code.** Per tick, wt_in_hand against `path_us` has slope 1.01 (path_us = 1.01 x wt + 4.2 ms over the run); 4-7 path queries a tick at ~0.6-0.8 ms each from the in-hand loop. At 1x it is 2.4-2.6 ms for the first ~2,000 ticks (the world settling) and ~20 us after; at 5x it stays at 2.7-3 ms all run. Nothing to cut without touching routing (kenshi-k16.6.868), not changed here.
+
+**The 0.6-1.2 s ticks (`squad_step`, `world_squads`, a few `cs_update` / `wt_prelude`): single path queries.** Of the SLOWTICK lines of 200 ms or more, `path_ms` is over 80% of the tick in 21 of 23 (base 1x) and 164 of 166 (base 5x); a tick has 2-20 queries and one costs 250-700 ms (one tick: 2,173 queries, 2.5 s, early in the run). The same ticks recur in every run of this start state (76,501 / 76,577 / 76,892 / 77,641 / 78,340 / 82,936 / 84,221), so they are particular routes, not load. Routing: kenshi-k16.6.868. Not a regression of 245's change; the squad pass is unchanged.
+
+| Heft, same tick range, mesh recipe 136 | base 1x | new 1x | base 5x | new 5x |
+|---|---|---|---|---|
+| tick mean / p50 / p99 (us) | 21,206 / 18,758 / 50,071 | 16,940 / 15,475 / 42,057 | 20,250 / 15,236 / 68,008 | 16,942 / 11,949 / 62,291 |
+| `sub_player_areas` mean (us) | 6,477 | 3,098 | 5,171 | 2,447 |
+| `sub_wt_in_hand` mean (us) | 501 | 423 | 3,383 | 3,339 |
+| over budget (50 ms at 1x, 10 ms at 5x) | 1.0% | 0.5% | 94.6% | 79.3% |
+| 1 Hz pass (tick % 20 == 0) mean / p99 (us) | 35,070 / 70,898 | 27,463 / 57,096 | 28,901 / 66,298 | 25,136 / 59,279 |
+| the other 19 ticks mean / p99 (us) | 20,477 / 47,332 | 16,386 / 39,631 | 19,795 / 68,008 | 16,511 / 62,663 |
+
+The new 5x run ran 29,479 ticks (the old 27,762); the rows above are cut at the old run's last tick, so the two cover the same game time (full new 5x run: mean 19,052, p99 110,346, from the longer run's later 0.7 s ticks). `sub_player_areas` is still 2.4-3.1 ms: the label slice itself (`findDistanceToWall` proper); a further cut needs a cheaper geometric test or a bigger slice, either of which moves when labels arrive and so the route answers (not done). The remaining 5x tick mean of 17 ms is the combat arena (`cs_update` 3.9 ms, `cs_env` 1 ms) and routing.
+
+**The 1 Hz pass** (kenshi-k16.6.232 decision): it costs 9-11 ms more than another tick at 1x (27.5 against 16.4 ms mean, p99 57 against 40 ms) and 6.4 ms at 5x (25.1 against 18.7). Where: `sub_routines` 3.5-4.0 ms against 0.4-0.5, `sub_residents` ~1 ms against 0, `sub_bar_depots` 0.6 ms, `sub_world_tasks` +0.5 ms. At 1x the 1 Hz ticks are 5% of ticks and 25% of the over-50 ms ticks (15 of 61); at 5x every tick is over 10 ms already. **Keep k16.6.232**, aimed at the routine scorer (`stepRoutines`, 3.5 ms) and the resident pass: staggering those two takes the 1 Hz pass to the level of the others; the mean is unchanged.
+
+**Hash.** `OpenKenshi-server --dump-snapshot --dump-bin --dump-ticks 1500` of the Heft scenario, base binary against this branch: the stream (12,522,054 bytes) and the snapshot (42,005,053 bytes) are byte-identical (`cmp`). Both changes only skip repeated work or shrink a scratch pool; the labels are built at the same tick as before. Tests through `tools/wtest.sh`: knav_components_sliced, ksim_determinism, knav_navhash, ksim_regions_determinism pass; knav_components_incremental fails, as it does on the base 7955f8f45 (fenced red, kenshi-k16.15.91).
+
+### The 0.6-1.2 s ticks: a whole-mesh tile compare on every mesh revision step (kenshi-k16.6.872)
+
+Base ksim 3cbce3db5 (recipe 136), `KSIM_PROFILE`, cage_prisoner at Heft via `tools/wheavy.sh tools/heft_run.sh`, 600 s, start state tick 76,465 on (first 100 ticks dropped); `KSIM_SLOWQ=1` (SLOWQ lines, now SLOWQ50 for queries over 50 ms with the start / goal component and the caller's return addresses, resolved with `addr2line`), `KSIM_ROUTELOG` (per-route CSV), `eu-stack` samples of the live main thread. Load average before / server CPU of the 600 s: before 1x 2.4 / 256 s, before 5x 2.4 / 597 s; after 1x 2.3 / 247 s, after 5x 2.3 / 596 s (same pair of runs, same box state). No `perf` on dev: stack samples (370 at 0.2 s, 1x, first 100 s) gave the cause.
+
+**The slow queries are not searches.** Of the route queries over 50 ms (27 at 1x, 366 at 5x, of 40,700 / 90,800) three classes, by nodes and time:
+
+| class | what | 1x | 5x | one query | caller |
+|---|---|---|---|---|---|
+| A | **mesh revision step**: 400-860 ms with few nodes (21-3,700 polygons), found, any goal | 17 | 322 (198 s of path time) | 0.4-0.86 s | the first route after the step: `UtilityGroupLayer::adopt` -> `MeshNavigator::route` (squadStep), `stepGateCrewPosts` -> `routeRetry` -> `routeFarFrom`, `scoreMember` (residents), `CombatArena::Ctx` |
+| B | **unreachable goal searched to exhaustion**: planned (doors in the search), r 4, pool of 32,768 nodes spent twice (probe + clearance), found 0; the start is in the 20.7 M-polygon main set, the goal in a 107-157 polygon set | 4 | 33 | 50-190 ms | `scoreMember` -> `routeRetry` -> `routeFarFrom` (residents scorer) |
+| C | **a big legitimate search**, found: 5-7 k polygons per pass, 5 clearance runs | 6 | 11 | 50-60 ms | `CombatArena::Ctx::pathLength` (the same pair re-asked every ~1,000 ticks) |
+
+Examples (`tools/name_site.py`): A, 1x tick 76,371 from (-37189, 51567) in The Swamp, 4.1 k NW of Infested Lab, 583 ms for 116 nodes; tick 76,576 (69207, -64637) 6.9 k S of Heft, 709 ms for 0 nodes. B, tick 76,416 from (68272, -71612), 0.5 k W of Heft, to (69078, -71610): the goal is in set 290 of 107 polygons, search 32,768 + 32,768 nodes, 158 ms; again at ticks 77,715 / 84,220 (planned, same area). C, from (69446, -71585) 0.7 k E of Heft to (70185, -71221), 55 ms, found. The same ticks recur in every run because the revision steps are scripted by the scenario (the world settling after the start, gate crews repainting doors).
+
+**Cause of A.** `NavQuery::clearanceFor()` (the per-portal clearance cache) re-derives which tiles changed on every `NavMesh::revision()` step by building a `std::map` of the version of every tile of the mesh and comparing it with the last: 1,320,402 tiles, **500-640 ms every time** (CLEARANCE_REFRESH lines: `scan_ms` 497-639, the drop pass 0-4 ms, 1-5 tiles changed). The step is a door repaint or a coverage swap; the first route query after it pays. It is the whole 0.25-0.7 s of every class-A tick (stack samples: 33 of the 229 samples that were not idle in the socket poll sat in `clearanceFor`) and 5x has so many steps (gate crews, 322) that 314 of its ticks were over 500 ms and the p99 tick was 565 ms.
+
+**Fix (coded; query layer, answer-neutral).** `NavMesh` keeps a log of its tile version steps (`noteChange` beside every `++log.version` / door repaint; a running count, the front trimmed at 128 k entries); `clearanceFor` reads the tiles stepped since its own count (`changesSince`), drops the cache entries of those tiles and their eight neighbours as before, and empties the cache when its count is older than the log keeps (an entry is a pure function of the mesh, so dropping more only recomputes). The per-tile `versions` map (1.3 M entries, ~100 MB) is gone. No search, mesh, route or label is touched.
+
+| Heft, same start state | before 1x | after 1x | before 5x | after 5x |
+|---|---|---|---|---|
+| ticks run in 600 s | 11,712 | 11,837 | 30,502 | 40,615 |
+| tick mean / p50 / p99 (us) | 18,123 / 16,942 / 49,204 | 17,631 / 16,856 / 50,059 | 18,159 / 10,280 / 565,264 | 13,488 / 11,164 / 44,495 |
+| ticks >= 200 ms / >= 500 ms | 6 / 5 | 1 / 0 | 322 / 314 | 17 / 0 |
+| max tick (ms) | 716 | 211 | 800 | 270 |
+| path time of the run (s) | 28.2 | 25.4 | 243.9 | 84.3 |
+| route queries over 50 ms (A / B / C) | 17 / 4 / 6 | 0 / 5 / 4 | 322 / 33 / 11 | 0 / 34 / 10 |
+
+At 5x the sim now runs 40,615 ticks in 600 s wall against 30,502 (the server was saturated before: 597 s CPU either way). The remaining >= 200 ms ticks (1 at 1x, 17 at 5x) are class B (`residents`, 190-260 ms; one start-up tick of 3.2 s with 2,175 queries in `ai_squad` at tick 76,380, the 2.5 s tick of the earlier report, which the fix does not touch: it is 2,175 ordinary queries) and a few combat ticks (class C).
+
+**Hash.** `--dump-snapshot --dump-bin --dump-ticks 1500` of cage_prisoner (`--navworld` the bake), the base binary against this branch, both non-profile Release builds: stream (13,137,542 bytes) and snapshot (43,824,030 bytes) byte-identical (`cmp`). Tests through `tools/wtest.sh`: knav_components_sliced, knav_resident_trim, knav_door, ksim_gates, ksim_determinism and two more pass (7 of 7 that ran); knav_navhash, knav_gate_leaf, knav_door_occupied, knav_components_incremental, ksim_doors, ksim_path_retry are fenced (Not Run, Disabled: `KSIM_NAV_TESTS=OFF`) and proved nothing here.
+
+**Proposed fixes for the rest.** B (caller `scoreMember` / `routeRetry`, answer: NoRoute in every case): the planner knows the start's and the goal's connected set (`RouteSets`, doors counted as ground, so a different set is a proof of no route at any radius); `planRoute` could return NoRoute before the 32,768-node search when `startSet != goalSet` and the walker is not stranded (the reseat rule keeps its own branch). Not coded: `planRoute` also yields partial "approach" answers, and the failure kind (`OutOfNodes` today, not negatively cached; `NoPath` would be) changes what the negative cache and the callers' retry ladders see, so route answers and state could move; it needs a check against `ksim_path_retry` and a hash run of its own, and belongs with the routing item (kenshi-k16.6.868). C: no fix wanted; the `pathLength` pair is re-asked every ~1,000 ticks, a caller cache would remove 55 ms per ~1,000 ticks. Not a mesh defect: no generator change is proposed.
+
+### The 1 Hz pass: scorer timers on id % 20 phases, resident pass on phase 10 (kenshi-k16.6.232)
+
+Base ksim 5775b456d against the same plus the change, `KSIM_PROFILE` cage_prisoner at Heft via `tools/wheavy.sh tools/heft_run.sh`, 600 s, same start state (tick 76,465 on), mesh recipe unchanged from the base's; 1x and 5x of one binary ran at once. Rows are cut at the same tick, so both cover the same game time. Load average before the run / server CPU of the 600 s: base 14.0 / 273.9 s (1x), 13.9 / 599.7 s (5x); new 2.0 / 246.2 s (1x), 2.0 / 599.1 s (5x). **The base ran on a busier box (load 14 against 2): the box state is not the same, so read the 1 Hz-against-other gaps, not the means.**
+
+Cause: every scorer timer was `now + 20` (the placement site alone staggered by id), so the members scored together on one tick for ever (tick % 20 == 0 is a look tick), and the resident pass also ran on tick % 20 == 0, with the other 1 Hz passes. Change: `routines::scorePhase(from, id)` puts each member's timer on its own phase (id % 20) at every site that sets it a period on (the scored pass, the yield branch, promotion); a member whose timer is due is visited on its own tick between looks (the look, every 5 ticks, still rechecks every member), so `stepRoutines` no longer scans every member every tick (off a look only the members on this tick's phase are read); `stepResidents`' pass runs on tick % 20 == 10 (`kResidentPhase`).
+
+| Heft, same tick range | base 1x | new 1x | base 5x | new 5x |
+|---|---|---|---|---|
+| ticks | 11,646 | 11,646 | 19,505 | 19,505 |
+| tick mean (us) | 19,270 | 17,193 | 28,958 | 11,682 |
+| 1 Hz (tick % 20 == 0) mean / p99 (us) | 32,395 / 65,264 | 25,171 / 45,813 | 44,777 / 112,293 | 20,979 / 47,492 |
+| the other 19 ticks mean / p99 (us) | 18,580 / 44,996 | 16,773 / 34,349 | 28,126 / 61,258 | 11,192 / 32,372 |
+| 1 Hz minus others, mean (us) | 13,815 | 8,398 | 16,651 | 9,787 |
+| `residents` section, 1 Hz / others mean (us) | 8,599 / 4,288 | 3,614 / 4,240 | 7,841 / 3,027 | 3,579 / 3,159 |
+
+The `residents` section (scorer + resident pass) is bunched no longer: its 1 Hz excess went from 4.3 ms to -0.6 ms at 1x and from 4.8 to 0.4 ms at 5x. The other ticks are no worse (the 1x others' mean and p99 fell; the 5x run's drop is mostly the quiet box, the base 5x having run at load 14). **The target (1 Hz within 2 ms of the others at 1x) is not met: the gap is 8.4 ms, from the passes that were not in this item**: per section, 1 Hz excess at 1x: `ai_squad` 1.6 ms, `sub_bar_depots` 0.7, `tasks` 0.6 (`sub_world_tasks` 0.6), `setup` 0.6, `sub_carry_prep` 0.3, `sub_squad_step` 0.3. The resident pass itself (`sub_residents`, 60 us mean, p99 1.4 ms) is small here; it moved, not sliced.
+
+### The 1 Hz pass, the rest: gate crews, crime step and four global passes off tick % 20 == 0 (kenshi-k16.6.869)
+
+Base ksim 3624ab035 (`base`), `base` plus ten sub marks (`instr`), and the change (`new`; `new2` = `new` plus the gate-crew member walk and the binding pass moved), `KSIM_PROFILE` cage_prisoner at Heft via `tools/wheavy.sh tools/heft_run.sh`, 600 s, start state tick 76,465 on (first 100 ticks dropped), mesh recipe unchanged from the base's. The branch runs include the merge of origin/ksim 473db0697 (save 147); base and instr ran before it. Load average before / server CPU of the 600 s: base 1x 6.3 / 275.7 s, base 5x 6.3 / 598.1, instr 1x 16.2 / 284.3, new 1x 9.2 / 316.1, new 5x 9.2 / 598.6, new2 1x 8.4 / 253.2. **The box was not the same state in any pair (load 6-16): read the 1 Hz-minus-others gap and the per-section rows, not the tick means.** Run budget (six) did not allow a re-run of 5x for `new2`.
+
+**Where the 8.4 ms (here 10.1) was.** Per-section 1 Hz excess at 1x (instr run): `ai_strategic` 5.1 ms, all of it `stepGateCrewPosts` (4.98 ms: per crew a built query, a gate-site scan and a route retry, every crew on tick % 20 == 0; the hourly strategic step itself is 3 us); `crime` 2.2 ms (`stepCrime` 0.9 plus `stepDialogue`'s evaluator 1.3 ms, which runs on the tick after the crime step's events); `ai_squad` 1.7 (`sub_bar_depots` 0.7, `sub_squad_step` 0.46, `sub_carry_prep` 0.3, `sub_world_squads` 0.24); `tasks` 1.0 (`sub_world_tasks` 0.9: graft sweep, raid leaders, occupancy map, all members / squads); `setup` 0.6 (`stepDiscovery` 0.37, `stepKnownFactions` 0.17, door paint 0). The bead's list missed the first two: `ai_strategic` and `crime` were the unaccounted ~4 ms (and more).
+
+**What changed.**
+
+| pass | change | 1 Hz excess before -> after |
+|---|---|---|
+| `stepGateCrewPosts` | each crew on its own tick (`forSquadsInSlice`, id % 20), members by `World::eachMember` (a query built per crew cost more than the walk) | 4.98 ms -> 0 (0.25 ms a tick, flat) |
+| `stepGateBinding` | phase 15 (`kGateBindingPhase`) | 0.16 -> 0 |
+| `stepCrime`'s second (and the dialogue evaluator that follows its events) | phase 13 (`kCrimePhase`) | 0.9 + 1.3 -> 0.7 left (see below) |
+| `stepDiscovery`, `stepKnownFactions`, `attachBarTables` / `attachSlaveDepots` | phases 3, 7, 5 (`Simulation::kDiscoveryPhase` etc.) | 0.37, 0.17, 0.7 -> 0 |
+| `stepWorldTasks`' second passes (graft, raid leaders, occupancy map) | phase 9 (`kWorldTaskSecondPhase`) | ~0.5 -> 0 |
+
+Each lump is now on a tick of its own, so the other ticks carry them: the other-ticks mean rises by the lumps' 1/19 share while the tick mean falls or stays (work is not removed). **What stays on tick 0, and why:** the squad pass's own second (`ai_squad` 1.0 ms: list refresh, `doors_->sync`, the `fresh` scan over every squad, the full-list walks in `prepareWorldCarry` / `squadStep` that give a goalless squad its first step at once, 0.65 `sub_carry_prep`, 0.34 `sub_squad_step`); these are one global step per second, and moving them breaks "a new squad steps at once" (the resident pass reads that state). `stepDialogue`'s 0.75 ms and `stepCrime`'s 0.7 ms at tick 0 are what the crime step's second left behind: crime's one-second timers run per record, and a per-record spread would change when a pending crime fires (not done). `sub_cs_update` (+1 to +6 ms at 1x / 5x) is the combat arena, out of scope.
+
+| Heft | base 1x | new2 1x | base 5x | new 5x (before the member-walk fix) |
+|---|---|---|---|---|
+| ticks | 11,712 | 11,703 | 28,643 | 29,803 |
+| tick mean (us) | 19,347 | 17,794 | 19,421 | 18,451 |
+| 1 Hz mean / p99 (us) | 28,953 / 52,354 | 20,429 / 52,782 | 32,388 / 121,701 | 28,490 / 263,714 |
+| the other 19 ticks mean / p99 (us) | 18,842 / 39,079 | 17,655 / 50,346 | 18,738 / 84,783 | 17,923 / 110,523 |
+| 1 Hz minus others, mean (us) | 10,110 | 2,774 | 13,650 | 10,567 (cs_update alone 6.0 ms of it) |
+
+The 1x target (1 Hz within 2 ms of the others) is missed by 0.8 ms (2.8 ms). The others' p99 is higher (39 -> 50 ms at 1x): the load differed (6 against 8-9 at the start) and the lumps moved onto them; I did not separate the two. At 5x the gap is mostly the combat arena.
+
+**Hash / saves.** The state hash moves for a long run (each crew and pass runs on another tick), but no pinned test moved: 18 of 18 through `tools/wtest.sh` pass with no repin (ksim_crime, ksim_gates, ksim_discovery_start, ksim_faction, ksim_shopping, ksim_determinism, ksim_slice_load_parity, ksim_save, ksim_save_stamps, ksim_load_pose, ksim_board_save, ksim_regions_determinism, ksim_gate_heft_hole, ksim_dialogue_book / recruit / econ / compare; `ksim_gate_crew` is fenced off, Disabled, and was not run). No saved timer changes meaning: the passes are keyed on the absolute tick, nothing is stored (a load mid-second runs each crew on its own tick, as a straight run does: `forSquadsInSlice` reads the squad list, which a load invalidates).

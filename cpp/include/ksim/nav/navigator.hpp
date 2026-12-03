@@ -568,6 +568,8 @@ public:
 	bool canCover(kworld::ZoneCell zone) const;
 	// Totals over all setCoverage calls.
 	const CoverageChange& coverageTotals() const noexcept { return totals_; }
+	// Changes whenever the resident zone set does (furnishNavCoverage skips a tick that finds the same stamp).
+	std::size_t coverageStamp() const noexcept { return zones_.size() * 1000003u + totals_.added + totals_.removed; }
 
 	// ---- The resident world (kenshi-k16.7.204: "a character position must never be out of bounds; the navmesh is those bounds") ----
 	// Every zone of the world (the 64 x 64 grid, row by row), for makeResident.
@@ -595,6 +597,8 @@ public:
 	// The nav cache's recipe number, and a digest of one zone's fresh bake (the canary test pins the two together:
 	// tests/ksim_nav_cache_canary.cpp). Needs openNative.
 	static std::uint32_t nativeCacheRecipe();
+	// The key every cache tree name carries: the options' worldKey with the effective solid features list mixed in (0 stays 0).
+	static std::uint64_t cacheKey(const NativeCacheOptions& cache);
 	std::uint64_t bakedZoneDigest(kworld::ZoneCell zone) const;
 	// Our fresh bake of one zone's tiles, uncached (knav_stalegeom's calibration). Needs openNative.
 	std::vector<knav::BakedTile> rebakeZone(kworld::ZoneCell zone) const { return bakeNativeZone(zone); }
@@ -666,7 +670,7 @@ private:
 
 	// The stale check's inputs, loaded once by openNative (the gatherer loads the game data the audit and the rebake
 	// both read; declaration order matters: the hash source refers into the gatherer, the gatherer into the terrain).
-	void openNativeData();
+	void openNativeData() const;
 	std::vector<knav::BakedTile> bakeNativeZone(kworld::ZoneCell zone) const;
 	std::vector<knav::BakedTile> bakeNativeZoneFresh(kworld::ZoneCell zone) const;
 	std::vector<knav::BakedTile> convertNativeRegion(int rx, int rz) const;
@@ -720,9 +724,10 @@ private:
 	bool background_ = false;
 	int bakeThreads_ = 1;
 	int innerBakeThreads_ = 4;
-	std::unique_ptr<kworld::Heightmap> terrain_;
-	std::unique_ptr<kworld::AreaGatherer> gatherer_;
-	std::unique_ptr<kworld::NavHashSource> hashSource_;
+	// The gather side opens on first use (openNativeData): an openWorld mesh reads it only when a building is stood.
+	mutable std::unique_ptr<kworld::Heightmap> terrain_;
+	mutable std::unique_ptr<kworld::AreaGatherer> gatherer_;
+	mutable std::unique_ptr<kworld::NavHashSource> hashSource_;
 	mutable std::vector<knav::Point> seedsDef_; // openNative: navtiles/seeds.def, read once
 	std::function<void(const std::string&)> log_;
 	mutable std::map<int, NativeTileReport> staleReports_; // openNative: by zone index, last conversion

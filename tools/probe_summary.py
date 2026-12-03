@@ -2,6 +2,10 @@
 """Summarise the scheduling probes (kenshi-k16.6.305, docs/PROFILING.md "Scheduling measurements").
 Usage: [TICK_MIN=n] [TICK_MAX=n] probe_summary.py NAME.ticks.csv [NAME.routes.csv] [BUDGET_US]
 Prints the cs_update think / act split, the island columns, and the per-route stage statistics and re-query rates."""
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import csv, os, sys
 from collections import defaultdict
 

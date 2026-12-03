@@ -1,6 +1,7 @@
 #!/bin/bash
 # sunshafts (kenshi-jj3.7.1): run.sh OUT [SHAFTS]. Two headless runs of bar.txt on the bar_lure scenario, render.sun_shafts 0 (OUT/off) and SHAFTS (default 1; OUT/on): the Wanderer inside the Hub bar with the roof cut, at several sun heights
 # (the shots t08..t1730 and t01 at night); `dump gpu` at the end for the cost. Port: PORT (47834).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

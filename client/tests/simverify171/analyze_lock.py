@@ -2,6 +2,10 @@
 # kenshi-k16.2.183: target changes per NPC from the `dump chars` runs of lock.txt (10 Hz): per NPC the target field of the AI tail ("ai goal .. target N")
 # sampled each dump, the number of changes, the changes per second while it had a target, and the shortest time a target was kept before a re-pick (0 = none).
 # Usage: analyze_lock.py client.log   (frame numbers: the "frame" lines are not in dump chars, so dumps are counted; 6 frames = 0.1 s at 60 fps)
+import sys as _sys
+if _sys.argv[1:2] in (["-h"], ["--help"]):
+	print('kenshi-k16.2.183: target changes per NPC from the `dump chars` runs of lock.txt (10 Hz): per NPC the target field of the AI tail ("ai goal .. target N")\nsampled each dump, the number of changes, the changes per second while it had a target, and the shortest time a target was kept before a re-pick (0 = none).\nUsage: analyze_lock.py client.log   (frame numbers: the "frame" lines are not in dump chars, so dumps are counted; 6 frames = 0.1 s at 60 fps)')
+	raise SystemExit(0)
 import re, sys, collections
 dumps = []; cur = None; cid = None
 for l in open(sys.argv[1], errors="replace"):

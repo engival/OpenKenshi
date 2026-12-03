@@ -3,6 +3,7 @@
 # pointer moved by `mouse pos` between two shots, a 500 ms logic stall after the second move (ptr.txt). ptr_a.png has the cursor at (300,200), ptr_b.png at (900,500).
 # Until overlap's redraw (T8 / T21) lands the stall runs in lockstep, so this shows the newest position is the one drawn, not the overlap case itself.
 # Exit 0 when the client ran to its quit with no sg error and both shots exist. Port: PORT (47853).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

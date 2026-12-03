@@ -2,6 +2,7 @@
 # Run one interiormask script (kenshi-h2v.11.4.2) against a fresh OpenKenshi-server (scenarios/cage_prisoner.kscen) and a headless kclient.
 # Usage: run.sh SCRIPT OUT  (SCRIPT: a .txt name here without .txt, e.g. mask). Port: PORT (default: a free port). Scenario: KSCEN (a .kscen path; default scenarios/cage_prisoner.kscen).
 # OUTDIR in the script is replaced by OUT. Binaries: client/build of this tree (BUILD overrides) (target ksim_server, kclient).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

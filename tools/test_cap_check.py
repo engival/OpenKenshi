@@ -13,6 +13,10 @@ over the cap fails, notes only.
 A listed test that ran under 12 CPU-s is only a note (NOTE ... delete the line): a warm nav cache makes some tests fast (knav_bake_hub
 16.5 s cold, 0.1 s warm), so it is never a failure. --selftest runs the cases below against temp files.
 Exceptions columns: test, cpu_s (k16.15.54 solo number), why, item. '#' lines are comments."""
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import argparse, os, sys
 
 CAP, FLOOR = 15.0, 12.0	# FLOOR: only a note

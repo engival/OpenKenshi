@@ -370,6 +370,36 @@ int main()
 					upper += area3d(r.mesh, f);
 			test::require(upper > 15000.0, "the Longhouse upper floor is in the one connected mesh");
 		}
+		// The Storm House of record 4014 in zone 18,35 (0.7 k NE of Squin, instance 13-rebirth): its entrance ramp starts a hair under the floor slab's
+		// top, and the slab's own top stood as a solid on the ramp-to-floor link's path. The flood from the ramp's foot (the lowest piece) then never
+		// reached the floor, and the whole interior went as an island: no interior mesh, nothing reported (kenshi-k16.7.351 fixed it, recipe 129;
+		// kenshi-k16.7.437 found the hole again in a bake of older code and pinned it here).
+		{
+			const kworld::ZoneCell zone{ 18, 35 };
+			const kworld::AreaGeometry area = knav::gatherArea(dataDir, terrain, zone, zone);
+			const kworld::AreaBuilding* house = nullptr;
+			for (const kworld::AreaBuilding& b : area.buildings)
+				if (b.id == "18,35/13-rebirth-INGAME" && b.placed.buildingID == "4014-TwoStorey.mod")
+					house = &b;
+			test::require(house != nullptr && house->localShapes && house->localMask, "the Storm House of record 4014 is placed in zone 18,35 with an interior mask");
+			const Result r = run(*house->localShapes, *house->localMask, house->placed);
+			knav::surfgen::Input zoneInput;
+			zoneInput.pose = knav::surfgen::Input::poseOf(house->placed);
+			for (const kworld::WorldShape& s : *house->localShapes)
+				zoneInput.shapes.push_back(&s);
+			for (const kworld::WorldShape& m : *house->localMask)
+				zoneInput.mask.push_back(&m);
+			zoneInput.side = knav::surfgen::Side::Zone;
+			knav::surfgen::Report zoneReport;
+			const knav::native::Mesh zoneSide = knav::surfgen::generate(zoneInput, {}, &zoneReport);
+			std::cout << "storm house 4014: interior " << r.mesh.faces.size() << " faces, " << r.report.area << " u2 in xz, seam " << r.report.seamEdges << " edges, reached "
+				<< r.report.reachedShare << "; zone side " << zoneSide.faces.size() << " faces, seam " << zoneReport.seamEdges << " edges\n";
+			// the shipped interior mesh of this building is 71,438 u2 in xz (the whole-world check's interior row of zone 18,35; ours 71,243)
+			test::require(std::fabs(r.report.area - 71438.0) < 0.1 * 71438.0, "the Storm House's interior is there: within 10 % of the shipped interior's 71,438 u2");
+			test::require(r.report.seamEdges >= 1 && zoneReport.seamEdges >= 1 && !zoneSide.faces.empty(), "the interior meets its zone side (the entrance ramp) at a seam");
+			// the seam runs across the crack between the ramp's head and the slab (0.14 u in plan, 0.6 u in height): the same stretch on both sides
+			test::require(std::fabs(zoneReport.seamLength - r.report.seamLength) < 0.5, "the seam has the same length on both sides (ours: 17.9 u)");
+		}
 		std::cout << "knav_surfgen ok\n";
 		return 0;
 	} catch (const std::exception& e) {

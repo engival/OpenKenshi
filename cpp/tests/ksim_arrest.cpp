@@ -9,6 +9,7 @@
 #include "ksim/ai/ai.hpp"
 #include "ksim/law/alarm.hpp"
 #include "ksim/ai/perception.hpp"
+#include "ksim/combat/stealth_ko.hpp"
 #include "ksim/ai/sensor.hpp"
 #include "ksim/ai/behaviours.hpp"
 #include "ksim/core/clock.hpp"
@@ -721,6 +722,65 @@ void testRouteDrop(Game& game)
 	std::cout << "k16.6.15 route dropped " << dropped << " times, still caged ok\n";
 }
 
+// kenshi-k16.6.544 (rwh.77): Task_Kidnapping's start roll 140885600 for a conscious target. The chance is the P/D contest, unclamped
+// (a + b) / 2b; a down body is 100; a failed start raises alarm 0xf, sets the 250 s timer, makes the victim hostile and ends the order.
+void testKidnapStart(Game& game)
+{
+	Simulation& sim = *game.sim;
+	CageHome home;
+	test::require(findCageHome(sim, home), "a Cage Warden home with cages is in the world");
+	const flecs::entity squad = game.place(kSlaverGuards, home.x + 40.0, home.z + 40.0);
+	const std::vector<flecs::entity> members = membersOf(sim, squad);
+	test::require(members.size() >= 2, "the guard squad was built");
+	const std::uint64_t guard = idOf(members.back());
+	fighterOf(sim, guard)->faction = home.owner.id;
+	entityOf(sim, guard).set<state::Allegiance>(state::Allegiance{home.owner.sid});
+	entityOf(sim, guard).remove<state::Routine>();
+
+	// The formula: parity 50, +30 and more is 100 and beyond, -15 is 0, a down body 100.
+	test::require(std::abs(stealthko::contestChance(0.0) - 50.0) < 1e-9 && std::abs(stealthko::contestChance(30.0) - 100.0) < 1e-9
+		&& std::abs(stealthko::contestChance(-15.0)) < 1e-9 && stealthko::contestChance(60.0) > 100.0 && stealthko::contestChance(-30.0) < 0.0,
+		"rwh.77: contestChance is not 100 (a + b) / 2b with b 30 / 15");
+	const std::uint64_t downed = spawnBody(sim, guard, fighterOf(sim, guard)->x + 15.0, fighterOf(sim, guard)->z);
+	test::require(stealthko::kidnapChance(*sim.combat()->find(guard), *sim.combat()->find(downed)) == 100.0, "rwh.77: a down body is not an automatic 100");
+
+	const std::uint64_t second = idOf(members.front());
+	fighterOf(sim, second)->faction = home.owner.id;
+	entityOf(sim, second).set<state::Allegiance>(state::Allegiance{home.owner.sid});
+	entityOf(sim, second).remove<state::Routine>();
+	bool alarmSeen = false;
+	double timerSeen = 0.0;
+	const auto attempt = [&](std::uint64_t guard, double assassination, double defence)
+	{
+		const std::uint64_t victim = spawnBody(sim, guard, fighterOf(sim, guard)->x + 15.0, fighterOf(sim, guard)->z);
+		state::Fighter* v = fighterOf(sim, victim);
+		v->unconscious = false;
+		v->koTimer = 0.0;
+		v->skills.defence = defence;
+		fighterOf(sim, guard)->skills.assassination = assassination;
+		test::require(sim.orderArrest(guard, victim, goap::kKidnapOrder), "rwh.77: orderArrest(246) refused");
+		for (int i = 0; i < 600 && sim.arrestOrdered(guard); ++i) // the alarm lives 8 s: watch it as it comes
+		{
+			game.tick();
+			const alarm::Alarm* held = sim.pickAlarm(guard, false);
+			alarmSeen = alarmSeen || (held != nullptr && held->kind == crime::kKidnapping);
+			timerSeen = std::max(timerSeen, sim.crimeRecord(guard) != nullptr ? sim.crimeRecord(guard)->timer : 0.0);
+		}
+		return victim;
+	};
+	// A far stronger arrester always starts: no alarm, the order stands (the conscious body waits to be downed).
+	const std::uint64_t easy = attempt(second, 1000.0, 1.0);
+	test::require(stealthko::kidnapChance(*sim.combat()->find(second), *sim.combat()->find(easy)) >= 100.0, "rwh.77: the strong arrester's chance is under 100");
+	test::require(!alarmSeen, "rwh.77: a sure start raised an alarm");
+	// A hopeless one always fails: the alarm reaches the town, the crime timer is 250 s, the victim is hostile, the order ends.
+	const std::uint64_t hard = attempt(guard, 0.0, 1000.0);
+	test::require(stealthko::kidnapChance(*sim.combat()->find(guard), *sim.combat()->find(hard)) < 0.0, "rwh.77: the hopeless chance is not below 0");
+	test::require(alarmSeen, "rwh.77: a failed start raised no alarm of kind 0xf");
+	test::require(timerSeen > 240.0, "rwh.77: a failed start did not set the 250 s crime timer");
+	test::require(!sim.arrestOrdered(guard), "rwh.77: a failed start did not end the order");
+	std::cout << "k16.6.544 kidnap start roll ok\n";
+}
+
 void testSmash(Game& game)
 {
 	Simulation& sim = *game.sim;
@@ -743,6 +803,10 @@ int main(int argc, char** argv)
 	try
 	{
 		test::require(argc == 2, "usage: ksim_arrest KSIM_NAVWORLD");
+		{
+			Game kidnap(argv[1]);
+			testKidnapStart(kidnap);
+		}
 		{
 			Game drop(argv[1]);
 			testRouteDrop(drop);

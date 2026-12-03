@@ -17,6 +17,7 @@
 // repetition limit). Saved: the conversations and the stamps.
 
 #include "ksim/core/simulation.hpp"
+#include "ksim/core/shackles.hpp"
 
 #include "ksim/ai/blackboard.hpp"
 #include "ksim/core/clock.hpp"
@@ -550,12 +551,8 @@ void Simulation::stepDialogue(std::uint64_t now, TalkProbe* probe)
 						if (const Town* town = townAt_(cage->cx, cage->cz))
 							out.imprisonedBy = town->owner;
 				}
-				// IS_IN_LOCKED_CAGE: the cage's warden squad locked its cages (OURS: one flag per squad, not a per-cage lock).
-				sim_.world().ecs().each([&](const state::SquadInstance& instance, const state::SquadRoutine& routine)
-				{
-					if (instance.homeBuilding == f->cageBuilding && routine.cagesLocked)
-						out.cageLocked = true;
-				});
+				// IS_IN_LOCKED_CAGE: the speaker's own cage reads locked (a warden's Lock order on it, or a cage with no warden promoted).
+				out.cageLocked = sim_.cageDoorLocked(f->cageBuilding, f->cageSlot);
 			}
 			// Within the walls (the gate regions of perception.hpp; DC_WITHIN_TOWN_WALLS's cached +0xa0, an approximation, UNSURE).
 			out.inWalls = sim_.combat_->environment().inWalls(f->x, f->z);
@@ -598,17 +595,7 @@ void Simulation::stepDialogue(std::uint64_t now, TalkProbe* probe)
 			// three locked records are the prisoner shackles (DIALOGUE_CONDITIONS_STATIC 64).
 			if (data_ != nullptr)
 			{
-				if (const state::Inventory* stock = entity.get<state::Inventory>())
-				{
-					for (const state::InventoryEntry& entry : stock->items)
-					{
-						if (entry.slot != state::Inventory::kArmourBase + 5 && entry.slot != state::Inventory::kArmourBase + 9)
-							continue;
-						const kdata::Record* record = data_->find(entry.itemSid);
-						if (record != nullptr && record->boolOr("is locked", false))
-							out.shackles = true;
-					}
-				}
+				out.shackles = wornLockedShackle(data_.get(), entity.get<state::Inventory>()) != nullptr;
 			}
 			out.stat = f->skills.toughness;
 			if (const Town* town = townAt_(f->x, f->z))

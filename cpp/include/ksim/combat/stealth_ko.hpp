@@ -65,4 +65,28 @@ inline double chance(const state::Fighter& assassin, const state::Fighter& victi
 	return heard * 100.0 * std::clamp((attackValue(assassin) - defenceValue(victim) + kChanceBound) / (2.0 * kChanceBound), 0.0, 1.0);
 }
 
+// The exe's inverse lerp of the P/D contest (140885600, rwh.77; the stealth KO's twin 1408852f0 shares it): 100 x (a + b) / 2b with b = 30
+// for a >= 0 and 15 below, a = attack - defence. Never clamped: the caller's roll `rand(0,100) <= chance` is what bounds it.
+inline double contestChance(double advantage) noexcept
+{
+	const double bound = advantage < 0.0 ? 15.0 : 30.0;
+	return 100.0 * (advantage + bound) / (2.0 * bound);
+}
+
+// 140885600(arrester, target): Task_Kidnapping's start roll, 0..100 (unclamped, see contestChance). An incapacitated target that is not
+// a "one bite" body (target+0x278, always 0 here) is an automatic 100. The victim's terms are the stealth KO's, but the last is
+// Strength x CharStats::vf10 (UNSURE: vf10 is not read, 1.0 here) instead of Toughness, and no sensor term applies.
+inline double kidnapChance(const state::Fighter& arrester, const state::Fighter& target) noexcept
+{
+	if (target.dead || target.unconscious || target.down)
+		return 100.0;
+	const double stealth = perception::stealthFraction(target.skills.stealth, target.crouched) * 100.0;
+	const double defence = std::max({attackValue(target),
+		target.skills.thievery * CombatRules::effectiveStat(target, CombatRules::kStatThievery, true) * 0.5,
+		stealth * 0.5,
+		target.skills.defence * CombatRules::effectiveStat(target, CombatRules::kStatDefence, true) * 0.5,
+		target.skills.strength * CombatRules::effectiveStat(target, CombatRules::kStatStrength, true)});
+	return contestChance(attackValue(arrester) - defence);
+}
+
 } // namespace ksim::stealthko

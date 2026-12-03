@@ -11,9 +11,11 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include "tool_args.hpp"
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "kworld_features_dump [--list] [DATA_DIR]", { "--list" });
 	bool list = false;
 	std::string dataDir = KENSHI_DATA;
 	for (int i = 1; i < argc; ++i)

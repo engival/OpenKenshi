@@ -2,6 +2,7 @@
 # cutshadows (kenshi-jj3.3.1): run.sh OUT. One headless run of bar.txt on the bar_lure scenario (OUT/on): the Wanderer inside the Hub bar with the
 # roof cut; the shots must show the room in the roof's shadow (render.cut_shadows is gone, always on: kenshi-jj3.30). scenes.txt: the same switch in --scene-file scenes
 # (the camera alone cuts nothing there: only a character inside does). Port: PORT (47833).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

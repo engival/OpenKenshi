@@ -10,6 +10,7 @@
 #   --port N  the local server's port (default: a free port)
 # Exit 0: the click was held while the server started, then ran and the new-game panel opened; 1: a check failed (the log path is printed);
 # 2: usage (no kclient, no data dir). Run it under tools/headless.sh's GPU selection like every headless run: the tool does that itself.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -u
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

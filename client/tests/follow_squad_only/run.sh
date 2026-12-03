@@ -4,6 +4,7 @@
 #   - Z / F with the NPC as the inspect focus follows the selection (a squad member), never the NPC;
 #   - the same routes on a squad member do follow.
 # Usage: run.sh OUT. PORT, BUILD as follow_target.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

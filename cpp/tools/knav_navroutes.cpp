@@ -27,6 +27,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace
 {
@@ -124,6 +125,7 @@ struct World
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_navroutes TREE LIST | --header", { "--header" });
 	if (argc == 2 && std::strcmp(argv[1], "--header") == 0)
 	{
 		std::fputs(kHeader, stdout);
@@ -178,6 +180,9 @@ int main(int argc, char** argv)
 				{
 					for (std::size_t i = 1; i < plan.points.size(); ++i)
 						length += std::hypot(plan.points[i][0] - plan.points[i - 1][0], plan.points[i][2] - plan.points[i - 1][2]);
+					if (std::getenv("KNAV_ROUTE_POINTS") != nullptr) // dev aid: the route's corners, to see where a way round a shut door runs
+						for (const knav::Point& p : plan.points)
+							std::fprintf(stderr, "point %s %.1f %.1f %.1f\n", r.name.c_str(), p[0], p[1], p[2]);
 					const knav::Point& end = plan.points.back();
 					dxz = std::hypot(end[0] - r.gx, end[2] - r.gz);
 					dy = r.anyY ? 0.0 : end[1] - r.gy;

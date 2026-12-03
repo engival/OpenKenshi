@@ -2,6 +2,7 @@
 # Regression check (kenshi-k16.2.160.1): a sneaking standing character, armed, draws `crouch idle` (the `stealth idle` record), loaded sneaking and after a
 # sneak off / on; unarmed-off shows the standing clip. Fixture scenarios/bar_lure_stealth_arrows (the Wanderer sneaks with a sword).
 # Usage: client/tests/sneakidle/run.sh OUT   Port: PORT (default: a free port). Exit 0 = pass, 1 = fail (loud). Shots in OUT.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

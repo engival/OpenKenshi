@@ -2,6 +2,7 @@
 # loadpose downed (kenshi-k16.2.144): a OpenKenshi-server with downed.kscen and a client script that attacks the Boss, gets the player put down, then
 # quickloads the F5 save taken before the fight (the same player id; SAVE=file: that save as `quicksave` instead). Usage: run_downed.sh OUT KEYFRAME: KEYFRAME is the script frame of the Ctrl+F9 (the player must be
 # down by then; read it from a first run's dump chars). Port: PORT (47831). SCRIPT=downed_save.txt: the F5 is taken while the player is down (acceptance 2, KEYFRAME 4300).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"

@@ -15,6 +15,7 @@
 
 #include "kworld/coords.hpp"
 #include "kworld/gamedata.hpp"
+#include "ksim/core/shackles.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -2012,9 +2013,10 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 		const bool inView = arena != nullptr && arena->find(target) != nullptr && known_.count(target) != 0;
 		// A cage key (kenshi-k16.5.7): a building some character in the session's view is caged in; its bits are 16..18 (SIMLINK.md MENU_ENTRIES).
 		bool cageInView = false;
+		const std::uint64_t cageTarget = sim_.cageKey(target); // either form: a player building's BUILDING id or the placement key
 		if (arena != nullptr && !inView && arena->find(target) == nullptr)
 			for (const CombatArena::Member& m : arena->members())
-				if (m.fighter.cageBuilding == target && known_.count(m.id) != 0)
+				if (m.fighter.cageBuilding == cageTarget && known_.count(m.id) != 0)
 					cageInView = true;
 		// A door (kenshi-k16.6.816): bits 19 / 20, the gates of order 60 actions 21 / 11.
 		const bool doorTarget = arena != nullptr && !inView && !cageInView && arena->find(target) == nullptr
@@ -2026,7 +2028,7 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 		if (!reject.empty())
 			break;
 		float chance = -1.0f;
-		const std::uint32_t entries = doorTarget ? sim_.doorMenuEntries(id, target) : cageInView ? sim_.cageMenuEntries(id, target, chance) : sim_.menuEntries(id, target);
+		const std::uint32_t entries = doorTarget ? sim_.doorMenuEntries(id, target) : cageInView ? sim_.cageMenuEntries(id, cageTarget, chance) : sim_.menuEntries(id, target);
 		control = [this, seq, id, target, entries, chance, &out]()
 		{
 			writeMenuEntries(out, sim_.clockTick(), seq, id, target, entries, chance);
@@ -2406,7 +2408,7 @@ void Session::writeCages(RecordWriter& out, std::uint64_t tick, const std::vecto
 		const Simulation::CageView& v = cages[i];
 		out.item();
 		out.u64("id", ids[i]);
-		out.u64("cage", v.cage);
+		out.u64("cage", sim_.cageWireId(v.cage));
 		out.strid("record", strings_.intern(1, v.record));
 		out.u8("flags", v.locked ? 1 : 0);
 		out.u16("level", static_cast<std::uint16_t>(std::clamp(v.level, 0.0, 65535.0)));
@@ -2513,10 +2515,12 @@ void Session::writeItemLock(RecordWriter& out, std::uint64_t tick, const InvReco
 {
 	const Simulation::ShackleLockView view = sim_.shackleLock(record.id);
 	const auto flat = flatEntries(record.inventory);
+	// The entry the sim reads the lock from (the shared rule: slot 9 or 5, an `is locked` record); the worn items come first in `flat`.
+	const state::Inventory::Entry* shackle = wornLockedShackle(sim_.gameData().get(), &record.inventory);
 	std::size_t index = 0;
-	while (index < flat.size() && flat[index]->slot != state::Inventory::kArmourBase + 9)
+	while (index < flat.size() && flat[index] != shackle)
 		++index;
-	const std::size_t count = view.worn && index < flat.size() ? 1 : 0;
+	const std::size_t count = view.worn && shackle != nullptr && index < flat.size() ? 1 : 0;
 	out.begin(kItemLock);
 	out.u64("tick", tick);
 	out.u64("id", record.id);

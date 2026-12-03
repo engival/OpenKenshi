@@ -22,6 +22,7 @@
 # HEADLESS_TIMEOUT (default 1800 s here) bounds each run.
 # Exit 0 = the TSan build was built and both runs finished (races are reported, not failed: they are the result). 1 = the build failed, the binary
 # is not TSan-linked, a run crashed, timed out, or a scene never finished loading.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)

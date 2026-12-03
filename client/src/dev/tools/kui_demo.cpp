@@ -3,6 +3,7 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 
+#include "app/helpflag.hpp"
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -7720,6 +7721,14 @@ void cleanup()
 
 sapp_desc sokol_main(int argc, char** argv)
 {
+	if (helpflag::wanted(argc, argv, true))	// before any sokol or window setup
+	{
+		helpflag::print("kui_demo: every UI widget on one screen, drawn with the game's skins and fonts (docs/UI.md). Interactive, or --screenshot for a headless check.\n"
+			"usage: kui_demo [--data DIR] [--size WxH] [--set key=value] [--theme MODDIR]... [--show creator|creator-animal|gear|dialogue|zone|stats|options|prompt|toast|toast-text|squads|overview|mainmenu|gamemenu|gamemenu-exit|load|save|message|trade|food|weapon|blueprint|tag-CASE]\n"
+			"                [--options-tab T] [--options-row R] [--options-search S] [--screenshot out.png] [--help|-h]\n"
+			"Opens a window (headless: client/tools/headless.sh -- kui_demo --screenshot out.png). Env: KENSHI_DATA (game data), the launch guard's KCLIENT_ALLOW_DESKTOP.\n");
+		exit(0);
+	}
 	for (int i = 1; i < argc; i++)
 	{
 		const std::string a = argv[i];

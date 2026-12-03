@@ -17,6 +17,7 @@
 #   Prints the one line the run logs: 'server: shared PATH' or 'server: built (REASON)', the reason being
 #   shared_server.sh's decline ('cpp/ changed', 'no shared binary for <hash8>', ...) or, for a shared one, its rule-3
 #   note ('(w7: cpp/ unchanged since the merge base, ...)'); SERVER never carries that note (kenshi-k16.2.399).
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 pick_server()
 {
 	local tree=$1 fallback=$2 line reason data sim cache

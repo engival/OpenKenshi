@@ -523,7 +523,7 @@ private:
 	bool capOverGround(int v, const P3& A, const P3& V, const P3& B) const;
 	bool linkCandidate(int a, int b) const;
 public:
-	void fixSeams();
+	void fixSeams(const std::vector<Cutter>& cutters);
 private:
 	void conform(std::vector<std::vector<int>>& poly, const std::vector<uint8_t>& dead, std::unordered_map<uint64_t, int>& owner, Stats& st);
 
@@ -3060,8 +3060,11 @@ void Gen::tops(const Params& prm, Stats& st)
 // The seam's vertices stay through the simplifier: a ground vertex a top piece uses, one that lies on a top piece's edge (xz, within
 // characterHeight in height: the band the top's faces cut the ground in), and both ends of a ground border edge that a top piece's corner lies on.
 // Of the last two kinds, one with no top corner on its own xz is held to the line only (`seamLine_`): the simplifier takes it when it is straight
-// on the ground's border, which moves nothing.
-void Gen::fixSeams()
+// on the ground's border, which moves nothing. An interior floor's doorway edges (Cutter::outline) are a seam of the same kind, to a mesh that is not in
+// this one: the ground's border vertices on it are held alike, so the border the cut left on the interior's edge stays on it. The convex border rule
+// took it otherwise: a wedge of ground under 100 u2 between a doorway's edge and the mask carver's line, and the doorway met the ground at a point
+// (kenshi-k16.7.448: zone 16,3, no body of radius 1-4 through the door).
+void Gen::fixSeams(const std::vector<Cutter>& cutters)
 {
 	constexpr double cell = 8, on = kSeamOn;
 	const auto cellOf = [&](double v) { return (int64_t)std::floor(v / cell); };
@@ -3151,6 +3154,47 @@ void Gen::fixSeams()
 			for (const int v : { a, b })
 				if (!fixed_[v] && !seamLine_[v])
 					hold(v);
+	}
+	// the interiors' outlines: a vertex of the ground's border on one, fixed where the outline has a corner
+	std::unordered_map<uint64_t, std::vector<const std::array<P3, 2>*>> outlineCells;
+	for (const Cutter& c : cutters)
+		for (const std::array<P3, 2>& sg : c.outline)
+			for (int64_t cx = cellOf(std::min(sg[0][0], sg[1][0]) - on); cx <= cellOf(std::max(sg[0][0], sg[1][0]) + on); ++cx)
+				for (int64_t cz = cellOf(std::min(sg[0][2], sg[1][2]) - on); cz <= cellOf(std::max(sg[0][2], sg[1][2]) + on); ++cz)
+					outlineCells[cellKeyOf(cx, cz)].push_back(&sg);
+	if (outlineCells.empty())
+		return;
+	const auto onOutline = [&](const P3& q, bool& corner)
+	{
+		bool found = false;
+		const auto it = outlineCells.find(cellKeyOf(cellOf(q[0]), cellOf(q[2])));
+		if (it != outlineCells.end())
+			for (const std::array<P3, 2>* sg : it->second)
+				if (segDist((*sg)[0], (*sg)[1], q) <= on && std::fabs(heightOn((*sg)[0], (*sg)[1], q) - q[1]) <= prm_.characterHeight)
+				{
+					found = true;
+					for (const P3& e : *sg)
+						corner = corner || (std::fabs(e[0] - q[0]) <= on && std::fabs(e[2] - q[2]) <= on);
+				}
+		return found;
+	};
+	for (const auto& [a, b] : dir)
+	{
+		if (dir.count({ b, a }))
+			continue;
+		for (const int v : { a, b })
+		{
+			bool corner = false;
+			if (fixed_[v] || !onOutline(P_[v], corner))
+				continue;
+			if (corner)
+			{
+				fixed_[v] = 1;
+				seamLine_[v] = 0;
+			} else {
+				seamLine_[v] = 1;
+			}
+		}
 	}
 }
 
@@ -4133,7 +4177,7 @@ native::Mesh generate(const Grid& grid, const std::vector<std::array<double, 2>>
 	gen.snapshot("trim");
 	const auto t5 = std::chrono::steady_clock::now();
 	gen.tops(params, st);
-	gen.fixSeams();
+	gen.fixSeams(cutters);
 	gen.snapshot("tops");
 	const auto t6 = std::chrono::steady_clock::now();
 	gen.simplify(st);
@@ -4761,9 +4805,60 @@ std::vector<std::array<double, 3>> linkCorners(const native::Mesh& m, const Tile
 	return out;
 }
 
+std::vector<std::array<std::array<double, 3>, 2>> linkEdges(const native::Mesh& m, const TileLines& tiles)
+{
+	std::vector<std::array<std::array<double, 3>, 2>> out;
+	for (const native::Edge& e : m.edges)
+	{
+		const std::array<double, 3>& a = m.vertices[e.a];
+		const std::array<double, 3>& b = m.vertices[e.b];
+		if (e.linked && e.oppositeFace < 0
+			&& !(tiles.size > 0 && ((a[0] == b[0] && std::remainder(a[0] - tiles.x0, tiles.size) == 0) || (a[2] == b[2] && std::remainder(a[2] - tiles.z0, tiles.size) == 0))))
+			out.push_back({ a, b });
+	}
+	return out;
+}
+
 LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer, const TileLines& tiles, double join, const LatticeLinks* links)
 {
 	LatticeStats stats;
+	// The seam's corners are decided once (kenshi-k16.7.422): a corner this mesh was made with on the very point the other mesh had one goes where the
+	// other mesh's pass put that one, whatever lies nearer. The two then hold one corner set along the seam, and what the columns and the doorway snap
+	// below still do there they do to corners the other mesh never had.
+	if (links != nullptr && !links->moved.empty())
+	{
+		std::map<std::array<double, 3>, std::array<double, 3>> to;
+		for (const auto& [from, at] : links->moved)
+			to.try_emplace(from, at);
+		// (a corner of this mesh's link edges within `join` of one the other mesh had is that corner too: the column rule's one point of the plan)
+		std::vector<uint8_t> onLink(m.vertices.size(), 0);
+		for (const native::Edge& e : m.edges)
+			if (e.linked && e.oppositeFace < 0)
+				onLink[e.a] = onLink[e.b] = 1;
+		for (std::size_t i = 0; i < m.vertices.size(); ++i)
+		{
+			std::array<double, 3>& v = m.vertices[i];
+			const std::array<double, 3>* at = nullptr;
+			if (const auto it = to.find(v); it != to.end())
+				at = &it->second;
+			else if (onLink[i])
+			{
+				double nearest = join;
+				for (const auto& [from, there] : links->moved)
+					if (const double apart = std::hypot(from[0] - v[0], from[1] - v[1], from[2] - v[2]); apart <= nearest)
+					{
+						nearest = apart;
+						at = &there;
+					}
+			}
+			if (at != nullptr && (v[0] != (*at)[0] || v[2] != (*at)[2]))
+			{
+				v[0] = (*at)[0];
+				v[2] = (*at)[2];
+				++stats.seamTaken;
+			}
+		}
+	}
 	// the tile lines in lattice steps (the tile's side and corner are on the lattice)
 	const std::int64_t tileSteps = tiles.size > 0 ? std::llround(tiles.size / cell) : 0;
 	const std::int64_t tileAt[2] = { std::llround(tiles.x0 / cell), std::llround(tiles.z0 / cell) };
@@ -4908,6 +5003,7 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 		for (std::size_t i = 0; i < nv; ++i)
 			copies[{ m.vertices[i][0], m.vertices[i][2] }].push_back((std::uint32_t)i);
 		std::vector<uint8_t> done(nv, 0);
+		const std::vector<std::array<double, 3>> mine = linkCorners(m, tiles);
 		for (const native::Edge& e : m.edges)
 		{
 			if (!e.linked || e.oppositeFace >= 0 || onOneTileLine(m.vertices[e.a], m.vertices[e.b]))
@@ -4927,11 +5023,20 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 					}
 				if (to == nullptr)
 					continue;
+				// one corner of the other mesh is one corner here: it goes to the nearest of this mesh's link corners only (kenshi-k16.7.422: along a
+				// seam of piece outlines two of them lie within `snap` of one, and the farther one, drawn across its own faces, folded them)
+				bool nearer = false;
+				for (const std::array<double, 3>& other : mine)
+					nearer = nearer || ((other[0] != from[0] || other[2] != from[2]) && std::hypot(other[0] - (*to)[0], other[1] - (*to)[1], other[2] - (*to)[2]) < nearest);
+				if (nearer)
+					continue;
 				for (const std::uint32_t copy : copies[{ from[0], from[2] }])
 					if (std::fabs(m.vertices[copy][1] - from[1]) < 0.25 && !done[copy])
 					{
 						stats.linkSnapped += m.vertices[copy][0] != (*to)[0] || m.vertices[copy][2] != (*to)[2];
-						m.vertices[copy] = *to;
+						// (its place in the plan; the height only of a corner at this one's height: across a step each face keeps its own, or it tilts
+						// over its neighbour, kenshi-k16.7.422)
+						m.vertices[copy] = { (*to)[0], std::fabs((*to)[1] - m.vertices[copy][1]) <= meet ? (*to)[1] : m.vertices[copy][1], (*to)[2] };
 						done[copy] = 1;
 					}
 			}
@@ -5067,6 +5172,25 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 		tidy(std::move(c), made);
 		for (std::vector<Corner>& one : made)
 			rings.push_back({ std::move(one), f });
+	}
+	// A ring that went out and back between a streaming-link edge and an edge with a face across leaves that face on the seam: its edge is the link
+	// edge now (kenshi-k16.7.422: a floor piece a hundredth wide along the seam took the link with it, and the floor behind it, no link edge any more,
+	// was never led through the other mesh's corners there).
+	{
+		std::vector<uint8_t> seam(m.edges.size(), 0);
+		bool any = false;
+		for (const auto& [a, b] : collapsed)
+			for (const auto& [link, kept] : { std::pair{ a, b }, std::pair{ b, a } })
+				if (link >= 0 && kept >= 0 && m.edges[(std::size_t)link].linked && m.edges[(std::size_t)link].oppositeEdge < 0 && m.edges[(std::size_t)kept].oppositeEdge >= 0)
+					seam[(std::size_t)m.edges[(std::size_t)kept].oppositeEdge] = any = true;
+		if (any)
+			for (Ring& r : rings)
+				for (Corner& c : r.c)
+					if (wholeOf(c) >= 0 && seam[(std::size_t)wholeOf(c)])
+					{
+						c.linked = true;
+						c.paired = false;
+					}
 	}
 	// corners in an edge's way, until none is
 	std::map<std::array<std::int64_t, 3>, std::uint32_t> over;	// (x, z, height in 1e-3 u) -> a corner made over another, at an edge's own height
@@ -5273,7 +5397,19 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 				if (first && from.linked && links != nullptr && links->on > 0 && !onOneTileLine(m.vertices[a], m.vertices[b]))
 				{
 					const double ex = ends[1][0] - ends[0][0], ez = ends[1][1] - ends[0][1], el = std::hypot(ex, ez);
-					for (const std::array<double, 3>& c : links->corners)
+					// (as the end of an edge that runs along this one: the corner where the other mesh's seam turns off, within `on` of this edge's line
+					// but not on it, bent the edge over the other mesh's faces, kenshi-k16.7.422)
+					std::vector<std::array<double, 3>> ledIn;
+					if (links->edges.empty())
+						ledIn = links->corners;
+					else if (el > 0)
+						for (const auto& [ca, cb] : links->edges)
+							if (runsAlong(ca, cb, ex, ez))
+							{
+								ledIn.push_back(ca);
+								ledIn.push_back(cb);
+							}
+					for (const std::array<double, 3>& c : ledIn)
 					{
 						const double fx = c[0] / cell, fz = c[2] / cell;
 						if (el <= 0 || std::min(ends[0][0], ends[1][0]) - links->on / cell > fx || std::max(ends[0][0], ends[1][0]) + links->on / cell < fx
@@ -5975,7 +6111,7 @@ Cutter zoneSideCutter(const native::Mesh& m, const std::string& label)
 	return c;
 }
 
-Cutter interiorFloorCutter(const native::Mesh& interior, const std::string& label, double reach)
+Cutter interiorFloorCutter(const native::Mesh& interior, const std::string& label, double reach, const std::vector<std::array<float, 4>>* hull, double outsideReach)
 {
 	// The interior's floor as a slab 2 x `reach` thick: a surface `reach` over each floor triangle and one `reach` under it, so the span rule takes
 	// out the ground up to reach - cutBase over the floor. A floor buried under the terrain by less than that left the ground over it, folded on
@@ -5985,11 +6121,21 @@ Cutter interiorFloorCutter(const native::Mesh& interior, const std::string& labe
 	c.min = { 1e300, 1e300, 1e300 };
 	c.max = { -1e300, -1e300, -1e300 };
 	for (const native::Face& f : interior.faces)
+		for (std::uint32_t k = 0; k < f.numEdges; ++k)
+			if (const native::Edge& e = interior.edges[f.startEdge + k]; e.oppositeEdge < 0 && e.linked)
+				c.outline.push_back({ interior.vertices[e.a], interior.vertices[e.b] });
+	for (const native::Face& f : interior.faces)
 		for (std::uint32_t k = 1; k + 1 < f.numEdges; ++k)
 		{
 			std::array<std::array<double, 3>, 3> t = { interior.vertices[interior.edges[f.startEdge].a], interior.vertices[interior.edges[f.startEdge + k].a],
 				interior.vertices[interior.edges[f.startEdge + k + 1].a] };
-			for (const double dy : { reach, -reach })
+			double r = reach;
+			if (hull != nullptr)
+				for (const auto& p : t)
+					for (const std::array<float, 4>& pl : *hull)
+						if (pl[0] * p[0] + pl[1] * p[1] + pl[2] * p[2] > pl[3] + 0.1)
+							r = std::max(r, outsideReach);
+			for (const double dy : { r, -r })
 				for (const auto& p : t)
 				{
 					c.tris.push_back({ p[0], p[1] + dy, p[2] });

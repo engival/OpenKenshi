@@ -150,6 +150,7 @@ struct BuildOrder
 	double qy = 0.0;
 	double qz = 0.0;
 	std::uint8_t floor = 0;
+	bool stand = false; // with `scenario`: still stand it in the world as a real build does (placement, collision, nav, doors, cage sites)
 	bool scenario = false; // Simulation::placeScenarioBuilding: the unlocked, town, overlap and characters-in-way tests are skipped
 };
 

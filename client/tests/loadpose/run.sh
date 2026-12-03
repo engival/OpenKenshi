@@ -1,6 +1,7 @@
 #!/bin/bash
 # loadpose (kenshi-k16.2.144): a client with its own local server, the title's LOAD GAME -> SAVE (a copy of KENSHI_TEST_SAVE, a standing player
 # indoors); the log and the shots show the player's pose in the frames after the load. Usage: run.sh OUT [SAVE]. XDG_DATA_HOME is OUT/xdg.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -5,6 +5,10 @@ the client does, gives one move_to DX units east of the first seen position, set
 to the goal every 5 s, snapshots delivered, and PROFILE (order 120) every 10 s.
 Usage: travel_probe.py PORT SECONDS SPEED DX [RADIUS]
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import socket, struct, sys, time
 
 

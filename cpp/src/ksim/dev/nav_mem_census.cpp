@@ -19,6 +19,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "../../../tools/tool_args.hpp"
 
 namespace
 {
@@ -211,6 +212,7 @@ void row(const char* name, std::uint64_t count, std::uint64_t bytes, std::uint64
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "nav_mem_census TREE [REF.knrp] [THREADS]");
 	if (argc < 2) { std::cerr << "usage: nav_mem_census TREE [REF.knrp] [THREADS]\n"; return 2; }
 	namespace fs = std::filesystem;
 	std::vector<std::string> files;

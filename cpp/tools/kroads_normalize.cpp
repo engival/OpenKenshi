@@ -10,6 +10,7 @@
 #include <exception>
 #include <iostream>
 #include <string>
+#include "tool_args.hpp"
 
 #ifndef KENSHI_DATA
 #define KENSHI_DATA ""
@@ -35,6 +36,7 @@ std::string num(double v)
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "kroads_normalize [--emit] [DATA_DIR [OUT_FILE]]", { "--emit" });
 	try
 	{
 		const bool emit = argc > 1 && std::string(argv[1]) == "--emit";

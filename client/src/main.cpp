@@ -1,4 +1,5 @@
 #include <algorithm>
+#include "app/helpflag.hpp"
 #include "kutil/executable.hpp"
 #include "render/lightbake.hpp"
 #include "render/drawstats.hpp"
@@ -4087,6 +4088,18 @@ using namespace host;	// sokol_main and the global-scope code below see the host
 
 sapp_desc sokol_main(int argc, char* argv[])
 {
+	if (helpflag::wanted(argc, argv, true))	// before the log, the crash dir, the launch guard and any window: usage on stdout, exit 0
+	{
+#ifdef _WIN32
+		_dup2(1, 2);	// (io.h comes with the platform headers)
+#else
+		dup2(1, 2);
+#endif
+		usage();
+		fprintf(stderr, "               [--help|-h]  (this text, on stdout, exit 0; an unknown option prints it on stderr, exit 2)\n"
+			"               env: KENSHI_DATA (game data), KCLIENT_CONFIG (config file), KCLIENT_CONSOLE=1 (Windows console log), HEADLESS_GPU (headless.sh render card)\n");
+		exit(0);
+	}
 	plat::setupLog(argc, argv);	// Windows: the log file, or the console with --console (platform/console.hpp)
 	kutil::crashlog_install((shot_dir().parent_path() / "crashes").string(), "kclient");
 	app.trails.setDumpDir((shot_dir().parent_path() / "trails").string());	// debug.trails_dump's segments (kclient/trails beside the events; k16.19.6.1)

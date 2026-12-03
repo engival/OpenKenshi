@@ -6,6 +6,10 @@
 #   sim   : the sim yaw (simyaw, the newest tick) against the wire heading of that same tick (vhead).
 # Each is split: steady (walk), start (first START_S s of walking), arrival (last ARRIVE_S s of walking); the facing on arrival (drawn yaw 1 s before the stop vs at the end).
 # Usage: analyze_formation.py client.log
+import sys as _sys
+if _sys.argv[1:2] in (["-h"], ["--help"]):
+	print("kenshi-k16.2.183 / k16.2.407: per member from the `log gait players` lines of a formation run: walk straightness (max / mean distance of the drawn position from the\nstart -> end line, u), and yaw vs heading on ONE time base each (deg, over frames with wire speed > 20 u/s: mean abs, p95, max):\n  drawn : the drawn yaw against the heading of the drawn segment (the drawn position's displacement over +-W frames). The drawn yaw is interpolated about\n          3 ticks behind the newest snapshot, so it must not be set against vhead (the newest tick's heading): that reads every turn as a lag (k16.6.133).\n  sim   : the sim yaw (simyaw, the newest tick) against the wire heading of that same tick (vhead).\nEach is split: steady (walk), start (first START_S s of walking), arrival (last ARRIVE_S s of walking); the facing on arrival (drawn yaw 1 s before the stop vs at the end).\nUsage: analyze_formation.py client.log")
+	raise SystemExit(0)
 import math, re, sys, collections
 W = 3          # frames each side for the drawn heading
 START_S = 1.0  # seconds counted as the start-off

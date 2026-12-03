@@ -8,6 +8,10 @@ hero_loss (sum of part_loss).  Exit 77 (ctest skip) when the scenario file is ab
 live in kenshi-inspect) or when ksim_fight itself skips (no navworld); 1 when a gate fails.
 NAVWORLD "-" runs ksim_fight on its default, the runtime mesh; a directory selects that bake.
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import json, os, subprocess, sys, glob
 
 

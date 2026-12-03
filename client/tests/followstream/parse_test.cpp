@@ -1,4 +1,5 @@
 // kfollowparse_test: the follow stream's grammar, records and the original's position store, without a game (docs/FOLLOW_STREAM.md, kenshi-cym.40.2.5).
+#include "app/helpflag.hpp"
 #include <cmath>
 #include <cstdio>
 #include <algorithm>
@@ -14,8 +15,9 @@ static int fails = 0;
 static void check(bool ok, const char* what) { if (!ok) { fprintf(stderr, "kfollowparse_test FAIL: %s\n", what); fails++; } }
 static Status P(const std::string& l, Record& r) { return parse(l, r); }
 
-int main()
+int main(int argc, char** argv)
 {
+	if (helpflag::wanted(argc, argv)) { return helpflag::print("kfollowparse_test: the follow stream grammar, records and position store, without a game.\nusage: kfollowparse_test [--help]\nEnv: none.\n"); }
 	Record r;
 	Line l;
 	check(tokenize("order kind=move ids=1,2 to=1,2,3", l) && l.verb == "order" && l.kv.size() == 3, "tokenize plain");

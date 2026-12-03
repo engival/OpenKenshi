@@ -6,6 +6,7 @@
 # @Name@ by that character's id (charids.sh: a probe run's `dump chars` of the fresh scenario; a name it lacks exits 4).
 # Output: OUT/{server,client}.log, OUT/script.txt, the shots. Exit: the client's status, non-zero also when a scripted shot is missing
 # (runcheck.sh). Binaries: client/build of this tree (BUILD overrides).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"

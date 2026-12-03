@@ -15,6 +15,7 @@
 #include <exception>
 #include <iostream>
 #include <string>
+#include "tool_args.hpp"
 
 // KNAV_REFPACK=FILE: the original's regenerated meshes (the reference pack) in place of the shipped tile
 static std::vector<knav::native::Mesh> loadZone(const std::string& dir, int i, int j)
@@ -26,6 +27,7 @@ static std::vector<knav::native::Mesh> loadZone(const std::string& dir, int i, i
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_hkt_dump MODE ARGS... (modes: scalars edges faces facedata gaps mesh; see the source header)");
 	try
 	{
 		if (argc < 6 && !(argc >= 4 && (std::string(argv[1]) == "edges" || std::string(argv[1]) == "faces" || std::string(argv[1]) == "facedata" || std::string(argv[1]) == "gaps" || std::string(argv[1]) == "mesh")))

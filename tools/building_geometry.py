@@ -11,6 +11,10 @@ Chain: zone '0-buildinglist' instance -> BUILDING (target sid) -> refs 'parts' -
 	(x, terrain(x, z) + y, z) + R(qw, qx, qy, qz) * (scale * v_ogre), scale = BUILDING float 'scale'.
 Needs kmod.py, terrain.py, collision.py, ogre_mesh.py next to it. Standard library only.
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import sys, os, re, struct, collections, hashlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kmod, terrain, collision, ogre_mesh

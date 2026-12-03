@@ -95,6 +95,10 @@ void roundTrip()
 	const double elapsed = rig.sim.lockFind(true, picker)->elapsed;
 	test::require(elapsed > 0.0 && elapsed < 5.0 && !rig.sim.lockFind(true, picker)->open, "the half-picked timer is not mid-interval");
 
+	// Two cages a keeper's Lock order locked (v133, 195 / 77: LockStates::cages); the third (slot 1) was not.
+	rig.sim.setCageKeyLocked(site->key, 0, true);
+	rig.sim.setCageKeyLocked(site->key, 2, true);
+
 	const std::string path = std::string(KSIM_BINARY_DIR) + "/ksim_lock_save.save";
 	const std::uint64_t held = rig.sim.stateHash();
 	rig.sim.saveGame(path);
@@ -105,13 +109,20 @@ void roundTrip()
 	test::require(cut != nullptr && cut->hardness == hardness && !cut->open, "the half-cut hardness changed in the save");
 	const Simulation::LockRecord* pick = loaded.lockFind(true, picker);
 	test::require(pick != nullptr && pick->elapsed == elapsed && pick->attempts == 0, "the half-picked timer changed in the save");
+	test::require(loaded.cageKeyLocked(site->key, 0) && loaded.cageKeyLocked(site->key, 2) && !loaded.cageKeyLocked(site->key, 1),
+		"the keeper's cage locks changed in the save");
 	std::remove(path.c_str());
 
-	// The previous version (v87, the one that introduced LockStates) is the only older one a build reads, and it carries the lock state.
+	// The previous version is the only older one a build reads, and it carries the lock state; the per-cage locks only from kCageLockVersion on.
 	const std::string old = std::string(KSIM_BINARY_DIR) + "/ksim_lock_save_prev.save";
 	writeSaveFile(old, rig.sim.world().ecs(), rig.sim.world().loadOrder(), {}, kSaveVersion - 1);
 	Simulation legacy = Simulation::loadGame(KENSHI_DATA, kworld::vanillaLoadOrder(KENSHI_DATA), old, false, nullptr, RegionConfig{});
 	test::require(legacy.lockFind(true, cutter) != nullptr, "the previous version's save lost the lock state");
+	if constexpr (kSaveVersion - 1 >= kCageLockVersion)
+		test::require(legacy.cageKeyLocked(site->key, 0) && legacy.cageKeyLocked(site->key, 2) && !legacy.cageKeyLocked(site->key, 1),
+			"the previous version's save changed the keeper's cage locks");
+	else
+		test::require(!legacy.cageKeyLocked(site->key, 0), "the previous version's save invented a cage lock");
 	std::remove(old.c_str());
 	std::cout << "  lock state: open cage, half-cut and half-picked shackles survive save / load, and the previous version's save too\n";
 }

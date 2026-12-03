@@ -21,6 +21,7 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace
 {
@@ -254,6 +255,7 @@ void heightError(const Mesh& m, const kworld::Heightmap& terrain, Total& t, cons
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_terrain_first [--data DIR] [--threads N] [--world] [--step N] [--eval] [--outliers] [--dump] [--cut N] [--tiles ...] [--zones ...] [--cfg ...]", { "--cfg", "--cut", "--data", "--dump", "--eval", "--outliers", "--step", "--threads", "--tiles", "--world", "--zones" });
 	std::string data = KENSHI_DATA;
 	int threads = 4, step = 8;
 	bool world = false, eval = false, tiles = false, cut = false;

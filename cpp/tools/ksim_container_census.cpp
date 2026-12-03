@@ -22,6 +22,7 @@
 #include <map>
 #include <string>
 #include <tuple>
+#include "tool_args.hpp"
 
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined
@@ -73,8 +74,9 @@ void count(Tally& tally, const MeshNavigator& nav, const Thing& thing, const std
 
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_container_census (no arguments)");
 	try
 	{
 		const kworld::LoadOrder order = kworld::resolveLoadOrder(KENSHI_DATA, "");

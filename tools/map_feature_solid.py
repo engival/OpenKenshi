@@ -9,6 +9,10 @@ rock). Records are ranked by their largest solid area; the N largest (and --also
 mode. Per point: shipped world faces over it and the face height against the terrain (a face within 3 u of the terrain = ground
 walked through the rock; a face above it = a top; none = a hole).
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import argparse, collections, math, os, subprocess, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

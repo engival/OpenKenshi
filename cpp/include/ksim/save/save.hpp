@@ -121,7 +121,9 @@ namespace ksim {
 // 142: chaseY / followSeenY / mount y / gate post y (task ds/k16.7.410): see save_version.hpp.
 // 143: BoardStates::Entry::smellY (task ds/k16.7.413): see save_version.hpp.
 // 144: Fighter::fistsDrawn (task ds/k16.6.654): see save_version.hpp.
-inline constexpr std::uint32_t kSaveVersion = kFistsVersion; // the newest gate: a later bump adds its own constant there and points this at it
+// 145: LockStates::cages (task ds/k16.6.12.10); 146: state::GateDuty removed from the component list (task ds/k16.6.497): see save_version.hpp.
+// 147: RunStates::arriveUntil (task ds/k16.6.870): see save_version.hpp.
+inline constexpr std::uint32_t kSaveVersion = kGateClosedVersion; // the newest gate: a later bump adds its own constant there and points this at it
 
 class SaveError : public std::runtime_error
 {

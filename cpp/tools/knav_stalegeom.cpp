@@ -32,6 +32,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined
@@ -57,6 +58,7 @@ void emit(const char* kind, kworld::ZoneCell cell, const std::vector<knav::Baked
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_stalegeom MODE ARGS... (modes: --leg --native --orphans --polys --door --zone --control; see the source)", { "--control", "--door", "--leg", "--native", "--orphans", "--polys", "--zone" });
 	namespace fs = std::filesystem;
 	const std::string dir = knav::native::navtilesDir(KENSHI_DATA);
 	if (!fs::is_directory(dir) || argc < 2)

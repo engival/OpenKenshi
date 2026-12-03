@@ -10,6 +10,10 @@ and the end of the flash are both readable.
 
     measure.py OUT/mode [OUT/mode]      # shots fNNN.png; prints the two series and first/last lit frames
 """
+import sys as _sys
+if _sys.argv[1:2] in (["-h"], ["--help"]):
+	print(__doc__.strip())
+	raise SystemExit(0)
 import glob
 import os
 import sys

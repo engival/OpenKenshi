@@ -3,6 +3,10 @@
 # Images are NAME.webp (lossless, the Linux default) or NAME.png (screenshot.format=png); baselines may be either. A scene that
 # passes keeps no image in OUTDIR (kenshi-k16.2.470.1): its row says "unchanged: NAME = <baseline file>" and summary.txt lists it;
 # only changed / new / FAIL scenes keep image, sheet and the overview. KEEP_ALL=1 (scene_test.sh --keep-all) keeps everything.
+import sys as _sys
+if _sys.argv[1:2] in (["-h"], ["--help"]):
+	print('Compares scene-test output with the baseline and builds contact sheets. Called by scene_test.sh:\n  scene_compare.py OUTDIR BASEDIR BLESS SCENES_FILE [KEEP_ALL]\nImages are NAME.webp (lossless, the Linux default) or NAME.png (screenshot.format=png); baselines may be either. A scene that\npasses keeps no image in OUTDIR (kenshi-k16.2.470.1): its row says "unchanged: NAME = <baseline file>" and summary.txt lists it;\nonly changed / new / FAIL scenes keep image, sheet and the overview. KEEP_ALL=1 (scene_test.sh --keep-all) keeps everything.')
+	raise SystemExit(0)
 import json, math, os, shutil, sys
 from PIL import Image, ImageChops, ImageDraw
 

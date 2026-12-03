@@ -1,6 +1,6 @@
 // One nest-source rule (ksim/world/nest_sources.hpp) for placement, the default-world spawner and the wilderness spawner, judged on the
 // game's facts: a unique NPC dead in the world's WorldEventState (not at its default) turns a nest TOWN off as a source. The shared
-// function sees it, and so does a WildernessSpawner built on that world (its slots' nest quota drops); a scratch world could not.
+// function sees it. (The wilderness spawner judges the state at each pick, not at build: ksim_wilderness_gates.)
 #include "ksim/core/state.hpp"
 #include "ksim/world/nest_sources.hpp"
 #include "ksim/world/wilderness.hpp"

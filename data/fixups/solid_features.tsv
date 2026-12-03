@@ -1,0 +1,5 @@
+# kenshi-solid-features 1
+# MAP_FEATURES records with a drawn mesh and no collision file that are solid for us (kworld/collision.hpp readSolidFeatures; kenshi-ffmi.38).
+# The original walks through them. One record per line: stringID, tab, note. Add a record only after its placements were looked at:
+# docs/reference/MAP_FEATURE_NOCOLLISION_STATIC.md lists every candidate and where it stands.
+2698-Newwworld.mod	Canyonland_Zone_Cliffblock_Pillar03, 6 placements; the pillar at the east end of Squin's Defensive Wall IV (-63499, 17330) and Greyshelf (42930, 65067), user 2026-12-03: "a clear kenshi bug"

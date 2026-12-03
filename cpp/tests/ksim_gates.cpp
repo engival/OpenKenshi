@@ -10,7 +10,7 @@
 //     speed`); a gate with no crew, or a crew of another faction at a locked gate, stays shut; nothing closes a gate (the owner
 //     loses a town and defends: the book does not change);
 //  3. (kenshi-k16.6.12.3) the post is taken through the squad's package row for MAN_THE_GATE 180 (goalsel over the row's tier, weight
-//     and window, the goap row's utility): the crews' ManGate score is the row's, not a constant. The full-detail GateDuty system
+//     and window, the goap row's utility): the crews' ManGate score is the row's, not a constant. The full-detail gate-duty system
 //     this section once tested is deleted (nothing in production set it);
 //  4. the binding (GATE_CREWS_LIVE.md section 5): a crew's home gate is its gate at spawn; a stale own gate falls back to the home
 //     building's gate; a removed gate falls back to the town's nearest free gateway; a duplicate is never made (the second crew
@@ -721,6 +721,86 @@ int main()
 			straight.save(b);
 			test::require(a.str() == b.str(), "the saves differ after continuing");
 			std::cout << "save: " << gone << " gates gone, " << crewsLeft << " crews left, " << rebound << " rebound; hash identical after load and continue\n";
+		}
+
+		// ---- 2d. a save between a player's close and the crew's reopen (k16.6.709): the stamp is saved ----
+		{
+			const auto fakeFor = [&](Simulation& sim)
+			{
+				auto nav = std::make_shared<FakeNavigator>();
+				enable(sim, nav);
+				return nav;
+			};
+			Simulation straight = newGame(order, 1);
+			fakeFor(straight);
+			runSeconds(straight, 120.0);
+			const DoorData data = *DoorData::fromWorld(straight.world());
+			std::uint64_t key = 0;
+			double moveSpeed = 1.0;
+			bool locks = false;
+			flecs::entity crewSquad;
+			std::map<std::string, flecs::entity_t> factions;
+			straight.world().ecs().each([&](flecs::entity entity, const state::FactionState& faction) { factions[faction.templateSid] = entity.id(); });
+			for (const Crew& crew : crewsOf(straight))
+				if (key == 0 && straight.ai()->doorSystem()->townOf(crew.crew.gate) != 0)
+					for (const DoorSite& site : data.sites)
+						if (site.key == crew.crew.gate && factions.count(site.ownerFaction) != 0)
+						{
+							key = site.key;
+							moveSpeed = site.moveSpeed;
+							locks = site.alwaysLocks;
+							crewSquad = entityOf(straight, crew.entity);
+						}
+			if (key != 0) // the door's own faction's crew, the only one that can unlock it
+			{
+				state::SquadInstance squad = *crewSquad.get<state::SquadInstance>();
+				squad.faction = state::EntityRef{factions.at([&] { for (const DoorSite& site : data.sites) if (site.key == key) return site.ownerFaction; return std::string(); }())};
+				crewSquad.set<state::SquadInstance>(squad);
+			}
+			test::require(key != 0, "no crewed gate with a town and an owner faction");
+			const auto doorOf = [&](Simulation& sim)
+			{
+				flecs::entity found;
+				sim.world().ecs().each([&](flecs::entity entity, const state::Door& door) { if (door.key == key) found = entity; });
+				return found;
+			};
+			flecs::entity door = doorOf(straight);
+			if (!door.is_valid())
+			{
+				state::Door fresh;
+				fresh.key = key;
+				fresh.gate = true;
+				fresh.moveSpeed = moveSpeed;
+				door = straight.spawnDoor(fresh);
+			}
+			state::Door shutDoor = *door.get<state::Door>();
+			shutDoor.state = locks ? 2 : 1;
+			++shutDoor.version;
+			door.set<state::Door>(shutDoor);
+			runSeconds(straight, 1.0);
+			test::require(doorOf(straight).get<state::Door>()->state == shutDoor.state, "the crew reopened the gate within a second");
+			std::ostringstream saved;
+			straight.save(saved);
+			std::istringstream in(saved.str());
+			Simulation loaded = Simulation::restore(World::load(KENSHI_DATA), in, {}, false, nullptr, straight.gameData());
+			fakeFor(loaded);
+			test::require(loaded.stateHash() == straight.stateHash(), "the hash changed across save and load");
+			const std::uint64_t limit = static_cast<std::uint64_t>(std::ceil((0.8 / moveSpeed + (locks ? 3.33 : 0.0) + 3.0) / kTickSeconds)) + 80;
+			const auto reopenTick = [&](Simulation& sim)
+			{
+				for (std::uint64_t tick = 0; tick < limit; ++tick)
+				{
+					sim.run(1);
+					if (doorOf(sim).get<state::Door>()->state == 0)
+						return tick;
+				}
+				throw std::runtime_error("the crew never reopened the gate");
+			};
+			const std::uint64_t at = reopenTick(straight);
+			const std::uint64_t atLoaded = reopenTick(loaded);
+			test::require(at == atLoaded, "the crew reopened at tick +" + std::to_string(atLoaded) + " after a load, +" + std::to_string(at) + " in the straight run");
+			test::require(loaded.stateHash() == straight.stateHash(), "state hash differs after the reopen");
+			std::cout << "save mid-close: the crew reopens at +" << at << " ticks in both runs, hash identical\n";
 		}
 
 		std::cout << "ksim_gates ok\n";

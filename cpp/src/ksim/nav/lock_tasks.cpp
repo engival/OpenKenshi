@@ -14,6 +14,7 @@
 #include "ksim/world/interact.hpp"
 
 #include "kdata/gamedata.hpp"
+#include "ksim/core/shackles.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -37,12 +38,9 @@ constexpr std::int32_t kItemFunctionTool = 9; // ITEM `item function` 9 TOOL (GA
 const kdata::Record* Simulation::shackleRecord(std::uint64_t wearer) const
 {
 	const flecs::entity entity = gameData_ != nullptr ? fighterEntity(wearer) : flecs::entity();
-	const state::Inventory* held = entity.is_valid() ? entity.get<state::Inventory>() : nullptr;
-	if (held != nullptr)
-		for (const state::Inventory::Entry& entry : held->items)
-			if (entry.slot == state::Inventory::kArmourBase + 9)
-				if (const kdata::Record* record = gameData_->find(entry.itemSid); record != nullptr && record->boolOr("is locked", false))
-					return record;
+	const kdata::Record* record = nullptr;
+	if (wornLockedShackle(gameData_.get(), entity.is_valid() ? entity.get<state::Inventory>() : nullptr, &record) != nullptr)
+		return record;
 	return gameData_ != nullptr ? gameData_->find("SHACKLES") : nullptr;
 }
 
@@ -60,15 +58,8 @@ double Simulation::shackleHardness(std::uint64_t wearer) const
 
 bool Simulation::shacklesWorn(std::uint64_t wearer) const
 {
-	const kdata::Record* record = gameData_ != nullptr ? gameData_->find("SHACKLES") : nullptr;
-	const flecs::entity entity = fighterEntity(wearer);
-	const state::Inventory* held = record != nullptr && entity.is_valid() ? entity.get<state::Inventory>() : nullptr;
-	if (held == nullptr)
-		return false;
-	for (const state::Inventory::Entry& entry : held->items)
-		if (entry.itemSid == record->stringID && entry.slot == state::Inventory::kArmourBase + 9)
-			return true;
-	return false;
+	const flecs::entity entity = gameData_ != nullptr ? fighterEntity(wearer) : flecs::entity();
+	return wornLockedShackle(gameData_.get(), entity.is_valid() ? entity.get<state::Inventory>() : nullptr) != nullptr;
 }
 
 const Simulation::LockRecord* Simulation::lockFind(bool shackles, std::uint64_t id) const
@@ -118,21 +109,19 @@ bool Simulation::shacklesLocked(std::uint64_t wearer) const
 
 void Simulation::removeShackles(std::uint64_t wearer)
 {
-	const kdata::Record* record = gameData_ != nullptr ? gameData_->find("SHACKLES") : nullptr;
 	flecs::entity entity = fighterEntity(wearer);
 	state::Fighter* f = combat_ != nullptr ? combat_->find(wearer) : nullptr;
-	const state::Inventory* held = record != nullptr && entity.is_valid() ? entity.get<state::Inventory>() : nullptr;
-	if (held == nullptr || f == nullptr)
+	const state::Inventory* held = entity.is_valid() ? entity.get<state::Inventory>() : nullptr;
+	const state::Inventory::Entry* entry = wornLockedShackle(gameData_.get(), held);
+	if (entry == nullptr || f == nullptr)
 		return;
+	const std::uint8_t entrySlot = entry->slot;
+	const int slot = entrySlot - state::Inventory::kArmourBase;
 	state::Inventory inventory = *held;
-	const auto worn = std::find_if(inventory.items.begin(), inventory.items.end(), [&](const state::Inventory::Entry& entry)
-		{ return entry.itemSid == record->stringID && entry.slot == state::Inventory::kArmourBase + 9; });
-	if (worn == inventory.items.end())
-		return;
-	inventory.items.erase(worn);
+	inventory.items.erase(std::find_if(inventory.items.begin(), inventory.items.end(), [&](const state::Inventory::Entry& e) { return e.slot == entrySlot; })); // a worn slot holds one entry
 	++inventory.version;
 	entity.set<state::Inventory>(std::move(inventory));
-	f->armour.erase(std::remove_if(f->armour.begin(), f->armour.end(), [](const state::FighterArmour& p) { return p.slot == 9; }), f->armour.end());
+	f->armour.erase(std::remove_if(f->armour.begin(), f->armour.end(), [&](const state::FighterArmour& p) { return p.slot == slot; }), f->armour.end());
 	lockErase(true, wearer);
 	if (f->slaveState == 1)
 		setSlaveState(wearer, 2); // OURS (UNSURE): the unchained slave is an escaping one, as after 207's leave
@@ -236,7 +225,7 @@ bool Simulation::lockProgress(std::uint64_t id, TaskProgressRow& row) const
 	if (task != routines::task::PickLock && task != routines::task::CutLock)
 		return false;
 	const state::Fighter* target = victim != 0 && victim != id ? combat_->find(victim) : f;
-	if (target == nullptr || target->cageBuilding == 0 || !cageDoorLocked(target->cageBuilding))
+	if (target == nullptr || target->cageBuilding == 0 || !cageDoorLocked(target->cageBuilding, target->cageSlot))
 		return false;
 	if (target != f && std::hypot(f->x - target->x, f->z - target->z) > lockReach(*target, true))
 		return false; // still walking
@@ -290,7 +279,7 @@ Simulation::LockStep Simulation::stepLockTask(std::uint64_t id, std::uint16_t ta
 		// 133 (mode 0): the plain leave; its precondition is the open door (item28 b2).
 		if (f->cageBuilding == 0)
 			return LockStep::Done;
-		if (cageDoorLocked(f->cageBuilding))
+		if (cageDoorLocked(f->cageBuilding, f->cageSlot))
 			return LockStep::Refused;
 		leaveCage(id, task, false);
 		return LockStep::Done;
@@ -353,7 +342,7 @@ Simulation::LockStep Simulation::stepLockTask(std::uint64_t id, std::uint16_t ta
 			lock->hardness = cageLockHardness(building);
 		level = cageLockLevel(building);
 	}
-	if (lock->open || (!shackles && !cageDoorLocked(building)))
+	if (lock->open || (!shackles && !cageDoorLocked(building, target->cageSlot)))
 		return LockStep::Done;
 	// The tools the cut needs (hasTools): ours is a carried TOOL item (UNSURE).
 	if ((task == routines::task::CutLock || task == routines::task::CutShackles) && !carriesKit(id, kItemFunctionTool))
@@ -490,6 +479,8 @@ Simulation::ShackleLockView Simulation::shackleLock(std::uint64_t wearer) const
 
 std::string Simulation::checkShackleAction(std::uint64_t actor, std::uint64_t wearer, std::uint8_t action) const
 {
+	if (action >= kPickCageAction)
+		wearer = cageKey(wearer);
 	const state::Fighter* f = combat_ != nullptr ? combat_->find(actor) : nullptr;
 	const bool cage = action >= kPickCageAction;
 	if (f == nullptr || action < kPickShacklesAction || action > kBreakCageAction
@@ -502,6 +493,8 @@ std::string Simulation::checkShackleAction(std::uint64_t actor, std::uint64_t we
 
 std::string Simulation::orderShackleAction(std::uint64_t actor, std::uint64_t wearer, std::uint8_t action)
 {
+	if (action >= kPickCageAction)
+		wearer = cageKey(wearer);
 	if (std::string reason = checkShackleAction(actor, wearer, action); !reason.empty())
 		return reason;
 	// A pick (15 / 18) whose chance is at the floor is unplannable, like a door pick (rwh.178 precondition 167): accepted, then
@@ -584,6 +577,131 @@ bool Simulation::orderLockTask(std::uint64_t id, std::uint16_t task, std::uint64
 		return false;
 	lockOrders_[id] = LockOrder{task, victim};
 	return true;
+}
+
+bool Simulation::cageKeyLocked(std::uint64_t building, std::uint16_t slot) const
+{
+	const state::LockStates* held = world_.ecs().get<state::LockStates>();
+	if (held == nullptr)
+		return false;
+	for (const state::LockStates::CageLock& mark : held->cages)
+		if (mark.building == building && mark.slot == slot)
+			return true;
+	return false;
+}
+
+void Simulation::setCageKeyLocked(std::uint64_t building, int slot, bool locked)
+{
+	if (locked && slot >= 0)
+	{
+		if (cageKeyLocked(building, static_cast<std::uint16_t>(slot)))
+			return;
+		if (world_.ecs().get<state::LockStates>() == nullptr)
+			world_.ecs().set<state::LockStates>({});
+		world_.ecs().get_mut<state::LockStates>()->cages.push_back({building, static_cast<std::uint16_t>(slot)});
+		return;
+	}
+	if (world_.ecs().get<state::LockStates>() == nullptr)
+		return;
+	std::erase_if(world_.ecs().get_mut<state::LockStates>()->cages,
+		[&](const state::LockStates::CageLock& mark) { return mark.building == building && (slot < 0 || mark.slot == slot); });
+}
+
+const routines::SiteEntry* Simulation::firstUnlockedCage(std::uint64_t home, const routines::SiteIndex& sites) const
+{
+	// A building opened as a whole (a picked, cut, forced or released lock) has every cage unlocked: the marks do not count while it stands.
+	const LockRecord* opened = lockFind(false, home);
+	const bool open = opened != nullptr && opened->open;
+	for (const routines::SiteEntry* cage : sites.sitesOf(home, routines::SiteKind::Cage))
+		if (open || !cageKeyLocked(home, cage->site.slot))
+			return cage;
+	return nullptr;
+}
+
+std::vector<std::uint16_t> Simulation::cageSlotsOf(std::uint64_t building) const
+{
+	std::vector<std::uint16_t> slots;
+	if (residentData_ != nullptr)
+		for (const routines::SiteEntry* cage : residentData_->sites.sitesOf(building, routines::SiteKind::Cage))
+			slots.push_back(cage->site.slot);
+	return slots;
+}
+
+bool Simulation::orderCageLock(std::uint64_t keeper, const routines::SiteEntry& cage)
+{
+	if (combat_ == nullptr || combat_->find(keeper) == nullptr)
+		return false;
+	if (const auto running = cageLockOrders_.find(keeper); running != cageLockOrders_.end())
+		return running->second.building == cage.site.object && running->second.slot == cage.site.slot; // the last order is still running
+	CageLockOrder order;
+	order.building = cage.site.object;
+	order.slot = cage.site.slot;
+	order.x = cage.x;
+	order.z = cage.z;
+	order.since = clockTick();
+	cageLockOrders_[keeper] = order;
+	std::ostringstream line;
+	line << "lock 77 member " << keeper << " ordered cage " << cage.site.object << ":" << cage.site.slot << " at " << std::lround(cage.x) << "," << std::lround(cage.z)
+		 << " from " << std::lround(combat_->find(keeper)->x) << "," << std::lround(combat_->find(keeper)->z);
+	logTask(line.str());
+	return true;
+}
+
+void Simulation::stepCageLockOrders(const std::function<bool(std::uint64_t, double, double)>& walk)
+{
+	constexpr double kReach = 4.0; // as the walk's own arrival (world_tasks kBodyReach)
+	constexpr double kGiveUpSeconds = 120.0;
+	constexpr double kNearest = 40.0;
+	for (auto it = cageLockOrders_.begin(); it != cageLockOrders_.end();)
+	{
+		const std::uint64_t id = it->first;
+		CageLockOrder& order = it->second;
+		state::Fighter* f = combat_->find(id);
+		if (f == nullptr || f->dead || f->unconscious || f->down || f->carriedBy != 0)
+		{
+			it = cageLockOrders_.erase(it);
+			continue;
+		}
+		if (!order.arrived && std::hypot(f->x - order.x, f->z - order.z) > kReach)
+		{
+			if (!f->walking())
+			{
+				if (static_cast<double>(ticksSince(clockTick(), order.since)) * kTickSeconds > kGiveUpSeconds)
+				{
+					logTask("lock 77 member " + std::to_string(id) + " gave up cage " + std::to_string(order.slot) + " at " + std::to_string(std::lround(f->x)) + "," + std::to_string(std::lround(f->z)));
+					it = cageLockOrders_.erase(it);
+					continue;
+				}
+				// No walk to set = as near as the mesh gets (a cage spot inside its bars is off the mesh, up to kNearest away): lock from there.
+				if (clockTick() % kSquadIntervalTicks == 0 && !walk(id, order.x, order.z)
+					&& std::hypot(f->x - order.x, f->z - order.z) <= kNearest)
+					order.arrived = true;
+			}
+			++it;
+			continue;
+		}
+		f->clearRoute();
+		f->forwardSpeed = 0.0;
+		f->lateralSpeed = 0.0;
+		order.elapsed += kTickSeconds;
+		if (order.elapsed < kUnlockSeconds)
+		{
+			++it;
+			continue;
+		}
+		// Task_LockDoor::tick 140337670: the lock is written on the cage's own Lock. A building opened as a whole is unlocked cage by cage again.
+		if (const LockRecord* opened = lockFind(false, order.building); opened != nullptr && opened->open)
+		{
+			lockErase(false, order.building);
+			setCageKeyLocked(order.building, -1, false);
+		}
+		setCageKeyLocked(order.building, order.slot, true);
+		++townStats_.cagesLocked;
+		std::ostringstream line;
+		line << "lock 77 member " << id << " locked cage " << order.building << ":" << order.slot;
+		logTask(line.str());
+		it = cageLockOrders_.erase(it);
+	}
 }
 
 }

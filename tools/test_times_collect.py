@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Turns tools/test_times.sh's <outdir>/raw into <outdir>/times.tsv (kenshi-k16.15.54). Usage: test_times_collect.py <outdir> <build-dir> [<outdir2>]
 With outdir2 (a later run of a subset, same layout), a test found there takes its phase columns and cpu2_s / wall2_s from it."""
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import json, os, re, subprocess, sys
 
 out, build = sys.argv[1], sys.argv[2]

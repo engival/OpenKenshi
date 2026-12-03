@@ -6,6 +6,7 @@
 # snapshot and its per-frame advance, and the harness share of the worst step (a scripted frame is a fixed 1/60 s of sim clock whatever it
 # really took, so a slow frame's catch-up is not the stutter a live run shows). table.txt collects the runs' RUN lines plus their frame
 # wall time and snapshot rate. Shots: none. Ports: PORT.. (default: a free one, one per speed).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

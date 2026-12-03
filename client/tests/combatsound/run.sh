@@ -8,6 +8,7 @@
 # one `combat sound` line (kenshi-k16.2.308); beak with none prints a GAP line and exits 1. The beak world fights on its own, so its ids are
 # probed on a throwaway server: a probe on the measured server would spend the world's only hit before the measured client exists
 # (kenshi-k16.2.315).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 export KCLIENT_FRAMELOG=hud	# the "hud" log lines this test parses are opt-in (kenshi-jvhw)
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"

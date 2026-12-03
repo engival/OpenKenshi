@@ -9,6 +9,7 @@
 #                                           resolved: @NAME@ is the first character named NAME, @NAME#N@ the Nth (id order); non-zero (a message per name) when
 #                                           one of them is absent. Names hold anything but @ and #. Comment lines (leading #) are left alone, so a
 #                                           header may name the placeholders in prose (k16.2.308: lock.txt's header cost a run).
+. "$(dirname "${BASH_SOURCE[0]}")/../tools/help.sh"; help_flag "$@"
 probe_char_ids() {
 	local build=$1 tree=$2 port=$3 ids=$4 d
 	d=$(dirname "$ids")

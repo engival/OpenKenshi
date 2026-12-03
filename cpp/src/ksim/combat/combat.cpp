@@ -3993,6 +3993,14 @@ struct CombatArena::Ctx
 				double px = 0.0;
 				double pz = 0.0;
 				standOffPush(n->walker(), f.y, f.x, f.z, px, pz);
+				// Drop only the part of the push that runs against the step: it must not give back the step's progress (a walker at an ore
+				// deposit's use point stood there for good, kenshi-k16.15.79), but the sideways ease off the ring stays (k16.6.548).
+				const double vv = v.x * v.x + v.z * v.z;
+				if (vv > 1e-12)
+				{
+					const double d = (px * v.x + pz * v.z) / vv;
+					if (d < 0.0) { px -= d * v.x; pz -= d * v.z; }
+				}
 				shift(f, px, pz);
 			}
 			if (pw)

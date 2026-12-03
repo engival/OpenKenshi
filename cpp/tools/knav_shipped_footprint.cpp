@@ -14,6 +14,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 using knav::native::Mesh;
 
@@ -125,8 +126,9 @@ std::vector<Mesh> loadZone(const std::string& dir, int i, int j)
 	return pack != nullptr ? knav::native::loadRefPackZone(pack, i, j) : knav::native::loadTile(dir, i, j);
 }
 
-int main()
+int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_shipped_footprint < QUERIES (lines on stdin: \"P label zx zz x z\" ...)");
 	const std::string dir = knav::native::navtilesDir(std::string(KENSHI_DATA));
 	std::map<std::pair<int, int>, std::vector<Mesh>> zones;
 	std::string line;

@@ -8,6 +8,10 @@ Per zone: our walkable area (outdoor + interiors, xz u2) against the shipped nav
 sits. A zone whose shipped zone hash is stale is no reference (the original rebakes it on load): named, not compared.
 With --base (the same tool's lines from the base build): what moved in or out of 10 %, and the bake time of both.
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import sys
 
 

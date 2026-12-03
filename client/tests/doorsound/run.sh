@@ -2,6 +2,7 @@
 # Door and building sounds (kenshi-h2v.29.8): run.sh OUT. bar_lure: the Wanderer walks into the Hub bar through its door. OUT/client.log has the `combat sound:`
 # lines (every SimView sound cue: Door_Open, Door_Shut, Character_*), the audio thread's `audio: Enter_Building ...` / `Leave_Building` lines and the
 # voices; OUT/mix.wav is the KAUDIO_WAV render. Port: PORT (default: a free port).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

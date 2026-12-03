@@ -1,6 +1,7 @@
 #!/bin/bash
 # carrylabel (kenshi-pgvp, k16.2.517): run.sh OUT. slavers_downed: the Wanderer is put down and carried by the caravan. `dump namelabel id=` lines in OUT/client.log pair the sim's carrier with
 # whether the name tag was drawn: carried -> no tag, not carried -> tag, both states must occur. Shots OUT/s_*.png. Port: PORT. Exit 4: a character is missing from the probe.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"

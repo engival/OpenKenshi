@@ -106,7 +106,7 @@ std::shared_ptr<const DiscoveryData> Simulation::discoveryData() const
 
 void Simulation::stepDiscovery(bool force)
 {
-	if (!force && clockTick() % kDiscoveryIntervalTicks != 0)
+	if (!force && clockTick() % kDiscoveryIntervalTicks != kDiscoveryPhase)
 		return;
 	flecs::world& ecs = ecsMutable();
 	if (ecs.count<state::PlayerFaction>() == 0) // ecs.each() below is uncached and walks every table

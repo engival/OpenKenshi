@@ -42,6 +42,7 @@
 # data paths (and KSIM_SCENARIOS_DIR, which callers sidestep with absolute --scenario-file paths) are that machine's. A
 # caller therefore runs it with --data DIR (this tree's KENSHI_DATA) and --sim-data cpp/data — client/tools/server_bin.sh
 # does that (SRV_ARGS) — and it reports master's git hash.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -u
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)

@@ -48,13 +48,22 @@ struct Rig
 	scenario::File file;
 	simlink::ServerContext context;
 
+	// A navigator of its own, cold: the mesh is not part of the world a reload replaces. Its tile swaps (the first coverage and stood buildings settle a
+	// few ticks in and bump the epoch, which re-plans every walker once) happen once per navigator, so an in-process replay on the mesh that already
+	// swapped would skip them and differ from a fresh process by that one re-plan (kenshi-k16.15.79). A replay that is to match a fresh process
+	// starts on a cold mesh, as one does.
+	void openNav(Simulation& sim) const
+	{
+		sim.enableNavigation(test::openWorldNav(world, zones));
+	}
+
 	// What a server does to a Simulation before it plays: combat, the world mesh and the AI.
 	void enable(Simulation& sim) const
 	{
 		CombatSettings settings;
 		settings.substeps = 2;
 		sim.enableCombat(combatData, settings);
-		sim.enableNavigation(test::openWorldNav(world, zones));
+		openNav(sim);
 		AiSystem::Config ai;
 		ai.registry = std::make_shared<BehaviourRegistry>(sim.world(), BehaviourRegistry::readRules(KSIM_AI_TABLE));
 		ai.navigator = KnavNavigator::open(KENSHI_DATA, world, 4, 7, 6, 9, 4);
@@ -139,6 +148,7 @@ int main(int argc, char** argv)
 		test::require(sim.worldRuntimeEntries() > 0, "the world holds derived runtime state");
 		sim.newWorld();
 		test::require(sim.worldRuntimeEntries() == 0, "a reload leaves none of the replaced world's derived state");
+		rig.openNav(sim); // the mesh is the process's, not the world's: see Rig::openNav
 		begin(sim, rig); // the second play, in the same process: its clock goes back, its ids come round again
 		const std::vector<std::uint64_t> replay = play(sim, kRunTicks);
 		const std::unique_ptr<Simulation> other = fresh();
@@ -163,6 +173,7 @@ int main(int argc, char** argv)
 			std::istringstream in(bytes);
 			sim.reload(in);
 		}
+		rig.openNav(sim);
 		const std::vector<std::uint64_t> reloaded = play(sim, kRunTicks);
 		std::istringstream in(bytes);
 		Simulation loaded = Simulation::restore(World::load(KENSHI_DATA), in, {}, false, nullptr, sim.gameData());

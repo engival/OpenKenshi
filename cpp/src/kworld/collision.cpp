@@ -1,4 +1,5 @@
 #include "kworld/collision.hpp"
+#include "kworld/roadfixups.hpp"
 
 #include "kdata/gamedata.hpp"
 #include "kworld/buildingparts.hpp"
@@ -6,6 +7,7 @@
 #include "kworld/features.hpp"
 #include "kworld/gamedata.hpp"
 
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -740,6 +742,7 @@ std::string normalisePath(std::string path)
 CollisionLibrary::CollisionLibrary(std::string_view dataDir, const kdata::GameData& gameData)
 	: gameData_(gameData)
 {
+	setSolidFeatures(readSolidFeatures(defaultSolidFeaturesPath()));
 	namespace fs = std::filesystem;
 	const fs::path root{ std::string(dataDir) };
 	std::error_code ec;
@@ -770,7 +773,7 @@ const CollisionModel* CollisionLibrary::model(const std::string& recordPath, boo
 		std::unique_ptr<CollisionModel> parsed;
 		try
 		{
-			parsed = std::make_unique<CollisionModel>(parseCollisionXml(text.str()));
+			parsed = std::make_unique<CollisionModel>(file->first.ends_with(".mesh") ? parseOgreMeshShell(text.str()) : parseCollisionXml(text.str()));
 		} catch (const Error&) {
 		}
 		cached = models_.emplace(file->second, std::move(parsed)).first;
@@ -1138,13 +1141,61 @@ bool CollisionLibrary::addFeature(const FeaturePlacement& placement, std::vector
 	const kdata::Record* record = gameData_.find(placement.recordID);
 	if (record == nullptr)
 		return false;
-	bool unreadable = false;
-	const CollisionModel* shapes = model(record->fileOr("collision"), unreadable);
+	bool unreadable = false, drawn = false;
+	const CollisionModel* shapes = model(featureFile(*record, drawn), unreadable);
 	if (shapes == nullptr)
 		return false;
 	placeModel(*shapes, { placement.x, placement.y, placement.z }, { placement.qw, placement.qx, placement.qy, placement.qz },
-		{ placement.scaleX, placement.scaleY, placement.scaleZ }, NavUse::Walkable, false, out);
+		{ placement.scaleX, placement.scaleY, placement.scaleZ }, drawn ? NavUse::Obstacle : NavUse::Walkable, false, out);
 	return true;
+}
+
+void CollisionLibrary::setSolidFeatures(std::vector<std::string> recordIds)
+{
+	std::sort(recordIds.begin(), recordIds.end());
+	solidFeatures_ = std::move(recordIds);
+}
+
+std::vector<std::string> readSolidFeatures(std::string_view path)
+{
+	std::vector<std::string> ids;
+	if (path.empty())
+		return ids;
+	std::ifstream in{ std::string(path) };
+	if (!in)
+		return ids;
+	std::string line;
+	if (!std::getline(in, line) || !line.starts_with("# kenshi-solid-features 1"))
+		throw Error("solid features: " + std::string(path) + " does not start with '# kenshi-solid-features 1'");
+	while (std::getline(in, line))
+	{
+		if (!line.empty() && line.back() == '\r')
+			line.pop_back();
+		if (line.empty() || line[0] == '#')
+			continue;
+		ids.push_back(line.substr(0, line.find('\t')));
+	}
+	return ids;
+}
+
+std::string defaultSolidFeaturesPath()
+{
+#ifdef KSIM_SOLID_FEATURES_DEFAULT
+	return fixupFilePath("KSIM_SOLID_FEATURES", "solid_features.tsv", KSIM_SOLID_FEATURES_DEFAULT);
+#else
+	return fixupFilePath("KSIM_SOLID_FEATURES", "solid_features.tsv", nullptr);
+#endif
+}
+
+std::string CollisionLibrary::featureFile(const kdata::Record& record, bool& drawn) const
+{
+	drawn = false;
+	std::string file = record.fileOr("collision");
+	if (!file.empty() || !std::binary_search(solidFeatures_.begin(), solidFeatures_.end(), record.stringID))
+		return file;
+	file = record.fileOr("mesh");
+	drawn = file.ends_with(".mesh") || file.ends_with(".MESH");
+	return drawn ? file : std::string();
 }
 
 double CollisionLibrary::featureReach(const FeaturePlacement& placement)
@@ -1152,7 +1203,8 @@ double CollisionLibrary::featureReach(const FeaturePlacement& placement)
 	const kdata::Record* record = gameData_.find(placement.recordID);
 	if (record == nullptr)
 		return 0.0;
-	const std::string file = record->fileOr("collision");
+	bool drawn = false;
+	const std::string file = featureFile(*record, drawn);
 	double reach = -1.0;
 	{
 		const std::lock_guard<std::mutex> lock(modelMutex_);

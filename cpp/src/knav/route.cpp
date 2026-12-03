@@ -25,11 +25,11 @@ std::string_view pathFailureCheck(PathResult::Failure failure) noexcept
 
 void RouteSets::build(const NavMesh& mesh)
 {
-	if (sets_ && revision_ == mesh.revision())
+	if (sets_ && revision_ == mesh.geometryRevision())
 		return;
 	// Doors count as ground: a locked gate is the door check's business, not a reason to seat a walker elsewhere.
 	sets_.emplace(mesh, static_cast<std::uint16_t>(0xffff));
-	revision_ = mesh.revision();
+	revision_ = mesh.geometryRevision();
 	sizes_.assign(sets_->count(), 0);
 	sets_->forEach([&](int, int, int, std::uint32_t label)
 	{

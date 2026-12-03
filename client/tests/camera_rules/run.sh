@@ -7,6 +7,7 @@
 #   drive_leave   (D3) V out of the drive: the camera is in follow on that character (centre = subject = it), the floor follows it (L3)
 # order_sounds: the Wanderer is walked into the Storm House and up the stairs to the deck (floor 1), as tests/floor_threshold does. A shot at each change.
 # Usage: run.sh OUT   (OUT: output dir). PORT (default: a free port), BUILD (default client/build of this tree).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

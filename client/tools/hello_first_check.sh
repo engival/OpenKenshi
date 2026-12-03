@@ -3,6 +3,7 @@
 # issues the playtest load (type 103) as soon as the socket is up, i.e. BEFORE the server's HELLO is decoded. The fake server records the
 # type of every frame the client sends: the first must be HELLO (1) and the load (103) must follow it, not be dropped.
 # Usage: client/tools/hello_first_check.sh [PORT]   (binary client/build/kclient; port in 47830-47839). PASS / FAIL, exit 0 / 1.
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -u
 tree=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 port=${1:-47838}

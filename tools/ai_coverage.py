@@ -16,6 +16,10 @@ the tables by coverage_snapshot on master; never redirect this script into it.
 Options: --kinspect PATH (default ~/git/kenshi/kenshi-inspect/findings/ai_enum_map.tsv), --world-data DIR (default the
 committed world model TSVs). The install root is $KENSHI (default: the dev install).
 """
+# early --help / -h (kenshi-k16.15.98)
+if __name__ == "__main__" and __import__("sys").argv[1:2] in (["-h"], ["--help"]):
+	print("usage: " + __import__("os").path.basename(__file__) + " [args]\n" + (__doc__ or "(no further help: see the comments at the top of the script)").strip())
+	raise SystemExit(0)
 import collections
 import os
 import re

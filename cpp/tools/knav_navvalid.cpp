@@ -1,0 +1,359 @@
+// knav_navvalid: dev tool (kenshi-k16.7.457; docs/reference/NAV_VALIDATION.md levels 0-2). Rule-based navmesh validation of the towns named on
+// the command line, on the runtime mesh of a nav cache tree (the zone files around the town, merged as one mesh, as knav_navroutes loads it).
+//   knav_navvalid TREE REVIEWED GENERATED KNOWN TOWN_ID...     rows on stdout, the summary per level too; exit 1 on a failure not in KNOWN
+//   knav_navvalid --header                                      the header lines alone
+// REVIEWED: cpp/tests/nav_towns.tsv (enclosed per town; '#' lines before the header). GENERATED: tools/nav_towns.py's output (gates, buildings).
+// KNOWN: cpp/tests/nav_known_failures.tsv: key, bead (or `kenshi-bug`), note; key = level:rule:town_id:from:to:doors.
+// Every route is planned as the sim plans one (knav::planRoute, body radius 4 u); "reaches" is as in knav_navroutes. A source's floods are the
+// planned routes to every target of its level (a town's few dozen doors; the 4 u clearance search is the sim's own, not a plain component label).
+// Points: a building door is the centre of its mesh door polygons (key = doorKey("<placement>#<index>")); a gate's in / out point is the
+// door polygons' centre -/+ kGateStep along the slab normal (the generated row's origin is only a fallback: not the slab centre), snapped to the mesh within kSnap in xz.
+// Levels:
+//   0 mesh: edge_two_way (every Detour link of a polygon has its mirror in the neighbour), door_on_mesh (every door key of the town has polygons)
+//   1 reach, doors open: gate_point_snap, gate_out_reaches_door (from each gate's outside point to every building door)
+//   2 sealing, the town's gates shut (Locked as knav_navroutes shuts a door; building doors open): door_to_door (every building door to every
+//     other), and for enclosed=yes towns only: door_to_gate_out and gate_out_to_door must NOT reach (the outside-in flood).
+// Not run (the generated row has no data for them): interactable use points, floors and roofs, wall tops, locked building doors; the slope and
+// collision-body rules and zone seam / determinism rules of level 0 need the bake's inputs.
+#include "knav/navmesh.hpp"
+#include "knav/route.hpp"
+#include "kworld/collision.hpp"
+#include "kworld/coords.hpp"
+
+#include <DetourNavMesh.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <string>
+#include <tuple>
+#include <vector>
+#include "tool_args.hpp"
+
+namespace
+{
+constexpr double kBody = 4.0, kReach = 6.0, kReachY = 6.0, kSnap = 12.0, kGateStep = 10.0;
+constexpr int kNodes = 32768;
+const char* const kHeader = "#F\tstatus\tlevel\trule\ttown\tfrom\tto\tdoors\tresult\tx\ty\tz\tnote\n#S\tlevel\trule\ttown\tcases\tfailed\tnote\n";
+
+using Row = std::map<std::string, std::string>;
+
+std::vector<std::string> split(const std::string& s, char sep)
+{
+	std::vector<std::string> out;
+	std::stringstream ss(s);
+	for (std::string cell; std::getline(ss, cell, sep);)
+		out.push_back(cell);
+	if (!s.empty() && s.back() == sep)
+		out.emplace_back();
+	return out;
+}
+
+// the rows of a TSV with a header line (the first line not starting with '#'), by column name
+std::vector<Row> readTsv(const std::string& path)
+{
+	std::ifstream in(path);
+	if (!in)
+		throw std::runtime_error("cannot read " + path);
+	std::vector<Row> out;
+	std::vector<std::string> head;
+	for (std::string line; std::getline(in, line);)
+	{
+		if (line.empty() || line[0] == '#')
+			continue;
+		const std::vector<std::string> f = split(line, '\t');
+		if (head.empty()) { head = f; continue; }
+		Row r;
+		for (std::size_t i = 0; i < head.size(); ++i)
+			r[head[i]] = i < f.size() ? f[i] : "";
+		out.push_back(r);
+	}
+	return out;
+}
+
+struct Pt { double x = 0, y = 0, z = 0; bool ok = false; };
+struct Target { std::string name; Pt at; knav::DoorKey door = 0; };
+struct Case
+{
+	int level; std::string rule, from, to, doors, result, note;
+	double x, y, z;
+};
+
+struct Mesh
+{
+	std::unique_ptr<knav::NavMesh> mesh;
+	std::unique_ptr<knav::NavQuery> query;
+	knav::RouteSets sets;
+};
+
+std::vector<std::string> zoneFiles(const std::string& tree, kworld::ZoneCell a, kworld::ZoneCell b)
+{
+	std::vector<std::string> out;
+	for (const auto& entry : std::filesystem::directory_iterator(tree))
+	{
+		const std::string name = entry.path().filename().string();
+		int x = 0, z = 0;
+		if (name.rfind("zone_", 0) == 0 && name.size() > 5 && name.compare(name.size() - 5, 5, ".knav") == 0 && std::sscanf(name.c_str(), "zone_%d_%d_", &x, &z) == 2
+			&& x >= a.x && x <= b.x && z >= a.z && z <= b.z)
+			out.push_back(entry.path().string());
+	}
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
+bool parseXZ(const std::string& s, double& x, double& z) { return std::sscanf(s.c_str(), "%lf,%lf", &x, &z) == 2; }
+
+struct Town
+{
+	std::string id, name, enclosed;
+	std::vector<Target> gateIn, gateOut, buildings;
+	std::vector<knav::DoorKey> gateKeys;
+	std::vector<std::string> gateNames;
+	std::vector<std::pair<double, double>> xz;
+};
+
+std::string keyName(const Case& c, const std::string& town)
+{
+	return std::to_string(c.level) + ":" + c.rule + ":" + town + ":" + c.from + ":" + c.to + ":" + c.doors;
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+	tool_args(argc, argv, "knav_navvalid TREE REVIEWED GENERATED KNOWN TOWN_ID... | --header", { "--header" });
+	if (argc == 2 && std::string(argv[1]) == "--header")
+	{
+		std::fputs(kHeader, stdout);
+		return 0;
+	}
+	if (argc < 6)
+	{
+		std::cerr << "usage: knav_navvalid TREE REVIEWED GENERATED KNOWN TOWN_ID... | --header\n";
+		return 2;
+	}
+	try
+	{
+		const std::string tree = argv[1];
+		std::map<std::string, Row> reviewed, generated;
+		for (const Row& r : readTsv(argv[2])) reviewed[r.at("town_id")] = r;
+		for (const Row& r : readTsv(argv[3])) generated[r.at("town_id")] = r;
+		std::map<std::string, std::string> known; // key -> bead
+		{
+			std::ifstream in(argv[4]);
+			for (std::string line; std::getline(in, line);)
+			{
+				const std::vector<std::string> f = split(line, '\t');
+				if (!line.empty() && line[0] != '#' && f[0] != "key") known[f[0]] = f.size() > 1 ? f[1] : "";
+			}
+		}
+		std::set<std::string> seen;
+		int unlisted = 0;
+		std::fputs(kHeader, stdout);
+		for (int ti = 5; ti < argc; ++ti)
+		{
+			const std::string id = argv[ti];
+			if (!reviewed.count(id) || !generated.count(id))
+				throw std::runtime_error("town " + id + " is not in both the reviewed and the generated file");
+			const Row& g = generated[id];
+			Town town;
+			town.id = id; town.name = g.at("name"); town.enclosed = reviewed[id].at("enclosed");
+			std::vector<Case> cases;
+			std::map<std::pair<int, std::string>, std::pair<int, int>> tally; // (level, rule) -> cases, failed
+			auto fail = [&](const Case& c) { cases.push_back(c); };
+			auto count = [&](int level, const std::string& rule, bool failed) { auto& t = tally[{ level, rule }]; t.first++; t.second += failed ? 1 : 0; };
+
+			for (const std::string& gate : split(g.at("gates"), ';'))
+			{
+				const std::vector<std::string> f = split(gate[0] == ' ' ? gate.substr(1) : gate, '|');
+				if (f.size() < 5) continue;
+				Target in, out;
+				in.name = f[0] + "/in"; out.name = f[0] + "/out";
+				parseXZ(f[3], in.at.x, in.at.z); parseXZ(f[4], out.at.x, out.at.z);
+				town.gateIn.push_back(in); town.gateOut.push_back(out);
+				town.gateKeys.push_back(kworld::doorKey(f[0] + "#0"));
+				town.gateNames.push_back(f[0]);
+				town.xz.push_back({ in.at.x, in.at.z }); town.xz.push_back({ out.at.x, out.at.z });
+			}
+			for (const std::string& b : split(g.at("buildings"), ';'))
+			{
+				const std::vector<std::string> f = split(b[0] == ' ' ? b.substr(1) : b, '|');
+				if (f.size() < 4) continue;
+				Target t;
+				t.name = f[0];
+				parseXZ(f[2], t.at.x, t.at.z);
+				t.door = kworld::doorKey(f[0] + "#0");
+				town.buildings.push_back(t);
+				town.xz.push_back({ t.at.x, t.at.z });
+			}
+			double minX = 1e18, maxX = -1e18, minZ = 1e18, maxZ = -1e18;
+			for (const auto& p : town.xz) { minX = std::min(minX, p.first); maxX = std::max(maxX, p.first); minZ = std::min(minZ, p.second); maxZ = std::max(maxZ, p.second); }
+			const kworld::ZoneCell lo = kworld::zoneCellOf(minX, minZ), hi = kworld::zoneCellOf(maxX, maxZ);
+			const kworld::ZoneCell a{ std::max(0, std::min(lo.x, hi.x) - 1), std::max(0, std::min(lo.z, hi.z) - 1) };
+			const kworld::ZoneCell b{ std::min(kworld::kZoneCellsPerAxis - 1, std::max(lo.x, hi.x) + 1), std::min(kworld::kZoneCellsPerAxis - 1, std::max(lo.z, hi.z) + 1) };
+			const std::vector<std::string> files = zoneFiles(tree, a, b);
+			if (files.empty())
+				throw std::runtime_error("no zone file of " + town.name + " in " + tree);
+			Mesh m;
+			m.mesh = std::make_unique<knav::NavMesh>(knav::NavMesh::load(files, knav::configForWorldZones(a, b).window));
+			m.query = std::make_unique<knav::NavQuery>(*m.mesh, kNodes);
+			const knav::NavMesh& mesh = *m.mesh;
+			std::fprintf(stderr, "knav_navvalid: %s: %zu zone files (%d,%d..%d,%d), %zu polygons, %zu gates, %zu buildings\n", town.name.c_str(), files.size(), a.x, a.z, b.x, b.z,
+				mesh.polyCount(), town.gateKeys.size(), town.buildings.size());
+
+			// Level 0: every link has its mirror
+			const dtNavMesh& dt = mesh.detour();
+			for (int ti2 = 0; ti2 < dt.getMaxTiles(); ++ti2)
+			{
+				const dtMeshTile* tile = dt.getTile(ti2);
+				if (!tile || !tile->header) continue;
+				for (int p = 0; p < tile->header->polyCount; ++p)
+				{
+					const dtPoly& poly = tile->polys[p];
+					if (poly.getType() != DT_POLYTYPE_GROUND) continue;
+					const dtPolyRef self = dt.getPolyRefBase(tile) | static_cast<dtPolyRef>(p);
+					for (unsigned k = poly.firstLink; k != DT_NULL_LINK; k = tile->links[k].next)
+					{
+						const dtPolyRef other = tile->links[k].ref;
+						const dtMeshTile* ot = nullptr; const dtPoly* op = nullptr;
+						if (dt.getTileAndPolyByRef(other, &ot, &op) != DT_SUCCESS || !op || op->getType() != DT_POLYTYPE_GROUND) continue;
+						bool mirrored = false;
+						for (unsigned j = op->firstLink; j != DT_NULL_LINK && !mirrored; j = ot->links[j].next)
+							mirrored = ot->links[j].ref == self;
+						count(0, "edge_two_way", !mirrored);
+						if (!mirrored)
+						{
+							float cx = 0, cy = 0, cz = 0;
+							for (int v = 0; v < poly.vertCount; ++v) { cx += tile->verts[poly.verts[v] * 3] / poly.vertCount; cy += tile->verts[poly.verts[v] * 3 + 1] / poly.vertCount; cz += tile->verts[poly.verts[v] * 3 + 2] / poly.vertCount; }
+							char buf[64]; std::snprintf(buf, sizeof buf, "tile %d,%d poly %d", tile->header->x, tile->header->y, p);
+							fail({ 0, "edge_two_way", buf, "", "-", "one-way link", "", cx, cy, cz });
+						}
+					}
+				}
+			}
+
+			// door points; gate in / out snapped to the mesh
+			std::set<knav::DoorKey> onMesh;
+			for (const knav::DoorKey k : mesh.doorKeys()) onMesh.insert(k);
+			for (std::size_t i = 0; i < town.buildings.size(); ++i)
+			{
+				Target& t = town.buildings[i];
+				knav::Point c;
+				const bool has = onMesh.count(t.door) && mesh.doorCentre(t.door, c);
+				count(0, "door_on_mesh", !has);
+				if (has) t.at = { c[0], c[1], c[2], true };
+				else fail({ 0, "door_on_mesh", t.name, "", "-", "no door polygons", "", t.at.x, 0, t.at.z });
+			}
+			for (const knav::DoorKey k : town.gateKeys)
+				count(0, "door_on_mesh", !onMesh.count(k));
+			for (std::size_t i = 0; i < town.gateKeys.size(); ++i)
+				if (!onMesh.count(town.gateKeys[i]))
+					fail({ 0, "door_on_mesh", town.gateNames[i], "", "-", "no door polygons", "", town.gateIn[i].at.x, 0, town.gateIn[i].at.z });
+			// a gate's in / out point stands kGateStep either side of the door polygons' centre, along the slab normal (the direction the generated row gives):
+			// the generated origin is not the slab centre (Squin's gates: 97 and 119 u from the door polygons, kenshi-k16.7.461)
+			for (std::size_t i = 0; i < town.gateKeys.size(); ++i)
+			{
+				knav::Point c;
+				knav::NavMesh::DoorFootprint fp;
+				if (!onMesh.count(town.gateKeys[i]) || !mesh.doorCentre(town.gateKeys[i], c, &fp)) continue;
+				double nx = fp.axisZ, nz = -fp.axisX;
+				if (nx * (town.gateOut[i].at.x - town.gateIn[i].at.x) + nz * (town.gateOut[i].at.z - town.gateIn[i].at.z) < 0) { nx = -nx; nz = -nz; }
+				town.gateIn[i].at.x = c[0] - nx * kGateStep; town.gateIn[i].at.z = c[2] - nz * kGateStep;
+				town.gateOut[i].at.x = c[0] + nx * kGateStep; town.gateOut[i].at.z = c[2] + nz * kGateStep;
+			}
+			for (auto* list : { &town.gateIn, &town.gateOut })
+				for (Target& t : *list)
+				{
+					knav::Point p;
+					const bool snapped = m.query->nearestPointXZ({ static_cast<float>(t.at.x), 0.0f, static_cast<float>(t.at.z) }, static_cast<float>(kSnap), p)
+						&& std::hypot(p[0] - t.at.x, p[2] - t.at.z) <= kSnap;
+					count(1, "gate_point_snap", !snapped);
+					if (snapped) t.at = { p[0], p[1], p[2], true };
+					else fail({ 1, "gate_point_snap", t.name, "", "open", "no mesh within snap", "", t.at.x, 0, t.at.z });
+				}
+
+			auto setGates = [&](bool shut)
+			{
+				knav::DoorBook book;
+				if (shut)
+					for (const knav::DoorKey k : town.gateKeys) book.setState(k, knav::DoorState::Locked);
+				m.mesh->applyDoors(book);
+			};
+			// a route: reached = found, ends on the goal; `check` says why not
+			auto route = [&](const Pt& from, const Pt& to, std::string& check)
+			{
+				knav::RouteRequest req;
+				req.from = { from.x, from.y, from.z };
+				req.to = { to.x, to.y, to.z };
+				req.radius = kBody;
+				const knav::RoutePlan plan = knav::planRoute(*m.mesh, *m.query, m.sets, req);
+				check = std::string(plan.check);
+				if (std::getenv("KNAV_ROUTE_POINTS") != nullptr)
+					std::fprintf(stderr, "plan %.0f,%.0f>%.0f,%.0f found %d approach %d check '%s' points %zu end %.1f %.1f %.1f goal y %.1f\n", from.x, from.z, to.x, to.z, plan.found ? 1 : 0, plan.approach ? 1 : 0, check.c_str(), plan.points.size(),
+						plan.points.empty() ? 0.0f : plan.points.back()[0], plan.points.empty() ? 0.0f : plan.points.back()[1], plan.points.empty() ? 0.0f : plan.points.back()[2], to.y);
+				if (!plan.found || plan.points.empty()) return false;
+				if (std::getenv("KNAV_ROUTE_POINTS") != nullptr) // dev aid: the corners of every found route (stderr)
+					for (const knav::Point& p : plan.points)
+						std::fprintf(stderr, "point %.0f,%.0f>%.0f,%.0f %.1f %.1f %.1f\n", from.x, from.z, to.x, to.z, p[0], p[1], p[2]);
+				const knav::Point& end = plan.points.back();
+				return std::hypot(end[0] - to.x, end[2] - to.z) < kReach && std::fabs(end[1] - to.y) < kReachY;
+			};
+			auto expect = [&](int level, const std::string& rule, const Target& from, const Target& to, const char* doors, bool wantReach)
+			{
+				if (!from.at.ok || !to.at.ok) return; // its own level 0 / 1 case already
+				std::string check;
+				const bool reached = route(from.at, to.at, check);
+				const bool bad = reached != wantReach;
+				count(level, rule, bad);
+				if (bad)
+					fail({ level, rule, from.name, to.name, doors, wantReach ? "no route: " + (check.empty() ? "stops short" : check) : "reaches", "", to.at.x, to.at.y, to.at.z });
+			};
+
+			setGates(false);
+			for (const Target& o : town.gateOut)
+				for (const Target& d : town.buildings)
+					expect(1, "gate_out_reaches_door", o, d, "open", true);
+			setGates(true);
+			for (const Target& d : town.buildings)
+				for (const Target& e : town.buildings)
+					if (d.name != e.name) expect(2, "door_to_door", d, e, "gates_shut", true);
+			if (town.enclosed == "yes")
+				for (const Target& o : town.gateOut)
+					for (const Target& d : town.buildings)
+					{
+						expect(2, "door_to_gate_out", d, o, "gates_shut", false);
+						expect(2, "gate_out_to_door", o, d, "gates_shut", false);
+					}
+			setGates(false);
+
+			std::sort(cases.begin(), cases.end(), [](const Case& l, const Case& r) { return std::tie(l.level, l.rule, l.from, l.to) < std::tie(r.level, r.rule, r.from, r.to); });
+			for (const Case& c : cases)
+			{
+				const std::string key = keyName(c, id);
+				const bool listed = known.count(key) != 0;
+				seen.insert(key);
+				unlisted += listed ? 0 : 1;
+				std::printf("F\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%.1f\t%.1f\t%s\n", listed ? "known" : "NEW", c.level, c.rule.c_str(), id.c_str(), c.from.c_str(), c.to.c_str(),
+					c.doors.c_str(), c.result.c_str(), c.x, c.y, c.z, listed ? known[key].c_str() : "");
+			}
+			for (const auto& [lr, t] : tally)
+				std::printf("S\t%d\t%s\t%s\t%d\t%d\t\n", lr.first, lr.second.c_str(), id.c_str(), t.first, t.second);
+			for (const auto& [key, ref] : known)
+				if (key.find(":" + id + ":") != std::string::npos && !seen.count(key))
+					std::printf("F\tFIXED\t-\t-\t%s\t-\t-\t-\tlisted case now passes: remove the row\t0\t0\t0\t%s\n", id.c_str(), key.c_str());
+		}
+		std::fprintf(stderr, "knav_navvalid: %d failed cases not in the known list\n", unlisted);
+		return unlisted != 0 ? 1 : 0;
+	} catch (const std::exception& e) {
+		std::cerr << "knav_navvalid: " << e.what() << "\n";
+		return 2;
+	}
+}

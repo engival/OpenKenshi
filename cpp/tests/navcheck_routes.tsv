@@ -12,7 +12,7 @@ outpost_s4_f0_to_f2	open	route	67772.7	1203.4	-71427.9	67724.0	1246.29	-71480.0	
 outpost_s4_f2_to_f0	open	route	67724.0	1246.29	-71480.0	67772.7	1203.4	-71427.9	4	ask: the same, down
 storm_house_ramp	open	route	-51085.0	1530.0	3145.0	-51192.0	1577.0	3192.0	4	ask: Hub Storm House 3384 from outside by the east ramp (knav_storm_house)
 hub_barman	open	route	-50642.5	1089.0	-1095.3	-50600.0	-	-1190.0	4	ask: the barman's bar from outside the Storm door (ksim_storm_door, ksim_barman_node)
-gate_heft_south	open	route	66496.56	970.0	-53185.93	66254.188	-	-52593.66	4	ask: through the south gate of Heft (ksim_gate_heft_hole)
+heft_sand_hole_south	open	route	66496.56	970.0	-53185.93	66254.188	-	-52593.66	4	ask: past the open-sand hole on the gate_heft scenario walk, 18.9 k south of Heft; no gate there (oracle rwh.397; ksim_gate_heft_hole)
 squin_stair_foot	open	route	-61660.0	324.0	16300.0	-61643.56	324.99	16332.44	4	Border Zone 18,35 stair foot, 0.8 k E of Squin: a street point to the foot's ground vertex (reviews/2026-11-29-ground-simplify/REPORT.md)
 metal_arch_53_32184	open	route	318.2	1204.1	-32910.9	-191.6	1201.8	-31450.0	4	Metal Arch Bridge: rim ground to rim ground over the deck (knav_ground_features site)
 metal_arch_54433_95121	open	route	-54124.4	1617.7	-95828.7	-54721.3	-	-94403.7	4	Metal Arch Bridge: rim ground to rim ground over the deck (goal height free: the simplified ground there is up to 15 u off the terrain, heightError)
@@ -43,3 +43,6 @@ longhouse_door_open	open	route	68521.9	1369.1	-70771.5	68500.0	1383.0	-70750.0	4
 longhouse_door_shut	shut	none	68521.9	1369.1	-70771.5	68500.0	1383.0	-70750.0	4	Heft Longhouse: from outside to the room behind its door (knav_longhouse_door), door shut
 storm_bar_open	open	route	-50642.5	1089.0	-1095.3	-50600.0	-	-1190.0	4	Hub Storm door: the bar behind it, doors open (the shut row's twin)
 storm_bar_shut	shut	none	-50642.5	1089.0	-1095.3	-50600.0	-	-1190.0	4	Hub Storm door (ksim_storm_door): the bar behind it with every door shut
+armoury_in	open	route	-70840	97	-130770	-70870	97.6	-130840	4	Lost Armoury (zone 16,3, building 2): from the walkway outside its door to the interior floor (kenshi-k16.7.448: the doorway met the ground at a point)
+armoury_out	open	route	-70870	97.6	-130840	-70840	97	-130770	4	Lost Armoury: from the interior floor out to the walkway (armoury_in reversed)
+armoury_door	open	route	-70840	97	-130770	-70840	-	-130805	4	Lost Armoury: from the walkway to the door point

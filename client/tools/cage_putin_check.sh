@@ -5,14 +5,20 @@
 #      (`click hint: put_in_cage`, `sim click ...: put in cage KEY`, `put in KEY applied`), CAGES holds the body (`dump chars` shows it caged);
 #      a second carried body right clicked in the full cage: the sim refuses (occupied) and the HUD says "The cage is full." (the `message:` line, a shot).
 #   B. the shop cage piece (Heft slave shop, scenarios/cage_shop.kscen): the same click puts the body in.
-# Needs a server with ksim 617dc6718 (the put-in rework, k16.6.765; on master).
+#   C. the zone-placed Prisoner Pole (scenarios/cage_pole.kscen): the same click.
+#   D. a player-built Prisoner Pole (scenarios/cage_pole_built.kscen: `building ... built=1 stand=1`): the click sends the wire BUILDING id (order 60 action 9,
+#      kenshi-jhqmm); D1 as the scenario stands it, D2 after F5 quicksave + Ctrl+F9 quickload of that game. Then the second KO'd body (Sleeper2, 51522) is
+#      picked up and the full pole hovered: `hints at` lists "Put in Prisoner Pole (occupied)", the right click is refused (REJECTED: occupied, HUD "The cage is
+#      full."), and the CAGES entry names cage = the pole's wire BUILDING id, the id the hint prints in "put in cage <id>" (kenshi-xnkja).
+# Needs a server with ksim 33dd3815e (CAGES carries a player-built cage by its wire BUILDING id, k16.6.862; on master; it includes the put-in rework 617dc6718).
 # Exit 0 PASS, 1 FAIL.  usage: cage_putin_check.sh OUT_DIR [PORT]   (CASES="A B": the subset)
+. "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/../.." && pwd)
 OUT=${1:?usage: cage_putin_check.sh OUT_DIR [PORT]}
 PORTARG=(); [ -n "${2:-}" ] && PORTARG=(--port "$2")
-CASES=${CASES:-"A B"}
+CASES=${CASES:-"A B C D"}
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 fail() { echo "cage_putin_check: FAIL ($*)"; exit 1; }
 run_case() {	# name scenario script
@@ -70,6 +76,73 @@ EOS
 		grep -q 'click hint: put_in_cage' "$OUT/B.log" || fail "B: the right click on the shop's cage piece was not the put-in row"
 		grep -Eq 'CAGES decoded: [0-9]+ .*51523->[0-9]+ locked' "$OUT/B.log" || fail "B: the body is not in the cage (no CAGES entry for it)"
 		echo "cage_putin_check: case B PASS (shop cage piece)";;
+	C)	cat > "$OUT/C.txt" <<EOS
+1500 select id=51520
+1510 interact id=51521 8
+1701 set pos -47084,-56225
+1702 set alt 40
+1703 set yaw 0
+1704 set pitch -89
+1850 mouse pos 640 360
+1860 hints at 640 360
+1870 mouse down right
+1872 mouse up right
+2300 dump chars
+2310 screenshot $OUT/C_in.png
+2320 quit
+EOS
+		run_case C "$TREE/scenarios/cage_pole.kscen" "$OUT/C.txt"
+		grep -q 'Put in Prisoner Pole' "$OUT/C.log" || fail "C: no \"Put in Prisoner Pole\" hint at the zone-placed pole"
+		grep -q 'click hint: put_in_cage' "$OUT/C.log" || fail "C: the right click was not the put-in row"
+		grep -Eq 'CAGES decoded: 1 51521->[0-9]+ locked' "$OUT/C.log" || fail "C: the body is not on the pole (no CAGES entry for it)"
+		echo "cage_putin_check: case C PASS (zone-placed Prisoner Pole)";;
+	D)	for v in D1 D2; do
+		{
+			if [ $v = D2 ]; then cat <<EOS
+200 key F5 down
+202 key F5 up
+400 key CTRL down
+402 key F9 down
+404 key F9 up
+406 key CTRL up
+EOS
+			fi
+			cat <<EOS
+1500 select id=51520
+1510 interact id=51521 8
+1701 set pos -47030,-56225
+1702 set alt 40
+1703 set yaw 0
+1704 set pitch -89
+1850 mouse pos 640 360
+1860 hints at 640 360
+1870 mouse down right
+1872 mouse up right
+2300 dump chars
+2310 screenshot $OUT/${v}_in.png
+2320 select id=51520
+2330 interact id=51522 8
+2700 mouse pos 640 250
+2710 hints at 640 250
+2720 mouse down right
+2722 mouse up right
+2800 screenshot $OUT/${v}_full.png
+2820 quit
+EOS
+		} > "$OUT/$v.txt"
+		run_case $v "$TREE/scenarios/cage_pole_built.kscen" "$OUT/$v.txt"
+		grep -q 'Put in Prisoner Pole' "$OUT/$v.log" || fail "$v: no \"Put in Prisoner Pole\" hint at the built pole"
+		grep -q 'click hint: put_in_cage' "$OUT/$v.log" || fail "$v: the right click was not the put-in row"
+		grep -Eq 'CAGES decoded: 1 51521->[0-9]+ locked' "$OUT/$v.log" || fail "$v: the body is not on the pole (no CAGES entry for it)"
+		grep -q 'Put in Prisoner Pole (occupied)' "$OUT/$v.log" || fail "$v: the full pole's hint does not say (occupied) (see $v.log)"
+		grep -q 'REJECTED: occupied' "$OUT/$v.log" || fail "$v: the second body's put-in was not refused as occupied"
+		grep -q '^message: The cage is full\.' "$OUT/$v.log" || fail "$v: the full pole's refusal is not worded (see $v.log)"
+		grep -E 'put in [0-9]+ REJECTED' "$OUT/$v.log" | grep -qv 'REJECTED: occupied' && fail "$v: a put-in refusal other than occupied"
+		wid=$(grep -oE 'put in cage [0-9]+' "$OUT/$v.log" | head -1 | grep -oE '[0-9]+$')
+		[ -n "$wid" ] || fail "$v: the hint prints no \"put in cage <id>\""
+		grep -Eq "CAGES decoded: [0-9]+ .*51521->$wid locked" "$OUT/$v.log" || fail "$v: CAGES does not name the pole by its wire BUILDING id $wid (see $v.log)"
+		done
+		echo "cage_putin_check: case D PASS (player-built Prisoner Pole, wire BUILDING id: as stood and after a quickload)";;
 	esac
 done
 echo "cage_putin_check: PASS"

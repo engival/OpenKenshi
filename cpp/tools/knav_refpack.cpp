@@ -11,9 +11,11 @@
 #include <iterator>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_refpack HARVEST_DIR OUT.knrp");
 	if (argc != 3)
 	{
 		std::cerr << "usage: knav_refpack HARVEST_DIR OUT.knrp\n";

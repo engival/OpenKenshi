@@ -106,7 +106,8 @@ struct WildernessSlotCensus
 class WildernessSpawner
 {
 public:
-	// Builds the slots from game data, judging world states against `ecs`'s facts; gameData must outlive the spawner.
+	// Builds the slots from game data (every candidate, ungated: world states are judged at each pick of a pass, so `ecs` is not read here);
+	// gameData must outlive the spawner.
 	WildernessSpawner(const kdata::GameData& gameData, std::string_view dataDir, const flecs::world& ecs);
 	~WildernessSpawner();
 	WildernessSpawner(const WildernessSpawner&) = delete;

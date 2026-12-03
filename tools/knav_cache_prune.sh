@@ -1,4 +1,5 @@
 #!/bin/bash
+case "${1:-}" in -h|--help) echo "usage: ${0##*/} [args]"; sed -n '2,9{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;; esac # early --help / -h (kenshi-k16.15.98)
 # Prune the knav_bake result cache (kenshi-k16.15.42; docs/reference/NAVMESH_CACHE.md "Bake cache").
 # Usage: tools/knav_cache_prune.sh CACHE_DIR [MAX_AGE_DAYS=7] [MAX_GB=40]
 # Deletes entries unused for MAX_AGE_DAYS (last use = mtime of .complete/.failed, touched on every hit), then the least recently

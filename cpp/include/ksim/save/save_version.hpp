@@ -32,4 +32,16 @@ inline constexpr std::uint32_t kSmellYVersion = 143;
 // 144: Fighter::fistsDrawn (task ds/k16.6.654, rwh.242; coded as 144, the lead renumbers at the merge): the fists 6 EQUIP_WEAPON put in hand, read as hasWeaponEquipped = 1 until 7. An older file loads them sheathed.
 inline constexpr std::uint32_t kFistsVersion = 144;
 
+// 145: LockStates::cages (kenshi-k16.6.12.10): the cages a keeper's 77 Lock order locked (195 LOCK_ALL_THE_CAGES, one per cage site); SquadRoutine::cagesLocked is gone. An older save loads no marks.
+inline constexpr std::uint32_t kCageLockVersion = 145;
+
+// 146: the retired state::GateDuty component (unused since k16.6.12.3) is dropped from the component list (kenshi-k16.6.497): an older save's kind list has its name between GateCrew and CrimeRecord, later presence bits sit one higher, and its block (if any) is read and discarded.
+inline constexpr std::uint32_t kGateDutyGoneVersion = 146;
+
+// 147: RunStates::arriveUntil (kenshi-k16.6.870; coded as 147, the lead renumbers at the merge): a newGame world's walk-in window end (Simulation::arriveUntil_, absolute clock tick), so a load inside it bursts the resident pass as the straight run does. An older save loads 0 (no window).
+inline constexpr std::uint32_t kArriveWindowVersion = 147;
+
+// 148: RunStates::gateClosed (kenshi-k16.6.709; coded as 148, the lead renumbers at the merge): DoorSystem::closedSince_, the tick a crewed gate was found shut by the player, so a save during the crew's reopen wait reopens on the straight run's tick. An older save restarts the count.
+inline constexpr std::uint32_t kGateClosedVersion = 148;
+
 } // namespace ksim

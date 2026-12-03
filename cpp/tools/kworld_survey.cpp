@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -90,6 +91,7 @@ struct LayerTypes
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "kworld_survey [KENSHI_DATA_ROOT]");
 	if (argc > 2)
 	{
 		std::cerr << "usage: kworld_survey [KENSHI_DATA_ROOT]\n";

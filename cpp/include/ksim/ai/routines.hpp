@@ -30,10 +30,19 @@ namespace ksim::routines {
 // candidate wins whatever the scores; inside a tier the highest wins, a tie goes to the later-inserted candidate. A score of 0 is
 // never inserted (how surplus guards fall through). Nothing plannable: IDLE (ours: the STAY_IN_HOME fallback).
 inline constexpr std::uint64_t kScoreIntervalTicks = 20; // OURS: the original has no timer (a full update every ceil(N / 8) frames); a staggered pass at Full LOD
+// The first tick >= from whose phase is id % kScoreIntervalTicks: a member's scorer period stays a multiple of kScoreIntervalTicks, but
+// members no longer share a tick (OURS, k16.6.232). A pure function of id and tick, so a load matches. Pass now + interval.
+inline constexpr std::uint64_t scorePhase(std::uint64_t from, std::uint64_t id)
+{
+	return from + (id % kScoreIntervalTicks + kScoreIntervalTicks - from % kScoreIntervalTicks) % kScoreIntervalTicks;
+}
 // Promotion (residents.cpp, T3b1): the sim looks at its town squads this often, promotes at most this many squads per look (a world
 // loaded at Full detail everywhere spreads the cost over seconds; squads go in Id order), and stands the members of a squad of n > 1
 // on a ring of this radius round the squad's position (T3b2 replaces it with the seeded placement).
 inline constexpr std::uint64_t kResidentIntervalTicks = 20;
+// The resident pass runs on this phase of its interval, not on tick % 20 == 0 where the other 1 Hz passes and the scorer's phase-0 members
+// sit (OURS, k16.6.232: the 1 Hz tick cost 9-11 ms over another tick at Heft).
+inline constexpr std::uint64_t kResidentPhase = 10;
 // A newGame world's resident squads promoted within this many ticks of its start walk in from their token instead of being placed (5.34); short,
 // so that a save taken later loads to the straight run (the Hub's squads promote within ~40 ticks of NEW_GAME).
 inline constexpr std::uint64_t kArriveTicks = 100;

@@ -3,6 +3,7 @@
 # lines (every SimView sound cue: Door_Open, Door_Shut, Character_*), the audio thread's `audio: Enter_Building ...` / `Leave_Building` lines and the
 # voices; OUT/mix.wav is the KAUDIO_WAV render. Port: PORT (default: a free port). The script names the boss as @Slaver boss@ (charids.sh: a probe
 # run fills its id in; exit 4 when the scenario has no such character).
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"

@@ -3,6 +3,7 @@
 #
 # Ids move with the build's world data (kenshi-k16.2.304.2): a script with the placeholders __WALKER__, __A__ (the shop counter) and __B__
 # (a small barrel) has them resolved by a probe run first (`dump chars` / `dump things` into $OUT/probe.log), so paths.txt runs on any build.
+. "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)

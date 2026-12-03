@@ -20,10 +20,12 @@
 #ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
+#include "tool_args.hpp"
 #endif
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_navcache_bake [--jobs N] [CACHEDIR]", { "--jobs" });
 	int jobs = 1;
 	if (argc >= 3 && std::string(argv[1]) == "--jobs")
 	{

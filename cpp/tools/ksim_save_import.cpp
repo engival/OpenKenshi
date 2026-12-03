@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include "tool_args.hpp"
 
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined
@@ -20,6 +21,7 @@ using namespace ksim;
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "ksim_save_import SAVE [--no-snap] [--platoons N] [--platoon-box R] [--seed N] [--ticks N]", { "--no-snap", "--platoon-box", "--platoons", "--seed", "--ticks" });
 	std::string dir;
 	saveimport::Options options;
 	std::uint64_t seed = 1;

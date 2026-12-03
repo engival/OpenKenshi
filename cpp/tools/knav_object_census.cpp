@@ -26,6 +26,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include "tool_args.hpp"
 
 namespace {
 
@@ -583,6 +584,7 @@ void writeDoodads(const std::string& path, std::vector<Doodad>& doodads, const s
 
 int main(int argc, char** argv)
 {
+	tool_args(argc, argv, "knav_object_census OUT_DIR [DATA_DIR [DOODADS_TSV]]");
 	std::vector<Doodad> doodads;
 	std::vector<std::array<double, 3>> interiorVolumes;	// x, z, reach of every placement with an interior mask
 	std::vector<std::array<double, 4>> orePlacements;	// x, z, y, record index of the zone-placed ore nodes (class "ore node")
