@@ -227,9 +227,9 @@ joins a marker to its own data height when that is off the ground. A small cross
 (the rules of `hub_sanity/outliers.py`); they are ranked by the extra path they add. `Ctrl+K` / `Ctrl+J` (`debug.road_next` / `debug.road_prev`, only while the
 overlay is on) fly the free camera to the next / previous suspect, from above at an angle with both neighbours in view; the selection is the yellow boxes.
 The marker under the cursor gets a white box, and the debug text's `roads` line gives the road (its index and junction ids), the marker, its x y z, the ratio,
-the turn and the extra path. Segments are straight; editing and saving come in a later step.
+the turn and the extra path. Segments are straight; editing and saving are step 2 (below).
 Step 1b (kenshi-tqtd): while the overlay is on, the ROADS window lists the suspects (Rank, Road, Kind, Marker, Ratio, Turn, Extra, Mark; the Rank, Extra and Mark
-headers sort, the Show and Kind tabs filter). The kinds are `reversal` (a bent marker; listed first), `overlap` (a marker or its neighbour is shared with another
+headers sort, the Show and Kind tabs filter; a road or kind too long for its column ends in "…", and the info below shows it whole). The kinds are `reversal` (a bent marker; listed first), `overlap` (a marker or its neighbour is shared with another
 road, within 1 u: repeated points and stacked roads) and `T-junction` (the marker lies within 1 u of another road's segment); every road through the marker is named
 in the info. A click on a row flies the camera to that suspect and selects it, as `Ctrl+K` / `Ctrl+J`, which also move the selection in the list. A left click on any marker handle in the world
 selects it, suspect or not (the nearest handle within 12 px of the pointer; the hover keeps its white box); a click on empty ground clears the selection, and in
@@ -239,6 +239,34 @@ or `Ctrl+1` / `Ctrl+2` / `Ctrl+3` (`debug.road_mark_ok|unsure|bad`), mark the se
 (road, marker) until step 2 saves them as the fixup table's mark rows. COPY puts the selected marker's `x y z` on the clipboard. Script ops: `roads on|off|next|prev|dump`
 (dump: the selection, then the marks), `roads select ROAD MARKER`, `roads row N` (the window's Nth shown row, as its click), `roads mark ok|unsure|bad|clear`,
 `roads point ROAD MARKER` (the pointer onto that handle, then `mouse down left` / `mouse up left` clicks it).
+Normalized view (kenshi-yd3e): `debug.road_view` picks the network drawn. `normalized` (default) is the one the sim walks: the game data with
+`data/fixups/roads_normalized.tsv` and the hand table applied through `RoadNetwork::load`. `raw` is the game data before any fixup. `ghost` is the normalized
+network with the raw one drawn thin. In the normalized view, the markers that normalization made or moved are tinted. What it did is marked in the world:
+repeat-merged is a cyan circle, overlap-merged green boxes and a line, a T-split an orange triangle, and a crossing or near-miss (listed, never merged) a
+magenta X. The ROADS window lists each of these kinds under its own Kind tab. The suspects are recomputed on the drawn network. Script ops:
+`roads view normalized|raw|ghost`, `roads counts` (suspects raw and normalized by kind, and the change counts), and `roads change KIND ROADID` (the first
+row of that kind naming the road, as its click).
+
+**Road editor, step 2: edit and save** (`--debug`, overlay on, the normalized or ghost view; kenshi-wsm5). Every edit is a row of the hand fixup table
+(`docs/formats/ROAD_FIXUPS.md`) held in memory; after each one the road network is rebuilt by kworld's own apply (`kworld::applyRoadFixupTables`, the sim's code),
+so the screen shows what the sim will walk, never a client copy of the rules. A patched road is drawn in green with its pre-edit geometry as a thin grey ghost; markers a hand row
+made or moved have a pink cross and box; each road's own width is the ribbon band (the white edge lines of a patched or the selected road are its full width); a hidden road is dashed
+violet. The debug line and the ROADS window give a road by its string id (`424-Newwworld (#1542 ...)`), its width, `hidden` / `patched`, and the table: rows, unsaved, and every skipped row with its reason.
+Keys (only while the overlay is on): a left press on a handle selects it and **drags** it over the terrain (y snapped to the ground; one undo step per drag);
+`Insert` (`debug.road_insert`) adds a marker after the selected one (at the midpoint, ground height) and selects it; `Delete` (`debug.road_delete`) deletes the selected marker (an
+inserted one just drops its row; a road's two end markers are junctions and are never deleted); `Ctrl+1` / `Ctrl+2` / `Ctrl+3` mark the marker (a `mark` row; with nothing selected, the road under the pointer);
+`Ctrl+Z` / `Ctrl+Y` (`debug.road_undo` / `debug.road_redo`) walk the row list; `Ctrl+S` (`debug.road_save`) writes the table with kworld's writer.
+**Save path:** `--road-fixups PATH` (= `debug.road_fixups`), default `data/fixups/roads.tsv` in the source tree (`$KSIM_ROAD_FIXUPS` overrides it, as for the sim). The file is loaded back
+at the start, so the patched roads show again. `debug.road_suspects=PATH` (the oracle's `road_suspects.tsv`) adds its rows to the list as `audit <kind>` rows (matched by string id and marker
+index; the size and proposed fix are in the info block). Script ops: `roads select SID|INDEX MARKER`, `roads move X Z`, `roads insert`, `roads delete`, `roads mark ok|unsure|bad|clear`,
+`roads undo`, `roads redo`, `roads save [PATH]`, `roads table` (rows and their apply results), `roads length SID`, `roads verify [PATH]` (the sim's `RoadNetwork::load` on the saved file against the
+editor's roads), `roads audit`, `roads frame` (the camera onto the selection).
+Road route preview, step 5 (kenshi-1toy): `debug.road_route` (default off, in the Road editor group of F8). While it is on and the road editor is on, a click
+on bare terrain sets the From point, the next click sets the To point, and a third starts over. A click on a marker handle still selects the marker. The
+overlay draws the route between the two points with `kworld::RoadNetwork::route`, the sim's own far-order call with the default factor. The route over the
+edited network (generated table plus the editor's rows) is green. The route over the original (generated table only) is a grey ghost. The debug line gives
+both lengths, or why there is no route. Script op: `roads route on|off|clear|point X Z|[PATH]` (PATH: the sim's loader on that saved table, checked
+against the editor's route).
 
 **Route preview** (`--debug`, `debug.route_preview`, default off; kenshi-k16.2.331.2). With exactly one character selected, the client plans the route a
 right click at the cursor's ground point would get, with the sim's own planner (`knav::planRoute`, the call the server makes) on the navmesh tiles the

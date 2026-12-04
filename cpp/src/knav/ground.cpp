@@ -840,6 +840,90 @@ void Gen::build(Stats& st)
 		st.rimKept += rim_[v] && fixed_[v];
 }
 
+// Whether a horizontal ray from m (xz) at some height in y0..y1, along axis (0 = x, 1 = z) in direction dir (+1 / -1), meets a triangle of the cutter
+// (any hit, not parity; kenshi-k16.7.498).
+bool sideRayHits(const PreparedCutter& pc, const P2& m, double y0, double y1, int axis, int dir)
+{
+	const int perp = 1 - axis;	// the coordinate of the ray's vertical plane
+	const double at = m[perp], from = m[axis];
+	for (const CutTri& t : pc.tris)
+	{
+		const double plo = perp ? t.box.z0 : t.box.x0, phi = perp ? t.box.z1 : t.box.x1;
+		if (at < plo - 1e-9 || at > phi + 1e-9)
+			continue;
+		// the triangle cut by the plane perp = at: points (c along axis, y)
+		std::array<double, 2> pts[6];
+		int n = 0;
+		for (int e = 0; e < 3; ++e)
+		{
+			const P3& a = t.v[e];
+			const P3& b = t.v[(e + 1) % 3];
+			const double da = (perp ? a[2] : a[0]) - at, db = (perp ? b[2] : b[0]) - at;
+			const double ca = axis ? a[2] : a[0], cb = axis ? b[2] : b[0];
+			if (std::fabs(da) <= 1e-9)
+				pts[n++] = { ca, a[1] };
+			if ((da < -1e-9 && db > 1e-9) || (da > 1e-9 && db < -1e-9))
+			{
+				const double f = da / (da - db);
+				pts[n++] = { ca + f * (cb - ca), a[1] + f * (b[1] - a[1]) };
+			}
+		}
+		if (n == 0)
+			continue;
+		// the segment spanned (a triangle cut by a plane is one segment; coplanar edges span the same hull) against c on the ray's side, y in the band
+		double cMin = 1e300, cMax = -1e300;
+		for (int k = 0; k < n; ++k)
+		{
+			cMin = std::min(cMin, pts[k][0]);
+			cMax = std::max(cMax, pts[k][0]);
+		}
+		if (n == 1)
+		{
+			if (dir * (pts[0][0] - from) >= 0 && pts[0][1] >= y0 && pts[0][1] <= y1)
+				return true;
+			continue;
+		}
+		// the hull of the points is a segment: take its two extremes
+		int lo = 0, hi = 0;
+		for (int k = 1; k < n; ++k)
+		{
+			lo = pts[k][0] < pts[lo][0] ? k : lo;
+			hi = pts[k][0] > pts[hi][0] ? k : hi;
+		}
+		double ax = pts[lo][0], ay = pts[lo][1], bx = pts[hi][0], by = pts[hi][1];
+		if (cMax - cMin < 1e-12)	// stands vertical in the plane: ends by y
+		{
+			ay = std::min(pts[0][1], pts[1][1]);
+			by = std::max(pts[0][1], pts[1][1]);
+			for (int k = 0; k < n; ++k)
+			{
+				ay = std::min(ay, pts[k][1]);
+				by = std::max(by, pts[k][1]);
+			}
+			if (dir * (ax - from) >= 0 && by >= y0 && ay <= y1)
+				return true;
+			continue;
+		}
+		// clip the segment to the half-plane dir * (c - from) >= 0 then test its y range against the band
+		const double sa = dir * (ax - from), sb = dir * (bx - from);
+		if (sa < 0 && sb < 0)
+			continue;
+		if (sa < 0)
+		{
+			const double f = sa / (sa - sb);
+			ax += f * (bx - ax);
+			ay += f * (by - ay);
+		} else if (sb < 0) {
+			const double f = sb / (sb - sa);
+			bx += f * (ax - bx);
+			by += f * (ay - by);
+		}
+		if (std::max(ay, by) >= y0 && std::min(ay, by) <= y1)
+			return true;
+	}
+	return false;
+}
+
 // Whether the cutter takes the ground out at m (xz) over ground height g: the span rule of cutByCutter on the hits at m (sorted heights, a copy is
 // edited).
 // `buried`: only a point with the whole band inside one span of the solid (more than `hi` of its body over the point): what the tops' shadow cut,
@@ -880,7 +964,9 @@ bool cutterDrops(const PreparedCutter& pc, const P2& m, double g, double lo, dou
 		// The odd-hit closure stays (kenshi-k16.7.358): rwh366's text says the original has no inside test, but against the reference pack removing it leaves
 		// 426k u2 of 10,41's ground that the original does not have (inside the rebirth compound's bodies, boxes from -50 u to +130 u over the ground;
 		// 133k u2 with it). Those bodies have no `interior mask` record (the carver, rwh381, is not what removes that ground); the stage that does is not found.
-		if (hits.size() % 2)
+		// Only where the shell also encloses m sideways (kenshi-k16.7.498, helper rule kenshi-ffmi.49): a horizontal ray in each axis direction at the
+		// ground band's height meets the cutter (any hit). A lone open sheet (a wall lid over Trader's Edge) closes nothing under it.
+		if (hits.size() % 2 && sideRayHits(pc, m, y0, y1, 0, 1) && sideRayHits(pc, m, y0, y1, 0, -1) && sideRayHits(pc, m, y0, y1, 1, 1) && sideRayHits(pc, m, y0, y1, 1, -1))
 			hits.insert(hits.begin(), -1e300);	// a shell open at the bottom (a rock sunk in the ground)
 		for (size_t k = 0; k + 1 < hits.size() && !drop; k += 2)
 			drop = hits[k] < y1 && hits[k + 1] > y0;

@@ -194,7 +194,7 @@ static Pick ground_pick(const std::vector<std::string>& a, size_t i)
 	return p;
 }
 
-static bool debug_script_op(const std::string& op) { return op == "debug" || op == "dump" || op == "log" || op == "physics" || op == "lab" || op == "playtest" || op == "trails" || op == "sound" || op == "serverhold" || op == "serverfail" || op == "titlehold" || op == "hints" || op == "roads" || op == "groundclick" || op == "charclick" || op == "thingclick" || op == "menuclick" || op == "light"; }
+static bool debug_script_op(const std::string& op) { return op == "debug" || op == "dump" || op == "log" || op == "physics" || op == "lab" || op == "playtest" || op == "trails" || op == "sound" || op == "serverhold" || op == "serverfail" || op == "titlehold" || op == "hints" || op == "roads" || op == "groundclick" || op == "charclick" || op == "thingclick" || op == "menuclick" || op == "menuquery" || op == "light"; }
 
 static void script_needs_debug(const Cmd& c)
 {
@@ -847,7 +847,7 @@ void exec_cmd(const Cmd& c)
 #ifdef KCLIENT_DEV_TOOLS
 	else if (c.op == "roads" && a.size() == 3 && (a[0] == "select" || a[0] == "point"))	// roads select ROAD MARKER: select it; roads point ROAD MARKER: the pointer onto its handle (then mouse down|up left clicks it)
 	{
-		const int r = atoi(a[1].c_str()), k = atoi(a[2].c_str());
+		const int r = (!a[1].empty() && a[1].find_first_not_of("0123456789") == std::string::npos) ? atoi(a[1].c_str()) : dev::roadedit::roadIndex(a[1]), k = atoi(a[2].c_str());	// a road index or its string id (the loader's `sid`, kenshi-wsm5)
 		if (a[0] == "select") { if (!dev::roadedit::selectMarker(r, k, app.opt.data)) { script_error(c); } else { printf("%s\n", roads_dump().c_str()); fflush(stdout); } }
 		else if (!roads_pointer_to(r, k)) { script_error(c); }
 	}
@@ -856,6 +856,43 @@ void exec_cmd(const Cmd& c)
 		const int row = atoi(a[1].c_str());
 		const int s = app.roadsPanel && row >= 0 ? app.roadsPanel->rowSuspect((size_t)row) : -1;
 		if (s < 0) { script_error(c); } else { roads_select_suspect(s); }
+	}
+	else if (c.op == "roads" && a.size() == 2 && a[0] == "view")	// roads view normalized|raw|ghost: debug.road_view (kenshi-yd3e)
+	{
+		if (a[1] == "normalized" || a[1] == "raw" || a[1] == "ghost") { cfg::set("debug.road_view=" + a[1]); } else { script_error(c); }
+	}
+	else if (c.op == "roads" && a.size() == 3 && a[0] == "change")	// roads change KIND ROADID: the first normalization row of that kind naming the road (the normalized view): its list click
+	{
+		const int row = dev::roadedit::changeIndex(a[1], a[2]);
+		if (row < 0) { script_error(c); } else { roads_select_suspect(row); }
+	}
+	else if (c.op == "roads" && a.size() == 1 && a[0] == "frame") { roads_frame(); }
+	else if (c.op == "roads" && a.size() >= 1 && a[0] == "route")	// roads route on|off|clear|point X Z|[PATH]: the route preview (kenshi-1toy); a PATH checks the sim's loader on that saved table
+	{
+		if (a.size() == 2 && (a[1] == "on" || a[1] == "off")) { cfg::set(std::string("debug.road_route=") + a[1]); }
+		else if (a.size() == 2 && a[1] == "clear") { dev::roadedit::routeClear(); }
+		else if (a.size() == 4 && a[1] == "point") { dev::roadedit::routePoint(atof(a[2].c_str()), atof(a[3].c_str())); }
+		else if (a.size() <= 2) { printf("%s\n", dev::roadedit::routeDump(a.size() == 2 ? a[1] : std::string()).c_str()); fflush(stdout); }
+		else { script_error(c); }
+	}
+	else if (c.op == "roads" && a.size() == 3 && a[0] == "move")	// roads move X Z: the selected marker onto (X, ground, Z) (kenshi-wsm5: one row of the in-memory fixup table)
+	{
+		if (!dev::roadedit::moveSelected(atof(a[1].c_str()), atof(a[2].c_str()))) { script_error(c); }
+	}
+	else if (c.op == "roads" && a.size() >= 1 && a.size() <= 2 && (a[0] == "insert" || a[0] == "delete" || a[0] == "undo" || a[0] == "redo" || a[0] == "save" || a[0] == "table" || a[0] == "audit" || a[0] == "verify" || a[0] == "length"))
+	{
+		const std::string arg = a.size() > 1 ? a[1] : std::string();
+		bool ok = true;
+		if (a[0] == "insert") { ok = dev::roadedit::insertAfter(); }
+		else if (a[0] == "delete") { ok = dev::roadedit::deleteSelected(); }
+		else if (a[0] == "undo") { ok = dev::roadedit::undo(); }
+		else if (a[0] == "redo") { ok = dev::roadedit::redo(); }
+		else if (a[0] == "save") { ok = dev::roadedit::save(arg); }
+		else if (a[0] == "table") { printf("%s", dev::roadedit::tableDump().c_str()); fflush(stdout); }
+		else if (a[0] == "audit") { printf("%s", dev::roadedit::auditDump().c_str()); fflush(stdout); }
+		else if (a[0] == "length") { printf("%s\n", dev::roadedit::lengthDump(arg).c_str()); fflush(stdout); }
+		else { printf("%s\n", dev::roadedit::verify(app.opt.data, arg).c_str()); fflush(stdout); }
+		if (!ok) { script_error(c); }
 	}
 	else if (c.op == "roads" && a.size() == 2 && a[0] == "mark")	// roads mark ok|unsure|bad|clear: the selection's mark
 	{
@@ -869,6 +906,7 @@ void exec_cmd(const Cmd& c)
 		else if (a[0] == "next") { roads_step(1); }
 		else if (a[0] == "prev") { roads_step(-1); }
 		else if (a[0] == "list") { printf("%s", roads_list().c_str()); fflush(stdout); }
+		else if (a[0] == "counts") { printf("%s\n", roads_counts().c_str()); fflush(stdout); }
 		else if (a[0] == "dump") { printf("%s\n", roads_dump().c_str()); fflush(stdout); }
 		else { script_error(c); }
 	}
@@ -955,7 +993,11 @@ void exec_cmd(const Cmd& c)
 		{
 			Pick p; p.id = t->id;
 			p.kind = t->kind == simlink::Interactable::kDoor ? Pick::Door : t->kind == simlink::Interactable::kBed ? Pick::Bed : t->machineLike() ? Pick::Producer : t->kind == simlink::Interactable::kContainer ? Pick::Container : Pick::Item;
-			fputs(hints::format_hover(hints::hints_for(p, hints_context())).c_str(), stdout);
+			hints::Context cx = hints_context();
+#ifdef KCLIENT_DEV_TOOLS
+			if (const auto en = app.scriptMenuEntries.find(t->id); en != app.scriptMenuEntries.end()) { cx.entries = en->second; }	// a door's answer from `menuquery`
+#endif
+			fputs(hints::format_hover(hints::hints_for(p, cx)).c_str(), stdout);
 		}
 	}
 	else if (c.op == "hints" && a.size() == 3 && a[0] == "thing" && a[2] == "label")	// hints thing ID label: the same, with the pointer on its label
@@ -999,6 +1041,13 @@ void exec_cmd(const Cmd& c)
 		if (!id) { script_error(c); }
 		else { g_forcePickChar = id; sim_click(app.mouseX, app.mouseY, right, shift); g_forcePickChar = 0; }
 	}
+	else if (c.op == "menuquery" && a.size() == 1)	// menuquery ID: asks the server which right-click entries apply to that thing (order 99); the answer prints `menu_entries: ... (script)` and `hints thing` / `menuclick` on it use it (a door's Lock / Unlock rows, kenshi-3ulu6)
+	{
+		const uint64_t id = strtoull(a[0].c_str(), nullptr, 10);
+		const uint32_t seq = id ? app.sim.menuQuery(id) : 0;
+		if (!seq) { script_error(c); }
+		else { app.scriptMenuSeq[seq] = id; }
+	}
 	else if (c.op == "menuclick" && a.size() >= 2)	// menuclick KIND ID | id=N | NAME...: the hold menu's row of that kind on a character or thing (`click hint:` + `sim menu:` lines; the control-hints cases)
 	{
 		std::string text;
@@ -1008,7 +1057,8 @@ void exec_cmd(const Cmd& c)
 		const simlink::Interactable* th = num ? app.sim.thing(num) : nullptr;
 		if (th) { p.id = num; p.kind = th->kind == simlink::Interactable::kContainer ? Pick::Container : th->machineLike() ? Pick::Producer : th->kind == simlink::Interactable::kDoor ? Pick::Door : th->kind == simlink::Interactable::kBed ? Pick::Bed : Pick::Item; }
 		else if (const uint64_t id = named_character(text)) { p.id = id; p.kind = Pick::Character; }
-		const hints::Context ctx = hints_context();
+		hints::Context ctx = hints_context();
+		if (const auto en = app.scriptMenuEntries.find(p.id); en != app.scriptMenuEntries.end()) { ctx.entries = en->second; }	// a door's answer from `menuquery`
 		const hints::Action* row = nullptr;
 		hints::Hover h;
 		if (p.id) { h = hints::hints_for(p, ctx); }

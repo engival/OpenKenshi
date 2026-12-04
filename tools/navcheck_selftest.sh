@@ -51,6 +51,12 @@ printf 'ratchet\tdd_open_edges\tworld\tabs=0\t\n' >> "$tmp/thr.tsv"
 NAVCHECK_DOODAD_SITES="$tmp/sites.tsv" "$here/tools/navcheck.sh" "$f" "$e" > "$tmp/log" 2>&1
 grep -q 'world dd_open_edges 1 vs baseline 0' "$tmp/out/wF_test/summary.md" || fail "doodad: the world sanity row did not fire"
 sed -i '$d' "$tmp/thr.tsv"
+# the interior fold class (kenshi-ffmi.53, kenshi-k16.7.505): an interior x top fold pair under 0.3 u2 is counted apart (fold_int), every other fold still counts in fold_pairs / fold_area
+for t in wI_foldint_small wI_foldint_big wI_foldgnd_small; do "$here/tools/navcheck.sh" "$tmp/trees/$t" > "$tmp/log" 2>&1; done
+[ "$(col "$tmp/out/wI_foldint_small" fold_int 20)" = 1 ] && [ "$(col "$tmp/out/wI_foldint_small" fold_pairs 20)" = 0 ] || fail "interior fold 0.25 u2: fold_int $(col "$tmp/out/wI_foldint_small" fold_int 20) fold_pairs $(col "$tmp/out/wI_foldint_small" fold_pairs 20), want 1 and 0"
+[ "$(col "$tmp/out/wI_foldint_big" fold_int 20)" = 0 ] && [ "$(col "$tmp/out/wI_foldint_big" fold_pairs 20)" = 1 ] || fail "interior fold 0.5 u2: fold_int $(col "$tmp/out/wI_foldint_big" fold_int 20) fold_pairs $(col "$tmp/out/wI_foldint_big" fold_pairs 20), want 0 and 1"
+[ "$(col "$tmp/out/wI_foldgnd_small" fold_int 20)" = 0 ] && [ "$(col "$tmp/out/wI_foldgnd_small" fold_pairs 20)" = 1 ] || fail "ground fold 0.25 u2: fold_int $(col "$tmp/out/wI_foldgnd_small" fold_int 20) fold_pairs $(col "$tmp/out/wI_foldgnd_small" fold_pairs 20), want 0 and 1"
+grep -q 'interior fold pairs under 0.3 u2' "$tmp/out/wI_foldint_small/summary.md" || fail "the totals line does not name the exempted interior folds"
 # A against B: nothing is worse (a zone the baseline did not bake has no ratchet), the absolute rows hold
 "$here/tools/navcheck.sh" "$a" "$b" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on A vs B"; }
 [ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: PASS" ] || fail "A vs B: $(cat "$tmp/out/wA_test/verdict.txt")"

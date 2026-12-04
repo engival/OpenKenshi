@@ -6,6 +6,7 @@
 #include "ksim/core/command.hpp"
 #include "ksim/core/simulation.hpp"
 #include "ksim/net/simlink_scenario.hpp"
+#include "ksim/save/newgame.hpp"
 
 #include "kworld/gamedata.hpp"
 #include "kworld/loadorder.hpp"
@@ -105,11 +106,22 @@ try
 		std::cout << " [" << name << "]";
 	std::cout << "\n";
 	test::require(names.count("The Hub") == 1, "The Hub is discovered");
-	// The original's Hub start also shows Squin. Squin is 17.6k from the Hub and 2 zones (x) / 3 zones (z) off its zone, outside both
-	// the zone gate and every radius, and the Hub start's `town` refs name only the Hub: the data does not settle what discovers it
-	// (oracle question on kenshi-k16.5.44), so it is not asserted here.
+	// The original's Hub start also shows Squin: kenshi-rwh.373, the start routine discovers every type-2 Town in the start cell's biome group.
+	test::require(names.count("Squin") == 1, "Squin shares the Hub cell's biome group (the new-game biome rule)");
 	test::require(names.count("Rebel Base") == 1, "Rebel Base (north of the Hub, the original's unexplored-name label) is in the Hub's zone block and range");
 	test::require(names.count("Stack") == 0, "Stack is 3 zones from the Hub's zone block and stays unknown");
+	// What the biome rule adds, per start (every place of a start: its forced position or each `town` ref).
+	const StartCatalog catalog = StartCatalog::build(gd, KENSHI_DATA);
+	for (const StartOff& start : catalog.all())
+	{
+		for (const StartOff::Place& place : start.places)
+		{
+			std::cout << "biome rule " << start.name << " @" << place.x << "," << place.z << ":";
+			for (const std::string& sid : sim.biomeGroupTowns(place.x, place.z))
+				std::cout << " [" << gd.find(sid)->name << "]";
+			std::cout << "\n";
+		}
+	}
 	return 0;
 } catch (const std::exception& e) {
 	std::cerr << "ksim_discovery_start: " << e.what() << "\n";

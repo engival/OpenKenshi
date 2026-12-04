@@ -47,7 +47,8 @@ sg_pass IdBuffer::pass(sg_view sceneDepth, int w, int h)
 	pass.action.colors[0].load_action = SG_LOADACTION_CLEAR;
 	pass.action.colors[0].clear_value = { 0.0f, 0.0f, 0.0f, 0.0f };
 	pass.action.depth.load_action = SG_LOADACTION_LOAD;
-	pass.action.stencil.load_action = SG_LOADACTION_LOAD;
+	pass.action.depth.store_action = SG_STOREACTION_STORE;	// Tile GPUs drop depth that is not stored; post-processing reads it again.
+	pass.action.stencil.load_action = SG_LOADACTION_DONTCARE;
 	pass.attachments.colors[0] = att_;
 	pass.attachments.depth_stencil = sceneDepth;
 	pass.label = "cursor-id";

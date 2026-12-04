@@ -25,12 +25,12 @@ import sys
 CLASSES = "sl_ground sl_top sl_int st_ground st_top st_int".split()  # slivers / straight corners by class (kenshi-k16.7.348); ship_<name> = the shipped side
 DD_SPLIT = "slivers straight sl_ground sl_top sl_int st_ground st_top st_int fold_pairs fold_area open_edges tile_open steps links comps island_area cut_area".split()
 DD_INTS = set(DD_SPLIT) - {"fold_area", "island_area", "cut_area"}
-INTS = set(CLASSES + ["ship_" + c for c in CLASSES]) | {"dd_" + c for c in DD_INTS} | {"slivers", "ship_slivers", "straight", "ship_straight", "fold_pairs", "open_edges", "tile_open", "steps", "links", "comps", "ship_comps", "int_n", "int_ref", "int_off", "offmesh", "straight_poly", "ship_straight_poly", "one_way",
+INTS = set(CLASSES + ["ship_" + c for c in CLASSES]) | {"dd_" + c for c in DD_INTS} | {"slivers", "ship_slivers", "straight", "ship_straight", "fold_pairs", "open_edges", "tile_open", "steps", "links", "comps", "ship_comps", "int_n", "int_ref", "int_off", "offmesh", "straight_poly", "ship_straight_poly", "one_way", "fold_int",
 	"int_cut", "int_sealed", "use_n", "use_edge", "use_none", "use_island", "use_off", "use_sealed", "ship_use_off"}
 # lower is better for these (the ratchet reads "worse" as "larger"); every other metric is worse when smaller
 LOWER = {"dd_" + c for c in DD_SPLIT} | set("sl_ground sl_top sl_int st_ground st_top st_int slivers straight fold_pairs fold_area fold_worst open_edges tile_open steps comps island_area cut_area int_off area_dev int_cut use_none use_island use_off routes_bad one_way".split())
 # a world row sums these over the zones baked in both trees; area_ratio / area_dev are then taken from the summed areas of the live zones
-SUMS = ["dd_" + c for c in DD_SPLIT] + "sl_ground sl_top sl_int st_ground st_top st_int ours ours_int ours_sea ours_shallow ours_swim cut_area fold_pairs fold_area slivers straight open_edges tile_open steps links island_area int_ref int_off offmesh int_cut int_sealed use_n use_edge use_none use_island use_off use_sealed ship_use_off one_way".split()
+SUMS = ["dd_" + c for c in DD_SPLIT] + "sl_ground sl_top sl_int st_ground st_top st_int ours ours_int ours_sea ours_shallow ours_swim cut_area fold_pairs fold_area slivers straight open_edges tile_open steps links island_area int_ref int_off offmesh int_cut int_sealed use_n use_edge use_none use_island use_off use_sealed ship_use_off one_way fold_int fold_int_area".split()
 BAKED = ("ok", "noship")  # states with a mesh of ours
 
 
@@ -251,9 +251,9 @@ def write_report(out, label, cols, zones, interiors, uses, base, base_label, row
 		md.append("STALE zones (the original rebakes them on load: the shipped tile is no reference, no area row applies): %d; ours %.1f M u2 against the stale tiles' %.1f M u2 (%.4f), for the record.\n" % (len(stale), so / 1e6, ss / 1e6, so / ss if ss else 0))
 	md.append("Interiors: %d shipped, %d checked (50 u2 or more, hash not STALE); our mesh covers 90 %% or more of the shipped faces in %d, less in %d.\n" % (
 		len(interiors), len(ref), sum(i["ratio"] >= 0.9 for i in ref), sum(i["ratio"] < 0.9 for i in ref)))
-	md.append("Our totals over baked zones: fold pairs %d (%.0f u2), open shared edges %d, tile-line edges unlinked %d, riser steps %d of %d links, slivers %d (shipped %d), near-straight wall-chain vertices %d (shipped %d; the old in-polygon count: ours %d, shipped %d), "
+	md.append("Our totals over baked zones: fold pairs %d (%.0f u2; plus %d interior fold pairs under 0.3 u2, %.1f u2, counted apart as one known class, kenshi-ffmi.53), open shared edges %d, tile-line edges unlinked %d, riser steps %d of %d links, slivers %d (shipped %d), near-straight wall-chain vertices %d (shipped %d; the old in-polygon count: ours %d, shipped %d), "
 		"area the bake cut %.2f M u2, area outside each zone's largest component %.1f M u2 (shipped %.1f), off-mesh use nodes %s.\n" % (
-		w["fold_pairs"], w["fold_area"], w["open_edges"], w["tile_open"], w["steps"], w["links"], w["slivers"], sum(z["ship_slivers"] for z in baked), w["straight"], sum(z["ship_straight"] for z in baked),
+		w["fold_pairs"], w["fold_area"], w["fold_int"], w["fold_int_area"], w["open_edges"], w["tile_open"], w["steps"], w["links"], w["slivers"], sum(z["ship_slivers"] for z in baked), w["straight"], sum(z["ship_straight"] for z in baked),
 		sum(z.get("straight_poly", 0) for z in baked), sum(z.get("ship_straight_poly", 0) for z in baked),
 		w["cut_area"] / 1e6, w["island_area"] / 1e6, sum(z["ship_island"] for z in baked) / 1e6, w["offmesh"] if w["offmesh"] else "n/a (none baked: kenshi-k16.7.316)"))
 	if "dd_slivers" in cols:

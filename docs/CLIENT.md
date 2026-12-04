@@ -208,8 +208,8 @@ The M1 free fly camera is a debug tool. All input reaches the sim as commands.
    floor; (3) indoors on the wire: the wire's floor; (4) outdoors: 0. The wire's bits are the sample at the *render tick* the position is interpolated
    at (`SimView::stateAt`), never the newest snapshot: the render clock runs a couple of ticks behind the sim and further behind after a stall, and the
    newest floor let a floor the feet had not yet reached settle the stair latch's origin (the climb's 0/1/0/1 flap under load, kenshi-k16.2.236.17).
-   "On a flight" = the feet inside the flight's footprint and within 1.5 rises (`kOnFlightRises`) of its slope (the height interpolated from the foot
-   tread to the top tread). **The stair hotspots** are the user's rules, rungs counted from the top, inclusive (user 2026-11-30, kenshi-k16.2.538, after the
+   "On a flight" = the feet beside two adjacent full-width treads (the flight is the ordered tread list, `ff::Tread`) and within 1.5 rises (`kOnFlightRises`) of the height
+   interpolated between those two treads' centres, so a winding or spiral stair is followed around its bends (`kfloor_test` has a U-turn stair). **The stair hotspots** are the user's rules, rungs counted from the top, inclusive (user 2026-11-30, kenshi-k16.2.538, after the
    old line-at-N-rises reading missed their click: "I'm on floor 0. I click on the 4th rung from the top. I expect 4,3,2,1 rungs to auto-flip me to floor 1. The
    character that just moved into that hotspot is now latched to that hotspot, so the hotspot is disabled. I move out onto the roof a small distance. (a few
    steps, clearing the stairwell), hotspot is reenabled. Now I'm on floor 1. The only visible stairs from this angle is 2 and 1. If I land on either of them, the floor should flip

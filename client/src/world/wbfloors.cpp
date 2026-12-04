@@ -12,13 +12,13 @@ using namespace wbi;
 
 // ---- the staircases' flights (kenshi-k16.2.236.3; the floor model's ff::Flight, kenshi-k16.2.236.14) ----
 
-// One staircase's top step from its own mesh (StairHot). The treads are the mesh's flat upward faces, grouped by height; a handrail's cap or a stringer is
-// a narrow group at its own heights and drops out by width (the Storm House's stair mesh has a 6 u strip beside its 17 u treads). The treads' centres step
-// along one horizontal axis: that is the flight's run, and the spacing is one tread. False: fewer than two full-width treads (a ramp, or a mesh we do not read this way).
-bool WorldBuildings::stairTopStep(const MeshEntry& m, const float off[3], StairHot& hot)
+// One staircase's flight from its own mesh. The treads are the mesh's flat upward faces, grouped by height; a handrail's cap or a stringer is
+// a narrow group at its own heights and drops out by width (the Storm House's stair mesh has a 6 u strip beside its 17 u treads). The flight is the full-width
+// treads from the foot up, each with its own extent, so a winding stair keeps its bends; the tread is the average run between adjacent centres and the rise the
+// average step in height. False: fewer than two full-width treads (a ramp, or a mesh we do not read this way).
+bool WorldBuildings::stairTopStep(const MeshEntry& m, const float off[3], ff::Flight& flight)
 {
-	struct Face { float y, mnx, mxx, mnz, mxz; };
-	std::vector<Face> faces;
+	std::vector<ff::Tread> faces;
 	const size_t n = m.hullPos.size() / 3;
 	for (size_t i = 0; i + 2 < m.hullIdx.size(); i += 3)
 	{
@@ -36,13 +36,13 @@ bool WorldBuildings::stairTopStep(const MeshEntry& m, const float off[3], StairH
 			std::min({ A[2], B[2], C[2] }), std::max({ A[2], B[2], C[2] }) });
 	}
 	if (faces.size() < 2) { return false; }
-	std::sort(faces.begin(), faces.end(), [](const Face& l, const Face& r) { return l.y < r.y; });
-	std::vector<Face> treads;
-	for (const Face& f : faces)
+	std::sort(faces.begin(), faces.end(), [](const ff::Tread& l, const ff::Tread& r) { return l.y < r.y; });
+	std::vector<ff::Tread> treads;
+	for (const ff::Tread& f : faces)
 	{
 		if (!treads.empty() && f.y - treads.back().y <= 0.5f)	// the same tread's triangles
 		{
-			Face& t = treads.back();
+			ff::Tread& t = treads.back();
 			t.mnx = std::min(t.mnx, f.mnx); t.mxx = std::max(t.mxx, f.mxx);
 			t.mnz = std::min(t.mnz, f.mnz); t.mxz = std::max(t.mxz, f.mxz);
 			continue;
@@ -50,41 +50,31 @@ bool WorldBuildings::stairTopStep(const MeshEntry& m, const float off[3], StairH
 		treads.push_back(f);
 	}
 	float widest = 0;
-	for (const Face& t : treads) { widest = std::max({ widest, t.mxx - t.mnx, t.mxz - t.mnz }); }
-	std::vector<const Face*> steps;
-	for (const Face& t : treads) { if (std::max(t.mxx - t.mnx, t.mxz - t.mnz) >= 0.6f * widest) { steps.push_back(&t); } }
-	if (steps.size() < 2) { return false; }
-	const Face& foot = *steps.front();
-	const Face& top = *steps.back();
-	// the whole flight's footprint (every full-width tread: the top step's hotspot is only part of it) and the foot tread's own height
-	float fmn0 = 1e30f, fmx0 = -1e30f, fmn1 = 1e30f, fmx1 = -1e30f;
-	for (const Face* s : steps)
+	for (const ff::Tread& t : treads) { widest = std::max({ widest, t.mxx - t.mnx, t.mxz - t.mnz }); }
+	flight.steps.clear();
+	for (const ff::Tread& t : treads)
 	{
-		fmn0 = std::min(fmn0, s->mnx); fmx0 = std::max(fmx0, s->mxx);
-		fmn1 = std::min(fmn1, s->mnz); fmx1 = std::max(fmx1, s->mxz);
+		if (std::max(t.mxx - t.mnx, t.mxz - t.mnz) < 0.6f * widest) { continue; }
+		flight.steps.push_back({ t.y + off[1], t.mnx + off[0], t.mxx + off[0], t.mnz + off[2], t.mxz + off[2] });
 	}
-	hot.fmn[0] = fmn0 + off[0]; hot.fmx[0] = fmx0 + off[0];
-	hot.fmn[1] = fmn1 + off[2]; hot.fmx[1] = fmx1 + off[2];
-	hot.yLow = foot.y + off[1];
-	const double fx = 0.5 * (foot.mnx + foot.mxx), fz = 0.5 * (foot.mnz + foot.mxz);
-	const double tx = 0.5 * (top.mnx + top.mxx), tz = 0.5 * (top.mnz + top.mxz);
-	const int axis = std::fabs(tx - fx) >= std::fabs(tz - fz) ? 0 : 1;	// the flight runs along x, or z
-	const double run = axis == 0 ? tx - fx : tz - fz;
-	hot.tread = (float)(std::fabs(run) / (double)(steps.size() - 1));	// one tread's run, mesh units
-	hot.rise = (float)((top.y - foot.y) / (double)(steps.size() - 1));	// one tread's rise, the same spacing: the feet a rise under the top tread are one step down the flight
-	if (hot.tread < 0.5f) { return false; }
-	hot.y = top.y + off[1];
-	// The two tread centres: the floor model's stair latch needs the flight's slope for its "on the flight" test (kenshi-k16.2.236.11; the
-	// riser's height is measured above, for the down flip).
-	hot.footC[0] = (float)fx + off[0]; hot.footC[1] = (float)fz + off[2];
-	hot.topC[0] = (float)tx + off[0]; hot.topC[1] = (float)tz + off[2];
-	return true;
+	if (flight.steps.size() < 2) { return false; }
+	double run = 0;	// the path along the treads' centres: a winding stair's run is longer than foot to top
+	for (size_t i = 1; i < flight.steps.size(); i++)
+	{
+		const ff::Tread& a = flight.steps[i - 1];
+		const ff::Tread& b = flight.steps[i];
+		run += 0.5 * std::hypot((double)(b.mnx - a.mnx) + (b.mxx - a.mxx), (double)(b.mnz - a.mnz) + (b.mxz - a.mxz));
+	}
+	const double steps = (double)(flight.steps.size() - 1);
+	flight.tread = (float)(run / steps);	// one tread's run, mesh units
+	flight.rise = (float)((flight.steps.back().y - flight.steps.front().y) / steps);	// one tread's rise: the feet a rise under the top tread are one step down the flight
+	return flight.tread >= 0.5f;
 }
 
-std::vector<WorldBuildings::StairHot>* WorldBuildings::stairHots(uint32_t bi)
+const std::vector<ff::Flight>* WorldBuildings::stairHots(uint32_t bi)
 {
 	if (const auto it = stairs_.find(bi); it != stairs_.end()) { return &it->second; }
-	std::vector<StairHot> out;
+	std::vector<ff::Flight> out;
 	if (bi < data_.instances.size())
 	{
 		const BuildingInstance& b = data_.instances[bi];
@@ -99,7 +89,7 @@ std::vector<WorldBuildings::StairHot>* WorldBuildings::stairHots(uint32_t bi)
 				const int mesh = partRt_[pid].mesh;
 				if (mesh < 0) { continue; }	// no mesh to measure (and nothing drawn)
 				if (meshes_[mesh].state != Ready) { return nullptr; }	// not loaded yet: retry next frame
-				StairHot h;
+				ff::Flight h;
 				h.lower = std::min(def.floor, (int)b.maxFloor);	// BUILDING_PART `building floor`: the floor the flight starts on; the one above it is `upper`
 				h.upper = std::min(def.floor + 1, (int)b.maxFloor);
 				if (h.upper <= h.lower) { continue; }	// a staircase on the top floor leads to no floor this view has (the roof deck is not one)
@@ -111,11 +101,11 @@ std::vector<WorldBuildings::StairHot>* WorldBuildings::stairHots(uint32_t bi)
 #ifdef KCLIENT_DEV_TOOLS
 					if (logFloor)
 					{
-						printf("floor: stair flight building %u %s floors %d -> %d: tread %.1f u, rise %.1f u, footprint x %.1f..%.1f z %.1f..%.1f y %.1f..%.1f\n", bi,
-							nameOfInstance((int)bi).c_str(), h.lower, h.upper, h.tread, h.rise, h.fmn[0], h.fmx[0], h.fmn[1], h.fmx[1], h.yLow, h.y);
+						printf("floor: stair flight building %u %s floors %d -> %d: %zu treads, tread %.1f u, rise %.1f u, y %.1f..%.1f\n", bi,
+							nameOfInstance((int)bi).c_str(), h.lower, h.upper, h.steps.size(), h.tread, h.rise, h.steps.front().y, h.steps.back().y);
 					}
 #endif
-					out.push_back(h);
+					out.push_back(std::move(h));
 				}
 			}
 		}
@@ -185,31 +175,15 @@ void WorldBuildings::updateFocus()
 		const int wire = floorableOf(subjectBuilding);
 		const int latched = view_.subject() == subjectId ? view_.latchBuilding() : -1;	// another subject's latch says nothing about this one
 		s.building = latched >= 0 ? latched : wire >= 0 ? wire : s.roof;
-		flights_.clear();
 		if (s.building >= 0 && (size_t)s.building < data_.instances.size())
 		{
 			if (hasSubjectPos) { toLocal(data_.instances[s.building], subjectPos, s.pos); }
-			if (const std::vector<StairHot>* hots = stairHots((uint32_t)s.building))	// null: a staircase mesh still loading (the model holds its latch)
+			if (const std::vector<ff::Flight>* flights = stairHots((uint32_t)s.building))	// null: a staircase mesh still loading (the model holds its latch)
 			{
-				for (const StairHot& h : *hots)
-				{
-					ff::Flight f;
-					f.mn[0] = h.fmn[0]; f.mn[1] = h.fmn[1];
-					f.mx[0] = h.fmx[0]; f.mx[1] = h.fmx[1];
-					f.footY = h.yLow;
-					f.topY = h.y;
-					f.tread = h.tread;
-					f.rise = h.rise;
-					f.foot[0] = h.footC[0]; f.foot[1] = h.footC[1];
-					f.top[0] = h.topC[0]; f.top[1] = h.topC[1];
-					f.lower = h.lower;
-					f.upper = h.upper;
-					flights_.push_back(f);
-				}
+				s.flights = flights->empty() ? nullptr : flights->data();
+				s.flightCount = (int)flights->size();
 			}
 		}
-		s.flights = flights_.empty() ? nullptr : flights_.data();
-		s.flightCount = (int)flights_.size();
 		const ff::View v = view_.update(s);
 #ifdef KCLIENT_DEV_TOOLS
 		if (logFloor && view_.latchInfo().on)	// kenshi-k16.2.236.8.4.3: the latch's feet against its lines, when the feet moved 0.5 u or the latch changed state

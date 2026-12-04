@@ -126,6 +126,10 @@ struct WorldShape
 	// A shape of an upper-floor (`building floor` >= 1) or stairs part, whether or not the mask clip (keepInside) could be built: a
 	// mask with no box (Outpost s-IV's) has no planes, so keepInside stays null there. ksim's BuildingSite floors read it (kenshi-k16.6.277).
 	bool upperPart = false;
+	bool stairPart = false; // a stairs part: its treads are left out when measuring floor slabs
+	// The exe's collision group 9 (floor-0 default part: `building floor` 0, not stairs, not `is unwalkable roof`, the building not furniture; kinspect navgroups_static.md): the one group the
+	// interior seed's ray hits (rwh.370). Walls of such a part are in it.
+	bool group9 = false;
 	// The building's interior volume, on every shape of a walkable building with an interior mask whose BUILDING `interior terrain` is 0: one convex
 	// plane set per mask box, the volume being their union (a Longhouse's mask is three boxes of different yaw and height). The bake does not rasterise
 	// the terrain inside it, so the interior floor stands alone (kenshi-rwh.90: "building interior includes terrain for generating navmesh", default
@@ -134,6 +138,9 @@ struct WorldShape
 	// The world positions of this shape's building's use nodes (`is node`, `node type` 4: where a user stands at a bed, a counter, a seat). The
 	// bake spares the spans within reach of them from a prop's body clearance (knav bake.cpp), so a furniture piece stays usable. Null: none.
 	std::shared_ptr<const std::vector<std::array<float, 3>>> useNodes;
+	// The world position of the building's first LocationNode of `node type` 0 or 1 (shopkeeper / general), in `inst` order: where the exe seeds
+	// the interior prune (rwh.290, rwh.370). On every shape of the building; empty: the building has none.
+	std::optional<std::array<float, 3>> seedNode;
 	// A separately placed furnishing (barrel, counter, bed, crate, table, rack: a layout item, or a building record with `is interior furniture`), never a building's shell (walls, floors, stairs). Only these get the bake's hard
 	// body clearance (kenshi-k16.7.89).
 	bool furniture = false;
@@ -152,6 +159,14 @@ struct BuildingNav
 	// with door key 0 and not in `doors`.
 	bool ruined = false;
 	bool gateway = false; // walk under it on the terrain: its solids do not fill
+	// The exe's GatewayBuilding class (vf+0x3d8 != 0): the factory builds it for a BUILDING with `is wall gate` (rwh.209, rwh.404; this includes the one
+	// ramp record with no `doors` ref). Such a building gets no Interior job (rwh.402, rwh.404 Q3).
+	bool wallGate = false;
+	// The first non-removed entry of the `doors` list (the exe's vf+0x3e0 door, rwh.404 Q1) of an intact building: its key (as in `doors`, though the door may have
+	// no collision and so no entry there) and its record's `door navmesh axis`. A ruin has none.
+	bool hasDoor = false;
+	DoorKey firstDoor = 0;
+	int doorNavAxis = 0;
 	bool enforceCeiling = false; // the exe's building+0xc3: indoors on every floor but the ground, ray or no ray (indoors_state.md section 1)
 	// The exe's building+0xc2: a cave, a lab (Ancient Lab, Metal Warehouse, Ash Dome). The weapon `indoors mod` is skipped inside one
 	// (indoors_state.md section 2); it does not change the indoors state itself.

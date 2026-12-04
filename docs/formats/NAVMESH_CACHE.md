@@ -117,6 +117,13 @@ What the game data says (`docs/reference/WATER.md`, from the exe plus the merged
   CHARACTER stats have a `swimming` skill (1..70 in the data). **No absolute swim or wade speed
   is given**, only the multiplier; how the skill scales speed was not found.
 
+**Current rule (kenshi-rwh.403, 2026-12-03; `findings/rwh403_water_plane_swims_static.md`):** the original's navmesh has one
+surface over water, the flat y = 100 plane (faceData 3), for every race. There are no sea-floor faces, and `swims` is never read by
+the path code. `swims` changes only the body: a bottom walker's sim y is the floor (movement code, not display); a swimmer is clamped
+to y = 90. The ground generator matches this: `ground::makeGrid` clamps heights to 100 (k16.7.313), and `nativeTiles` tags a plane
+polygon by the depth of the floor under it (`floorAt`). The floor-meshing text below and in "Whole-world bake" describes the older
+bake. The body side is kenshi-k16.7.476.
+
 The bake takes the walkable surface (terrain, decks, anything rasterised) and tags every span by
 `depth = waterLevel - surface height`:
 

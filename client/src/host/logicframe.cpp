@@ -244,6 +244,12 @@ void roads_select_suspect(int index)	// a list row (kenshi-tqtd): the same as ne
 	if (!dev::roadedit::selectSuspect(index, app.opt.data, *app.hm, p)) { fprintf(stderr, "roads: no suspect %d\n", index); return; }
 	roads_fly(p);
 }
+void roads_frame()	// the camera frames the selected marker and its neighbours (`roads frame`, kenshi-wsm5)
+{
+	if (!app.opt.debug || !app.hm) { return; }
+	dev::roadedit::Pose p;
+	if (dev::roadedit::frameSelected(*app.hm, p)) { roads_fly(p); }
+}
 bool roads_pointer_to(int road, int marker)	// moves the pointer onto the marker's handle (scripted clicks)
 {
 	double x, y;
@@ -253,13 +259,16 @@ bool roads_pointer_to(int road, int marker)	// moves the pointer onto the marker
 	return true;
 }
 std::string roads_list() { return app.opt.debug ? dev::roadedit::list() : std::string(); }
+std::string roads_counts() { return app.opt.debug ? dev::roadedit::counts() : std::string(); }
 std::string roads_dump() { return app.opt.debug ? dev::roadedit::dump() + "\n" + dev::roadedit::marksDump() : std::string(); }
 #else
 void roads_step(int) {}
 void roads_select_suspect(int) {}
+void roads_frame() {}
 bool roads_pointer_to(int, int) { return false; }
 std::string roads_dump() { return {}; }
 std::string roads_list() { return {}; }
+std::string roads_counts() { return {}; }
 void route_preview_frame() {}
 void route_preview_order(const double[3], uint32_t) {}
 void route_preview_arrived(uint32_t) {}
@@ -1243,7 +1252,11 @@ void logic_frame(FramePacket& pk)
 	record_early(pk);	// sitting 12: the early paths' block
 	record_overlay(pk);	// sitting 11: the overlay's debug views, sim markers and map / HUD, after the overlay block's flags
 	// the portrait jobs' poses and frame data (kenshi-k16.2.205.12.67): in the logic half beside prepare_chars, after every change of the frame
-	if (pk.path == FramePath::kWorld && pk.scene.simActive) { Portraits::pose(app.chars, pk.portraitJobs); }
+	if (pk.path == FramePath::kWorld && pk.scene.simActive)
+	{
+		for (PortraitJob& job : pk.portraitJobs) { job.index = app.sim.charIndex(job.key); }	// the queue holds keys: the slot is resolved now, never from an older world
+		Portraits::pose(app.chars, pk.portraitJobs);
+	}
 	snapshot_shadow(pk);	// the shadow data every draw reads, once shadow.update and the frame's path are final (kenshi-k16.2.205.12.113)
 	prepare_chars(pk);	// last: the poses after every change of the frame (the tail's script ops included), as when it ran in the draw
 	CPUSTAGE("logic.tail+packet");	// the tail, the UI and overlay recording, the poses: their own stage, not folded into the draw's first (kenshi-k16.2.205.12.74)

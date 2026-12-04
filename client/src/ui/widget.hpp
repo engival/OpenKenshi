@@ -130,7 +130,11 @@ namespace ui
 
 	enum class TextAlign { kStart, kCenter, kEnd };
 
-	// Text. fit sizes it to the text (wrapped to rect.w when wrap is set); shadow draws a dark copy one unit down-right.
+	// text cut to at most maxW pixels, ending in an ellipsis when cut (at a UTF-8 boundary); the text itself when it fits.
+	std::string elideText(const Font& f, std::string_view text, float maxW);
+
+	// Text. fit sizes it to the text (wrapped to rect.w when wrap is set); shadow draws a dark copy one unit down-right. elide (one line, no wrap):
+	// text wider than the label draws cut with an ellipsis (text keeps the whole; drawn() is what shows).
 	class Label : public Widget
 	{
 	public:
@@ -139,8 +143,9 @@ namespace ui
 		const Font* font;
 		Color colour;
 		TextAlign align = TextAlign::kStart, vAlign = TextAlign::kCenter;
-		bool wrap = false, fit = true, shadow = false;
+		bool wrap = false, fit = true, shadow = false, elide = false;
 		Size preferred() const override;
+		std::string drawn() const;	// the text as painted: elided to the label's width when elide is set
 
 	protected:
 		void paint() const override;

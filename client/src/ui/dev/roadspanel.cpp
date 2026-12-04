@@ -15,8 +15,10 @@ namespace ui
 		constexpr float kW = 680, kBodyH = 724, kRowH = 24;
 		// The columns, header and rows alike (units; 0: the fill one).
 		// Sized for the widest text each takes (kenshi-6t03): ranks to 4 digits, "T-junction", "33/40", "162°", "411 u", "UNSURE",
-		// a sorted header's arrow; the Road column gets the rest ("#2107 (junctions 4205-4295)").
-		constexpr float kColRank = 46, kColRoad = 0, kColKind = 78, kColMarker = 54, kColRatio = 42, kColTurn = 40, kColExtra = 56, kColMark = 62;
+		// a sorted header's arrow; the Road column gets the rest. The window stays narrow so the world behind it can be edited
+		// (kenshi-nk3qn): a longer road (a string id with derived junction ids) or kind ("audit repeat-merged") ends in an ellipsis,
+		// the info block has it whole.
+		constexpr float kColRank = 46, kColRoad = 0, kColKind = 96, kColMarker = 54, kColRatio = 42, kColTurn = 40, kColExtra = 56, kColMark = 62;
 
 		std::string num(float v)
 		{
@@ -370,6 +372,7 @@ namespace ui
 				}
 				l->align = a;
 				l->valign = Widget::Align::kStretch;
+				l->elide = true;
 			});
 		}
 		for (Head* hd : heads_)
@@ -410,6 +413,7 @@ namespace ui
 				Label& l = r.add<Label>(item(w), text[c]);
 				l.align = a;
 				l.valign = Widget::Align::kStretch;
+				l.elide = true;
 				l.colour = c == 0 ? res::colour("Secondary").alpha(0.65f) : res::colour("Secondary");	// the inset's ink (dark on the original's parchment)
 				if (c == 7) { r.mark = &l; }
 			});

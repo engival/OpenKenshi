@@ -6,6 +6,8 @@
 //   wG_split / wH_merged: one 32 x 16 u wall outline, as two squares and as one six-vertex face (two corners on the long walls): the straight counts must agree (kenshi-k16.7.390)
 //   wN_nonplanar: one 16 u quad with a corner 200 u up (heights 100..300): the outline's fan plane and the detail triangles disagree at a point (kenshi-k16.7.392)
 //   wE_test / wF_test: wA_test / wB_test with the squares tagged as object tops (kTopFlag; the doodad class attributes tops only, kenshi-k16.7.387)
+//   wI_foldint_small / wI_foldint_big / wI_foldgnd_small: one 2 u square over another (the second a face of mesh 1 = interior, or of mesh 0)
+//     overlapping 0.25 u2 / 0.5 u2 / 0.25 u2: the fold counts apart only for an interior side under 0.3 u2 (kenshi-ffmi.53, kenshi-k16.7.505)
 // usage: knav_navcheck_trees DIR
 #include "knav/native.hpp"
 #include "knav/native_tiles.hpp"
@@ -53,6 +55,39 @@ void writeZone(const std::string& dir, int zx, int zz, int squares, bool wall, d
 			coords.push_back({ x, z });
 	std::filesystem::create_directories(dir);
 	knav::NavMesh::fromTiles(config, knav::nativeTiles(config, { mesh }, coords)).save(dir + "/zone_" + std::to_string(zx) + "_" + std::to_string(zz) + "_test.knav");
+}
+// two 2 u squares at one height, the second shifted so they overlap 2 * overlapX u2 (the tile grid is 0.125 u); `interior`: the second is a face of mesh 1 (an interior), else a face of mesh 0
+void writeFold(const std::string& dir, int zx, int zz, double overlapX, bool interior)
+{
+	const double x0 = kworld::kWorldMin + zx * kworld::kZoneSize + 64.0, z0 = kworld::kWorldMin + zz * kworld::kZoneSize + 64.0;
+	std::array<knav::native::Mesh, 2> meshes;
+	for (int s = 0; s < 2; ++s)
+	{
+		knav::native::Mesh& mesh = meshes[interior ? static_cast<std::size_t>(s) : 0];
+		const std::uint32_t v = static_cast<std::uint32_t>(mesh.vertices.size());
+		const double ox = x0 + s * (2.0 - overlapX);
+		for (const auto& c : { std::array<double, 2>{ 0, 0 }, { 2, 0 }, { 2, 2 }, { 0, 2 } })
+			mesh.vertices.push_back({ ox + c[0], 100.0, z0 + c[1] });
+		const std::uint32_t e0 = static_cast<std::uint32_t>(mesh.edges.size());
+		for (std::uint32_t k = 0; k < 4; ++k)
+		{
+			knav::native::Edge e;
+			e.a = v + k;
+			e.b = v + (k + 1) % 4;
+			mesh.edges.push_back(e);
+		}
+		mesh.faces.push_back({ e0, 4, 0, false });
+	}
+	const knav::NavConfig config = knav::configForWorldZones({ zx, zz }, { zx, zz });
+	std::vector<knav::TileCoord> coords;
+	for (int z = config.window.z0; z <= config.window.z1; ++z)
+		for (int x = config.window.x0; x <= config.window.x1; ++x)
+			coords.push_back({ x, z });
+	std::filesystem::create_directories(dir);
+	std::vector<knav::native::Mesh> list = { meshes[0] };
+	if (interior)
+		list.push_back(meshes[1]);
+	knav::NavMesh::fromTiles(config, knav::nativeTiles(config, list, coords)).save(dir + "/zone_" + std::to_string(zx) + "_" + std::to_string(zz) + "_test.knav");
 }
 // the 32 x 16 u outline of two squares as ONE face: the squares' shared edge is no edge, its two end points are collinear vertices of the long walls
 void writeMerged(const std::string& dir, int zx, int zz)
@@ -122,6 +157,9 @@ int main(int argc, char** argv)
 		writeZone(dir + "/wG_split", 20, 32, 2, false);
 		writeMerged(dir + "/wH_merged", 20, 32);
 		writeNonPlanar(dir + "/wN_nonplanar", 20, 32);
+		writeFold(dir + "/wI_foldint_small", 20, 32, 0.125, true);
+		writeFold(dir + "/wI_foldint_big", 20, 32, 0.25, true);
+		writeFold(dir + "/wI_foldgnd_small", 20, 32, 0.125, false);
 		writeZone(dir + "/wC_cross", 20, 32, 2, false, kworld::kZoneSize - 32.0, true, false);
 		writeZone(dir + "/wC_cross", 21, 32, 2, false, 0.0, false, true);
 		return 0;

@@ -265,11 +265,12 @@ void addBuildingSite(kworld::CollisionLibrary& library, const kworld::PlacedInst
 		if (site.floors.empty())
 		{
 			constexpr double kMinFloorArea = 2000.0;
-			std::map<long, double> area;
+			std::map<long, double> area, stairArea;
 			for (const kworld::WorldShape& shape : shapes)
 			{
 				if (shape.use != kworld::NavUse::Walkable || !shape.upperPart || shape.half != std::array<float, 3>{})
 					continue; // (a box is a wall or a block, not a floor)
+				auto& bins = shape.stairPart ? stairArea : area;
 				for (std::size_t t = 0; t + 2 < shape.indices.size(); t += 3)
 				{
 					const float* a = &shape.vertices[shape.indices[t] * 3];
@@ -280,7 +281,7 @@ void addBuildingSite(kworld::CollisionLibrary& library, const kworld::PlacedInst
 					const double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
 					const double twice = std::sqrt(nx * nx + ny * ny + nz * nz);
 					if (twice > 1.0e-9 && std::fabs(ny) / twice >= 0.8)
-						area[std::lround((a[1] + b[1] + c[1]) / 3.0)] += 0.5 * twice;
+						bins[std::lround((a[1] + b[1] + c[1]) / 3.0)] += 0.5 * twice;
 				}
 			}
 			std::vector<std::pair<double, double>> clusters; // surface height, area (ascending height)
@@ -295,7 +296,9 @@ void addBuildingSite(kworld::CollisionLibrary& library, const kworld::PlacedInst
 				}
 				clusterArea = clusterWeight = 0.0;
 			};
-			for (const auto& [bin, binArea] : area)
+			// A spiral stair can fill every height bin between decks. Use the slabs to locate storeys
+			// when available, and keep the foot of the first flight as the ground-floor reference.
+			for (const auto& [bin, binArea] : area.empty() ? stairArea : area)
 			{
 				if (clusterArea > 0.0 && bin - lastBin >= kFloorGap)
 					close();
@@ -313,8 +316,12 @@ void addBuildingSite(kworld::CollisionLibrary& library, const kworld::PlacedInst
 			for (const auto& cluster : clusters)
 				site.floors.push_back(cluster.first);
 			// The foot of the first flight, when it is well over the placement's own y.
-			if (!lows.empty() && lows.front() - instance.y > kFloorGap)
-				site.groundY = lows.front();
+			if (!lows.empty())
+			{
+				const double foot = stairArea.empty() ? lows.front() : std::min(lows.front(), static_cast<double>(stairArea.begin()->first));
+				if (foot - instance.y > kFloorGap)
+					site.groundY = foot;
+			}
 		}
 	}
 	// The indoors trigger hull, when the building has an interior mask.

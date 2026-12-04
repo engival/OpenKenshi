@@ -20,6 +20,7 @@
 #include "test_util.hpp"
 #include "ksim/dev/build_paths.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
@@ -246,6 +247,16 @@ int main(int argc, char** argv)
 		// ---- 2. every Hub building with an interior mask ----
 		{
 			Rig rig(gd, data, nav, order);
+			// The Watchtower's winding staircase joins four decks. Its treads used to merge
+			// the three upper slabs into one, leaving the followed camera stuck on floor 1.
+			const auto tower = std::find_if(rig.sim->world().buildingSites().begin(), rig.sim->world().buildingSites().end(), [](const BuildingSite& s) {
+				return s.buildingSid == "4104-D-TwoStorey.mod" && std::hypot(s.originX + 51773, s.originZ - 4841) < 2;
+			});
+			test::require(tower != rig.sim->world().buildingSites().end(), "no Watchtower at the Hub");
+			test::require(tower->floors.size() == 3, "the Watchtower must report three upper floors");
+			test::require(tower->floorAt(1780) == 0 && tower->floorAt(1900) == 1 &&
+				tower->floorAt(1963) == 2 && tower->floorAt(2064) == 3, "wrong floor on a Hub Watchtower landing");
+
 			std::size_t hulls = 0;
 			std::size_t insideHits = 0;
 			std::size_t outsideHits = 0;

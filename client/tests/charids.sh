@@ -15,7 +15,7 @@ probe_char_ids() {
 	d=$(dirname "$ids")
 	# (a `dump things` follows for suites that need a container's id, e.g. sellburst's own box, k16.2.313)
 	# three dumps: the first world frames can run before the sim's first snapshot lands (a stalled frame 10 showed no characters, k16.2.308)
-	printf '30 dump chars\n60 dump chars\n90 dump chars\n100 dump things\n120 quit\n' > "$d/idprobe.txt"
+	printf '30 dump chars\n60 dump chars\n90 dump chars\n150 dump chars\n240 dump chars\n250 dump things\n255 dump playerbuildings\n270 quit\n' > "$d/idprobe.txt"
 	(cd "$tree" && timeout 200 nice -n 10 client/tools/headless.sh -- stdbuf -oL "$build/kclient" --simlink 127.0.0.1:$port --debug --script "$d/idprobe.txt" > "$d/idprobe.log" 2>&1)
 	sed -n 's/^char \([0-9][0-9]*\) "\([^"]*\)".*/\1\t\2/p' "$d/idprobe.log" | sort -n -u > "$ids"	# id order: #N is spawn order; the dumps repeat, -u keeps one line per character
 	[ -s "$ids" ]

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <vector>
 
 // The floor view's one model (kenshi-k16.2.236.9, fable review section 3; migration step 2, kenshi-k16.2.236.11). The client used to
 // show a level written by five edge-triggered rules (WorldBuildings::updateFocus: a snap on engage, an auto threshold, a stair
@@ -26,8 +27,8 @@
 //   3. indoors on the wire: (building, wire floor)
 //   4. outdoors: (none, 0)
 //
-// The stair latch (review section 3): "on a flight" means the feet are inside the flight's footprint and within about 1.5 rises of
-// the flight's own slope (the height interpolated from the foot tread to the top tread along the run). That one test replaces the old
+// The stair latch (review section 3): "on a flight" means the feet are within about 1.5 rises of the height interpolated between the
+// two adjacent treads they are beside (so a winding stair is followed around its bends). That one test replaces the old
 // footprint test, zone rect and height band: a character under the stairwell or on the deck beside it is not on the flight. When the
 // subject boards a flight, origin = the floor it was settled on (first seen mid-flight: the wire floor). The hotspots are the user's rules
 // (2026-11-30, kenshi-k16.2.538), rungs counted from the top tread (rung 1), inclusive, rung n = the tread n - 1 rises below the top: from the lower
@@ -42,15 +43,17 @@
 // floor is used only where the review says: the origin of a character first seen mid-flight, and indoors resolution.
 namespace ff
 {
-	// One staircase in its building's local mesh units (the frame WorldBuildings::toLocal gives its measurement): the whole flight's
-	// footprint, the foot and top treads' heights, one tread's run and one riser's height, the floors it joins, and the two treads'
-	// centres in x/z so "on the flight" can ask the slope (a footprint alone cannot say which end is the foot).
+	// One full-width tread in the building's local mesh units (the frame WorldBuildings::toLocal gives its measurement): its height and its x/z extent.
+	struct Tread
+	{
+		float y, mnx, mxx, mnz, mxz;
+	};
+	// One staircase: its full-width treads ordered from the foot to the top (a winding or spiral stair turns between them, so the slope is
+	// read tread to tread, not foot to top), one tread's average run and one riser's height, and the floors it joins.
 	struct Flight
 	{
-		float mn[2] = {}, mx[2] = {};		// the flight's footprint, local x/z
-		float footY = 0, topY = 0;			// the foot and top treads' heights, local y
+		std::vector<Tread> steps;
 		float tread = 0, rise = 0;			// one tread's run and one riser's height
-		float foot[2] = {}, top[2] = {};	// the foot and top treads' centres, local x/z
 		int lower = 0, upper = 1;			// the floors the flight joins
 	};
 

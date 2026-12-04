@@ -1,29 +1,29 @@
 # kenshi-mxn4 (control hints step 6): containers of the Hub bar (container_body: the Carrier selected). All of them are foreign here; the Safe and the Weapon Cabinet are locked.
 # `hints thing ID [label]` the list, `thingclick [right] [shift] [label] ID` the click; ALT is held with `key ALT down`.
-100 hints thing 1099511627812
-110 hints thing 1099511627812 label
-120 thingclick label 1099511627812
-130 thingclick 1099511627812
-140 thingclick right 1099511627812
-150 thingclick shift right 1099511627812
+100 hints thing @T:3:Shop Counter~-50559,-1188@
+110 hints thing @T:3:Shop Counter~-50559,-1188@ label
+120 thingclick label @T:3:Shop Counter~-50559,-1188@
+130 thingclick @T:3:Shop Counter~-50559,-1188@
+140 thingclick right @T:3:Shop Counter~-50559,-1188@
+150 thingclick shift right @T:3:Shop Counter~-50559,-1188@
 160 key ALT down
-170 hints thing 1099511627812
-180 thingclick right 1099511627812
-190 thingclick shift right 1099511627812
+170 hints thing @T:3:Shop Counter~-50559,-1188@
+180 thingclick right @T:3:Shop Counter~-50559,-1188@
+190 thingclick shift right @T:3:Shop Counter~-50559,-1188@
 195 key ALT up
-200 hints thing 1099511627821
-210 hints thing 1099511627821 label
-220 thingclick label 1099511627821
-230 thingclick 1099511627821
-240 thingclick right 1099511627821
+200 hints thing @T:3:Safe~-50546,-1164@
+210 hints thing @T:3:Safe~-50546,-1164@ label
+220 thingclick label @T:3:Safe~-50546,-1164@
+230 thingclick @T:3:Safe~-50546,-1164@
+240 thingclick right @T:3:Safe~-50546,-1164@
 250 key ALT down
-260 hints thing 1099511627821
-270 thingclick right 1099511627821
-280 thingclick shift right 1099511627821
+260 hints thing @T:3:Safe~-50546,-1164@
+270 thingclick right @T:3:Safe~-50546,-1164@
+280 thingclick shift right @T:3:Safe~-50546,-1164@
 290 key ALT up
-300 hints thing 1099511627813
-310 thingclick right 1099511627813
+300 hints thing @T:3:Weapon Cabinet~-50526,-1196@
+310 thingclick right @T:3:Weapon Cabinet~-50526,-1196@
 320 key ALT down
-330 thingclick right 1099511627813
+330 thingclick right @T:3:Weapon Cabinet~-50526,-1196@
 340 key ALT up
 500 quit

@@ -747,20 +747,6 @@ private:
 		float floorY[4] = { -1e30f, 1e30f, 1e30f, 1e30f };
 		float foundY = -1e30f;	// the solid zone's top (the parts' foundY): drawn opaque while the building is ghosted (kenshi-k16.2.412.3: the click ray hits it)
 	};
-	// A staircase's flight (kenshi-k16.2.236.3, the floor model's ff::Flight since kenshi-k16.2.236.14), built from the staircase's own mesh (`is stairs`,
-	// keepHull) in the building's local mesh units (before the instance scale, like BInfo). Measured on the Storm House's InteriorStairs mesh: tread
-	// 4.1 u, rise 3.9 u, the top tread one stair deep across the full width. The old hotspot zone (top 3 treads, armed / held) is in
-	// client/retired/floor_threshold_rules.cpp.
-	struct StairHot
-	{
-		int lower = 0, upper = 1;		// the floors the staircase joins
-		float fmn[2] = {}, fmx[2] = {};	// the whole flight's footprint, building-local x/z (mesh units)
-		float y = 0;					// the top tread's height, building-local
-		float rise = 0;					// one tread's rise (mesh units): the floor model's stair latch switches at top - 1 and top - 2 rises (kenshi-k16.2.236.11)
-		float yLow = 0;					// the foot tread's height
-		float tread = 0;				// one tread's run (mesh units)
-		float footC[2] = {}, topC[2] = {};	// the foot and top treads' centres, local x/z: the flight's slope for the floor model's "on the flight" test
-	};
 	struct Job
 	{
 		bool isMesh;
@@ -842,10 +828,10 @@ private:
 	void evict();
 	const BInfo* infoFor(uint32_t building);
 	int floorableOf(uint64_t key) const;
-	// The building's staircases' flights (StairHot), built once from their meshes; null until every staircase mesh is loaded (retry next frame), empty
+	// The building's staircases' flights (ff::Flight), built once from their meshes; null until every staircase mesh is loaded (retry next frame), empty
 	// when the building has no `is stairs` part.
-	std::vector<StairHot>* stairHots(uint32_t building);
-	static bool stairTopStep(const MeshEntry& m, const float offset[3], StairHot& hot);	// measure one staircase's flight from its mesh
+	const std::vector<ff::Flight>* stairHots(uint32_t building);
+	static bool stairTopStep(const MeshEntry& m, const float offset[3], ff::Flight& flight);	// measure one staircase's flight from its mesh
 	void updateFocus();
 	void logDrawn();	// one 'drawn:' line per change of the state the building pass draws (kenshi-sq6zz): the cuts' levels, the subject's indoors / roof / outside
 	int shownOf(uint32_t building) const;
@@ -895,7 +881,7 @@ private:
 	std::vector<float> fitGround_, fitRel_;
 	std::vector<uint32_t> needed_;
 	std::unordered_map<uint32_t, BInfo> binfo_;	// by building instance, once all its meshes are loaded
-	std::unordered_map<uint32_t, std::vector<StairHot>> stairs_;	// by building instance, once its staircases' meshes are loaded
+	std::unordered_map<uint32_t, std::vector<ff::Flight>> stairs_;	// by building instance, once its staircases' meshes are loaded
 	std::unordered_map<uint32_t, float> construction_;	// by building instance: progress < 1
 	std::vector<int8_t> furnFloor_;			// per furniture instance: derived floor, -2 = not yet known
 	std::unordered_map<uint64_t, std::array<double, 3>> doorOffsets_;	// setDoors
@@ -922,7 +908,6 @@ private:
 	const char* viewWhy_ = "player";	// the floor model's reason for the level since (ff::reasonName)
 	int visible_ = 3;	// the visible floor: the floor model's level (view_), written by updateFocus each frame and by stepFloor / restoreView / resetFloors
 	ff::FloorFollow view_;	// the floor view's one model (floorfollow.hpp, kenshi-k16.2.236.14)
-	std::vector<ff::Flight> flights_;	// this frame's sample flights (the sample building's StairHot list as ff::Flight)
 	std::unordered_set<uint32_t> occluders_;	// between the camera and seen this frame (autoGhost)
 	std::unordered_map<uint32_t, float> ghosts_;	// occluders fading: 0 solid .. 1 glass
 	struct LightRt

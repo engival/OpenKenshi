@@ -299,6 +299,7 @@ void WorldBuildings::setData(BuildingSet&& data)
 		if (data_.parts[pid].aimed || spinning(data_.parts[pid])) { turning_.push_back(pid); }
 	}
 	binfo_.clear();
+	stairs_.clear();
 	furnFloor_.assign(data_.instances.size(), -2);
 	floor_ = FloorStatus();
 	focus_ = -1;

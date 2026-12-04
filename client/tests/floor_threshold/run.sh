@@ -76,7 +76,7 @@ dumps() { local a=$1 b=$2 step=$3 id=$4 f; for f in $(seq "$a" "$step" "$b"); do
 # the shared opening: the first character selected and centred, followed ($1: the follow line), walked in the front door (125, 400); climb: up the stairs (700)
 open() { echo "10 set animate 1"; echo "100 key 1 down"; echo "101 key 1 up"; echo "110 ${1:-follow char Wanderer}"; echo "125 move -50616 -1130"; echo "400 move -50616 -1200"; }
 openZ() { open "key Z down"; echo "112 key Z up"; }	# the RTS camera centred on the lead (the follow of L1-L5; `follow char` is direct drive, where a step is ignored, D2)
-climb() { echo "700 move -50590 -1230"; }
+climb() { echo "700 move -50590 1145 -1230"; }
 
 # ONLY="case ..." runs just those cases (a rerun of a subset); unset, every case runs
 want_case() { [ -z "${ONLY:-}" ] || [[ " $ONLY " == *" $1 "* ]]; }
@@ -98,7 +98,7 @@ run_case()
 		echo "125 move -50616 -1130"
 		for f in $(seq 150 60 1000); do echo "$f dump floor"; if [ $((f % 120)) = 30 ]; then echo "$((f+1)) dump cut id=$lead"; fi; done
 		echo "400 move -50616 -1200"
-		echo "700 move -50590 -1230"
+		echo "700 move -50590 1145 -1230"
 		echo "1100 dump floor"
 		echo "1101 dump cut id=$lead"
 		echo "1110 quit"
@@ -131,7 +131,7 @@ run_snap()
 		[ -n "$start" ] && echo "$start" | sed "s#ID#$lead#g"
 		echo "125 move -50616 -1130"
 		echo "400 move -50616 -1200"
-		echo "700 move -50590 -1230"
+		echo "700 move -50590 1145 -1230"
 		local t=1192 k
 		for k in $keys; do echo "$t key COMMA down"; echo "$((t+1)) key COMMA up"; t=$((t+3)); done
 		echo "$t dump floor"
@@ -177,7 +177,7 @@ run_stairs_walk()
 	{
 		open; climb
 		dumps 900 1440 60 "$id"
-		echo "1480 move -50578 -1246"	# a walk across the deck: no level change either
+		echo "1480 move -50578 1142 -1246"	# a walk across the deck: no level change either
 		dumps 1560 1860 60 "$id"
 		dumps 1900 2800 60 "$id"	# a long stand on the deck beside the flight: nothing flips
 		echo "2860 quit"
@@ -224,7 +224,7 @@ run_stairs_down()
 	id=$(idof order_sounds Wanderer); mkdir -p "$d"
 	{
 		open; climb
-		echo "1480 move -50578 -1246"
+		echo "1480 move -50578 1142 -1246"
 		dumps 1560 1860 60 "$id"
 		echo "1900 move -50558 -1275"	# down the flight to its foot
 		dumps 1960 2100 60 "$id"
@@ -243,7 +243,7 @@ run_stairs_shots()
 	{
 		open; climb
 		for f in $(seq 800 8 1100); do echo "$f screenshot $d/climb-$f.png"; done
-		echo "1480 move -50578 -1246"
+		echo "1480 move -50578 1142 -1246"
 		echo "1900 move -50558 -1275"
 		for f in $(seq 1960 8 2260); do echo "$f screenshot $d/descent-$f.png"; done
 		echo "2290 dump floor"
@@ -267,7 +267,7 @@ run_deck_edge()
 		open; climb
 		echo "1000 move -50550 1140 -1266"	# rest on the deck at the stair top (the user's pre-click spot)
 		dumps 1060 1440 60 "$id"
-		echo "1500 move -50538 -1280"	# the deck edge right beside the zone
+		echo "1500 move -50538 1140 -1280"	# the deck edge right beside the zone
 		dumps 1560 2100 60 "$id"
 		echo "2240 quit"
 	} > "$d/script.txt"
@@ -358,11 +358,11 @@ run_step_ends_follow()
 		dumps 900 1200 60 "$id"	# the invariant before the step
 		echo "1260 key COMMA down"; echo "1261 key COMMA up"
 		echo "1300 dump floor"
-		echo "1320 move -50578 -1246"	# a walk across the deck: the level stays 0
+		echo "1320 move -50578 1142 -1246"	# a walk across the deck: the level stays 0
 		for f in $(seq 1380 60 1800); do echo "$f dump floor"; done
 		echo "1860 move -50558 -1275"	# down the flight to its foot, then back up to the deck
 		for f in $(seq 1920 60 2300); do echo "$f dump floor"; done
-		echo "2400 move -50590 -1230"
+		echo "2400 move -50590 1145 -1230"
 		for f in $(seq 2460 60 3200); do echo "$f dump floor"; done
 		echo "3260 quit"
 	} > "$d/script.txt"
@@ -549,6 +549,41 @@ run_roof_open_ground()
 	elif [[ "$feet" == *"hidden 0" ]]; then echo "PASS $name"
 	else echo "FAIL $name: the character on open ground beside a low building is hidden: $feet"; fail=1; fi
 }
+# --- tower_spiral: the Hub Watchtower's spiral stair, up to floor 3 and back (kenshi-0ahkq; fix D kenshi-k16.2.547, sim fix E kenshi-k16.6.877 / kenshi-sn8ia) ----------
+# watchtower_spiral: the Wanderer on the Watchtower's ground floor (4104-D-TwoStorey.mod at -51773, 4841; floors 0/1/2/3 at y 1778 / 1902 / 1963 / 2064). Moves carry their height
+# (move X Y Z, Positions rule 6); the sim routes them up the stair. Two assertions: (1) the WIRE floor (`dump cut`, "wire floor N") runs 0 1 2 3 2 1 0 (sn8ia: it stuck at 1 before
+# fix E), a hard PASS/FAIL; (2) the SHOWN levels run 3 0 1 2 3 2 1 0 with no drop mid-flight. (2) is a KNOWN-FAIL: each stair mesh's tread list ends below the next
+# floor (flight 0->1 treads end 46 u under floor 1, 1->2 9 u, 2->3 12 u; the rest of each stair is in the Interior_0n_UPPER meshes, not "stairs parts"), so the down hotspot sits inside the
+# climb: the view goes 0 1 0 1 on the first flight and trails the wire floor by one level near the top of the others.
+run_tower_spiral()
+{
+	local name=tower_spiral d=$out/tower_spiral lead f wire want
+	want_case "$name" || return 0
+	lead=$(idof watchtower_spiral Wanderer)
+	[ -n "$lead" ] || { echo "FAIL $name: no Wanderer in watchtower_spiral's dump chars"; fail=1; return; }
+	mkdir -p "$d"
+	{
+		echo "10 set animate 1"
+		echo "100 key 1 down"
+		echo "101 key 1 up"
+		echo "110 key Z down"
+		echo "112 key Z up"
+		echo "200 move -51793 1907 4851"	# floor 1 (the carpet by the stair's top)
+		echo "1300 move -51760 1963 4840"	# floor 2
+		echo "2400 move -51800 2066 4832"	# floor 3
+		echo "3500 move -51773 1778 4841"	# back to the ground floor
+		dumps 150 4600 40 "$lead"
+		echo "4650 dump chars"
+		echo "4660 quit"
+	} > "$d/script.txt"
+	run_live "$d" watchtower_spiral
+	wire=$(grep -o "wire floor [0-9] over the shown" "$d/client.log" | awk '{print $3}' | uniq | tr '\n' ' ' | sed 's/ $//')
+	want='0 1 2 3 2 1 0'
+	if [ "$wire" = "$want" ]; then echo "PASS $name wire floors: $wire"
+	else echo "FAIL $name wire floors: '$wire' is not '$want'"; fail=1; fi
+	finish "$name" "$d" '^3 0 1 2 3 2 1 0$' '*shown 0/3*(following)*' "the stair meshes' tread lists end short of the next floor (0->1 by 46 u), so the view bounces 0 1 0 1 mid-flight (kenshi-ewdk5)" 
+}
 want_case roof_open_ground && run_roof_open_ground
+run_tower_spiral
 [ $fail = 0 ] && echo "floor_threshold: PASS" || echo "floor_threshold: FAIL"
 exit $fail

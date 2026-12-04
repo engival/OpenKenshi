@@ -59,6 +59,11 @@ struct Settings
 	// World up in the shapes' frame (unit; a placed building's R^-1 * (0,1,0)). Set by generate() with the shear below, not by callers: it tells the
 	// slope test which normal is walkable (kenshi-k16.7.299).
 	std::array<double, 3> up{ 0.0, 1.0, 0.0 };
+	std::size_t* keptIslandFaces = nullptr; // with keepZoneIslands: counts the faces kept that the seed's flood does not reach, and their xz area (a Report would switch the narrow-cut triangulation on)
+	double* keptIslandArea = nullptr;
+	bool keepZoneIslands = false; // the Zone side keeps the components the seed's flood does not reach: a wall walk's wing that meets the ground over another building's top (the world cull decides)
+	bool* rayLanded = nullptr; // out: the origin ray found a floor and seeded the prune (else the node seed, or the lowest-piece fallback)
+	std::size_t* weldEmptied = nullptr; // out: surfaces the weld emptied in this call (kenshi-k16.7.484)
 	bool keepIslands = false; // debug: every component stays on both sides (no pruning to the seed), so a viewer can show what would go
 };
 
@@ -77,6 +82,7 @@ struct Input
 	// An explicit pruning seed (a point on the floor, in the shapes' frame), overriding the lowest walkable piece: what the faces reach from it over
 	// links, either side, is the walkable area. For tests and debugging.
 	std::optional<std::array<double, 3>> seed;
+	bool seedIsNode = false; // the seed is a building's location node (the exe's seed): the face under it closest in height, not the lowest
 	// A ruin's interior job (rwh.360): the one seed is a ray down from the building's origin (0, 0 in its own frame); every region within 4 u of
 	// where it lands stays. Set by the pose branch when the building has a destroyed boundary; no landing: the older rule.
 	bool rayFromOrigin = false;
@@ -158,6 +164,7 @@ struct StepTotals
 	// Regions whose Clipper2 triangles were off their area (surfgen.cpp `triangles`): ear-clipped or split instead / left as Clipper2 made them, no
 	// better cover found (an outline that crosses itself by a lattice step).
 	std::atomic<std::size_t> retriangulated{ 0 }, miscovered{ 0 };
+	std::atomic<std::size_t> weldEmpty{ 0 }; // surfaces whose region the weld (step 3) emptied: counted, never repaired (kenshi-k16.7.484)
 };
 StepTotals& stepTotals();
 void resetStepTotals();

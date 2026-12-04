@@ -6,10 +6,12 @@
 
 One row per town of the townlist, generated from the install (game derived: write OUT.tsv outside the repo). Columns:
   town_id (TOWN sid; a repeat of one record at another place gets `#n`), name, x, z, faction, type, radius, overrides;
-  gates_n, gateways_n, gates: `placement|record|kind|in x,z|out x,z|nearest-centre town|radius-rule town` joined by ` ; `
+  gates_n, gateways_n, gates: `placement|record|kind|in x,z|out x,z|nearest-centre town|radius-rule town|inner or ring` joined by ` ; `
     (in / out stand 15 u either side of the door slab's centre: the bounding-box centre of the first door's collision placed with the
     gate's transform, as World::gateSites does; the placement origin lies 97-119 u off it on Squin's gates, kenshi-k16.7.463; a gate
     whose door has no collision falls back to the origin);
+    (inner: a wall gate whose out point lies 100 u or more inside the polygon of the town's wall pieces, sorted by angle round their centroid,
+    measured along the ray centroid -> out point; needs 4+ wall pieces; gateways are always `ring`; kenshi-k16.7.471);
   buildings_n, interior_n, doors_n, use_n, buildings: `placement|record|x,z|doors|layout|use` (the placements the sim's radius rule
     gives the town: a record with doors, not a gate or wall piece, not ruined);
   walls_n, wall_cx, wall_cz, wall_rmax, wall_sectors (of 16 around the centroid), walls: `placement|record|x,z`;
@@ -166,6 +168,29 @@ def bind_radius(towns, x, z, interior):
 def fmt(v):
 	return '%.0f' % v
 
+INNER_MARGIN = 100.0   # a gate is inner when its out point lies at least this far inside the wall ring (ring gates measure <= 67 u, inner ones >= 140 u)
+
+def ring_radius(walls, centre, theta):
+	"""Distance from `centre` to the polygon of the wall pieces (sorted by angle round the centre) along direction `theta`; 0 when it is not hit."""
+	cx, cz = centre
+	ring = sorted(walls, key=lambda w: math.atan2(w[3] - cz, w[2] - cx))
+	dx, dz = math.cos(theta), math.sin(theta)
+	best = 0.0
+	for a, b in zip(ring[-1:] + ring[:-1], ring):
+		ax, az, ex, ez = a[2] - cx, a[3] - cz, b[2] - a[2], b[3] - a[3]
+		den = dx * ez - dz * ex
+		if abs(den) < 1e-9: continue
+		t, u = (ax * ez - az * ex) / den, (ax * dz - az * dx) / den
+		if t > 0 and -1e-9 <= u <= 1 + 1e-9: best = max(best, t)
+	return best
+
+def is_inner(t, g):
+	"""A wall gate of a town with a wall ring (4+ pieces) whose out point lies INNER_MARGIN or more inside the ring."""
+	if g['kind'] != 'wall gate' or len(t['walls']) < 4: return False
+	cx, cz = t['wall_c']
+	ox, oz = g['out'][0] - cx, g['out'][1] - cz
+	return ring_radius(t['walls'], t['wall_c'], math.atan2(oz, ox)) - math.hypot(ox, oz) >= INNER_MARGIN
+
 def build(data, gate_at=None):
 	recs = load_records(data)
 	towns = load_towns(data, recs)
@@ -225,6 +250,9 @@ def build(data, gate_at=None):
 		t['wall_r'] = max((math.hypot(w[2] - t['wall_c'][0], w[3] - t['wall_c'][1]) for w in walls), default=0.0)
 		sectors = {int(((math.atan2(w[3] - t['wall_c'][1], w[2] - t['wall_c'][0]) + math.pi) / (2 * math.pi)) * 16) % 16 for w in walls}
 		t['sectors'] = len(sectors)
+	for t in towns:
+		for g in t['gates'] + t['gateways']:
+			g['inner'] = is_inner(t, g)
 	for i, a in enumerate(towns):
 		for b in towns[i + 1:]:
 			d = math.hypot(a['x'] - b['x'], a['z'] - b['z'])
@@ -258,8 +286,8 @@ def build(data, gate_at=None):
 		rows.append({
 			'town_id': t['id'], 'name': t['name'], 'x': fmt(t['x']), 'z': fmt(t['z']), 'faction': t['faction'], 'type': t['type'],
 			'radius': fmt(t['radius']), 'overrides': len(t['overrides']), 'gates_n': gates_n, 'gateways_n': len(t['gateways']),
-			'gates': ' ; '.join('%s|%s|%s|%s,%s|%s,%s|%s|%s' % (g['pid'], g['rec'], g['kind'], fmt(g['in'][0]), fmt(g['in'][1]),
-				fmt(g['out'][0]), fmt(g['out'][1]), g['near']['id'], g['radius_town']['id'] if g['radius_town'] else '-') for g in t['gates'] + t['gateways']),
+			'gates': ' ; '.join('%s|%s|%s|%s,%s|%s,%s|%s|%s|%s' % (g['pid'], g['rec'], g['kind'], fmt(g['in'][0]), fmt(g['in'][1]),
+				fmt(g['out'][0]), fmt(g['out'][1]), g['near']['id'], g['radius_town']['id'] if g['radius_town'] else '-', 'inner' if g['inner'] else 'ring') for g in t['gates'] + t['gateways']),
 			'buildings_n': len(t['buildings']), 'interior_n': sum(1 for b in t['buildings'] if b[7]), 'doors_n': sum(b[4] for b in t['buildings']),
 			'use_n': use,
 			'buildings': ' ; '.join('%s|%s|%s,%s|%d|%s|%d' % (b[0], b[1], fmt(b[2]), fmt(b[3]), b[4], b[5], b[6]) for b in t['buildings']),
@@ -303,6 +331,10 @@ def summary(rows, towns, gates, stray):
 	for r in rows:
 		if r['flags']:
 			print('  FLAG %s %s (%s, %s): %s' % (r['town_id'], r['name'], r['x'], r['z'], r['flags']), file=sys.stderr)
+	for t in towns:
+		for g in t['gates']:
+			if g['inner']:
+				print('  INNER gate %s %s (%s): %s, out point (%s, %s)' % (g['pid'], g['rec'], t['id'], t['name'], fmt(g['out'][0]), fmt(g['out'][1])), file=sys.stderr)
 	for k, v in sorted(stray.items()):
 		print('  not placed in a town: %s: %d' % (k, v), file=sys.stderr)
 

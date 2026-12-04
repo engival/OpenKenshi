@@ -380,6 +380,7 @@ void Shadow::beginPass()
 {
 	sg_pass p = {};
 	p.action.depth.load_action = SG_LOADACTION_LOAD;
+	p.action.depth.store_action = SG_STOREACTION_STORE;	// Tile GPUs drop depth that is not stored; the atlas is sampled later.
 	p.action.depth.clear_value = 1.0f;
 	p.attachments.depth_stencil = att_;
 	p.label = "shadow";
@@ -465,6 +466,7 @@ void Shadow::beginStaticPass()
 {
 	sg_pass p = {};
 	p.action.depth.load_action = SG_LOADACTION_LOAD;
+	p.action.depth.store_action = SG_STOREACTION_STORE;	// Tile GPUs drop depth that is not stored; the atlas is sampled later.
 	p.action.depth.clear_value = 1.0f;
 	p.attachments.depth_stencil = cacheAtt_;
 	p.label = "shadow-static";

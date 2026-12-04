@@ -1167,7 +1167,7 @@ void WorldBuildings::resolveDraw(DrawList& L, ResolvedDraw& r, uint32_t pid, int
 		: (rt.subFlat[sub] || !kNormalMaps.get()) && mode != 1 && mode != 2 ? -1 : texRef(L, rt.normalTex);
 	r.tex[2] = view(rt.tex2Tex);
 	r.tex[3] = rt.subFlat[sub] || !kNormalMaps.get() || rt.nrm2Tex < 0 ? -1 : texRef(L, rt.nrm2Tex);
-	r.tex[4] = mode == 7 ? view(rt.maskTex) : -1;	// a severed limb's `color map` (skin tone mask)
+	r.tex[4] = def.featureMode == 4 ? view(rt.normalTex) : mode == 7 ? view(rt.maskTex) : -1;	// foliage: the normal map's alpha is its cutout (slot 1 is flat with normal maps off); a severed limb's `color map` (skin tone mask)
 	float turn[6];
 	const float noMvp[16] = {};
 	const float noBase[3] = {};
@@ -1350,6 +1350,7 @@ bool WorldBuildings::partTexturesReady(uint32_t pid) const
 	auto there = [&](int t) { return t < 0 || textures_[t].state == Ready || textures_[t].state == Failed; };
 	const BuildingPartDef& def = data_.parts[pid];
 	if (def.kind == 2) { return true; }	// the interior mask: its hull's bounds, no texture (and never drawn by render())
+	if (def.featureMode == 4 && def.alphaCut > 0 && !there(rt.normalTex)) { return false; }	// a foliage cutout reads its alpha from the normal map
 	if (!there(rt.tex2Tex) || !there(rt.ownTex) || !there(rt.maskTex)) { return false; }	// DUAL's second map; a severed limb's own maps
 	for (const int t : rt.subTex) { if (!there(t)) { return false; } }
 	return true;

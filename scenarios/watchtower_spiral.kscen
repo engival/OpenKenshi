@@ -1,0 +1,7 @@
+# watchtower_spiral (kenshi-0ahkq): the Wanderer on the ground floor of the Hub Watchtower (4104-D-TwoStorey.mod at -51773, 4841), alone, at the foot of its spiral stair.
+KSCEN 2
+scenario title=Watchtower%20spiral%20stair setup=The%20Wanderer%20stands%20on%20the%20ground%20floor%20of%20the%20Hub%20Watchtower. look_for=Walk%20up%20the%20spiral%20stair%3A%20the%20floor%20view%20follows%20round%20each%20bend. bead=kenshi-0ahkq metrics=bodies_down
+source save=playtest game=1.0.68 radius=0 centre=-51773.0,4841.0 leader=Wanderer
+clock day=1 hour=11 minute=0
+squad id=1 name=Wanderer faction=204-gamedata.base player=1 money=0
+char id=1 squad=1 name=Wanderer template=1533662-rebirth.mod faction=204-gamedata.base x=-51773.0 y=1780.0 z=4841.0 yaw=0 leader=1 player=1

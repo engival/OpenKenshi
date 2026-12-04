@@ -291,6 +291,8 @@ struct App
 	int menuPending = -1;
 	std::function<void()> menuPendingRun;
 #ifdef KCLIENT_DEV_TOOLS
+	std::map<uint32_t, uint64_t> scriptMenuSeq;	// script `menuquery ID`: the MENU_ENTRIES seq of each query -> its target
+	std::map<uint64_t, int> scriptMenuEntries;	// ... and the answer's bits per target, which `hints thing` / `menuclick` on a door read as the hold menu's answer (kenshi-3ulu6)
 	int devServerHold = 0;	// script `serverhold N`: for N frames poll_local_server leaves the title's server unconnected, so a test can click while it starts
 #endif
 	std::unique_ptr<ui::Prospecting> prospect;	// PROSPECT: order 79 for one character; PROSPECT (35) opens it with the result (prospect_state)

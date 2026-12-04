@@ -49,6 +49,14 @@ then
 fi
 [ -n "$DATA" ] || fail "KENSHI_DATA is not set (export it, or configure client/build first)"
 
+# An OFF server has no source-tree fixup defaults (ksim c6b2aab40): a release finds them in simdata/fixups beside the exe, which this build
+# dir lacks. Without solid_features.tsv the nav cache key differs from every baked tree and the server refuses to start, so point at the
+# source tables as an install would ship them.
+export KSIM_SOLID_FEATURES=${KSIM_SOLID_FEATURES:-$ROOT/data/fixups/solid_features.tsv}
+export KSIM_ROAD_FIXUPS=${KSIM_ROAD_FIXUPS:-$ROOT/data/fixups/roads.tsv}
+export KSIM_ROAD_NORMALIZED=${KSIM_ROAD_NORMALIZED:-$ROOT/data/fixups/roads_normalized.tsv}
+export KENSHI_NAV_CACHE_SHARED=${KENSHI_NAV_CACHE_SHARED:-$HOME/.cache/kenshi/navcache_shared}
+
 if [ "$DOBUILD" = 1 ]
 then
 	cmake -S "$ROOT/client" -B "$BUILD" -DKENSHI_DATA="$DATA" -DKCLIENT_DEV_TOOLS=OFF -DKCLIENT_DEBUG_VIEW=OFF >"$OUT/configure.log" 2>&1 \

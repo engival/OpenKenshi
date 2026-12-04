@@ -29,11 +29,18 @@ struct GeneratedBuilding
 	native::Mesh interior; // info set: a generated interior
 	native::Mesh zoneSide;
 	double min[2]{}, max[2]{}; // xz box of the building's shapes
+	bool rayLanded = false; // the origin ray landed on a floor and seeded the prune (a ruin's, or any building with no node)
+	int doorSeedKind = 0; // with doorSeeded: 0 the door shape's inside point with a ray hit, 1 the same with no hit (pivot height), 2 the door has no shape: its construction position
+	bool gatewaySkipped = false; // a GatewayBuilding-class building: no Interior job, no interior side, nothing pruned (rwh.404 Q3)
+	bool doorSeeded = false; // its prune seed is its door's inside stand point (a building with a door object; checked before the origin ray)
+	bool nodeSeeded = false; // its prune seed is its first location node (else the lowest walkable piece, or a ruin's ray)
 };
 
 struct ZoneGenReport
 {
 	std::size_t buildings = 0; // generated
+	std::size_t doorSeeded = 0, gatewaySkipped = 0; // seeded from the door's inside point / GatewayBuilding class, no interior job
+	std::size_t nodeSeeded = 0, raySeeded = 0, fallbackSeeded = 0; // generated buildings seeded from a location node / the origin ray / the lowest piece (no node, no landing) (ruins, seeded by their ray, are in neither)
 	std::size_t buildingsFailed = 0; // the generator threw: no interior, no tops; the building still cuts the ground
 	std::vector<std::string> failedIds;
 	std::vector<std::string> failedWhy; // the exception text of each failedIds entry (same index)

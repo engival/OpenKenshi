@@ -4,7 +4,8 @@
 // markers, a small handle on each marker, a distinct mark on each road's two junction ends. The suspect markers (a marker whose two legs are more than twice
 // the chord of its neighbours and turn back more than 140 degrees: the rules of desktop-findings/roads_export/hub_sanity/outliers.py), ranked by the extra path
 // they add, can be flown to one after the other (debug.road_next / debug.road_prev, the `roads next|prev` script ops). The marker under the cursor is
-// highlighted and described. Straight segments only: the curve option waits for oracle kenshi-rwh.301. Editing and saving are a later task.
+// highlighted and described. debug.road_view (kenshi-yd3e) picks the network: normalized (the sim's: the game data with data/fixups/roads_normalized.tsv applied through
+// RoadNetwork::load), raw, or ghost (normalized with the raw one drawn thin); the normalized view marks and lists what normalization merged, shared and split. Straight segments only: the curve option waits for oracle kenshi-rwh.301. Step 2 (kenshi-wsm5) edits and saves, see below.
 #include <cstdint>
 #include <string>
 
@@ -38,7 +39,7 @@ void draw(const std::string& dataDir, const kworld::Heightmap& hm, const float m
 bool selectSuspect(int index, const std::string& dataDir, const kworld::Heightmap& hm, Pose& out);
 bool selectMarker(int road, int marker, const std::string& dataDir);	// false: no such marker
 void clearSelection();
-void click();	// a left click in the editor: the marker handle under the pointer (as of the last draw) is selected, a click on empty ground clears
+void click(double mouseX, double mouseY);	// a left click in the editor: the marker handle under the pointer (as of the last draw) is selected, a click on empty ground clears (debug.road_route on: it sets the route's From / To instead)
 bool mark(int ui_RoadMark);	// ui::RoadMark of the selected marker (kRoadUnmarked clears); false: nothing selected
 std::string coords();	// "x y z" of the selection ("" when none): COPY
 bool screenOf(int road, int marker, double& x, double& y);	// the handle's screen position as of the last draw (scripted clicks); false: not on screen
@@ -51,4 +52,32 @@ bool legend(std::string& line);
 std::string dump();
 // Counts for the dump / tests: roads, markers, suspects (0 before the first load).
 std::string summary();
+// `roads counts` (kenshi-yd3e): the suspect counts of the raw and the normalized network by kind, and what normalization merged / split / listed by kind.
+std::string counts();
+// The list index (selectSuspect's) of the first normalization row of `kind` ("repeat-merged", "overlap-merged", "T-split", "crossing", "near-miss") whose text names `needle` (a road id); -1: none, or the raw view.
+int changeIndex(const std::string& kind, const std::string& needle);
+
+// Step 2 (kenshi-wsm5; user 2026-11-22: "the wysiwyg of game development"). The edits are rows of the in-memory hand fixup table (kworld::RoadFixupTable, loaded back from
+// the --road-fixups path at the start); after each one the normalized network is rebuilt by kworld::applyRoadFixupTables over the generated-only network (the sim's own apply,
+// never a client copy of the rules) and redrawn, the pre-edit geometry of every patched road ghosted. Edits need the normalized or ghost view (the raw data has no table).
+int roadIndex(const std::string& sid);	// the normalized network's road with that string id; -1: none
+bool frameSelected(const kworld::Heightmap& hm, Pose& out);	// the camera pose that frames the selected marker and its neighbours; false: none selected
+bool moveSelected(double x, double z);	// the selected marker onto (x, ground, z): a move row (an inserted marker: its insert row's position); false: nothing selected / raw view
+bool insertAfter();	// a new marker at the midpoint after the selected one (ground y), selected; false: none selected, the last marker, raw view
+bool deleteSelected();	// the selected marker is deleted (an inserted one: its row is dropped); never a road's end (a junction); false then
+bool undo();	// walk the row list back / forward one edit
+bool redo();
+bool save(const std::string& path);	// writeRoadFixups to path (empty: debug.road_fixups / --road-fixups, else the default data/fixups/roads.tsv)
+bool dragging();	// a marker is held by the pointer
+void drag(double mouseX, double mouseY);	// the held marker follows the pointer onto the terrain (one undo step per drag)
+void dragEnd();
+std::string tableDump();	// `roads table`: every row of the table with its apply result (applied / skipped and why), the live length of each edited road
+std::string auditDump();	// `roads audit`: the oracle's audit rows (debug.road_suspects) with the live marker each matched
+std::string lengthDump(const std::string& sid);	// `roads length SID`: that road's live length and its original (generated-only) length, the polyline from the markers
+std::string verify(const std::string& dataDir, const std::string& path);	// `roads verify [PATH]`: the sim's loader (RoadNetwork::load) on the saved file: every road's length against the editor's
+// Step 5 (kenshi-1toy): the route preview, debug.road_route. Two clicks on the terrain set From and To; the overlay draws RoadNetwork::route (the sim's call, default factor) over the edited
+// network and, ghosted, over the original one (the generated table alone); the debug line shows both lengths or why there is none.
+void routePoint(double x, double z);	// a route end by world xz (what the click does): From, then To, then over
+void routeClear();
+std::string routeDump(const std::string& savedPath);	// `roads route [PATH]`: both routes' lengths and waypoints; with PATH the sim's loader on that saved table, the same call, compared with the editor's
 }

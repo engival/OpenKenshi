@@ -41,6 +41,74 @@ void setWorkerThreadInit(void (*init)())
 	workerInit = init;
 }
 
+namespace {
+
+// The door's inside stand point (DoorStuff+0x3c8; rwh.404 Q2, exe 14029cc90): pivot = the door shape's centre, n = (the `door navmesh axis` column of its
+// orientation) x UNIT_Y, inside = pivot - 15 n, dropped by a ray down from the pivot's height against the building's group-9 shapes (no hit: the pivot's
+// height, no sea clamp), then the wrong-side fix-up along axis x (the door's up). A door with no collision shape: the door's construction position, the
+// placement's (rwh.404 "Also seen"). `kind` reports which: 0 shape + ray hit, 1 shape, no ray hit, 2 construction position.
+std::array<double, 3> doorInsidePoint(const kworld::AreaBuilding& building, int& kind)
+{
+	const kworld::WorldShape* door = nullptr;
+	for (const kworld::WorldShape& shape : *building.shapes)
+		if (shape.use == kworld::NavUse::Door && shape.door == building.nav.firstDoor)
+		{
+			door = &shape;
+			break;
+		}
+	if (door == nullptr)
+	{
+		kind = 2;
+		return { building.placed.x, building.placed.y, building.placed.z };
+	}
+	const std::array<double, 3> pivot = { 0.5 * (door->min[0] + door->max[0]), 0.5 * (door->min[1] + door->max[1]), 0.5 * (door->min[2] + door->max[2]) };
+	double axis3[3];
+	for (int i = 0; i < 3; ++i)
+		axis3[i] = door->axes[3 * building.nav.doorNavAxis + i];
+	const double nx = -axis3[2], nz = axis3[0]; // axis x UNIT_Y (y is 0)
+	std::array<double, 3> inside = { pivot[0] - 15.0 * nx, pivot[1], pivot[2] - 15.0 * nz };
+	kind = 1;
+	double hitY = -1e30;
+	for (const kworld::WorldShape& solid : *building.shapes)
+	{
+		if (!solid.group9)
+			continue;
+		for (std::size_t t = 0; t + 2 < solid.indices.size(); t += 3)
+		{
+			const float* a = &solid.vertices[3 * solid.indices[t]];
+			const float* b = &solid.vertices[3 * solid.indices[t + 1]];
+			const float* c = &solid.vertices[3 * solid.indices[t + 2]];
+			const double area = (double(b[0]) - a[0]) * (double(c[2]) - a[2]) - (double(b[2]) - a[2]) * (double(c[0]) - a[0]);
+			if (std::abs(area) < 1e-9)
+				continue;
+			const double wa = ((b[0] - inside[0]) * (c[2] - inside[2]) - (b[2] - inside[2]) * (c[0] - inside[0])) / area;
+			const double wb = ((c[0] - inside[0]) * (a[2] - inside[2]) - (c[2] - inside[2]) * (a[0] - inside[0])) / area;
+			const double wc = 1.0 - wa - wb;
+			if (wa < 0.0 || wb < 0.0 || wc < 0.0)
+				continue;
+			const double y = wa * a[1] + wb * b[1] + wc * c[1];
+			if (y <= pivot[1] && y > hitY)
+				hitY = y;
+		}
+	}
+	if (hitY > -1e29)
+	{
+		inside[1] = hitY;
+		kind = 0;
+	}
+	// d = axis x (the door node's up: the placement's y column)
+	const double w = building.placed.qw, x = building.placed.qx, y = building.placed.qy, z = building.placed.qz;
+	const double up[3] = { 2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x) };
+	const double d[3] = { axis3[1] * up[2] - axis3[2] * up[1], axis3[2] * up[0] - axis3[0] * up[2], axis3[0] * up[1] - axis3[1] * up[0] };
+	const double side = (inside[0] - pivot[0]) * d[0] + (inside[1] - pivot[1]) * d[1] + (inside[2] - pivot[2]) * d[2];
+	if (side > -5.0)
+		for (int i = 0; i < 3; ++i)
+			inside[i] -= d[i] * (side + 10.0);
+	return inside;
+}
+
+} // namespace
+
 std::vector<GeneratedBuilding> generateBuildings(const kworld::AreaGeometry& area, ZoneGenReport* report, int threads, const NavConfig* config)
 {
 	// Each building is generated on its own (a pure function of its shapes); the results keep the area's order whatever the thread count.
@@ -89,14 +157,55 @@ std::vector<GeneratedBuilding> generateBuildings(const kworld::AreaGeometry& are
 				in.mask.push_back(&shape);
 			GeneratedBuilding& one = made[i];
 			one.building = &building;
-			// setDestroyed queues an Interior job only for a building with no gate (rwh.360, 140557280): a ruined gate has no interior mesh, and the
-			// floor inside its hull goes to the zone side
-			const bool noInterior = building.nav.ruined && building.nav.gateway;
+			// A GatewayBuilding-class building (the factory's class for `is wall gate`; vf+0x3d8) gets no Interior job, intact or ruined: the zone gather,
+			// the zone build and setDestroyed all skip it (rwh.402, rwh.360, rwh.404 Q3). No interior side, no prune: the floor inside the hull goes to the zone side.
+			const bool noInterior = building.nav.wallGate;
 			in.noInterior = noInterior;
+			one.gatewaySkipped = noInterior;
 			if (!noInterior)
-				one.interior = surfgen::generate(in);
+			{
+				// A building with a door object (vf+0x3e0: the `doors` list's first entry; a ruin has none) seeds from the door's inside point (rwh.404 Q2), else the exe
+				// takes the first shopkeeper / general location node (rwh.290, rwh.370; a ruin's nodes are destroyed), else the origin ray / lowest piece.
+				if (building.nav.hasDoor && !building.nav.ruined)
+				{
+					in.seed = doorInsidePoint(building, one.doorSeedKind);
+					in.seedIsNode = true;
+					one.doorSeeded = true;
+				} else if (!building.nav.ruined) {
+					for (const kworld::WorldShape& shape : *building.shapes)
+						if (shape.seedNode)
+						{
+							in.seed = { (*shape.seedNode)[0], (*shape.seedNode)[1], (*shape.seedNode)[2] };
+							in.seedIsNode = true;
+							one.nodeSeeded = true;
+							break;
+						}
+				}
+			}
+			if (!noInterior)
+			{
+				surfgen::Settings intCfg;
+				std::size_t emptied = 0;
+				intCfg.weldEmptied = &emptied;
+				one.interior = surfgen::generate(in, intCfg);
+				if (emptied > 0)
+					std::fprintf(stderr, "knav: weld-empty building %s: %zu surface(s) emptied (interior side)\n", building.id.c_str(), emptied);
+			}
 			in.side = surfgen::Side::Zone;
-			one.zoneSide = surfgen::generate(in);
+			surfgen::Settings zoneCfg;
+			zoneCfg.keepZoneIslands = true;
+			std::size_t keptFaces = 0;
+			double keptArea = 0.0;
+			zoneCfg.keptIslandFaces = &keptFaces;
+			zoneCfg.keptIslandArea = &keptArea;
+			std::size_t zoneEmptied = 0;
+			zoneCfg.weldEmptied = &zoneEmptied;
+			zoneCfg.rayLanded = &one.rayLanded;
+			one.zoneSide = surfgen::generate(in, zoneCfg);
+			if (zoneEmptied > 0)
+				std::fprintf(stderr, "knav: weld-empty building %s: %zu surface(s) emptied (zone side)\n", building.id.c_str(), zoneEmptied);
+			if (logBuildings && keptFaces > 0)
+				std::fprintf(stderr, "knav: building %s: zone side keeps %zu face(s), %.0f u2, the seed's flood does not reach\n", building.id.c_str(), keptFaces, keptArea);
 			// Only a building with no walkable face on either side fails. An outdoor-only one (the floor all outside the mask hull: ramparts, platforms)
 			// keeps its zone side; a door the generator painted no face for (its volume misses the floor) still leaves the building's floor: the Recast
 			// pass that kept such a gate is gone, and dropping the building left it out of bounds (kenshi-k16.7.216).
@@ -141,8 +250,32 @@ std::vector<GeneratedBuilding> generateBuildings(const kworld::AreaGeometry& are
 			report->failedWhy.push_back(why[i]);
 		}
 	}
+	std::size_t nodeSeeded = 0, doorSeeded = 0, rayed = 0, ruins = 0, gateways = 0, kinds[3] = {};
+	for (const GeneratedBuilding& one : out)
+	{
+		gateways += one.gatewaySkipped;
+		if (one.gatewaySkipped)
+			continue;
+		nodeSeeded += one.nodeSeeded;
+		doorSeeded += one.doorSeeded;
+		kinds[one.doorSeeded ? one.doorSeedKind : 0] += one.doorSeeded;
+		rayed += one.rayLanded && !one.nodeSeeded && !one.doorSeeded && !one.building->nav.ruined;
+		ruins += one.building->nav.ruined;
+		if (!one.nodeSeeded && !one.doorSeeded && !one.rayLanded && !one.building->nav.ruined)
+			std::fprintf(stderr, "knav: interior seed: no ray hit, lowest-piece fallback: %s\n", one.building->id.c_str());
+	}
+	const std::size_t fallbacks = out.size() - gateways - nodeSeeded - doorSeeded - rayed - ruins;
 	if (report != nullptr)
+	{
 		report->buildings = out.size();
+		report->nodeSeeded = nodeSeeded;
+		report->raySeeded = rayed;
+		report->fallbackSeeded = fallbacks;
+		report->doorSeeded = doorSeeded;
+		report->gatewaySkipped = gateways;
+	}
+	std::fprintf(stderr, "knav: interior seeds: %zu from a location node, %zu from the door's inside point (%zu ray hit, %zu no hit, %zu construction position), %zu from the origin ray, %zu lowest-piece fallback, %zu ruin, %zu gateway skipped\n",
+		nodeSeeded, doorSeeded, kinds[0], kinds[1], kinds[2], rayed, fallbacks, ruins, gateways);
 	return out;
 }
 
@@ -190,7 +323,31 @@ struct DoorRing
 	std::uint64_t key = 0;
 	std::vector<std::array<double, 3>> ring;
 	double lo = 1e30, hi = -1e30, sign = 1.0, mx = 0, mz = 0;
+	bool merged = false; // the ring is the hull of several faces' rings (cutUnkeyedDoors)
 };
+
+// The convex hull in plan of a point set (counter-clockwise: Andrew's monotone chain), heights kept from the points.
+std::vector<std::array<double, 3>> hullXZ(std::vector<std::array<double, 3>> pts)
+{
+	std::sort(pts.begin(), pts.end(), [](const auto& a, const auto& b) { return a[0] != b[0] ? a[0] < b[0] : a[2] < b[2]; });
+	const auto cross = [](const auto& o, const auto& a, const auto& b) { return (a[0] - o[0]) * (b[2] - o[2]) - (a[2] - o[2]) * (b[0] - o[0]); };
+	std::vector<std::array<double, 3>> hull(2 * pts.size());
+	std::size_t k = 0;
+	for (std::size_t i = 0; i < pts.size(); ++i)
+	{
+		while (k >= 2 && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0)
+			--k;
+		hull[k++] = pts[i];
+	}
+	for (std::size_t i = pts.size() - 1, t = k + 1; i > 0; --i)
+	{
+		while (k >= t && cross(hull[k - 2], hull[k - 1], pts[i - 1]) <= 0)
+			--k;
+		hull[k++] = pts[i - 1];
+	}
+	hull.resize(k > 1 ? k - 1 : k);
+	return hull;
+}
 
 DoorRing doorRing(const native::Mesh& side, const native::Face& door)
 {
@@ -255,7 +412,7 @@ native::Face* nearestFace(native::Mesh& world, const DoorRing& d)
 }
 
 // Cuts the door's own strip out of every floor face its ring crosses (in the door's height band) and keys the strip; the rest of the face stays as
-// hole-free pieces. A face the cut would leave with a hole is left alone. Runs BEFORE weldMesh, so the weld shares the new vertices, splits the
+// hole-free pieces. A cut that would leave a slot hole splits the face across the strip first; one that still leaves a hole is left alone. Runs BEFORE weldMesh, so the weld shares the new vertices, splits the
 // T-junctions and links the pieces; pieces keep the source face's winding, and an edge lying on one of its edges keeps that edge's flags and linked
 // bit. Heights come from the face's plane. Returns strips keyed (kenshi-k16.7.218).
 std::size_t cutDoorStrip(native::Mesh& world, const DoorRing& d)
@@ -302,12 +459,57 @@ std::size_t cutDoorStrip(native::Mesh& world, const DoorRing& d)
 		const Paths64 strip = Intersect(subject, clip, FillRule::NonZero);
 		if (strip.empty())
 			continue;
-		const Paths64 rest = Difference(subject, clip, FillRule::NonZero);
-		bool hole = false;
-		for (const Path64& piece : rest)
-			hole = hole || Clipper2Lib::Area(piece) < 0;
-		if (hole)
+		// A face whose edge lies within a hair of the widened strip's edge (a ground face 0.28 u beside the door's painted top, the clip's 0.3 u
+		// widening ending 0.02 u inside it) would leave a zero-width keyed sliver that holds the face's link to the door; the weld drops the sliver as
+		// thin and the floor loses its link to the strip (Small Shack doors 55,31/9 and 52,31/231, kenshi-k16.7.472). Such a face stays as it is.
+		bool thick = false;
+		double overlap = 0, longest = 0;
+		for (const Path64& piece : strip)
+		{
+			overlap += std::fabs(Clipper2Lib::Area(piece));
+			double perimeter = 0;
+			for (std::size_t k = 0; k < piece.size(); ++k)
+				perimeter += std::hypot(static_cast<double>(piece[(k + 1) % piece.size()].x - piece[k].x), static_cast<double>(piece[(k + 1) % piece.size()].y - piece[k].y));
+			longest = std::max(longest, perimeter);
+			thick = thick || (perimeter > 0 && 2.0 * std::fabs(Clipper2Lib::Area(piece)) / perimeter > 0.1 * S);
+		}
+		// A hair-wide overlap stays uncut only on a face that is mostly outside the clip; a sliver face the clip covers a quarter of or more is cut
+		// and keyed: left whole it bridged the interior's doorway edge to the ground past the shut door (zones 40,50 / 15,19 / 2,46 at recipe 142,
+		// kenshi-k16.7.487).
+		// A hair that only pokes a corner into the clip (perimeter under 2 u) is cut as well: the keyed sliver is what parts its neighbours.
+		if (!thick && (overlap > 0.25 * std::fabs(twice) / 2 * S * S || longest < 2.0 * S))
+			thick = true;
+		if (!thick)
 			continue;
+		Paths64 rest = Difference(subject, clip, FillRule::NonZero);
+		const auto hasHole = [](const Paths64& pieces)
+		{
+			for (const Path64& piece : pieces)
+				if (Clipper2Lib::Area(piece) < 0)
+					return true;
+			return false;
+		};
+		if (hasHole(rest))
+		{
+			// The strip lies inside the face (a long gate slab between two post holes): the rest has a slot for a hole. Split the face in two across the
+			// strip's middle, so each half's slot is a notch open to the cut line, and cut each half alone; the strip stays one piece (kenshi-k16.7.467).
+			const bool alongX = clipBox.right - clipBox.left >= clipBox.bottom - clipBox.top;
+			const std::int64_t mid = alongX ? (clipBox.left + clipBox.right) / 2 : (clipBox.top + clipBox.bottom) / 2;
+			const std::int64_t far = 1LL << 40;
+			Paths64 halves;
+			for (const bool upper : { false, true })
+			{
+				const std::int64_t lo = upper ? mid : -far, hi = upper ? far : mid;
+				halves.push_back(alongX ? Path64{ Point64(lo, -far), Point64(hi, -far), Point64(hi, far), Point64(lo, far) }
+					: Path64{ Point64(-far, lo), Point64(far, lo), Point64(far, hi), Point64(-far, hi) });
+			}
+			rest.clear();
+			for (const Path64& half : halves)
+				for (const Path64& piece : Difference(Intersect(subject, { half }, FillRule::NonZero), clip, FillRule::NonZero))
+					rest.push_back(piece);
+			if (hasHole(rest))
+				continue;
+		}
 		// the face's plane: y = y0 + gx * (x - x0) + gz * (z - z0) from the corner triple with the largest area
 		const auto& p0 = pts[0];
 		double gx = 0, gz = 0, best = 0;
@@ -528,9 +730,36 @@ std::set<std::uint64_t> cutUnkeyedDoors(native::Mesh& world, const std::vector<G
 			for (const native::Face& door : side->faces)
 				if (door.data == 4 || door.data == 5)
 					faced.insert(door.door);
+		// A door's painted part is one face per convex piece of the surface (and per surface); its volume is convex, so the faces of one door within 2 u
+		// of each other in height are cut as one strip, the convex hull of their rings: the 0.3 u widenings of neighbouring rings never leave a cluster
+		// of slivers where they overlap (kenshi-k16.7.479).
+		std::vector<DoorRing> strips;
 		for (const native::Face& door : one.zoneSide.faces)
-			if ((door.data == 4 || door.data == 5) && cutDoorStrip(world, doorRing(one.zoneSide, door)) > 0)
-				cut.insert(door.door);
+		{
+			if (door.data != 4 && door.data != 5)
+				continue;
+			DoorRing d = doorRing(one.zoneSide, door);
+			DoorRing* into = nullptr;
+			for (DoorRing& other : strips)
+				if (other.key == d.key && other.data == d.data && d.lo <= other.hi + 2.0 && other.lo <= d.hi + 2.0)
+					into = &other;
+			if (into == nullptr)
+				strips.push_back(std::move(d));
+			else
+			{
+				into->ring.insert(into->ring.end(), d.ring.begin(), d.ring.end());
+				into->lo = std::min(into->lo, d.lo);
+				into->hi = std::max(into->hi, d.hi);
+				into->merged = true;
+			}
+		}
+		for (DoorRing& d : strips)
+		{
+			if (d.merged)
+				d.ring = hullXZ(std::move(d.ring));
+			if (cutDoorStrip(world, d) > 0)
+				cut.insert(d.key);
+		}
 	}
 	for (const kworld::AreaBuilding& building : area.buildings)
 		for (std::size_t i = 0; building.shapes && i < building.shapes->size(); ++i)

@@ -1,6 +1,7 @@
 #include "characters/portraits.hpp"
 #include "render/drawstats.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 
@@ -104,9 +105,7 @@ bool PortraitTable::get(uint64_t key, int index, uint32_t version, uint32_t seri
 	}
 	if (c.dirty && t >= c.due && index >= 0)
 	{
-		bool queued = false;
-		for (Job& j : queue_) { if (j.key == key) { j.index = index; queued = true; } }
-		if (!queued) { queue_.push_back({ key, index }); }
+		if (std::find(queue_.begin(), queue_.end(), key) == queue_.end()) { queue_.push_back(key); }
 		c.dirty = false;
 	}
 	if (c.cell < 0 || !c.ready) { return false; }
@@ -141,18 +140,18 @@ void PortraitTable::send(std::vector<PortraitJob>& out, int budget)
 	frame_++;
 	for (; budget > 0 && !queue_.empty(); budget--)
 	{
-		const Job job = queue_.front();
+		const uint64_t key = queue_.front();
 		queue_.pop_front();
-		if (!cells_.count(job.key)) { continue; }	// its cell went to another (takeCell)
-		if (cells_[job.key].cell < 0)
+		if (!cells_.count(key)) { continue; }	// its cell went to another (takeCell)
+		if (cells_[key].cell < 0)
 		{
 			const int cell = takeCell();	// may erase another entry: look this one up again
-			cells_[job.key].cell = cell;
+			cells_[key].cell = cell;
 		}
-		const Cell& c = cells_[job.key];
+		const Cell& c = cells_[key];
 		PortraitJob& o = out.emplace_back();
-		o.key = job.key;
-		o.index = job.index;
+		o.key = key;
+		o.world = world_;
 		o.serial = c.serial;
 		o.cell = c.cell;
 	}
@@ -163,6 +162,7 @@ void PortraitTable::apply(const std::vector<PortraitDone>& done)
 	// in reverse, so the jobs the budget left go back to the queue's front in their order
 	for (auto it = done.rbegin(); it != done.rend(); ++it)
 	{
+		if (it->world != world_) { continue; }
 		const auto found = cells_.find(it->key);
 		if (found == cells_.end() || found->second.cell != it->cell) { continue; }	// its cell went to another since
 		Cell& c = found->second;
@@ -170,9 +170,7 @@ void PortraitTable::apply(const std::vector<PortraitDone>& done)
 		else if (it->result == PortraitDone::kNotPlaced) { c.dirty = true; }	// not placed yet: ask again
 		else
 		{
-			bool queued = false;
-			for (const Job& j : queue_) { queued = queued || j.key == it->key; }
-			if (!queued) { queue_.push_front({ it->key, -1 }); }
+			if (std::find(queue_.begin(), queue_.end(), it->key) == queue_.end()) { queue_.push_front(it->key); }
 		}
 	}
 }
@@ -180,12 +178,13 @@ void PortraitTable::apply(const std::vector<PortraitDone>& done)
 void PortraitTable::giveBack(const std::vector<PortraitJob>& jobs)
 {
 	std::vector<PortraitDone> done;
-	for (const PortraitJob& j : jobs) { done.push_back({ j.key, j.cell, PortraitDone::kNotRun }); }
+	for (const PortraitJob& j : jobs) { done.push_back({ j.key, j.world, j.cell, PortraitDone::kNotRun }); }
 	apply(done);
 }
 
 void PortraitTable::clear()
 {
+	++world_;
 	cells_.clear();
 	queue_.clear();
 	frame_ = 0;
@@ -203,7 +202,7 @@ void Portraits::pose(Characters& chars, std::vector<PortraitJob>& jobs)
 		job.posed = false;
 		job.frame.clear();
 		if (!job.run) { continue; }
-		job.posed = chars.portraitFrame((size_t)job.index, serialYaw(job.serial), serialPitch(job.serial), job.target, job.eye, job.frame);
+		job.posed = job.index >= 0 && chars.portraitFrame((size_t)job.index, serialYaw(job.serial), serialPitch(job.serial), job.target, job.eye, job.frame);
 		if (job.posed) { posed++; }
 	}
 }
@@ -216,12 +215,12 @@ void Portraits::update(Characters& chars, const std::vector<PortraitJob>& jobs)
 	{
 		if (!job.run || !chars.portraitReady())	// one buffer set per portrait drawn in a frame (Characters::renderPortrait)
 		{
-			done.push_back({ job.key, job.cell, PortraitDone::kNotRun });
+			done.push_back({ job.key, job.world, job.cell, PortraitDone::kNotRun });
 			continue;
 		}
 		if (!job.posed)
 		{
-			done.push_back({ job.key, job.cell, PortraitDone::kNotPlaced });
+			done.push_back({ job.key, job.world, job.cell, PortraitDone::kNotPlaced });
 			continue;
 		}
 		const double* target = job.target;
@@ -293,7 +292,7 @@ void Portraits::update(Characters& chars, const std::vector<PortraitJob>& jobs)
 		drawstats::draw(0, 3, 1);
 		sg_end_pass();
 		atlasCleared_ = true;
-		done.push_back({ job.key, job.cell, PortraitDone::kDrawn });
+		done.push_back({ job.key, job.world, job.cell, PortraitDone::kDrawn });
 	}
 	std::lock_guard<std::mutex> lock(doneMtx_);
 	done_.insert(done_.end(), done.begin(), done.end());

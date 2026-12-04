@@ -843,6 +843,7 @@ std::optional<BuildingNav> CollisionLibrary::addBuilding(const PlacedInstance& p
 	nav.destroyedNavmesh = building->boolOr("destroyed navmesh", false);
 	nav.ruined = placementRuined(gameData_, placed);
 	nav.gateway = building->boolOr("is gateway", false);
+	nav.wallGate = building->boolOr("is wall gate", false);
 	nav.enforceCeiling = building->boolOr("enforce ceiling", false);
 	nav.cavernous = building->boolOr("cavernous", false);
 	nav.shelter = building->boolOr("is shelter", false);
@@ -924,9 +925,16 @@ std::optional<BuildingNav> CollisionLibrary::addBuilding(const PlacedInstance& p
 			const std::size_t first = placedShapes.size();
 			placeModel(*shapes, { placed.x, placed.y, placed.z },
 				{ placed.qw, placed.qx, placed.qy, placed.qz }, placed.scale, use, fill, placedShapes);
-			if (part->intOr("building floor", 0) >= 1 || part->boolOr("is stairs", false))
+			const bool stairs = part->boolOr("is stairs", false);
+			if (part->intOr("building floor", 0) >= 1 || stairs)
 				for (std::size_t i = first; i < placedShapes.size(); ++i)
+				{
+					placedShapes[i].stairPart = stairs;
 					upper.push_back(i);
+				}
+			else if (!part->boolOr("is unwalkable roof", false))
+				for (std::size_t i = first; i < placedShapes.size(); ++i)
+					placedShapes[i].group9 = true;
 		} else if (partHasMesh(*part)) {
 			coverage.partsFileUnreadable += unreadable;
 			++coverage.partsRenderOnly;
@@ -1012,6 +1020,12 @@ std::optional<BuildingNav> CollisionLibrary::addBuilding(const PlacedInstance& p
 			if (door == nullptr)
 				continue;
 			const DoorKey key = doorKey(doorId(placed, at));
+			if (at == 0 && !nav.ruined)
+			{
+				nav.hasDoor = true;
+				nav.firstDoor = key;
+				nav.doorNavAxis = std::clamp(door->intOr("door navmesh axis", 0), 0, 2);
+			}
 			const std::size_t first = placedShapes.size();
 			for (const std::string& partID : selectBuildingParts(gameData_, *door, static_cast<float>(placed.x), static_cast<float>(placed.z), PartStage::Door))
 			{
@@ -1040,24 +1054,36 @@ std::optional<BuildingNav> CollisionLibrary::addBuilding(const PlacedInstance& p
 	// crate, table, rack: the flag is on the record, so a piece placed on its own in a zone has it too). A house, wall or gateway has not.
 	if (furniture || building->boolOr("is interior furniture", false))
 		for (WorldShape& shape : placedShapes)
+		{
 			shape.furniture = shape.use != NavUse::Door;
-	// Use nodes in the world (the same placement as the parts: scaled, rotated by the quaternion, moved to the placement).
+			shape.group9 = false;
+		}
+	// Use nodes in the world (the same placement as the parts: scaled, rotated by the quaternion, moved to the placement). Also the building's first
+	// shopkeeper / general node (`node type` 0 / 1) in `inst` order: the exe seeds the interior prune from it (rwh.290, rwh.370).
 	{
 		constexpr std::int32_t kNodeUse = 4; // ksim routines::kNodeUse
 		std::vector<std::array<float, 3>> nodes;
+		std::optional<std::array<float, 3>> seedNode;
 		const double w = placed.qw, qx = placed.qx, qy = placed.qy, qz = placed.qz;
 		for (const kdata::Instance& instance : building->instances)
 		{
 			const kdata::Record* node = instance.targetStringID.empty() ? nullptr : gameData_.find(instance.targetStringID);
-			if (node == nullptr || !node->boolOr("is node", false) || node->intOr("node type", 1) != kNodeUse || instance.transform.size() < 12)
+			if (node == nullptr || !node->boolOr("is node", false) || instance.transform.size() < 12)
+				continue;
+			const std::int32_t type = node->intOr("node type", 1);
+			if (type != kNodeUse && (type > 1 || seedNode))
 				continue;
 			float local[3];
 			std::memcpy(local, instance.transform.data(), sizeof local);
 			const double vx = local[0] * placed.scale, vy = local[1] * placed.scale, vz = local[2] * placed.scale;
 			const double tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
-			nodes.push_back({ static_cast<float>(placed.x + vx + w * tx + (qy * tz - qz * ty)),
+			const std::array<float, 3> at{ static_cast<float>(placed.x + vx + w * tx + (qy * tz - qz * ty)),
 				static_cast<float>(placed.y + vy + w * ty + (qz * tx - qx * tz)),
-				static_cast<float>(placed.z + vz + w * tz + (qx * ty - qy * tx)) });
+				static_cast<float>(placed.z + vz + w * tz + (qx * ty - qy * tx)) };
+			if (type == kNodeUse)
+				nodes.push_back(at);
+			else
+				seedNode = at;
 		}
 		if (!nodes.empty())
 		{
@@ -1065,6 +1091,9 @@ std::optional<BuildingNav> CollisionLibrary::addBuilding(const PlacedInstance& p
 			for (WorldShape& shape : placedShapes)
 				shape.useNodes = shared;
 		}
+		if (seedNode)
+			for (WorldShape& shape : placedShapes)
+				shape.seedNode = seedNode;
 	}
 	if (withCollision != 0)
 		++coverage.placementsWithCollision;

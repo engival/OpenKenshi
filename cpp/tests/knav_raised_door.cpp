@@ -92,12 +92,21 @@ int main(int argc, char** argv)
 			bool haveDoor = false;
 			ecs.each([&](const state::Door& d)
 			{
-				if (std::hypot(d.x - site.doorX, d.z - site.doorZ) < 3.0)
+				// The door's centre is the mean of its keyed polygons: the exe's 5 u door volume (recipe 139, kenshi-k16.7.467) moved the
+				// Squin one 3.0 u from the client's point, so match within half a door width.
+				if (std::hypot(d.x - site.doorX, d.z - site.doorZ) < 6.0)
 				{
 					door = d;
 					haveDoor = true;
 				}
 			});
+			if (!haveDoor)
+				ecs.each([&](const state::Door& d)
+				{
+					if (std::hypot(d.x - site.doorX, d.z - site.doorZ) < 60.0)
+						std::printf("  near: door %llu at %.1f %.1f %.1f, %.1f u in xz\n", static_cast<unsigned long long>(d.key), d.x, d.y, d.z,
+							std::hypot(d.x - site.doorX, d.z - site.doorZ));
+				});
 			test::require(haveDoor, at + "the door is in the world");
 			const std::optional<double> terrain = sim.groundHeight(door.x, door.z);
 			test::require(terrain.has_value(), at + "no terrain under the door");

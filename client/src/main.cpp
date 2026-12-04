@@ -1,6 +1,9 @@
 #include <algorithm>
 #include "app/helpflag.hpp"
 #include "kutil/executable.hpp"
+#ifdef KENSHI_EMBED_SERVER
+#include "ksim/core/simdata.hpp"
+#endif
 #include "render/lightbake.hpp"
 #include "render/drawstats.hpp"
 #include "render/framestats.hpp"
@@ -1506,28 +1509,73 @@ std::string lower(std::string v)
 	return v;
 }
 
-const cfg::Text kDataDir{ cfg::Group{ "Paths" }, "client.data_dir", "", "Our own data files (UI layouts): empty = client/data, found from the executable (client/build/kclient), else (dev build) the source tree it was built from" };
+const cfg::Text kDataDir{ cfg::Group{ "Paths" }, "client.data_dir", "", "Our own data files (UI layouts): empty = data/ beside the executable (a packaged build), else client/data found from the executable (client/build/kclient), else (dev build) the source tree it was built from" };
 
-// client.data_dir; else <exe dir>/../data (a build dir directly under client/); else a dev build's source tree client/data (a build in any other dir, kenshi-cym.40.2.13).
-// What it picked is logged once; none found keeps the exe-relative path, which session.cpp's fatal line names with the cfg key.
-std::string client_data_dir()
+// client.data_dir; else <exe dir>/data when it has ui/ (a packaged build: OpenKenshi.exe, data/, simdata/ in one folder); else <exe dir>/../data (a build
+// dir directly under client/); else a dev build's source tree client/data (a build in any other dir, kenshi-cym.40.2.13). What it picked is logged once
+// (`how` names the rule); none found keeps the <exe dir>/../data path, which session.cpp's fatal line names with the cfg key.
+std::string data_dir_how(std::string* how)
 {
-	static std::string picked;
-	if (!kDataDir.get().empty()) { return kDataDir.get(); }
-	if (!picked.empty()) { return picked; }
-	std::error_code ec;
-	std::string how = "beside the executable";
-	std::filesystem::path p = kutil::executablePath(ec).parent_path().parent_path() / "data";
-#ifdef KCLIENT_DEV_TOOLS
-	if (!std::filesystem::is_directory(p / "ui", ec))
+	static std::string picked, pickedHow;
+	if (!kDataDir.get().empty()) { if (how) { *how = "client.data_dir"; } return kDataDir.get(); }
+	if (picked.empty())
 	{
-		const std::string src = dev::sourceTreeDataDir();
-		if (!src.empty()) { p = src; how = "the source tree this build was configured from"; }
-	}
+		std::error_code ec;
+		const std::filesystem::path exeDir = kutil::executablePath(ec).parent_path();
+		std::filesystem::path p = exeDir / "data";
+		pickedHow = "beside the executable (a packaged build)";
+		if (!std::filesystem::is_directory(p / "ui", ec))
+		{
+			p = exeDir.parent_path() / "data";
+			pickedHow = "in the parent of the executable's folder (a build dir under client/)";
+#ifdef KCLIENT_DEV_TOOLS
+			if (!std::filesystem::is_directory(p / "ui", ec))
+			{
+				const std::string src = dev::sourceTreeDataDir();
+				if (!src.empty()) { p = src; pickedHow = "the source tree this build was configured from"; }
+			}
 #endif
-	picked = p.string();
-	fprintf(stderr, "kclient: data dir %s (%s)\n", picked.c_str(), how.c_str());
+		}
+		picked = p.string();
+		fprintf(stderr, "kclient: data dir %s (%s)\n", picked.c_str(), pickedHow.c_str());
+	}
+	if (how) { *how = pickedHow; }
 	return picked;
+}
+
+std::string client_data_dir() { return data_dir_how(nullptr); }
+
+// --check-data (the CI gate on the packed dist, kenshi-erecw): resolves the client data dir and the sim data dir the way the run does, checks the files
+// the client cannot start without, prints what it found, exits 0 / 1. No window, no game data. A build that embeds the server (OpenKenshi) needs
+// simdata/ too; kclient starts a separate ksim_server that finds its own, so there it is reported, not required.
+int check_data()
+{
+	int bad = 0;
+	std::error_code ec;
+	std::string how;
+	const std::filesystem::path data = data_dir_how(&how);
+	printf("check-data: client data dir %s (%s)\n", data.string().c_str(), how.c_str());
+	for (const char* rel : { "ui", "foliage_plants.txt" })
+	{
+		const std::filesystem::path f = data / rel;
+		const bool dir = std::string(rel) == "ui";
+		const bool ok = dir ? std::filesystem::is_directory(f, ec) : std::filesystem::is_regular_file(f, ec);
+		size_t n = 0;
+		if (ok && dir) { for (const auto& e : std::filesystem::directory_iterator(f, ec)) { n += e.path().extension() == ".layout"; } }
+		if (ok && dir && n == 0) { printf("check-data: MISSING %s has no *.layout files\n", f.string().c_str()); bad++; }
+		else if (ok) { printf("check-data: ok      %s%s\n", f.string().c_str(), dir ? (" (" + std::to_string(n) + " layouts)").c_str() : ""); }
+		else { printf("check-data: MISSING %s (%s)\n", f.string().c_str(), dir ? "the UI layouts" : "the foliage plant rules"); bad++; }
+	}
+#ifdef KENSHI_EMBED_SERVER
+	const std::string simErr = ksim::simDataError();
+	if (simErr.empty()) { printf("check-data: ok      sim data dir %s\n", ksim::simDataDir().c_str()); }
+	else { printf("check-data: MISSING sim data: %s\n", simErr.c_str()); bad++; }
+#else
+	const std::filesystem::path sim = kutil::executablePath(ec).parent_path() / "simdata";
+	printf("check-data: sim data %s (%s)\n", sim.string().c_str(), std::filesystem::is_directory(sim, ec) ? "present, but this build starts a separate ksim_server" : "not needed: this build starts a separate ksim_server");
+#endif
+	printf("check-data: %s\n", bad ? "FAILED" : "ok");
+	return bad ? 1 : 0;
 }
 
 // The repo root, found from the executable (client/build/kclient -> the repo root, one more level): where playtests/ and .beads/ are.
@@ -4022,7 +4070,8 @@ void usage()
 	fprintf(stderr, "usage: kclient [--data DIR] [--pos x,z] [--at PLACE|x,z] [--alt H] [--yaw DEG] [--pitch DEG] [--walk] [--fog DIST]\n"
 		"               [--size WxH] [--time HH.H] [--exposure auto|N] [--adapt] [--day N] [--sky-hours H] [--timescale N] [--simspeed N] [--weather NAME|auto] [--weather-blur KM] [--front-blur KM] [--bradius CELLS] [--fradius CELLS] [--foliage-range F] [--no-features] [--no-interiors] [--no-foliage] [--no-grass] [--no-fog-volumes] [--grass-range F] [--grass-density F] [--grass-map disk|paint] [--no-water] [--no-shadows] [--map GUI_Map.dds] [--squads FILE] [--character SPEC]... [--creator RACE[/female]] [--simlink FILE.bin|HOST:PORT] [--simlink-tick N] [--local-server] [--camera-pos X Y Z] [--camera-yaw DEG] [--camera-pitch DEG] [--camera-dist D] [--screenshot out.png] [--script FILE] [--follow NAME|id=N]\n"
 		"               [--console]  (Windows: open a console for the log; otherwise it goes to <user data>\\logs\\openkenshi.log. KCLIENT_CONSOLE=1 does the same)\n"
-		"               [--list-mods] [--mod KEY=on|off]... [--save-mods] [--set KEY=VALUE]... [--print-defaults] [--check-options]\n");
+		"               [--list-mods] [--mod KEY=on|off]... [--save-mods] [--set KEY=VALUE]... [--print-defaults] [--check-options]\n"
+		"               [--check-data]  (resolves the data dir and the sim data dir, checks the files the client cannot start without, prints them, exit 0 / 1; no window: the CI gate on the packed build)\n");
 	dev::usage();
 	fprintf(stderr, "               [--debug]  (adds the development features: the F8 debug panel, the debug keys, the scenes, the debug script ops; the title and the server start as without it)\n"
 		"               [--fly]  (the offline fly-around: no title screen, no server; with --debug for the development views)\n"
@@ -4105,7 +4154,7 @@ sapp_desc sokol_main(int argc, char* argv[])
 	app.trails.setDumpDir((shot_dir().parent_path() / "trails").string());	// debug.trails_dump's segments (kclient/trails beside the events; k16.19.6.1)
 	Options& o = app.opt;
 	std::vector<std::string> modArgs, setArgs;
-	bool listMods = false, saveMods = false, hasPos = false, printDefaults = false, checkOptions = false;
+	bool listMods = false, saveMods = false, hasPos = false, printDefaults = false, checkOptions = false, checkData = false;
 	std::vector<std::string> windowOff;	// the argv texts given that disarm windowgeom (windowgeom::arm logs them verbatim, kenshi-k16.2.235.1)
 	for (int i = 0; i < argc; i++) { o.cmdline += (i ? " " : "") + std::string(argv[i]); }
 	for (int i = 1; i < argc; i++)
@@ -4176,9 +4225,11 @@ sapp_desc sokol_main(int argc, char* argv[])
 		else if (a == "--map" && more) { o.map = argv[++i]; }
 		else if (a == "--mod" && more) { modArgs.push_back(argv[++i]); }
 		else if (a == "--set" && more) { setArgs.push_back(argv[++i]); }
+		else if (a == "--road-fixups" && more) { setArgs.push_back(std::string("debug.road_fixups=") + argv[++i]); }	// the road editor's fixup table path (kenshi-wsm5)
 		else if (a == "--list-mods") { listMods = true; }
 		else if (a == "--print-defaults") { printDefaults = true; }
 		else if (a == "--check-options") { checkOptions = true; }
+		else if (a == "--check-data") { checkData = true; }
 		else if (a == "--save-mods") { saveMods = true; }
 		else if (a == "--walk") { o.walk = true; }
 		else { usage(); exit(2); }
@@ -4191,6 +4242,13 @@ sapp_desc sokol_main(int argc, char* argv[])
 		exit(bad.empty() ? 0 : 1);
 	}
 	if (printDefaults) { print_defaults(); exit(0); }	// before the data resolve and cfg::load(): the static compiled-in defaults only, no window
+	if (checkData)	// before the data resolve (the game's data is not shipped) and the launch guard: cfg first, so client.data_dir counts
+	{
+		cfg::load();
+		for (const std::string& kv : setArgs) { if (!cfg::set(kv)) { fprintf(stderr, "kclient: bad --set '%s'\n", kv.c_str()); exit(2); } }
+		fflush(stdout);
+		exit(check_data());
+	}
 	// The dev-only launch guard (dev/launchguard.cpp, kenshi-k16.2.392): from here on the run opens a window, so a Claude session without a
 	// gamescope above it (tools/headless.sh) is refused instead. After the argument checks' own exits (--check-options, --print-defaults, a
 	// usage error) and before datasetting::resolve, whose first-run folder picker is a window too; --list-mods exits later without one.

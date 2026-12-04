@@ -710,6 +710,7 @@ void update_ui(double dt)
 	if (app.sim.decoder().resetSerial != app.seen.reset)	// a load replaced the world: nothing of the old one stays addressed
 	{
 		app.seen.reset = app.sim.decoder().resetSerial;
+		app.portraitTable.clear();
 		begin_session_load();
 		app.loadPending = true;	// a load's squad placement is the load's target in the first_world_frame log (k16.2.112.1)
 		// k16.2.134.1: every reset starts a fresh camera restore (the last one's `applied` must not outlive its session placement); a load this

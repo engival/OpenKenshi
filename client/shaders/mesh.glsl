@@ -215,7 +215,7 @@ layout(binding=9) uniform texture2D biome_table;
 layout(binding=10) uniform texture2D ground_map;
 layout(binding=11) uniform texture2D ground_alpha;
 layout(binding=13) uniform texture2D dust_noise;	// data/materials/Turbulent.dds, the game's dustNoise unit (kenshi-inspect findings/surface_dust_coat.md)
-layout(binding=15) uniform texture2D inst_mask;	// a severed limb's `color map` (skinMask: r = skin tone mask; character.material SeveredLimb)
+layout(binding=15) uniform texture2D inst_mask;	// FOLIAGE mode: the normal map, for its cutout alpha (inst_nrm is the flat stand-in with normal maps off); a severed limb's `color map` (skinMask: r = skin tone mask; character.material SeveredLimb)
 layout(binding=18) uniform texture2D inst_blood;	// a severed limb's bloodMap: materials/bloody.png (wrap, the same inst_smp)
 layout(binding=4) uniform sampler asmp;
 layout(binding=5) uniform sampler lsmp;
@@ -288,6 +288,11 @@ vec4 dust_coat(vec3 albedo, float gloss, vec3 n, vec2 xz)
 
 void main()
 {
+#ifdef SOKOL_MSL
+	// Metal: Apple tile GPUs show stale tile colour at a discarded texel unless the depth is written explicitly, so the shader exports the rasterized
+	// depth and the cutout below decides coverage before the depth write.
+	gl_FragDepth = gl_FragCoord.z;
+#endif
 	// the distance fade (kenshi-k16.2.63): a screen door (z = 0) shows its 1-px pattern on a still frame, so foliage draws the band apart instead: the opaque
 	// pass leaves it out (z = 1) and the band pass (z = 2, after everything opaque: nearest surface into depth, then blended at that depth) gives it alpha
 	// a foliage draw: each instance's own end (v_oxz.z), fade.x then the start fraction
@@ -425,7 +430,7 @@ void main()
 		}
 		else if (misc.z > 0.5) { base *= v_vcol; }	// FOLIAGE mode, Object_*Coloured_FP (COLOURING): diffuse.rgb *= vertex colour (white for meshes without)
 	}
-	if (misc.x > 0.0 && (misc.w > 0.5 ? texture(sampler2D(inst_nrm, inst_smp), v_uv).a : alpha) < misc.x) { discard; }
+	if (misc.x > 0.0 && (misc.w > 0.5 ? texture(sampler2D(inst_mask, inst_smp), v_uv).a : alpha) < misc.x) { discard; }
 	// the normal map (objects.hlsl:175-190; objects are never DXT5NORMAL): rgb x 2 - 1 in the tangent frame, then turned to the viewer like n. A part or
 	// submesh without one binds a flat map. DUAL: objects.hlsl lerps `normal map 2` in by vertex alpha, as the textures (vertex alpha 1: the first).
 	// A degenerate frame (no UVs, a zero tangent) keeps the geometric normal.

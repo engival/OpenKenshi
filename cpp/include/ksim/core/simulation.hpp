@@ -878,6 +878,9 @@ public:
 		bool operator==(const DiscoveredPlace&) const = default;
 	};
 	std::vector<DiscoveredPlace> discoveredPlaces() const;
+	// The type-2 Towns whose zone-grid cell has the same biome group (areas map) as the cell of (x, z): what a new game's start also
+	// discovers (kenshi-rwh.373, exe 140872e00:803-815). Empty without game data or an areas map.
+	std::vector<std::string> biomeGroupTowns(double x, double z) const;
 	// The first player faction's visited towns for the map tooltip (SIMLINK TOWN_STATE 66), in TOWN record order (town_state.cpp). `flags`:
 	// bit 0 known, 1 dead, 2 isTownClass; `live` bit n = value n is live (SIMLINK.md); the counts of a clear bit are 0.
 	struct TownStateRow

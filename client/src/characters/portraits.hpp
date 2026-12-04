@@ -27,11 +27,12 @@
 // No sokol handle crosses per frame: the UI's PortraitRef carries the uv rect and App::portraitsTex, the drawlist id bound to the atlas once at
 // Portraits::init (before the logic thread starts) and unbound at shutdown (after it is joined); the atlas view never changes in between, and
 // the pixels are only sampled by the render thread's UI replay.
-// Draw `key` (Characters index `index`) into `cell`. PortraitTable::send fills the first four; Portraits::pose (logic, after send) the rest: the
+// Draw character `key` into `cell`. The host resolves its current model slot just before Portraits::pose: the
 // pose and its frame data are built in the logic half and carried in the packet (kenshi-k16.2.205.12.67), so the render side reads no character.
 struct PortraitJob
 {
 	uint64_t key = 0;
+	uint64_t world = 0;
 	int index = -1;
 	uint32_t serial = 0;
 	int cell = -1;
@@ -44,6 +45,7 @@ struct PortraitDone
 {
 	enum Result : uint8_t { kDrawn, kNotPlaced, kNotRun };	// drawn; portraitPose had no pose yet (ask again); the frame's budget ran out (queue again)
 	uint64_t key = 0;
+	uint64_t world = 0;
 	int cell = -1;
 	Result result = kDrawn;
 };
@@ -66,9 +68,9 @@ public:
 
 private:
 	struct Cell { int cell = -1; uint32_t version = 0, serial = 0; bool ready = false, dirty = true; uint64_t used = 0; double due = 0; };	// due: when a dirty one may queue
-	struct Job { uint64_t key; int index; };
+	uint64_t world_ = 0;	// bumped by clear(): a job or result from before a world reset is dropped
 	std::unordered_map<uint64_t, Cell> cells_;
-	std::deque<Job> queue_;
+	std::deque<uint64_t> queue_;
 	uint64_t frame_ = 0;	// the sends so far (the LRU clock)
 	int next_ = 0;	// cells handed out so far (up to kCells)
 	bool topLeft_ = false;

@@ -338,6 +338,11 @@ static void key_actions(const sapp_event& e)
 		if (pressed("debug.road_mark_ok")) { dev::roadedit::mark(ui::kRoadOk); }	// kenshi-tqtd: marks kept in memory per (road, marker)
 		if (pressed("debug.road_mark_unsure")) { dev::roadedit::mark(ui::kRoadUnsure); }
 		if (pressed("debug.road_mark_bad")) { dev::roadedit::mark(ui::kRoadBad); }
+		if (pressed("debug.road_insert")) { dev::roadedit::insertAfter(); }	// kenshi-wsm5: the edits are rows of the in-memory fixup table; undo / redo walk it, save writes it
+		if (pressed("debug.road_delete")) { dev::roadedit::deleteSelected(); }
+		if (pressed("debug.road_undo")) { dev::roadedit::undo(); }
+		if (pressed("debug.road_redo")) { dev::roadedit::redo(); }
+		if (pressed("debug.road_save")) { dev::roadedit::save(""); }
 	}
 #endif
 	if (pressed("debug.terrain_view") && app.terrain.hasColour) { app.terrain.viewMode = (app.terrain.viewMode + 1) % (app.terrain.detail.ok ? 4 : 3); }
@@ -585,7 +590,7 @@ void event(const sapp_event* e)
 			}
 			if (e->mouse_button == SAPP_MOUSEBUTTON_MIDDLE) { app.orbit = true; sappcmd::lockMouse(true); }
 #ifdef KCLIENT_DEV_TOOLS
-			if (e->mouse_button == SAPP_MOUSEBUTTON_LEFT && app.opt.debug && dev::roadedit::on()) { dev::roadedit::click(); }	// the road editor: a handle is selected, empty ground clears; never an order (kenshi-tqtd)
+			if (e->mouse_button == SAPP_MOUSEBUTTON_LEFT && app.opt.debug && dev::roadedit::on()) { dev::roadedit::click(e->mouse_x, e->mouse_y); }	// the road editor: a handle is selected, empty ground clears; never an order (kenshi-tqtd)
 			else
 			if (e->mouse_button == SAPP_MOUSEBUTTON_LEFT && app.opt.debug && dev::heightProbeMode())
 			{
@@ -626,6 +631,9 @@ void event(const sapp_event* e)
 			}
 			break;
 		case SAPP_EVENTTYPE_MOUSE_UP:
+#ifdef KCLIENT_DEV_TOOLS
+			if (e->mouse_button == SAPP_MOUSEBUTTON_LEFT && app.opt.debug && dev::roadedit::dragging()) { dev::roadedit::dragEnd(); }	// the road editor's marker drag ends (kenshi-wsm5)
+#endif
 			if (dev::mirrorLocked() && !app.look && !app.orbit) { break; }
 			if (e->mouse_button == SAPP_MOUSEBUTTON_MIDDLE && app.orbit) { app.orbit = false; sappcmd::lockMouse(app.look); }
 			if (e->mouse_button == SAPP_MOUSEBUTTON_RIGHT && app.rmbHeld)	// not after the hold menu took over the button
@@ -641,6 +649,9 @@ void event(const sapp_event* e)
 		case SAPP_EVENTTYPE_MOUSE_MOVE:
 			app.mouseX = e->mouse_x;
 			app.mouseY = e->mouse_y;
+#ifdef KCLIENT_DEV_TOOLS
+			if (app.opt.debug && dev::roadedit::dragging()) { dev::roadedit::drag(e->mouse_x, e->mouse_y); }	// the dragged marker follows the pointer on the terrain (kenshi-wsm5)
+#endif
 			if (!gDraining) { pointer::set(e->mouse_x, e->mouse_y); }	// a script's injected move (queued ones were stored by queue_event, newer ones must not be overwritten)
 		{
 			double dx = e->mouse_dx, dy = e->mouse_dy;

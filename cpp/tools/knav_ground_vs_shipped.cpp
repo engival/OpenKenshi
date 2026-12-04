@@ -488,6 +488,40 @@ int main(int argc, char** argv)
 					}
 				}
 			}
+			if (const char* sb = std::getenv("KNAV_STAGE_BOX"))	// "x0 z0 x1 z1": per stage (onStage) the area (xz) of the live polygons inside the box, and with KNAV_STAGE_LIST the polygons
+			{
+				double bx0, bz0, bx1, bz1;
+				std::sscanf(sb, "%lf %lf %lf %lf", &bx0, &bz0, &bx1, &bz1);
+				const bool list = std::getenv("KNAV_STAGE_LIST") != nullptr;
+				prm.onStage = [=](const char* stage, const std::vector<ground::Params::Poly>& polys)
+				{
+					double area = 0;
+					std::size_t n = 0;
+					for (const auto& p : polys)
+					{
+						double cx = 0, cz = 0;
+						for (const auto& v : p) { cx += v[0]; cz += v[2]; }
+						cx /= p.size(); cz /= p.size();
+						if (cx < bx0 || cx > bx1 || cz < bz0 || cz > bz1)
+							continue;
+						double a2 = 0;
+						for (std::size_t i = 0; i < p.size(); ++i)
+						{
+							const auto& u = p[i]; const auto& w = p[(i + 1) % p.size()];
+							a2 += u[0] * w[2] - w[0] * u[2];
+						}
+						area += std::fabs(a2) / 2;
+						++n;
+						if (list)
+						{
+							std::printf("#S %s", stage);
+							for (const auto& v : p) std::printf(" (%.1f %.1f %.1f)", v[0], v[1], v[2]);
+							std::printf("\n");
+						}
+					}
+					std::printf("#STAGE %s centroid-in-box polys %zu area %.0f\n", stage, n, area);
+				};
+			}
 			Mesh m = ground::generateBox(data, terrain, x0, z0, x1, z1, prm, {}, false, &st, nullptr, nullptr, &cutters);
 			if (const char* cs = std::getenv("KNAV_FACES"))	// "x z r": our ground faces with a vertex within r of (x, z)
 			{

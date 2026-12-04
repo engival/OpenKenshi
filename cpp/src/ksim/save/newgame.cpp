@@ -753,6 +753,8 @@ void Simulation::runNewGame(const Command& command)
 			if (!place.town.empty())
 				refs.push_back(place.town);
 		}
+		for (std::string& sid : biomeGroupTowns(outcome.x, outcome.z)) // every type-2 Town in the start cell's biome group (rwh.373)
+			refs.push_back(std::move(sid));
 		discoverStartTowns(refs); // the start-off's `town` refs (a camp's or Hub's name is on the map from the start)
 	}
 	stepDiscovery(true); // the start position's first check

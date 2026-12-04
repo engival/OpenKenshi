@@ -63,6 +63,7 @@ constexpr double kStepGap = 0.25; // xz between the two ends of a link: a riser 
 constexpr double kFloorBand = 2.5; // u: our polygon lies on a shipped interior face when within this of the face's height span
 constexpr double kLattice = 64.0; // per u: the generated mesh's xz lattice (knav::kGeneratedTileCell); one edge = the same lattice points
 constexpr double kUseHeight = 20.0; // u: a polygon is in reach of an interactable when within its use range in xz and this of its origin in height (ours: under a storey)
+constexpr double kFoldIntMax = 0.3; // u2: an interior x top fold pair under this is one known class, counted apart (kenshi-ffmi.53; a rule will remove them, kenshi-k16.7.506)
 constexpr double kInteriorMin = 50.0, kInteriorCover = 0.9; // a shipped interior of this many u2 or more is checked: our mesh covers this share of it
 
 const char* const kColumns = "ours\tours_int\tours_sea\tours_shallow\tours_swim\tcut_area\tship\tship_out\tship_int\tship_sea"
@@ -72,7 +73,7 @@ const char* const kColumns = "ours\tours_int\tours_sea\tours_shallow\tours_swim\
 	"\tsl_ground\tsl_top\tsl_int\tst_ground\tst_top\tst_int\tship_sl_ground\tship_sl_top\tship_sl_int\tship_st_ground\tship_st_top\tship_st_int"
 	"\tdd_slivers\tdd_straight\tdd_sl_ground\tdd_sl_top\tdd_sl_int\tdd_st_ground\tdd_st_top\tdd_st_int\tdd_fold_pairs\tdd_fold_area\tdd_open_edges\tdd_tile_open"
 	"\tdd_steps\tdd_links\tdd_comps\tdd_island_area\tdd_cut_area"
-	"\tstraight_poly\tship_straight_poly\tone_way"; // the old in-polygon definition of straight, kept for comparison (kenshi-k16.7.390)
+	"\tstraight_poly\tship_straight_poly\tone_way\tfold_int\tfold_int_area"; // the old in-polygon definition of straight, kept for comparison (kenshi-k16.7.390)
 // the D rows' columns after x z source name px pz: the same dd_ counts, one doodad placement each
 constexpr double kDoodadMargin = 2.0; // u: a polygon lies on a doodad when its centre is within the record's reach plus this of the placement
 
@@ -339,8 +340,8 @@ struct Row
 	std::string state = "ok", hash = "none";
 	double ours = 0, oursInt = 0, sea = 0, shallow = 0, swim = 0, cut = 0;
 	double shipOut = 0, shipInt = 0, shipSea = 0;
-	std::size_t foldPairs = 0;
-	double foldArea = 0, foldWorst = 0;
+	std::size_t foldPairs = 0, foldInt = 0; // foldInt: the interior fold pairs under kFoldIntMax, not in foldPairs (kenshi-ffmi.53)
+	double foldArea = 0, foldWorst = 0, foldIntArea = 0;
 	// by class: ground, top (ours: an object top or a door; shipped: face data other than -1), interior (kenshi-k16.7.348)
 	std::array<std::size_t, 3> sliverBy{}, straightBy{}, shipSliverBy{}, shipStraightBy{};
 	std::size_t straightPoly = 0, shipStraightPoly = 0, oneWay = 0; // oneWay: internal neighbours whose far polygon has no edge back (kenshi-k16.7.393)
@@ -903,6 +904,12 @@ int main(int argc, char** argv)
 									const double area = clippedArea(pa.xz, pb.xz, at);
 									if (area <= 0.01 || std::abs(heightAt(pa, at) - heightAt(pb, at)) > 0.3)
 										continue;
+									if (area < kFoldIntMax && ((tile->polys[live[i]].flags | tile->polys[live[j]].flags) & knav::kInteriorFlag))
+									{
+										++row.foldInt; // kenshi-ffmi.53: the known interior x top class, apart from the fold ratchets
+										row.foldIntArea += area;
+										continue;
+									}
 									++row.foldPairs;
 									row.foldArea += area;
 									const int foldSite = siteOf[static_cast<std::size_t>(live[i])] >= 0 ? siteOf[static_cast<std::size_t>(live[i])] : siteOf[static_cast<std::size_t>(live[j])];
@@ -1083,7 +1090,7 @@ int main(int argc, char** argv)
 				for (const auto* by : { &row.sliverBy, &row.straightBy, &row.shipSliverBy, &row.shipStraightBy })
 					std::printf("\t%zu\t%zu\t%zu", (*by)[0], (*by)[1], (*by)[2]);
 				dd.print();
-				std::printf("\t%zu\t%zu\t%zu\n", row.straightPoly, row.shipStraightPoly, row.oneWay);
+				std::printf("\t%zu\t%zu\t%zu\t%zu\t%.3f\n", row.straightPoly, row.shipStraightPoly, row.oneWay, row.foldInt, row.foldIntArea);
 				// D: one row per doodad placement that holds any of the counts (the report names them)
 				for (std::size_t i = 0; i < perSite.size() && (row.state == "ok" || row.state == "noship"); ++i)
 					if (perSite[i].any())

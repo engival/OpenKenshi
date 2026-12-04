@@ -30,19 +30,20 @@ jobs:
         if: always()
         run: ctest --test-dir cpp/build -LE slow --output-on-failure -j3
       # The friend-facing zip (kenshi-379.40.1): a dev-off OpenKenshi runs its embedded server from simdata/ beside it, so the zip is the binary,
-      # simdata/, the bundled Homebrew dylibs and a README. Unsigned (right-click > Open, or xattr -dr com.apple.quarantine): no signing, no notarisation.
+      # data/ (client/data: the UI layouts; the client dies at start without it), simdata/, the bundled Homebrew dylibs and a README. Unsigned (right-click > Open, or xattr -dr com.apple.quarantine): no signing, no notarisation.
       - name: Stage the app
         run: |
           mkdir -p dist
           cp client/build/OpenKenshi dist/
           cp -R client/build/simdata dist/simdata
+          cp -R client/data dist/data
           cat > dist/README.txt <<'EOF'
           OpenKenshi nightly (macOS arm64)
 
           This is a pre-release built from the latest code: expect bugs.
           Kenshi's game data is not included; point it at your own install (--data).
 
-          Keep OpenKenshi, simdata/ and lib/ in this folder and run it from here:
+          Keep OpenKenshi, data/, simdata/ and lib/ in this folder and run it from here:
           open Terminal in this folder and run ./OpenKenshi
 
           The build is not signed or notarised, so macOS refuses it the first time.
@@ -56,6 +57,9 @@ jobs:
       # The macOS Runtime DLLs step: a load command outside /usr/lib, /System and the bundle fails the build, so a broken zip never reaches the release.
       - name: Runtime libraries (otool -L)
         run: .github/macos_bundle.sh check dist
+      # The data gate (kenshi-erecw): --check-data on the staged folder (what the zip unpacks to), no window; a missing data/ or simdata/ fails the run.
+      - name: Check the packed data (--check-data)
+        run: cd dist && ./OpenKenshi --check-data
       - name: Zip OpenKenshi-macos-arm64.zip
         run: cd dist && zip -r -q ../OpenKenshi-macos-arm64.zip .
       - uses: actions/upload-artifact@v4

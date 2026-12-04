@@ -429,9 +429,38 @@ namespace ui
 		return { std::ceil(w / s) + (shadow ? 1 : 0), n * font->lineHeight() / s };
 	}
 
+	std::string elideText(const Font& f, std::string_view text, float maxW)
+	{
+		if (f.width(text) <= maxW + 0.5f) { return std::string(text); }
+		static constexpr std::string_view kDots = "\u2026";
+		const float room = maxW - f.width(kDots);
+		size_t n = text.size();
+		while (n > 0)
+		{
+			do { n--; } while (n > 0 && ((unsigned char)text[n] & 0xc0) == 0x80);	// back to a codepoint's first byte
+			if (f.width(text.substr(0, n)) <= room) { break; }
+		}
+		while (n > 0 && text[n - 1] == ' ') { n--; }
+		return std::string(text.substr(0, n)) + std::string(kDots);
+	}
+
+	std::string Label::drawn() const
+	{
+		return elide && !wrap && font && text.find('\n') == std::string::npos ? elideText(*font, text, screen_.w) : text;
+	}
+
 	void Label::paint() const
 	{
 		if (!font || text.empty()) { return; }
+		if (elide && !wrap && text.find('\n') == std::string::npos)
+		{
+			const std::string t = drawn();
+			const float w = font->width(t), lh = font->lineHeight();
+			const float x = align == TextAlign::kStart ? screen_.x : align == TextAlign::kEnd ? screen_.right() - w : screen_.x + (screen_.w - w) / 2;
+			const float y = vAlign == TextAlign::kStart ? screen_.y : vAlign == TextAlign::kEnd ? screen_.bottom() - lh : screen_.y + (screen_.h - lh) / 2;
+			textLine(*font, x, y, t, enabled ? colour : colour.alpha(0.5f), shadow);
+			return;
+		}
 		const auto lines = wrap ? font->wrap(text, screen_.w) : font->wrap(text, 1e9f);
 		const float lh = font->lineHeight(), total = lines.size() * lh;
 		float y = vAlign == TextAlign::kStart ? screen_.y : vAlign == TextAlign::kEnd ? screen_.bottom() - total : screen_.y + (screen_.h - total) / 2;

@@ -1,14 +1,36 @@
+door @T:1:~68400,-71120@ state 2
+hints: door "Storm House Door E" (locked): 4 actions
+  Hold right  menu_unlock  "Unlock"  (menu row)
+  Hold right  menu_lockpick  "Pick Lock"  (menu row)
+  Hold right  menu_bash  "Bash"  (menu row)
+  Right click  door_locked  "Locked: hold right click for Unlock, Pick Lock or Bash"  disabled: locked
+click hint: door_locked
+sim click: door @T:1:~68400,-71120@ locked: not sent
+click hint: menu_unlock
+sim menu: unlock @T:1:~68400,-71120@: sent
+interact done: on @T:1:~68400,-71120@: action 11 (unlock door) result 0: done
+door @T:1:~68400,-71120@ state 1
+hints: door "Storm House Door E" (closed): 5 actions
+  Hold right  menu_open  "Open"  (menu row)
+  Hold right  menu_lock  "Lock"  (menu row)
+  Hold right  menu_bash  "Bash"  (menu row)
+  Right click  door_open  "Open Storm House Door E"
+  Shift+Right click  door_queue  "Open Storm House Door E (queued after the current orders)"
+click hint: menu_lock
+sim menu: lock @T:1:~68400,-71120@: sent
+interact done: on @T:1:~68400,-71120@: action 21 (lock door) result 0: done
+door @T:1:~68400,-71120@ state 2
 hints: producer "Ore Drill III (Automated)": 4 actions
   Hold right  menu_open  "Open"  (menu row)
   Click  machine  "Show the machine window of Ore Drill III (Automated)"
   Right click  open_automatic  "Open Ore Drill III (Automated)"
   Shift+Right click  producer_queue  "Open Ore Drill III (Automated) (queued after the current orders)"
 click hint: machine
-sim click: show machine 4611688217450643456
+sim click: show machine @T:4:~68300,-71232@
 click hint: open_automatic
-sim click: open automatic producer 4611688217450643456: sent
+sim click: open automatic producer @T:4:~68300,-71232@: sent
 click hint: producer_queue
-sim click: open automatic producer 4611688217450643456 (queued): sent
+sim click: open automatic producer @T:4:~68300,-71232@ (queued): sent
 hints: container "Secure Wooden Chest": 5 actions
   Hold right  menu_open  "Open"  (menu row)
   Hold right  menu_take_all  "Take all"  (menu row)
@@ -23,13 +45,13 @@ hints: container "Secure Wooden Chest": 6 actions
   Right click  open_container  "Open Secure Wooden Chest"
   Shift+Right click  open_container_queue  "Open Secure Wooden Chest (queued after the current orders)"
 click hint: open_label
-sim click: label: open container 1099511627902: sent
+sim click: label: open container @T:3:Secure Wooden Chest~68345,-71200@: sent
 click hint: show_container
-sim click: show container 1099511627902
+sim click: show container @T:3:Secure Wooden Chest~68345,-71200@
 click hint: open_container
-sim click: open container 1099511627902: sent
+sim click: open container @T:3:Secure Wooden Chest~68345,-71200@: sent
 click hint: open_container_queue
-sim click: open container 1099511627902 (queued): sent
+sim click: open container @T:3:Secure Wooden Chest~68345,-71200@ (queued): sent
 hints: container "Secure Wooden Chest": 5 actions
   Hold right  menu_open  "Open"  (menu row)
   Hold right  menu_take_all  "Take all"  (menu row)
@@ -37,7 +59,7 @@ hints: container "Secure Wooden Chest": 5 actions
   Right click  open_container  "Open Secure Wooden Chest"
   Shift+Right click  open_container_queue  "Open Secure Wooden Chest (queued after the current orders)"
 click hint: open_container
-sim click: open container 1099511627902: sent
+sim click: open container @T:3:Secure Wooden Chest~68345,-71200@: sent
 hints: building "Small Shack": 3 actions
   Right click  move  "Move here"
   Shift+Right click  move_queue  "Move here (queued after the current orders)"
@@ -45,6 +67,14 @@ hints: building "Small Shack": 3 actions
 click hint: deselect
 sim click: character 0, 1 selected
 click hint: move
-sim click: move_to 68322.0 1193.1 -71160.0 (drawn hit): sent
+sim click: move_to 68321.6 1190.5 -71160.1 (navmesh point): sent
 click hint: move_queue
-sim click: move_to 68322.0 1193.1 -71160.0 (drawn hit): sent
+sim click: move_to 68321.6 1190.5 -71160.1 (navmesh point): sent
+hints: building "Longhouse": 3 actions
+  Right click  move  "Move here"
+  Shift+Right click  move_queue  "Move here (queued after the current orders)"
+  Click  deselect  "Clear the selection (Shift keeps it)"
+click hint: deselect
+sim click: character 0, 1 selected
+click hint: move
+sim click: move_to 68460.0 1171.1 -71160.0 (drawn hit): sent

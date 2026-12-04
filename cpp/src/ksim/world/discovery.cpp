@@ -5,6 +5,8 @@
 
 #include "ksim/core/simulation.hpp"
 
+#include "ksim/nav/placement.hpp"
+
 #include "kdata/gamedata.hpp"
 #include "kworld/gamedata.hpp"
 #include "kworld/coords.hpp"
@@ -210,6 +212,29 @@ void Simulation::discoverStartTowns(const std::vector<std::string>& towns)
 	}
 	if (changed)
 		entity.set<state::PlayerFaction>(std::move(faction));
+}
+
+std::vector<std::string> Simulation::biomeGroupTowns(double x, double z) const
+{
+	std::vector<std::string> out;
+	const std::shared_ptr<const DiscoveryData> data = discoveryData();
+	if (data == nullptr)
+		return out;
+	try
+	{
+		const AreaLookup areas(world_.dataDir());
+		const kworld::ZoneCell start = kworld::zoneCellOf(x, z);
+		const std::uint32_t group = areas.zoneColour(start.x, start.z);
+		for (const DiscoveryData::Place& place : data->places)
+		{
+			const kworld::ZoneCell cell = kworld::zoneCellOf(place.at.front().x, place.at.front().z);
+			if (place.type == 2 && areas.zoneColour(cell.x, cell.z) == group)
+				out.push_back(place.sid);
+		}
+	} catch (const std::exception&) {
+		out.clear(); // no areas map
+	}
+	return out;
 }
 
 std::vector<Simulation::DiscoveredPlace> Simulation::discoveredPlaces() const

@@ -8,21 +8,21 @@ hints: item "Grog": 4 actions
   Right click  pick_up  "Pick up Grog"
   Shift+Right click  pick_up_queue  "Pick up Grog (queued after the current orders)"
 click hint: pick_up_label
-sim click: label: pick up 40820: sent
+sim click: label: pick up @T:2:Grog~-50560,-1200#2@: sent
 click hint: pick_up_label
-sim click: label: pick up 40821 (queued): sent
+sim click: label: pick up @T:2:Grog~-50560,-1200#3@ (queued): sent
 sim click: character 0, 2 selected
 click hint: pick_up
-sim click: pick up 40823: sent
+sim click: pick up @T:2:Grog~-50560,-1200#1@: sent
 click hint: pick_up_queue
-sim click: pick up 40824 (queued): sent
+sim click: pick up @T:2:Grog~-50560,-1200#1@ (queued): sent
 hints: bed "Bed": 2 actions
   Right click  sleep  "Sleep in Bed"
   Shift+Right click  sleep_queue  "Sleep in Bed (queued after the current orders)"
 click hint: sleep
-sim click: sleep in bed 6285449610646571553: sent
+sim click: sleep in bed @T:5:~-50619,-1249@: sent
 click hint: sleep_queue
-sim click: sleep in bed 6285449610646571553 (queued): sent
+sim click: sleep in bed @T:5:~-50619,-1249@ (queued): sent
 sim click: character 0, 2 selected
 hints: producer "Copper Resource": 5 actions
   Hold right  menu_operate  "Mine"  (menu row)
@@ -31,17 +31,17 @@ hints: producer "Copper Resource": 5 actions
   Right click  use_producer  "Mine Copper Resource"
   Shift+Right click  producer_queue  "Mine Copper Resource (queued after the current orders)"
 click hint: machine
-sim click: show machine 4611687120040361986
+sim click: show machine @T:4:~-51866,-397@
 click hint: use_producer
-sim click: use producer 4611687120040361986: sent
+sim click: use producer @T:4:~-51866,-397@: sent
 click hint: producer_queue
-sim click: use producer 4611687120040361986 (queued): sent
+sim click: use producer @T:4:~-51866,-397@ (queued): sent
 hints: door "Storm House Door A" (open): 3 actions
   Hold right  menu_close  "Close"  (menu row)
   Right click  door_close  "Close Storm House Door A"
   Shift+Right click  door_queue  "Close Storm House Door A (queued after the current orders)"
-click hint: door_close
-sim click: door 1099511627779 close: sent
 click hint: door_queue
-sim click: door 1099511627779 close (queued): sent
+sim click: door @T:1:~-50616,-1157@ close (queued): sent
+click hint: door_close
+sim click: door @T:1:~-50616,-1157@ close: sent
 sim click: character 0, 2 selected

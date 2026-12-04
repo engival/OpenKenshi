@@ -832,6 +832,15 @@ void menu_query_frame()
 	}
 	for (const SimView::MenuEntries& m : app.sim.takeMenuEntries())
 	{
+#ifdef KCLIENT_DEV_TOOLS
+		if (const auto sq = app.scriptMenuSeq.find(m.clientSeq); sq != app.scriptMenuSeq.end())	// a script `menuquery`: keep the answer for the hints ops
+		{
+			app.scriptMenuEntries[sq->second] = (int)m.entries;
+			printf("menu_entries: target %llu entries %x (script)\n", (unsigned long long)m.target, m.entries);
+			app.scriptMenuSeq.erase(sq);
+			continue;
+		}
+#endif
 		if (cageHover.seq && m.clientSeq == cageHover.seq)	// the hovered cage's pick chance (the cursor's tag)
 		{
 			cageHover.seq = 0;

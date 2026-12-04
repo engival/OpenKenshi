@@ -92,6 +92,9 @@ public:
 	AreaLookup& operator=(const AreaLookup&) = delete;
 
 	std::uint32_t colourAt(double x, double z) const;
+	// The area of a whole 4608-u zone-grid cell: the colour most of its pixels have (the exe keeps one group per cell, cell+0x28;
+	// which pixel decides it is UNSURE, the majority is the reading). Ties go to the colour seen first.
+	std::uint32_t zoneColour(int cellX, int cellZ) const;
 
 private:
 	struct Impl;

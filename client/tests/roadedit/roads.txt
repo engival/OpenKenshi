@@ -1,4 +1,5 @@
 # roadedit (kenshi-ix9r, kenshi-tqtd): the road editor. --fly --debug --at Hub: overlay on, fly to the top suspect, dump it, shoot it; the panel's rows, clicks and marks.
+55 set debug.road_view raw
 60 roads on
 100 roads next
 110 roads dump
@@ -33,6 +34,124 @@
 380 mouse down left
 385 mouse up left
 390 roads dump
-400 set debug.roads off
-430 screenshot OUTDIR/roads_off.png
-440 quit
+# kenshi-yd3e: the normalized network (the sim's): suspects before / after, what normalization merged / shared / split, the same places raw and normalized
+450 roads view normalized
+460 roads counts
+470 roads next
+480 roads dump
+490 roads list
+500 roads change overlap-merged 1601-Newwworld
+510 roads dump
+530 screenshot OUTDIR/roads_1601_normalized.png
+540 roads view raw
+570 screenshot OUTDIR/roads_1601_raw.png
+580 roads view ghost
+610 screenshot OUTDIR/roads_1601_ghost.png
+620 roads view normalized
+622 roads change overlap-merged 1886-Newww
+624 roads dump
+626 screenshot OUTDIR/roads_1886_normalized.png
+628 roads view raw
+630 screenshot OUTDIR/roads_1886_raw.png
+632 roads view normalized
+640 roads change T-split 837-Newwworld
+650 roads dump
+660 screenshot OUTDIR/roads_837_split_normalized.png
+670 roads change overlap-merged 837-Newwworld
+680 roads dump
+710 screenshot OUTDIR/roads_837_normalized.png
+720 roads view raw
+750 screenshot OUTDIR/roads_837_raw.png
+760 roads view ghost
+790 screenshot OUTDIR/roads_837_ghost.png
+800 roads view normalized
+810 roads row 0
+840 screenshot OUTDIR/roads_panel_normalized.png
+# kenshi-wsm5 (step 2): edit the Hub spike. Select 424-Newwworld marker 3, shoot it, move it onto the user's line (-51268, ground, 826), save to a temp path, the sim's loader reads it back
+# (`roads verify`), undo, redo; then insert, delete, mark, and a pointer drag. The table is OUTDIR/roads_test.tsv (--road-fixups): the source tree's table is never touched.
+845 roads view normalized
+# kenshi-1toy (step 5): the route preview past the Hub, 424-Newwworld's two ends (-50300 1300 -> -57300 -800): before the move the table is empty, so the edited route is the original
+846 roads route on
+847 roads route point -50300 1300
+848 roads route point -57300 -800
+849 roads route off
+850 roads select 424-Newwworld 3
+855 roads frame
+860 roads table
+862 roads length 424-Newwworld
+870 screenshot OUTDIR/roads_edit_before.png
+890 roads move -51268 826
+892 roads table
+894 roads length 424-Newwworld
+896 roads dump
+898 roads save OUTDIR/roads_saved.tsv
+900 roads verify OUTDIR/roads_saved.tsv
+902 roads frame
+930 screenshot OUTDIR/roads_edit_after.png
+935 set pos -51150,1900
+936 set alt 3600
+937 set pitch -75
+938 set yaw 0
+970 screenshot OUTDIR/roads_edit_wide.png
+975 roads undo
+977 roads table
+979 roads length 424-Newwworld
+981 roads redo
+983 roads table
+985 roads length 424-Newwworld
+# insert after marker 5 (a new marker 6, selected), delete it again (its row is dropped), mark marker 5 ok and the road unsure
+1000 roads select 424-Newwworld 5
+1002 roads insert
+1004 roads dump
+1006 roads table
+1008 roads length 424-Newwworld
+1010 roads delete
+1012 roads table
+1014 roads select 424-Newwworld 5
+1016 roads mark ok
+1018 roads table
+1020 roads dump
+1022 roads mark clear
+1024 roads table
+# a pointer drag: press on marker 8's handle, move the pointer, release: one move row, one undo step
+1030 roads select 424-Newwworld 8
+1032 roads frame
+1060 roads point 424-Newwworld 8
+1062 mouse down left
+1064 mouse pos 700 300
+1066 mouse pos 760 260
+1068 mouse up left
+1070 roads table
+1072 roads length 424-Newwworld
+1074 roads undo
+1076 roads table
+# the audit rows (debug.road_suspects) and the panel with the edit in it
+1080 roads audit
+1084 roads select 424-Newwworld 3
+1086 roads dump
+1088 roads frame
+1100 screenshot OUTDIR/roads_edit_panel.png
+# kenshi-1toy: after the move (the table holds it), the same call: the edited route must not run through the town and back; the sim's loader on the saved file gives the same route
+1112 roads route on
+1113 roads route clear
+1114 roads route point -50300 1300
+1115 roads route point -57300 -800
+1116 roads route OUTDIR/roads_saved.tsv
+1117 set pos -55700,2200
+1118 set alt 9000
+1119 set pitch -75
+1120 set yaw 0
+1140 roads route point -50300 1300
+1141 roads route point -57300 -800
+1160 screenshot OUTDIR/roads_route.png
+# a click on bare terrain sets From, the next To (kenshi-1toy): two real pointer clicks
+1170 mouse pos 1180 520
+1172 mouse down left
+1173 mouse up left
+1174 mouse pos 520 340
+1176 mouse down left
+1177 mouse up left
+1190 screenshot OUTDIR/roads_route_short.png
+1300 set debug.roads off
+1310 screenshot OUTDIR/roads_off.png
+1320 quit

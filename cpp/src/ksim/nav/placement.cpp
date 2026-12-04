@@ -423,6 +423,33 @@ std::uint32_t AreaLookup::colourAt(double x, double z) const
 	return impl_->map.biomeAt(x, z);
 }
 
+std::uint32_t AreaLookup::zoneColour(int cellX, int cellZ) const
+{
+	const kworld::BiomeMap& map = impl_->map;
+	const double unit = map.unitsPerPixel();
+	const int col0 = std::max(static_cast<int>(std::floor((kworld::zoneMinX(cellX) - kworld::kWorldMin) / unit)), 0);
+	const int row0 = std::max(static_cast<int>(std::floor((kworld::zoneMinZ(cellZ) - kworld::kWorldMin) / unit)), 0);
+	const int col1 = std::min(static_cast<int>(std::ceil((kworld::zoneMinX(cellX) + kworld::kZoneSize - kworld::kWorldMin) / unit)), map.width());
+	const int row1 = std::min(static_cast<int>(std::ceil((kworld::zoneMinZ(cellZ) + kworld::kZoneSize - kworld::kWorldMin) / unit)), map.height());
+	std::vector<std::pair<std::uint32_t, int>> counts;
+	for (int row = row0; row < row1; ++row)
+	{
+		for (int col = col0; col < col1; ++col)
+		{
+			const std::uint32_t colour = map.pixel(col, row);
+			const auto found = std::find_if(counts.begin(), counts.end(), [&](const auto& c) { return c.first == colour; });
+			if (found == counts.end()) { counts.emplace_back(colour, 1); } else { ++found->second; }
+		}
+	}
+	std::uint32_t best = 0;
+	int most = 0;
+	for (const auto& [colour, count] : counts)
+	{
+		if (count > most) { best = colour; most = count; }
+	}
+	return best;
+}
+
 PlacementReport placeWilderness(flecs::world& ecs, const kdata::GameData& gameData,
 	std::string_view dataDir, std::uint64_t seed)
 {

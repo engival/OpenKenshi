@@ -11,9 +11,10 @@
 // door polygons' centre -/+ kGateStep along the slab normal (the generated row's origin is only a fallback: not the slab centre), snapped to the mesh within kSnap in xz.
 // Levels:
 //   0 mesh: edge_two_way (every Detour link of a polygon has its mirror in the neighbour), door_on_mesh (every door key of the town has polygons)
-//   1 reach, doors open: gate_point_snap, gate_out_reaches_door (from each gate's outside point to every building door)
+//   1 reach, doors open: gate_point_snap, gate_out_reaches_door (from each gate's outside point to every building door), gate_wall_walk (the wall tops either side
+//     of a gate join over it)
 //   2 sealing, the town's gates shut (Locked as knav_navroutes shuts a door; building doors open): door_to_door (every building door to every
-//     other), and for enclosed=yes towns only: door_to_gate_out and gate_out_to_door must NOT reach (the outside-in flood).
+//     other), and for enclosed=yes towns only: door_to_gate_out and gate_out_to_door must NOT reach (the outside-in flood), skipped for an inner gate (generated `inner`).
 // Not run (the generated row has no data for them): interactable use points, floors and roofs, wall tops, locked building doors; the slope and
 // collision-body rules and zone seam / determinism rules of level 0 need the bake's inputs.
 #include "knav/navmesh.hpp"
@@ -43,6 +44,7 @@
 namespace
 {
 constexpr double kBody = 4.0, kReach = 6.0, kReachY = 6.0, kSnap = 12.0, kGateStep = 10.0;
+constexpr double kWallLo = 10.0, kWallHi = 70.0, kWallStep = 8.0, kWallReach = 240.0, kWallLevel = 12.0, kWallAcross = 14.0, kWingNear = 30.0, kWalkDetour = 1.6, kWalkSlack = 40.0;
 constexpr int kNodes = 32768;
 const char* const kHeader = "#F\tstatus\tlevel\trule\ttown\tfrom\tto\tdoors\tresult\tx\ty\tz\tnote\n#S\tlevel\trule\ttown\tcases\tfailed\tnote\n";
 
@@ -119,6 +121,7 @@ struct Town
 	std::vector<Target> gateIn, gateOut, buildings;
 	std::vector<knav::DoorKey> gateKeys;
 	std::vector<std::string> gateNames;
+	std::vector<bool> gateInner; // the generated `inner` flag: the out point lies inside the wall ring, so the sealing rules skip the gate (kenshi-k16.7.471)
 	std::vector<std::pair<double, double>> xz;
 };
 
@@ -182,6 +185,7 @@ int main(int argc, char** argv)
 				town.gateIn.push_back(in); town.gateOut.push_back(out);
 				town.gateKeys.push_back(kworld::doorKey(f[0] + "#0"));
 				town.gateNames.push_back(f[0]);
+				town.gateInner.push_back(f.size() > 7 && f[7] == "inner");
 				town.xz.push_back({ in.at.x, in.at.z }); town.xz.push_back({ out.at.x, out.at.z });
 			}
 			for (const std::string& b : split(g.at("buildings"), ';'))
@@ -322,14 +326,74 @@ int main(int argc, char** argv)
 			for (const Target& o : town.gateOut)
 				for (const Target& d : town.buildings)
 					expect(1, "gate_out_reaches_door", o, d, "open", true);
+			// Level 1, from the ground up: the wall walk reaches a gate's wings and runs on (kenshi-k16.7.474, the Defensive Gate III at Dust King Tower: its wing
+			// tops had no faces and the walk stopped 90 - 170 u short of the gate). Along the door slab, either side of the door polygons' centre, the mesh points
+			// between kWallLo and kWallHi above the door floor (each side, every kWallStep u out to kWallReach) are that side's wall top. A side with a wall top
+			// within reach must have one within kWingNear of the slab's end (the wing), and the first must join the farthest one at its level over a route no
+			// longer than kWalkDetour times the straight way plus kWalkSlack. A side with no wall top within reach has no wall walk: no case.
+			for (std::size_t i = 0; i < town.gateKeys.size(); ++i)
+			{
+				knav::Point c;
+				knav::NavMesh::DoorFootprint fp;
+				if (!onMesh.count(town.gateKeys[i]) || !mesh.doorCentre(town.gateKeys[i], c, &fp)) continue;
+				struct Walk { knav::PolyLoc first, last; double firstAt = 0.0; bool any = false; } walk[2];
+				for (int side = 0; side < 2; ++side)
+					for (double d = kWallStep; d <= kWallReach; d += kWallStep)
+					{
+						const double sign = side == 0 ? -1.0 : 1.0;
+						const knav::Point at{ static_cast<float>(c[0] + fp.axisX * d * sign), static_cast<float>(c[1] + (kWallLo + kWallHi) * 0.5), static_cast<float>(c[2] + fp.axisZ * d * sign) };
+						knav::PolyLoc hit;
+						if (!m.query->locate(at, { static_cast<float>(kWallAcross), static_cast<float>((kWallHi - kWallLo) * 0.5), static_cast<float>(kWallAcross) }, hit)) continue;
+						Walk& w = walk[side];
+						if (!w.any) { w.first = hit; w.firstAt = d; w.any = true; }
+						else if (std::fabs(hit.point[1] - w.first.point[1]) <= kWallLevel) w.last = hit;
+					}
+				if (!walk[0].any || !walk[1].any) continue; // a wall walk on one side only is no wall walk across the gate
+				for (int side = 0; side < 2; ++side)
+				{
+					const double sign = side == 0 ? -1.0 : 1.0;
+					const knav::PolyLoc& first = walk[side].first;
+					const knav::PolyLoc& last = walk[side].last;
+					const double firstAt = walk[side].firstAt;
+					const char* const sideName = side == 0 ? "-" : "+";
+					const bool near = firstAt <= fp.halfLong + kWingNear;
+					double length = 0.0, straight = 0.0;
+					bool reached = true;
+					if (near && last.point[1] != 0.0f)
+					{
+						straight = std::hypot(first.point[0] - last.point[0], first.point[2] - last.point[2]);
+						knav::RouteRequest req;
+						req.from = { first.point[0], first.point[1], first.point[2] };
+						req.to = { last.point[0], last.point[1], last.point[2] };
+						req.radius = kBody;
+						const knav::RoutePlan plan = knav::planRoute(*m.mesh, *m.query, m.sets, req);
+						for (std::size_t k = 1; k < plan.points.size(); ++k)
+							length += std::hypot(plan.points[k][0] - plan.points[k - 1][0], plan.points[k][2] - plan.points[k - 1][2]);
+						reached = plan.found && !plan.points.empty() && std::hypot(plan.points.back()[0] - last.point[0], plan.points.back()[2] - last.point[2]) < kReach;
+					}
+					const bool bad = !near || !reached || length > kWalkDetour * straight + kWalkSlack;
+					count(1, "gate_wall_walk", bad);
+					if (bad)
+					{
+						char note[120];
+						if (!near) std::snprintf(note, sizeof note, "no wall top within %.0f u of the slab end: the first is %.0f u out", kWingNear, firstAt - fp.halfLong);
+						else if (!reached) std::snprintf(note, sizeof note, "no route along %.0f u of wall top", straight);
+						else std::snprintf(note, sizeof note, "walk %.0f u for %.0f u of wall top", length, straight);
+						fail({ 1, "gate_wall_walk", town.gateNames[i], sideName, "open", note, "", c[0] + fp.axisX * firstAt * sign, first.point[1], c[2] + fp.axisZ * firstAt * sign });
+					}
+				}
+			}
+
 			setGates(true);
 			for (const Target& d : town.buildings)
 				for (const Target& e : town.buildings)
 					if (d.name != e.name) expect(2, "door_to_door", d, e, "gates_shut", true);
 			if (town.enclosed == "yes")
-				for (const Target& o : town.gateOut)
+				for (size_t gi = 0; gi < town.gateOut.size(); ++gi)
 					for (const Target& d : town.buildings)
 					{
+						if (town.gateInner[gi]) continue;
+						const Target& o = town.gateOut[gi];
 						expect(2, "door_to_gate_out", d, o, "gates_shut", false);
 						expect(2, "gate_out_to_door", o, d, "gates_shut", false);
 					}

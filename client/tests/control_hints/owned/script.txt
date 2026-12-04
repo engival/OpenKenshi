@@ -1,21 +1,38 @@
+# kenshi-3ulu6: first, while the Wanderer is outside, the locked door of the .kscen house (building 3, locked=1: wire state 2) and the shut one of the unlocked house (building 4, stand=1: state 1); the ids come from `dump doors` of this scenario. `menuquery` asks the sim for the door's MENU_ENTRIES (bit 20 Unlock, bit 19 Lock) before `hints thing`. Unlock sends order 60 action 11 and the state leaves 2, Lock sends action 21 and sets it. The later cases send the Wanderer walking into the shop, so these run before them.
+5 dump doors
+10 menuquery @T:1:~68400,-71120@
+20 hints thing @T:1:~68400,-71120@
+30 thingclick right @T:1:~68400,-71120@
+40 menuclick menu_unlock @T:1:~68400,-71120@
+400 dump doors
+400 dump chars
+410 menuquery @T:1:~68400,-71120@
+420 hints thing @T:1:~68400,-71120@
+440 menuclick menu_lock @T:1:~68400,-71120@
+800 dump doors
+800 dump chars
 # kenshi-db9v: an automatic producer (the Ore Drill III the scenario places: RMB = open_automatic, no use row) and a container of ours (the scenario's own Secure Wooden Chest: no steal, lockpick or foreign-walk rows).
-100 hints thing 4611688217450643456
-110 thingclick 4611688217450643456
-120 thingclick right 4611688217450643456
-130 thingclick shift right 4611688217450643456
-200 hints thing 1099511627902
-210 hints thing 1099511627902 label
-220 thingclick label 1099511627902
-230 thingclick 1099511627902
-240 thingclick right 1099511627902
-250 thingclick shift right 1099511627902
-260 key ALT down
-270 hints thing 1099511627902
-280 thingclick right 1099511627902
-290 key ALT up
+1200 hints thing @T:4:~68300,-71232@
+1210 thingclick @T:4:~68300,-71232@
+1220 thingclick right @T:4:~68300,-71232@
+1230 thingclick shift right @T:4:~68300,-71232@
+1300 hints thing @T:3:Secure Wooden Chest~68345,-71200@
+1310 hints thing @T:3:Secure Wooden Chest~68345,-71200@ label
+1320 thingclick label @T:3:Secure Wooden Chest~68345,-71200@
+1330 thingclick @T:3:Secure Wooden Chest~68345,-71200@
+1340 thingclick right @T:3:Secure Wooden Chest~68345,-71200@
+1350 thingclick shift right @T:3:Secure Wooden Chest~68345,-71200@
+1360 key ALT down
+1370 hints thing @T:3:Secure Wooden Chest~68345,-71200@
+1380 thingclick right @T:3:Secure Wooden Chest~68345,-71200@
+1390 key ALT up
 # the player building the scenario places (TwoStorey, built, ours): the cursor rows over it, as `hints ground X Z building ID`
-300 hints ground 68322 -71160 building 40846
-310 groundclick 68322 -71160 building 40846
-320 groundclick right 68322 -71160 building 40846
-330 groundclick shift right 68322 -71160 building 40846
-500 quit
+1400 hints ground 68322 -71160 building @T:B:4092-TwoStorey.mod@
+1410 groundclick 68322 -71160 building @T:B:4092-TwoStorey.mod@
+1420 groundclick right 68322 -71160 building @T:B:4092-TwoStorey.mod@
+1430 groundclick shift right 68322 -71160 building @T:B:4092-TwoStorey.mod@
+# the house stood at placement (.kscen building 3, locked=1): its own hover, named by its record
+1440 hints ground 68460 -71160 building @T:B:4028-TwoStorey.mod@
+1450 groundclick 68460 -71160 building @T:B:4028-TwoStorey.mod@
+1460 groundclick right 68460 -71160 building @T:B:4028-TwoStorey.mod@
+1600 quit

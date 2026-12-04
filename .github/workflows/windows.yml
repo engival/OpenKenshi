@@ -60,14 +60,32 @@ jobs:
         run: |
           ldd client/build/OpenKenshi.exe | tee client/build/OpenKenshi.ldd.txt
           ! grep -i -E '/(ucrt64|mingw64|usr)/' client/build/OpenKenshi.ldd.txt
+      # The shipped layout (kenshi-erecw, after the white window of run 44995609965: data/ was never shipped): one folder holding OpenKenshi.exe,
+      # data/ (client/data: the UI layouts, foliage rules) and simdata/. The artifact is this folder and the release zip is its three entries, so
+      # --check-data here sees what a friend unzips. It resolves the data dir and the sim data dir as the run does and fails on a missing one
+      # (the exe is a GUI-subsystem program: its output goes to the log file, which the step prints).
+      - name: Stage dist/
+        if: always() && steps.app.outcome == 'success'
+        run: |
+          mkdir -p dist
+          cp client/build/OpenKenshi.exe dist/
+          cp -R client/build/simdata dist/simdata
+          cp -R client/data dist/data
+          cp client/build/OpenKenshi.ldd.txt dist/
+      - name: Check the packed data (--check-data)
+        if: always() && steps.app.outcome == 'success'
+        working-directory: dist
+        run: |
+          rc=0
+          ./OpenKenshi.exe --check-data || rc=$?
+          log="$(cygpath -u "$LOCALAPPDATA")/OpenKenshi/logs/openkenshi.log"
+          cat "$log" 2>/dev/null || echo "no log at $log"
+          [ "$rc" -eq 0 ] && tr -d '\r' < "$log" | grep -qx 'check-data: ok'
       - uses: actions/upload-artifact@v4
         if: always() && steps.app.outcome == 'success'
         with:
           name: OpenKenshi-windows-x64
-          path: |
-            client/build/OpenKenshi.exe
-            client/build/simdata/
-            client/build/OpenKenshi.ldd.txt
+          path: dist/
           if-no-files-found: error
   # The rolling 'nightly' pre-release (kenshi-379.40.1): every green push to main replaces OpenKenshi-windows-x64.zip and this platform's note line.
   # `needs: build` is the green gate (OpenKenshi built, sim tests built, ctest passed, Runtime DLLs passed: any failed step fails the job); the event
@@ -89,11 +107,12 @@ jobs:
         with:
           name: OpenKenshi-windows-x64
           path: dist
-      # Stable name (user 2026-11-20: friends download the same link): the exe at the zip root with its simdata/ beside it.
-      - name: Zip OpenKenshi.exe and simdata/
+      # Stable name (user 2026-11-20: friends download the same link): the exe at the zip root with data/ and simdata/ beside it.
+      - name: Zip OpenKenshi.exe, data/ and simdata/
         run: |
           cd dist
-          zip -r -q ../OpenKenshi-windows-x64.zip OpenKenshi.exe simdata
+          zip -r -q ../OpenKenshi-windows-x64.zip OpenKenshi.exe data simdata
+          unzip -l ../OpenKenshi-windows-x64.zip | grep -q ' data/ui/' || { echo "the zip has no data/ui/"; exit 1; }
       - name: Update the nightly release
         env:
           GH_TOKEN: ${{ github.token }}

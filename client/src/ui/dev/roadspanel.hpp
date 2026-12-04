@@ -24,7 +24,7 @@ namespace ui
 	struct RoadsSuspect
 	{
 		int rank = 0;	// 1: the worst
-		std::string road;	// display text: today the road's index and its junctions, later its string id
+		std::string road;	// display text: the road's string id or index and its junctions (elided in the row, whole in the info)
 		int marker = 0, count = 0;	// the marker's index on the road, the road's marker count
 		RoadsVec pos;
 		float ratio = 0, turn = 0, extra = 0;	// the host's suspect numbers

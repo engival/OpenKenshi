@@ -63,10 +63,12 @@ void route_preview_order(const double goal[3], uint32_t seq);
 void route_preview_arrived(uint32_t seq);
 // The road editor (dev/roadedit.cpp, kenshi-ix9r; no-ops without KCLIENT_DEV_TOOLS): fly the free camera to the next / previous suspect marker; the `roads dump` line
 void roads_step(int dir);
+void roads_frame();	// `roads frame`: the free camera onto the selected marker (kenshi-wsm5)
 void roads_select_suspect(int index);	// the roads panel's row: fly to and select that suspect (kenshi-tqtd)
 bool roads_pointer_to(int road, int marker);	// the script's `roads point`: the pointer onto that marker's handle, false when off screen
 std::string roads_dump();
 std::string roads_list();	// `roads list`: every suspect with its kind
+std::string roads_counts();	// `roads counts`: the suspect counts raw / normalized and what normalization merged, shared and split (kenshi-yd3e)
 void live_profile();
 void live_squads();
 void loading_shot();

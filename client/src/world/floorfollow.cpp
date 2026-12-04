@@ -33,18 +33,26 @@ const char* reasonName(Reason r)
 	return "?";
 }
 
-// The flight the feet are on: inside its footprint and within about 1.5 rises of its slope (the height interpolated from the foot
-// tread to the top tread along the run). A character under the stairwell stands on the same footprint at a height a storey off the
-// slope, and one on the deck beside it is outside the footprint: neither is on the flight.
+// The flight the feet are on: beside two adjacent treads (their extent, 0.2 rise wider: the walkable surface runs a little past a drawn tread's edge) and
+// within about 1.5 rises of the height interpolated between those two treads' centres. A character under the stairwell stands on the same footprint at a height
+// a storey off the slope, and one on the deck beside it is outside the treads: neither is on the flight.
 bool FloorFollow::onFlightOne(const Sample& s, const Flight& f)
 {
-	if (s.pos[0] < f.mn[0] || s.pos[0] > f.mx[0] || s.pos[2] < f.mn[1] || s.pos[2] > f.mx[1]) { return false; }
-	const double dx = (double)f.top[0] - f.foot[0], dz = (double)f.top[1] - f.foot[1];
-	const double len2 = dx * dx + dz * dz;
-	double t = len2 > 1e-9 ? ((s.pos[0] - f.foot[0]) * dx + (s.pos[2] - f.foot[1]) * dz) / len2 : 0.0;
-	t = std::clamp(t, 0.0, 1.0);
-	const double slope = (double)f.footY + ((double)f.topY - (double)f.footY) * t;
-	return std::fabs(s.pos[1] - slope) <= kOnFlightRises * (double)f.rise;
+	const double margin = kOnFlightRises * f.rise, edge = 0.2 * f.rise;
+	for (size_t j = 1; j < f.steps.size(); j++)
+	{
+		const Tread& a = f.steps[j - 1];
+		const Tread& b = f.steps[j];
+		if (s.pos[1] < std::min(a.y, b.y) - margin || s.pos[1] > std::max(a.y, b.y) + margin) { continue; }
+		if (s.pos[0] < std::min(a.mnx, b.mnx) - edge || s.pos[0] > std::max(a.mxx, b.mxx) + edge ||
+			s.pos[2] < std::min(a.mnz, b.mnz) - edge || s.pos[2] > std::max(a.mxz, b.mxz) + edge) { continue; }
+		const double x = 0.5 * (a.mnx + a.mxx), z = 0.5 * (a.mnz + a.mxz);
+		const double dx = 0.5 * (b.mnx + b.mxx) - x, dz = 0.5 * (b.mnz + b.mxz) - z;
+		const double len2 = dx * dx + dz * dz;
+		const double t = len2 > 1e-9 ? std::clamp(((s.pos[0] - x) * dx + (s.pos[2] - z) * dz) / len2, 0.0, 1.0) : 0.0;
+		if (std::fabs(s.pos[1] - (a.y + t * ((double)b.y - a.y))) <= margin) { return true; }
+	}
+	return false;
 }
 
 int FloorFollow::onFlight(const Sample& s)
@@ -55,9 +63,9 @@ int FloorFollow::onFlight(const Sample& s)
 }
 
 // The hotspots' edges in the flight's local y (floor 1 is above them). upEdge: the up hotspot covers every height above it; the down hotspot covers downBottom..downTop.
-double FloorFollow::upEdge(const Flight& f) { return (double)f.topY - (kUpRungs - 0.5) * f.rise; }
-double FloorFollow::downBottom(const Flight& f) { return (double)f.topY - (kDownRungs - 0.5) * f.rise; }
-double FloorFollow::downTop(const Flight& f) { return (double)f.topY + kDeadRises * f.rise; }
+double FloorFollow::upEdge(const Flight& f) { return (double)f.steps.back().y - (kUpRungs - 0.5) * f.rise; }
+double FloorFollow::downBottom(const Flight& f) { return (double)f.steps.back().y - (kDownRungs - 0.5) * f.rise; }
+double FloorFollow::downTop(const Flight& f) { return (double)f.steps.back().y + kDeadRises * f.rise; }
 
 // A hotspot's fire: the side the feet's height asks for, from `side` (armed). Floor lower, feet on rungs 4..1: upper. Floor upper, feet on rungs 2..1 below the dead band: lower.
 int FloorFollow::fireSide(const Flight& f, int side, double y)
@@ -69,8 +77,14 @@ int FloorFollow::fireSide(const Flight& f, int side, double y)
 // Past the stairwell: outside the footprint by kClearTreads treads, or inside it at a height a storey off the flight (under the stairwell / over it).
 bool FloorFollow::clearOf(const Sample& s, const Flight& f)
 {
-	const double dx = std::max({ (double)f.mn[0] - s.pos[0], 0.0, s.pos[0] - (double)f.mx[0] });
-	const double dz = std::max({ (double)f.mn[1] - s.pos[2], 0.0, s.pos[2] - (double)f.mx[1] });
+	float mnx = 1e30f, mxx = -1e30f, mnz = 1e30f, mxz = -1e30f;	// the treads' footprint
+	for (const Tread& t : f.steps)
+	{
+		mnx = std::min(mnx, t.mnx); mxx = std::max(mxx, t.mxx);
+		mnz = std::min(mnz, t.mnz); mxz = std::max(mxz, t.mxz);
+	}
+	const double dx = std::max({ (double)mnx - s.pos[0], 0.0, s.pos[0] - (double)mxx });
+	const double dz = std::max({ (double)mnz - s.pos[2], 0.0, s.pos[2] - (double)mxz });
 	const double d = std::hypot(dx, dz);
 	return d > 0 ? d >= kClearTreads * f.tread : !onFlightOne(s, f);
 }
@@ -125,7 +139,7 @@ FloorFollow::Resolved FloorFollow::resolve(const Sample& s)
 				// Disabled: no hotspot fires; the flight's ends show the floor they lead to (the deck above the dead band; the foot tread, or a few steps back down from the up hotspot, which walks away from it and re-arms).
 				const double y = s.pos[1];
 				if (latch_.side == f.lower && y > downTop(f)) { latch_.side = f.upper; }
-				else if (latch_.side == f.upper && (y <= (double)f.footY + 0.1 * f.rise || y <= upEdge(f) - kClearTreads * f.rise))
+				else if (latch_.side == f.upper && (y <= (double)f.steps.front().y + 0.1 * f.rise || y <= upEdge(f) - kClearTreads * f.rise))
 				{
 					latch_.side = f.lower;		// a few steps back down from the up hotspot, or at the flight's foot: walked away, the hotspot is hot again
 					latch_.disabled = false;

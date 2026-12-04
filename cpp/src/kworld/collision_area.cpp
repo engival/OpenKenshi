@@ -315,7 +315,9 @@ std::uint64_t areaDigest(const AreaGeometry& area)
 		const BuildingNav& nav = building.nav;
 		f.value(static_cast<int>(nav.pathMode));
 		f.value(nav.buildThreshold);
-		const bool flags[] = { nav.destroyedNavmesh, nav.ruined, nav.gateway, nav.enforceCeiling, nav.cavernous, nav.shelter, nav.interiorTerrain };
+		const bool flags[] = { nav.destroyedNavmesh, nav.ruined, nav.gateway, nav.enforceCeiling, nav.cavernous, nav.shelter, nav.interiorTerrain, nav.wallGate, nav.hasDoor };
+		f.value(nav.firstDoor);
+		f.value(nav.doorNavAxis);
 		f.value(flags);
 		f.list(nav.doors);
 		if (building.shapes)

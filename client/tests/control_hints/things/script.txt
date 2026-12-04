@@ -1,20 +1,20 @@
-100 hints thing 40819
-110 hints thing 40819 label
-120 thingclick label 40820
-130 thingclick shift label 40821
-140 thingclick 40822
-150 thingclick right 40823
-160 thingclick shift right 40824
-200 hints thing 6285449610646571553
-210 thingclick right 6285449610646571553
-220 thingclick shift right 6285449610646571553
-230 thingclick 6285449610646571553
-300 hints thing 4611687120040361986
-310 thingclick 4611687120040361986
-320 thingclick right 4611687120040361986
-330 thingclick shift right 4611687120040361986
-400 hints thing 1099511627779
-410 thingclick right 1099511627779
-420 thingclick shift right 1099511627779
-430 thingclick 1099511627779
+100 hints thing @T:2:Grog~-50560,-1200#1@
+110 hints thing @T:2:Grog~-50560,-1200#1@ label
+120 thingclick label @T:2:Grog~-50560,-1200#2@
+130 thingclick shift label @T:2:Grog~-50560,-1200#3@
+140 thingclick @T:2:Grog~-50560,-1200#4@
+150 thingclick right @T:2:Grog~-50560,-1200#1@
+160 thingclick shift right @T:2:Grog~-50560,-1200#1@
+200 hints thing @T:5:~-50619,-1249@
+210 thingclick right @T:5:~-50619,-1249@
+220 thingclick shift right @T:5:~-50619,-1249@
+230 thingclick @T:5:~-50619,-1249@
+300 hints thing @T:4:~-51866,-397@
+310 thingclick @T:4:~-51866,-397@
+320 thingclick right @T:4:~-51866,-397@
+330 thingclick shift right @T:4:~-51866,-397@
+400 hints thing @T:1:~-50616,-1157@
+410 thingclick shift right @T:1:~-50616,-1157@
+420 thingclick right @T:1:~-50616,-1157@
+430 thingclick @T:1:~-50616,-1157@
 500 quit

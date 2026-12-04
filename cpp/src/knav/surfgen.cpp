@@ -457,11 +457,32 @@ c2::Paths64 inflate(const c2::Paths64& p, double delta, c2::JoinType join, doubl
 // place of one, and each triangle of a rock has such a corner: the facets round one apex ended on 8 corners within 0.15 u (kenshi-k16.7.300).
 // At 20 a corner of 6 degrees and wider comes back whole.
 constexpr double kWeldMitre = 20.0;
-c2::Paths64 weld(const c2::Paths64& r, double w, bool close)
+// A hole under the weld's own scale (0.1 u2) is dropped before the opening: ClipperOffset takes the orientation of the path owning the bottom-most
+// point as the outer reference, and a -0.03 u2 hair hole there read the whole set as reversed and dropped every outer (Blister Hill Stationhouse
+// slab, 67k u2 -> 0 paths; kenshi-k16.7.484). Holes are the paths against the sign of the set's total area.
+constexpr double kHairHole = 0.1;
+c2::Paths64 dropHairHoles(const c2::Paths64& r, double hairArea)
+{
+	double total = 0.0;
+	for (const c2::Path64& p : r)
+		total += c2::Area(p);
+	c2::Paths64 out;
+	for (const c2::Path64& p : r)
+	{
+		const double a = c2::Area(p);
+		if (a * total < 0.0 && std::abs(a) < hairArea)
+			continue;
+		out.push_back(p);
+	}
+	return out;
+}
+c2::Paths64 weld(const c2::Paths64& r, double w, bool close, double hairArea = 0.0)
 {
 	if (w <= 0.0)
 		return r;
 	c2::Paths64 out = close ? inflate(inflate(r, w, c2::JoinType::Miter, kWeldMitre), -w, c2::JoinType::Miter, kWeldMitre) : r;
+	if (hairArea > 0.0)
+		out = dropHairHoles(out, hairArea);
 	return inflate(inflate(out, -w, c2::JoinType::Miter, kWeldMitre), w, c2::JoinType::Miter, kWeldMitre);
 }
 
@@ -1237,7 +1258,7 @@ StepTotals& stepTotals()
 void resetStepTotals()
 {
 	StepTotals& t = stepTotals();
-	for (std::atomic<std::size_t>* c : { &t.calls, &t.pieces, &t.surfaces, &t.cutPaths, &t.cutCorners, &t.mergePaths, &t.mergeCorners, &t.narrowPaths, &t.narrowCorners, &t.parts, &t.faces7, &t.faceCorners7, &t.faces, &t.retriangulated, &t.miscovered })
+	for (std::atomic<std::size_t>* c : { &t.calls, &t.pieces, &t.surfaces, &t.cutPaths, &t.cutCorners, &t.mergePaths, &t.mergeCorners, &t.narrowPaths, &t.narrowCorners, &t.parts, &t.faces7, &t.faceCorners7, &t.faces, &t.retriangulated, &t.miscovered, &t.weldEmpty })
 		*c = 0;
 }
 
@@ -1327,6 +1348,7 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			for (const kworld::WorldShape*& w : in.mask)
 				w = make(w);
 		}
+		in.seedIsNode = input.seedIsNode;
 		if (input.seed)
 		{
 			in.seed = rotate(pose.rotation, { (*input.seed)[0] - pose.origin[0], (*input.seed)[1] - pose.origin[1], (*input.seed)[2] - pose.origin[2] }, true);
@@ -1336,6 +1358,8 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 		for (const kworld::WorldShape* w : input.shapes)
 			if (w != nullptr && w->boundary)
 				in.rayFromOrigin = true; // a ruin: its interior job seeds from a ray down from the building origin (rwh.360)
+		// no location node either: the exe's ray down from the origin (rwh.370); it applies only where no explicit seed is set, and no landing falls back to the lowest piece
+		in.rayFromOrigin = in.rayFromOrigin || !input.seed;
 		native::Mesh mesh = generate(in, sheared, report);
 		for (P3& v : mesh.vertices)
 			v = toWorld(v);
@@ -1539,7 +1563,14 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 	mergeOverlaps();
 	for (Surface& s : surfaces)
 	{
-		s.region = tidy(weld(s.region, cfg.weld * grid.s, true));
+		const bool had = !s.region.empty();
+		s.region = tidy(weld(s.region, cfg.weld * grid.s, true, kHairHole * grid.s * grid.s));
+		if (had && s.region.empty())
+		{
+			stepTotals().weldEmpty += 1;
+			if (cfg.weldEmptied != nullptr)
+				*cfg.weldEmptied += 1;
+		}
 		if (input.clip)
 			s.region = c2::Intersect(s.region, { grid.path(box({ (*input.clip)[0], (*input.clip)[1] }, { (*input.clip)[2], (*input.clip)[3] })) }, c2::FillRule::NonZero);
 	}
@@ -1808,11 +1839,15 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			if (d != nullptr && d->use == kworld::NavUse::Door && d->indices.size() >= 3)
 			{
 				std::vector<std::array<float, 4>> volume = kworld::interiorMaskHull({ *d });
+				// The exe's door volume is the hull of the door's closed shape moved 5 u down, no other padding (kenshi-rwh.401, findings
+				// rwh401_door_painter_volume_query_box_static.md): a gate's floor 0.45-1.0 u under its slab is door by rule (kenshi-k16.7.467).
+				for (std::array<float, 4>& plane : volume)
+					plane[3] -= 5.0f * plane[1];
 				if (!volume.empty())
 					doors.push_back({ d, std::move(volume) });
 			}
 	// A ruin's destroyed boundary: its walls' plan bands, unioned, close a ring; the interior is the floor inside it (the exe's interior job floods
-	// from a seed inside the outline; the floor beyond the walls is the zone's). No closed ring (a fence with a gap): no clip, an ordinary building.
+	// from a seed inside the outline; the floor beyond the walls is the zone's). No closed ring holding the seed (a fence with a gap): no clip, an ordinary building.
 	c2::Paths64 boundaryArea;
 	{
 		c2::Paths64 bands;
@@ -1836,9 +1871,12 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			c2::Clipper64 clipper;
 			clipper.AddSubject(bands);
 			clipper.Execute(c2::ClipType::Union, c2::FillRule::NonZero, tree);
+			// the ring that clips is the closed ring that holds the interior's seed, the origin ray's xz (helper rule kenshi-ffmi.50 (1), k16.7.499); a closed
+			// ring that does not hold it never clips, and none holding it is no clip
+			const c2::Point64 seedPoint = grid.path({ { 0.0, 0.0 } })[0];
 			for (const auto& outer : tree)
 			{
-				if (outer->Count() > 0) // the ring and what it closes (no hole: an outline with a gap, no clip)
+				if (outer->Count() > 0 && c2::PointInPolygon(seedPoint, outer->Polygon()) != c2::PointInPolygonResult::IsOutside)
 					boundaryArea.push_back(outer->Polygon());
 			}
 		}
@@ -2281,10 +2319,11 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 	// to sink into the ground. So it's literally the lowest walkable piece that counts"; a centre or origin point has no floor under it in the
 	// Deadlands warehouse). An explicit seed overrides (tests).
 	std::vector<std::size_t> seedFaces;
-	// A ruin's interior job (rwh.360, rwh.350): setDestroyed destroys every LocationNode, so the one seed is the downward ray from the building origin;
+	// A building with no location node, a ruin or not (rwh.360, rwh.350, rwh.370). A ruin: setDestroyed destroys every LocationNode, so the one seed is the downward ray from the building origin;
 	// Havok keeps every region within 4 u of where it lands. No list of seed rooms, no ring logic.
 	bool rayLanded = false;
-	if (input.rayFromOrigin && !input.seed)
+	bool useRay = input.rayFromOrigin && !input.seed;
+	if (useRay)
 	{
 		const P2 q{ 0.0, 0.0 };
 		const auto distanceTo = [&](std::size_t f)
@@ -2302,23 +2341,59 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			}
 			return inside ? 0.0 : distance;
 		};
-		// the ray starts at the origin and goes down: the highest floor under it (a floor within 1 u above counts, the origin sits on the slab)
 		std::size_t landing = SIZE_MAX;
 		double landingY = -1e30;
-		for (std::size_t f = 0; f < faces.size(); ++f)
+		if (ruin)
 		{
-			if (tinyIsland[f] || distanceTo(f) > 0.0)
-				continue;
-			const double y = faces[f].plane.at(q[0], q[1]);
-			if (y <= 1.0 && y > landingY)
+			// a ruin: the slab under the origin; the highest floor under it (a floor within 1 u above counts, the origin sits on the slab)
+			for (std::size_t f = 0; f < faces.size(); ++f)
 			{
-				landingY = y;
-				landing = f;
+				if (tinyIsland[f] || distanceTo(f) > 0.0)
+					continue;
+				const double y = faces[f].plane.at(q[0], q[1]);
+				if (y <= 1.0 && y > landingY)
+				{
+					landingY = y;
+					landing = f;
+				}
+			}
+		} else {
+			// The exe's seed ray (rwh.370): from 1000 u above the origin straight down, against the building's group-9 shapes only (floor-0 parts, walls included),
+			// the highest triangle on that line. Tilted placements: the sheared frame's vertical stands for the building's own. No hit, or no face of ours within 4 u
+			// of it: no seed here, the lowest piece below (rwh.370 (3), our declared deviation).
+			for (const Solid& solid : solids)
+			{
+				if (!solid.shape->group9)
+					continue;
+				for (std::size_t t = 0; t + 2 < solid.shape->indices.size(); t += 3)
+				{
+					const P3 &a = solid.v[solid.shape->indices[t]], &b = solid.v[solid.shape->indices[t + 1]], &c = solid.v[solid.shape->indices[t + 2]];
+					const double area = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
+					if (std::abs(area) < 1e-9)
+						continue;
+					const double wa = ((b[0] - 0.0) * (c[2] - 0.0) - (b[2] - 0.0) * (c[0] - 0.0)) / area; // barycentric of the origin's xz
+					const double wb = ((c[0] - 0.0) * (a[2] - 0.0) - (c[2] - 0.0) * (a[0] - 0.0)) / area;
+					const double wc = 1.0 - wa - wb;
+					if (wa < 0.0 || wb < 0.0 || wc < 0.0)
+						continue;
+					landingY = std::max(landingY, wa * a[1] + wb * b[1] + wc * c[1]);
+					landing = 0;
+				}
+			}
+			if (landing != SIZE_MAX)
+			{
+				bool near = false;
+				for (std::size_t f = 0; f < faces.size() && !near; ++f)
+					near = !tinyIsland[f] && distanceTo(f) <= 4.0 && std::abs(faces[f].plane.at(q[0], q[1]) - landingY) <= 4.0;
+				if (!near)
+					landing = SIZE_MAX;
 			}
 		}
 		if (landing != SIZE_MAX)
 		{
 			rayLanded = true;
+			if (cfg.rayLanded != nullptr)
+				*cfg.rayLanded = true;
 			for (std::size_t f = 0; f < faces.size(); ++f)
 				if (!tinyIsland[f] && distanceTo(f) <= 4.0 && std::abs(faces[f].plane.at(q[0], q[1]) - landingY) <= 4.0)
 					seedFaces.push_back(f);
@@ -2362,10 +2437,11 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			const double y = faces[f].plane.at(q[0], q[1]);
 			if (inside)
 				distance = 0.0;
-			if (distance < bestDistance - 1e-9 || (distance < bestDistance + 1e-9 && y < bestY))
+			const double rank = input.seedIsNode ? std::abs(y - (*input.seed)[1]) : y;
+			if (distance < bestDistance - 1e-9 || (distance < bestDistance + 1e-9 && rank < bestY))
 			{
 				bestDistance = distance;
-				bestY = y;
+				bestY = rank;
 				best = f;
 			}
 		}
@@ -2409,7 +2485,16 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 	}
 	std::vector<char> keep(faces.size(), 0);
 	for (std::size_t f = 0; f < faces.size(); ++f)
-		keep[f] = !tinyIsland[f] && (seeded[component[f]] || cfg.keepIslands) ? 1 : 0;
+		keep[f] = !tinyIsland[f] && (seeded[component[f]] || cfg.keepIslands || (cfg.keepZoneIslands && faces[f].side == Side::Zone)) ? 1 : 0;
+	if (cfg.keepZoneIslands && !(input.side == Side::Zone && hullPlanes.empty()))
+		for (std::size_t f = 0; f < faces.size(); ++f)
+			if (keep[f] && !seeded[component[f]] && !cfg.keepIslands)
+			{
+				if (cfg.keptIslandFaces != nullptr)
+					++*cfg.keptIslandFaces;
+				if (cfg.keptIslandArea != nullptr)
+					*cfg.keptIslandArea += faceArea(faces[f]);
+			}
 	if (input.side == Side::Zone && hullPlanes.empty())
 		std::fill(keep.begin(), keep.end(), 0);
 	const int sideIndex = input.side == Side::Interior ? 0 : 1;

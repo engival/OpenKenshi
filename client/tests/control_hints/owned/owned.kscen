@@ -10,3 +10,5 @@ town name=Old%20Village owner=player
 building id=1 sid=2098-gamedata.base x=68300 z=-71232 yaw=0 built=1
 building id=2 sid=4092-TwoStorey.mod x=68322 z=-71160 yaw=0 built=1
 container sid=879-gamedata.base x=68345 z=-71200 owner=player stock=1946-gamedata.base:30
+# kenshi-3ulu6: a finished player house with one door (4028 TwoStorey, as ksim_kscen_doors): `locked=1` stands it with the door locked (wire state 2). The case unlocks it through the menu, then locks the now shut door again. (A second house stood with `stand=1` at x=68540 had no route to its door: open and lock were REJECTED no_route.)
+building id=3 sid=4028-TwoStorey.mod x=68460 z=-71160 yaw=0 built=1 locked=1

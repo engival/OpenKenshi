@@ -30,13 +30,31 @@ constexpr float kMid = 1120.35f;	// the flight's middle: where the wire's floor 
 
 // The Storm House staircase in the building's local mesh units (the trace frame: the instance is taken at the origin, scale 1).
 // The footprint is the flight's own; the run is x, the foot at -50587.5 and the top at -50543.0, z -1276 through its 16 u width.
-const ff::Flight kStairs = {
-	{ -50589.7f, -1284.0f }, { -50540.8f, -1268.0f },	// mn, mx: the flight's footprint
-	1100.5f, 1140.2f,									// footY, topY: the foot and top treads
-	4.45f, 3.9f,										// tread, rise
-	{ -50587.5f, -1276.0f }, { -50543.0f, -1276.0f },	// foot, top: the treads' centres (the slope)
-	0, 1,												// lower, upper
-};
+const ff::Flight kStairs = []
+{
+	ff::Flight f;
+	f.tread = 4.45f; f.rise = 3.9f;
+	for (int i = 0; i <= 10; i++)	// 11 treads, 4.45 u apart in x, 17 u wide in z
+	{
+		const float x = -50587.5f + i * 4.45f;
+		f.steps.push_back({ 1100.5f + i * 3.97f, x - 2.2f, x + 2.2f, -1284.0f, -1268.0f });
+	}
+	return f;
+}();
+
+// A winding stair (a U turn): 6 treads east along z 0..4, then 6 back west along z 8..12 above them, 4 u wide, 4 u a riser. Floors 0 -> 1.
+const ff::Flight kWinding = []
+{
+	ff::Flight f;
+	f.tread = 4; f.rise = 4;
+	for (int i = 0; i < 12; i++)
+	{
+		const float x = i < 6 ? 2.0f + 4 * i : 2.0f + 4 * (11 - i);
+		const float z = i < 6 ? 0.0f : 8.0f;
+		f.steps.push_back({ 4.0f * i, x - 2, x + 2, z, z + 4 });
+	}
+	return f;
+}();
 
 struct Act
 {
@@ -398,6 +416,28 @@ void directChecks()
 		ff::FloorFollow n;
 		n.load(0, 0);
 		check(n.update(FreeCam(0).s).level == 0, "load: the free camera keeps the saved level");
+	}
+	// A winding stair is followed tread to tread: the feet on the second leg are on the flight, though a straight slope from the foot to the top would put them
+	// a storey off it; the climb flips at the up hotspot (rungs 4..1) on the second leg; the feet under the first leg are not on the flight.
+	{
+		auto wind = [&](double x, double y, double z, int wire) {
+			ff::Sample s;
+			s.following = true; s.subject = kSubjA; s.known = true; s.hasPos = true;
+			s.building = kB; s.wireFloor = wire; s.indoors = true;
+			s.pos[0] = x; s.pos[1] = y; s.pos[2] = z;
+			s.flights = &kWinding; s.flightCount = 1;
+			return s;
+		};
+		ff::FloorFollow m;
+		check(m.update(wind(2, 0, 2, 0)).reason == ff::Reason::kFlight, "winding: the foot tread is on the flight");
+		check(m.update(wind(22, 20, 2, 0)).level == 0, "winding: the end of the first leg, below the up hotspot");
+		check(m.update(wind(22, 24, 6, 0)).reason == ff::Reason::kFlight, "winding: round the bend");
+		check(m.update(wind(18, 28, 10, 0)).level == 0, "winding: the second leg, still below the up hotspot");
+		const ff::View top = m.update(wind(10, 36, 10, 0));
+		check(top.reason == ff::Reason::kFlight && top.level == 1, "winding: the upper rungs of the second leg flip to floor 1");
+		ff::FloorFollow n;
+		check(n.update(wind(10, 36 - 40, 2, 0)).reason != ff::Reason::kFlight, "winding: under the stairwell is not on the flight");
+		check(n.update(wind(10, 8, 10, 0)).reason != ff::Reason::kFlight, "winding: the second leg's footprint a storey under its treads is not on the flight");
 	}
 	// Under the stairwell the feet are a storey off the slope and the flight is not entered.
 	{

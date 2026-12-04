@@ -6935,7 +6935,7 @@ void script()
 		check(r.layout().ok() && r.shown() && r.window()->caption().text == "ROADS" && r.statusLabel()->text == demo.rds.status,
 			("roads: from roadspanel.layout, the status line from the state (" + r.layout().error() + ")").c_str());
 		check(r.rows() == 9 && r.rowSuspect(0) == 0 && r.rowSuspect(8) == 8 && r.sort() == Sort::kRank && !r.descending(), "roads: one row per suspect, by rank");
-		// Every cell's text fits its column (kenshi-6t03): the longest road name and kind, the header with a sort arrow.
+		// Every cell's drawn text fits its column (kenshi-6t03; elided past it, kenshi-nk3qn): the longest road name and kind, the header with a sort arrow.
 		auto roadsCellsFit = [&](const char* when)
 		{
 			std::string bad;
@@ -6944,7 +6944,7 @@ void script()
 				for (const auto& c : row->children())
 				{
 					const auto* l = dynamic_cast<const ui::Label*>(c.get());
-					if (l && l->font && l->font->width(l->text) > l->screen().w + 0.5f) { bad += " '" + l->text + "'"; }
+					if (l && l->font && l->font->width(l->drawn()) > l->screen().w + 0.5f) { bad += " '" + l->drawn() + "'"; }
 				}
 			};
 			scan(r.header(Sort::kRank)->parent());
@@ -7018,6 +7018,30 @@ void script()
 		ui::focus(r.window());
 		check(key(SAPP_KEYCODE_ESCAPE) && !r.shown() && demo.roadsLog == "close;", ("roads: Escape closes it (" + demo.roadsLog + ")").c_str());
 		check(ui::roadsVec({ 1.25f, -2, 3 }) == "1.2 -2.0 3.0" || ui::roadsVec({ 1.25f, -2, 3 }) == "1.3 -2.0 3.0", "roads: the x y z text");
+		// String ids with the normalized network's derived junction ids, and audit rows (kenshi-nk3qn): each cell fits or ends in an ellipsis, never
+		// over the next column (the window stays 680 wide for the world behind it); the info block keeps the whole text.
+		{
+			const char* const kWork = "2026-RoadWorks/10 (#1533 junctions 1182149526-1182149526)";
+			const char* const kLong = "2026-RoadWorks/10 (#1533 junctions 1182149526-1182149526) + 2026-RoadWorks/11 (#1534 junctions 1182149527-1182149530)";
+			demo.rds.suspects.push_back({ 10, kWork, 3, 8, { 6120.5f, 1101.0f, -9870.2f }, 1.00f, 0.0f, 0.0f, ui::kRoadUnmarked, "audit repeat-merged" });
+			demo.rds.suspects.push_back({ 11, kLong, 0, 5, { 6150.0f, 1102.4f, -9901.7f }, 1.00f, 0.0f, 0.0f, ui::kRoadUnmarked, "audit repeat-merged-and-then-some" });
+			r.show(true);
+			sync();
+			roadsCellsFit("string ids and audit rows");
+			const ui::Label* work = dynamic_cast<const ui::Label*>(r.row(9)->children()[1].get());
+			const ui::Label* kind = dynamic_cast<const ui::Label*>(r.row(9)->children()[2].get());
+			const ui::Label* lng = dynamic_cast<const ui::Label*>(r.row(10)->children()[1].get());
+			const ui::Label* lkind = dynamic_cast<const ui::Label*>(r.row(10)->children()[2].get());
+			check(r.rows() == 11 && work && kind && work->drawn().starts_with("2026-RoadWorks/10") && work->drawn().ends_with("\u2026") && kind->drawn().starts_with("audit")
+				&& kind->drawn().ends_with("\u2026"),
+				("roads: a string id with derived junction ids and an audit kind are cut in the narrow window (" + (work ? work->drawn() : "?") + " | " + (kind ? kind->drawn() : "?") + ")").c_str());
+			check(lng && lkind && lng->text == kLong && lng->drawn().ends_with("\u2026") && lng->drawn().size() < lng->text.size() && lkind->drawn().ends_with("\u2026"),
+				("roads: longer text is cut with an ellipsis (" + (lng ? lng->drawn() : "?") + " | " + (lkind ? lkind->drawn() : "?") + ")").c_str());
+			clickOn(r.row(10));
+			sync();
+			check(r.infoLabel("road")->text == kLong, "roads: the info block keeps the whole road text");
+			check(ui::elideText(*work->font, "abc", 1e6f) == "abc" && ui::elideText(*work->font, "abcdef", 0).ends_with("\u2026"), "roads: elideText keeps what fits, cuts the rest");
+		}
 		// The shot: the overlap (suspect 7) selected, suspect 2 back to UNSURE, by rank, all shown.
 		demo.rds.suspects[2].mark = ui::kRoadUnsure;
 		demo.rds.selected = -1;

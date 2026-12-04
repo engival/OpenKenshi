@@ -46,3 +46,6 @@ storm_bar_shut	shut	none	-50642.5	1089.0	-1095.3	-50600.0	-	-1190.0	4	Hub Storm 
 armoury_in	open	route	-70840	97	-130770	-70870	97.6	-130840	4	Lost Armoury (zone 16,3, building 2): from the walkway outside its door to the interior floor (kenshi-k16.7.448: the doorway met the ground at a point)
 armoury_out	open	route	-70870	97.6	-130840	-70840	97	-130770	4	Lost Armoury: from the interior floor out to the walkway (armoury_in reversed)
 armoury_door	open	route	-70840	97	-130770	-70840	-	-130805	4	Lost Armoury: from the walkway to the door point
+dust_king_wing_top	open	route	-35985	1284.2	-900	-35982	1285.0	-728	4	Dust King Tower: the wall walk onto the Defensive Gate III wing top (gate3 col08), wall top to wing top; fails at the wing foot without the zone-side kept components (kenshi-k16.7.474)
+shack_fishing2_door	open	route	109361	-	-2421	109398	-	-2426	4	Small Shack door 55,31/9-Newwworld (Fishing Village#2): street to the door strip (kenshi-k16.7.472)
+shack_cult_door	open	route	93379	-	-3697	93372	-	-3662	4	Small Shack door 52,31/231-Dialogue (Cult Village): street to the door strip (kenshi-k16.7.472)
