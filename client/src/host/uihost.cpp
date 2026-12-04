@@ -710,6 +710,7 @@ void update_ui(double dt)
 	if (app.sim.decoder().resetSerial != app.seen.reset)	// a load replaced the world: nothing of the old one stays addressed
 	{
 		app.seen.reset = app.sim.decoder().resetSerial;
+		app.stairOrder = {};
 		app.portraitTable.clear();
 		begin_session_load();
 		app.loadPending = true;	// a load's squad placement is the load's target in the first_world_frame log (k16.2.112.1)

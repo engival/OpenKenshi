@@ -78,7 +78,8 @@ jobs:
         run: |
           rc=0
           ./OpenKenshi.exe --check-data || rc=$?
-          log="$(cygpath -u "$LOCALAPPDATA")/OpenKenshi/logs/openkenshi.log"
+          log="$(cygpath -u "$LOCALAPPDATA")/OpenKenshi/data/logs/openkenshi.log"	# userDataDir() (platform/windows/userdirs.cpp) + logs/
+          echo "OpenKenshi.exe --check-data: rc $rc"
           cat "$log" 2>/dev/null || echo "no log at $log"
           [ "$rc" -eq 0 ] && tr -d '\r' < "$log" | grep -qx 'check-data: ok'
       - uses: actions/upload-artifact@v4

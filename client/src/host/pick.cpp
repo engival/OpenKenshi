@@ -267,8 +267,9 @@ double ground_under(double x, double z, const char** on)
 // interior is the dune the interior mask clips, not drawn: SimView::setTerrainFn's masked). False: nothing.
 // building: the hit is a building's (a drawn instance that is not a hand-placed feature). origin is the near-plane start of the pick ray, eye the camera's position,
 // skipped the report's hidden surfaces. instance: the drawn instance hit (-1 none); hitBox: the foliage shell's box when the hit is one.
-bool ray_hit(const double origin[3], const double dir[3], double hit[3], bool* building, const double* eye, std::vector<PickSkip>* skipped, float* hitBox, int* instance)
+bool ray_hit(const double origin[3], const double dir[3], double hit[3], bool* building, const double* eye, std::vector<PickSkip>* skipped, float* hitBox, int* instance, uint64_t* stairBuilding)
 {
+	if (stairBuilding) { *stairBuilding = 0; }
 	*building = false;
 	if (instance) { *instance = -1; }
 	pick_settle();
@@ -323,6 +324,7 @@ bool ray_hit(const double origin[3], const double dir[3], double hit[3], bool* b
 		if (!isFoliage && b && who.instance == i) { part.instance = i; part.def = app.buildings.partDef(who); }
 		if (!see_through(at, 1e30, &why, part.def ? &part : nullptr))
 		{
+			if (stairBuilding && part.def && part.def->stairs) { *stairBuilding = app.buildings.keyOfInstance(i); }
 			drawnT = hitT;
 			drawnInst = i;
 			drawn = true;
@@ -628,7 +630,7 @@ Pick pick_at(const double dir[3], std::vector<PickSkip>* skipped)
 	double best = 1e30;
 	float worldBox[6] = {};
 	int inst = -1;
-	if (ray_hit(from, dir, p.hit, &p.building, app.pos, skipped, worldBox, &inst))
+	if (ray_hit(from, dir, p.hit, &p.building, app.pos, skipped, worldBox, &inst, &p.stairBuilding))
 	{
 		p.kind = Pick::Ground;
 		best = std::sqrt(std::pow(p.hit[0] - from[0], 2) + std::pow(p.hit[1] - from[1], 2) + std::pow(p.hit[2] - from[2], 2));

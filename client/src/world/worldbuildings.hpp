@@ -526,6 +526,7 @@ public:
 	};
 	bool partGeometry(uint32_t index, uint32_t k, bool withVerts, PartGeometry& out) const;
 	void partToWorld(uint32_t index, const double v[3], const double off[3], double out[3]) const;
+	uint64_t keyOfInstance(uint32_t index) const { for (const auto& [key, i] : data_.byKey) { if (i == index) { return key; } } return 0; }	// the wire `building` key of a placed building (0: none; a scan, for the click pick)
 	const BuildingInstance* instanceAt(uint32_t index) const { return index < data_.instances.size() ? &data_.instances[index] : nullptr; }
 	int instanceFloor(uint32_t index);	// a layout piece's floor (-1: not a layout piece)
 	int instanceShown(uint32_t index) const;	// the shown floor of a layout piece's building (3: not a layout piece)

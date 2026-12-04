@@ -30,6 +30,7 @@ namespace host
 // Two right clicks on the same own character within this time: the second is the direct drive (kenshi-k16.2.238.1), as the cast row's double click.
 constexpr double kDoubleClick = 0.4;
 
+const cfg::Bool kStairFollow{ cfg::Group{ "Building see-through" }, "camera.stair_follow", true, "With the camera free, a move order clicked on a visible staircase makes the floor view follow the first selected walker while they stay in that building and that order is their task (ours; the original's auto floor follows a followed character only). Off: a free camera never follows (kenshi-x9dan)" };
 const cfg::Bool kForeignWalkTo{ cfg::Group{ "Orders" }, "orders.foreign_walk_to", true, "A right click without ALT on someone else's container (shop counter, cabinet, locked safe) shows the ALT hint and walks there, as the original (user 2026-11-14). Off: the hint only. ALT steals / picks the lock either way" };
 
 // kenshi-k16.2.395.1 (k16.2.395): the follow camera's vertical smoothing, the time constant of the boom pivot's y easing toward the drawn body's y
@@ -272,6 +273,12 @@ void sim_click(double mx, double my, bool right, bool shift)
 			app.orderRejected = false;
 			rec->seq = app.sim.lastSentSeq();
 			route_preview_order(p.hit, app.sim.lastSentSeq());
+			app.stairOrder = {};
+			if (kStairFollow.get() && p.stairBuilding && !p.id && !app.sim.selected().empty())
+			{
+				const uint64_t walker = app.sim.selected().front();
+				app.stairOrder = { walker, p.stairBuilding, app.sim.taskOrder(walker) };
+			}
 			app.orderSeq = app.sim.lastSentSeq();	// the marker moves to this order's route end when the sim answers (k16.2)
 			app.orderRouted = false;
 		}
@@ -728,6 +735,7 @@ bool floor_step(int dir)
 {
 	if (app.follow) { return false; }
 	if (camera_subject()) { app.centerId = 0; }
+	app.stairOrder = {};
 	return app.buildings.stepFloor(dir);
 }
 

@@ -180,7 +180,7 @@ Mods) and a group inside it, so related settings sit together. The same grouping
 | Animation | Foot placement (experimental) | `anim.foot_lock`, `anim.foot_terrain` |
 | Animation | KO and ragdolls | `anim.fall_blend`, `anim.rise_blend`, `physics.ragdolls`, `physics.ragdoll_cap` |
 | Animation | Locomotion | `anim.vel_blend`, `anim.speed_filter`, `anim.stride_warp`, `anim.stop_contact`, `anim.idle_draw`, `anim.inertialize`, `anim.action_root`, `anim.slop_tau` |
-| Camera | Building see-through | `camera.occluder_fade`, `camera.peek`, `camera.occluder_ghost` |
+| Camera | Building see-through | `camera.occluder_fade`, `camera.peek`, `camera.occluder_ghost`, `camera.stair_follow` |
 | Camera | Look | `look.follow_pivot_tau`, `look.settle_tau` |
 | Interface | Colours | `ui.colour.*` |
 | Interface | HUD and labels | `ui.floaters`, `ui.progress_bars`, `ui.show_names`, `ui.labels.characters`, `ui.speed_icons`, `ui.speed_unit`, `ui.map_icons_stepped` |
@@ -598,6 +598,8 @@ asks first says so), ticks (Battery, Power) and its bars (Condition, Power, cons
   camera, and the stepped level is yours alone (a pan key, `W` `A` `S` `D`, ends the follow the same way; rotating and zooming do not).
   A double click on the character, or `V` / `Z`, follows it again and puts the view back on its floor. In direct drive `R` / `F` and the
   floor diamond do nothing: they neither step the floor nor end the drive, and the floor follows the character.
+  With the camera free, a move order right-clicked on a visible staircase makes the floor view follow the selected walker while they stay in that building and that
+  order is their task; `R` / `F`, another order or leaving the building ends it (`camera.stair_follow`, on by default).
 - The **move speed diamond** picks the selection's pace: Walk, Jog, Run, Group (everyone keeps to the slowest member's
   pace, in formation). Its tooltips name the modes.
 

@@ -627,6 +627,8 @@ struct App
 	std::string zone;	// the BIOME_GROUP name under the camera, for the zone banner
 	bool orderRejected = false;	// event 10 answered it (e.g. no_route): the ring flashes red
 	uint32_t orderSeq = 0;	// the clientSeq of that move_to, for the sim's route answer (the marker's walk target, k16.2.259)
+	struct StairOrder { uint64_t walker = 0, building = 0; uint32_t task = 0; };
+	StairOrder stairOrder;	// camera.stair_follow: a move order clicked on a staircase, the walker whose floor the free RTS camera shows while that order is its task (kenshi-x9dan)
 	bool orderRouted = false;	// the route with orderSeq has arrived: the marker sits at its end, logged once
 	int peekCand = -1;		// update_peek: the building the cursor would peek into, and for how long (seconds)
 	double peekFor = 0;

@@ -31,7 +31,7 @@ run_live()
 	[ "$scen" = roof_guard ] && nz=()	# roof_guard stands at (68394,-71032), far from the Hub: its Wanderer needs the whole world
 	start_server_on_free_port "$d/server.log" "$server" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} ${nz[@]+"${nz[@]}"} --listen 127.0.0.1:@PORT@ --scenario-file "$tree/scenarios/$scen.kscen" --debug-view	# a fresh port per start (kenshi-k16.2.358)
 	pid=$SERVER_PID; port=$SERVER_PORT
-	(cd "$tree" && timeout 580 nice -n 10 client/tools/headless.sh -- stdbuf -oL "$build/kclient" --simlink 127.0.0.1:$port --debug --set key.floor_up=Period --set key.floor_down=Comma --script "$d/script.txt" > "$d/client.log" 2>&1)
+	(cd "$tree" && timeout 580 nice -n 10 client/tools/headless.sh -- stdbuf -oL "$build/kclient" --simlink 127.0.0.1:$port --debug --set key.floor_up=Period --set key.floor_down=Comma ${KSET[@]+"${KSET[@]}"} --script "$d/script.txt" > "$d/client.log" 2>&1)
 	kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 }
 # The wire id of a scenario's character (the sim's instance counter: it shifts with whatever the world load creates first, kenshi-k16.2.257), read once
@@ -517,6 +517,44 @@ done
 # roof branch is the only thing that could hide the character: shown (hidden 0) with the fix, hidden 1 without it (2709e082 reverted).
 # The other side of that rule (a guard standing on a roof deck at wire floor 0 with the indoors bit clear is hidden, user 2026-11-05) has no case here: the sim
 # snaps a scenario character to the navmesh, where the wire's indoors bit is set (measured on the Longhouse roof, 6 placements), so it needs a walk onto a roof.
+# stair_follow (kenshi-x9dan, camera.stair_follow): the free RTS camera (centred by Z, then freed by a pan key) over the stair flight, the selected lead standing at its foot at floor 0.
+# A right click on the stairs is a move order: with the option on the view follows the lead up (3 0 1), and the next order (down to the flight's foot) ends the
+# follow, so the view stays 1 there. Off (a free camera never follows): the view stays at the start level 0 the whole run (3 0, shown 0/1, lead on 1).
+run_stair_follow()
+{
+	local name=$1 opt=$2 want=$3 lastglob=$4 d=$out/$1 id
+	want_case "$name" || return 0
+	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	{
+		echo "10 set animate 1"
+		echo "100 key 1 down"
+		echo "101 key 1 up"
+		echo "110 key Z down"	# the RTS camera centred on the lead
+		echo "112 key Z up"
+		echo "400 move -50558 -1275"	# the foot of the flight, inside at floor 0
+		echo "600 set yaw 0"
+		echo "601 set pitch -89"
+		echo "602 key W down"	# a pan key frees the centred RTS camera where it is (it stays the RTS camera)
+		echo "603 key W up"
+		echo "610 mouse pos 660 360"	# on the flight's upper treads (pick y 1131.4)
+		echo "615 dump pick"
+		echo "620 dump floor"
+		echo "625 mouse down right"
+		echo "627 mouse up right"
+		dumps 640 1400 60 "$id"
+		echo "1420 screenshot $d/up-$opt.png"
+		echo "1440 move -50558 -1275"	# another order: down the flight to its foot
+		dumps 1500 2200 60 "$id"
+		echo "2210 screenshot $d/after-$opt.png"
+		echo "2260 quit"
+	} > "$d/script.txt"
+	KSET=(--set camera.stair_follow=$opt)
+	run_live "$d"
+	KSET=()
+	finish "$name" "$d" "$want" "$lastglob"
+}
+run_stair_follow stair_follow_on on '^3 0 1$' '*shown 1/1*level 1'
+run_stair_follow stair_follow_off off '^3 0$' '*shown 0/1*'
 # Not a level case (it asserts the cut guard on a stepped view), so it keeps its own assertion.
 run_roof_open_ground()
 {

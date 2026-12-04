@@ -354,6 +354,19 @@ template <class Ready> static void wait_ready(Ready ready)
 	while (!ready() && !logicthread::stopping()) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
 }
 
+// The auto floor's subject: the followed / centred character, else (camera.stair_follow, a free RTS camera) the walker of a stair move order, in the building
+// that owns the clicked flight, while that order is still the walker's task and they are the first selected.
+static uint64_t floor_subject()
+{
+	auto& stair = app.stairOrder;
+	const auto& selected = app.sim.selected();
+	if (stair.walker && (selected.empty() || selected.front() != stair.walker || app.sim.taskOrder(stair.walker) != stair.task)) { stair = {}; }
+	const uint64_t camera = camera_subject();
+	if (camera || !app.rts || !stair.walker) { return camera; }
+	simlink::Dynamic actor;
+	return app.sim.stateAt(stair.walker, actor) && actor.building == stair.building ? stair.walker : 0;
+}
+
 static void logic_paths(FramePacket& pk)
 {
 	// Overlap (rule 12): only the plain world frame overlaps the draw (its first half). The session load, the title, a session that waits for its
@@ -784,7 +797,7 @@ static void logic_paths(FramePacket& pk)
 		const std::vector<uint64_t>& sel = app.sim.selected();
 		// "Following" for the auto floor is the original's follow (camera_rts.md 5): the hover / drive camera (V) AND the RTS camera centred on a character (F, a
 		// portrait double click: centerId). order_sounds is played centred, so the threshold rule never ran there while bar_lure_hostile used V (kenshi-k16.2.236.1).
-		const uint64_t tracked = camera_subject();
+		const uint64_t tracked = floor_subject();
 		const uint64_t lead = app.follow ? app.followId : tracked ? tracked : sel.empty() ? 0 : sel[0];
 		app.buildings.following = tracked != 0;	// the auto floor follows the followed / centred character only; the first selected still names the sliced building (kenshi-h2v.24.6.2)
 		app.buildings.leadId = lead;		// the lead's own floor is logged apart from the auto floor (the state file's "lead on floor N" said -1 for "not following")

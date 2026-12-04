@@ -70,7 +70,7 @@ bool ray_ground(const double origin[3], const double dir[3], double hit[3]);	// 
 bool see_through(const double p[3], double bottom = 1e30, std::string* why = nullptr, const WorldBuildings::DrawnPart* part = nullptr);	// main.cpp
 // The click ray's world hit: the nearest DRAWN surface (kenshi-k16.2.396.5: WorldBuildings::drawnPickRay), a foliage shell's collision, or the terrain. instance: the drawn
 // instance hit (-1: not a drawn instance); hitBox: the foliage shell's box when it is one.
-bool ray_hit(const double origin[3], const double dir[3], double hit[3], bool* building, const double* eye = nullptr, std::vector<PickSkip>* skipped = nullptr, float* hitBox = nullptr, int* instance = nullptr);
+bool ray_hit(const double origin[3], const double dir[3], double hit[3], bool* building, const double* eye = nullptr, std::vector<PickSkip>* skipped = nullptr, float* hitBox = nullptr, int* instance = nullptr, uint64_t* stairBuilding = nullptr);
 // The first collision shape the view draws (foliageOnly: building shapes are passed unreported); the camera ground and the old pick use it
 bool ray_shapes(const double origin[3], const double dir[3], double far, double hit[3], bool* building = nullptr,
 	const double* eye = nullptr, std::vector<PickSkip>* skipped = nullptr, float* hitBox = nullptr, bool foliageOnly = false);
