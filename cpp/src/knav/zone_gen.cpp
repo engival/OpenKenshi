@@ -524,6 +524,25 @@ std::size_t cutDoorStrip(native::Mesh& world, const DoorRing& d)
 				gz = ((pts[i + 1][1] - p0[1]) * ax - (pts[i][1] - p0[1]) * bx) / det;
 			}
 		}
+		// The door's band is tested on the strip itself, at the heights the cut gives its corners (a source corner's own, else the plane's), not on the
+		// whole face: a sloped ground face whose far corner reaches the band keyed a strip at the plane's height far below it (Crab Town 62,43/20,
+		// kenshi-k16.7.534).
+		{
+			double sylo = 1e30, syhi = -1e30;
+			for (const Path64& piece : strip)
+				for (const Point64& q : piece)
+				{
+					const double x = q.x / S, z = q.y / S;
+					double y = p0[1] + gx * (x - p0[0]) + gz * (z - p0[2]);
+					for (const auto& c : pts)
+						if (std::hypot(x - c[0], z - c[2]) < 2.0 / S)
+							y = c[1];
+					sylo = std::min(sylo, y);
+					syhi = std::max(syhi, y);
+				}
+			if (syhi < d.lo - 2.0 || sylo > d.hi + 2.0)
+				continue;
+		}
 		const std::vector<native::Edge> source(world.edges.begin() + face.startEdge, world.edges.begin() + face.startEdge + face.numEdges);
 		const std::vector<std::array<double, 3>> sourceCorners = pts;
 		// the source edge a piece edge lies on (both ends within 2 / S of the segment), if any
@@ -1085,6 +1104,8 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		local.preWeldWorld = world;
 	// the generator's lattice (kenshi-k16.7.300): the corners on the tile grid before the pairing pass, so the tile converter rounds nothing
 	// and a corner wherever an edge crosses a tile line (kenshi-k16.7.306), so it cuts a face at its own corners
+	// the ground's own height at a point: the window grid's (the terrain, clamped to the sea plane, ground.cpp kSeaLevel)
+	const auto groundY = [&terrain](double x, double z) { return std::max(100.0, terrain.height(x, z)); };
 	const ground::TileLines tileLines{ static_cast<double>(config.tileSize), config.originX, config.originZ };
 	// the doorways: the zone's mesh takes the interiors' doorway corners into its link edges; each interior then takes the zone's (below)
 	ground::LatticeLinks doorways;
@@ -1101,7 +1122,7 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		if (e.linked && e.oppositeFace < 0)
 			for (const std::uint32_t v : { e.a, e.b })
 				seamBefore.push_back({ v, world.vertices[v] });
-	local.lattice = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04, &doorways);
+	local.lattice = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04, &doorways, groundY);
 	doorways.corners = ground::linkCorners(world, tileLines);
 	doorways.edges = ground::linkEdges(world, tileLines);
 	for (const auto& [v, from] : seamBefore)
@@ -1165,7 +1186,7 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		local.surrounded = ground::removeSurroundedVertices(world, surroundedParams);
 	if (local.surrounded.removed > 0 || local.surrounded.merged > 0 || local.surrounded.nudged > 0)
 	{
-		local.surroundedLattice = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04);
+		local.surroundedLattice = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04, nullptr, groundY);
 		ground::weldMesh(world);
 		local.surrounded.facesAfter = world.faces.size();
 		local.groundFaces = world.faces.size();

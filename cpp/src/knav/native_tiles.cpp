@@ -1244,9 +1244,12 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 			poly.srcFace = faces[entry.face].face;
 			poly.srcMesh = faces[entry.face].mesh;
 			std::array<double, 3> centre{};
+			bool allWet = floorAt && faces[entry.face].mesh == 0 && !face.top;
 			for (const int id : piece.corners)
 			{
 				const QuantVertex& v = tile.verts[static_cast<std::size_t>(id)];
+				if (allWet && floorAt(x0 + v.x * kCell, z0 + v.z * kCell) >= c.waterLevel)
+					allWet = false;
 				centre[0] += x0 + v.x * kCell;
 				centre[1] += tile.floor + v.y * kCellY;
 				centre[2] += z0 + v.z * kCell;
@@ -1263,7 +1266,9 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 			} else {
 				// The bake's water rule, on the polygon's mean height.
 				// On the sea plane the depth is that of the ground under it (the original's water faces are one flat plane, faceData 3).
-				const bool onPlane = floorAt && std::fabs(centre[1] - c.waterLevel) < 0.25;
+				// A ground polygon with every corner over water is the plane whatever its stored height (the ground is max(plane, terrain) by construction;
+				// a lifted cell stays Swim, kenshi-k16.7.526); any other polygon is on it when its mean height is (kenshi-k16.7.313).
+				const bool onPlane = floorAt && (allWet || std::fabs(centre[1] - c.waterLevel) < 0.25);
 				const double depth = c.waterLevel - (onPlane ? floorAt(centre[0], centre[2]) : centre[1]);
 				poly.area = depth >= c.swimDepth ? Area::Swim : depth >= c.wadeDepth ? Area::Shallow : Area::Land;
 			}

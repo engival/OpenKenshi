@@ -1,0 +1,15 @@
+# firstaid_walk (kenshi-0d8bq, parent kenshi-odop): a healthy Medic with a Basic First Aid Kit walks 1100 u over open ground south of the Hub's Bar to a
+# patient who is already down and wounded at load (a KO timer and two torn arms, data lines of the KSCEN format). No hostile is placed: the Wanderer idles
+# beside the Medic, the Patient's squad is of the player's faction and not hostile. For the sim's interact stall stop (f974f0525): the order is a long moving
+# walk, so a result 2 (unreachable) while routeNext / left still advance is the bug. Run with the server's --ai-routes. firstaid.kscen (the Raider fight) is unchanged.
+KSCEN 2
+source save=playtest game=1.0.68 radius=0 centre=-50622,-908 leader=Wanderer
+clock day=1 hour=14 minute=0
+squad id=1 name=Wanderer faction=204-gamedata.base player=1 money=0
+char id=1 squad=1 name=Wanderer template=1533662-rebirth.mod faction=204-gamedata.base x=-50622 y=1102 z=-886 yaw=0 leader=1 player=1 chase=1
+char id=2 squad=1 name=Medic template=1533662-rebirth.mod faction=204-gamedata.base x=-50772 y=1102 z=-886 yaw=0 player=1
+item char=2 sid=209-gamedata.base section=main qty=2
+squad id=2 name=Patients faction=204-gamedata.base template=1533662-rebirth.mod player=0
+char id=3 squad=2 name=Patient template=1533662-rebirth.mod faction=204-gamedata.base x=-50772 y=1102 z=-1986 yaw=0 leader=1 ko=100000 unconscious=1
+limb char=3 sid=28-gamedata.quack flesh=25.0 hit=80.0 hitmult=1.0 wear=0.0 bandage=0.0 stun=0.0 rig=0.0
+limb char=3 sid=29-gamedata.quack flesh=35.0 hit=80.0 hitmult=1.0 wear=0.0 bandage=0.0 stun=0.0 rig=0.0

@@ -721,6 +721,17 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 			b.firstPart = (uint32_t)set.partRefs.size();
 			b.partCount = (uint32_t)chosen.size();
 			for (const uint32_t id : chosen) { set.partRefs.push_back(id); b.maxFloor = (uint8_t)std::max<int>(b.maxFloor, set.parts[id].floor); }
+			if (std::any_of(chosen.begin(), chosen.end(), [&](uint32_t id) { return set.parts[id].stairs; }))	// a staircase's flight continues in the interior meshes beside it (stairTopStep): they keep their triangles
+			{
+				for (const uint32_t id : chosen)
+				{
+					BuildingPartDef& d = set.parts[id];
+					std::string low = d.mesh;
+					std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+					const std::string file = low.substr(low.find_last_of("/\\") == std::string::npos ? 0 : low.find_last_of("/\\") + 1);
+					if (!d.stairs && (d.kind == 1 || (d.kind == 0 && file.find("interior") != std::string::npos))) { d.stairMate = true; }	// the storeys' interior meshes, shell-kind ones too (Storm_House_09_Interior_04_BLACK)
+				}
+			}
 			b.nameId = nameIds.emplace(building->name, (uint32_t)set.names.size()).first->second;
 			if (b.nameId == set.names.size()) { set.names.push_back(building->name); }
 			std::tie(b.firstEffect, b.effectCount) = rs.ownEffectsOf(*building);	// Campfire / Cooking Pit flames

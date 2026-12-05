@@ -55,6 +55,8 @@ namespace ff
 		std::vector<Tread> steps;
 		float tread = 0, rise = 0;			// one tread's run and one riser's height
 		int lower = 0, upper = 1;			// the floors the flight joins
+		bool winding = false;				// the treads turn through more than a quarter turn (a spiral): the pair boxes of a bend sit a hair off the walked line
+		int added = 0;						// treads at the top that came from the interior meshes beside the staircase's own (WorldBuildings::stairTopStep), for the log
 	};
 
 	// A frame's sample. building is the building pos and flights are measured in: the caller's pick, the model's latched flight

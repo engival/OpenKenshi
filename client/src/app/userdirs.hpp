@@ -20,6 +20,10 @@ std::string userHomeDir();
 std::string userConfigDir();
 // The per-user cache root: kclient/ under it holds the lightbake and colour-map caches.
 std::string userCacheDir();
+// The shared world nav cache root of the combined OpenKenshi binary (kenshi-uqidk): the published bake is unzipped here, and it is what the in-process
+// server reads as KENSHI_NAV_CACHE_SHARED. Linux <cache>/kenshi/navcache_shared (the dev tree's), Windows %LOCALAPPDATA%\\OpenKenshi\\navcache_shared,
+// macOS ~/Library/Caches/OpenKenshi/navcache_shared.
+std::string navCacheDir();
 // The per-user data root: kclient/screenshots (and cameras/, crashes/ beside it) go under it.
 std::string userDataDir();
 

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include "kutil/executable.hpp"
+#include "host/navgate.hpp"
 #include "render/lightbake.hpp"
 #include "render/drawstats.hpp"
 #include "render/framestats.hpp"
@@ -905,6 +906,7 @@ void cleanup()
 	dev::shotDrain();	// every pending --bead copy and comment goes now (a quit right after F12), before the server stops
 	{	// every quit path (menu button, window close, scripted quit) ends here: stop the in-process server before anything else, not in the static App's
 		// destructor, which can hang on another member first (Grass::~Grass) and never reach ~LocalServer: the server kept ticking (kenshi-379.12)
+		navgate::shutdown();	// a world bake or navmesh download still running (host/navgate.cpp) stops and joins first
 		const auto t0 = std::chrono::steady_clock::now();
 		app.server.stop();
 		const auto t1 = std::chrono::steady_clock::now();

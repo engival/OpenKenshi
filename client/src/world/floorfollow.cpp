@@ -33,12 +33,12 @@ const char* reasonName(Reason r)
 	return "?";
 }
 
-// The flight the feet are on: beside two adjacent treads (their extent, 0.2 rise wider: the walkable surface runs a little past a drawn tread's edge) and
+// The flight the feet are on: beside two adjacent treads (their extent, 0.2 rise wider: the walkable surface runs a little past a drawn tread's edge; half a rise for a winding stair, whose bend carries the feet a hair past the pair's box) and
 // within about 1.5 rises of the height interpolated between those two treads' centres. A character under the stairwell stands on the same footprint at a height
 // a storey off the slope, and one on the deck beside it is outside the treads: neither is on the flight.
 bool FloorFollow::onFlightOne(const Sample& s, const Flight& f)
 {
-	const double margin = kOnFlightRises * f.rise, edge = 0.2 * f.rise;
+	const double margin = kOnFlightRises * f.rise, edge = (f.winding ? 0.5 : 0.2) * f.rise;
 	for (size_t j = 1; j < f.steps.size(); j++)
 	{
 		const Tread& a = f.steps[j - 1];

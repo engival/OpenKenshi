@@ -29,6 +29,8 @@ Read as documentation only. No code was copied from them; our implementations ar
 | Lua (PUC-Rio) | 5.5.0 | MIT | `cpp/third_party/lua-5.5.0/` |
 | SMAA (Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez) | 2013 | MIT | `client/src/smaa_lut.*`, `client/shaders/smaa.inc` |
 | Clipper2 (Angus Johnson) | 2.0.1 | BSL-1.0 | `cpp/third_party/clipper2-2.0.1/` (`LICENSE`) |
+| miniz (Rich Geldreich et al.) | 3.0.2 (`293d4db`) | MIT | `client/third_party/miniz/` (`LICENSE`, `VERSION.txt`) |
+| sha-2 sha-256.c (Alain Mosnier) | `565f650` | Unlicense / 0BSD | `client/third_party/sha256/` (`LICENSE.md`, `VERSION.txt`) |
 | aoTuV 6.03 packed codebooks (Xiph.Org Foundation, Adam Gashlin, via ww2ogg) | ww2ogg 14ed9b0 | BSD-3-Clause | `client/third_party/wwise_codebooks/` (`COPYING`) |
 
 Each library's own license text is in its directory or at the top of its files; binary distributions must carry
@@ -36,7 +38,7 @@ those notices.
 
 ## System libraries (linked, not bundled)
 
-recastnavigation (zlib), libvorbis and libogg (BSD-3-Clause), Xlib and its extensions (MIT/X11), OpenGL, and on
+libcurl (curl license, MIT-style; the OpenKenshi binary's download of the world navmesh, statically linked on Windows with schannel TLS), recastnavigation (zlib), libvorbis and libogg (BSD-3-Clause), Xlib and its extensions (MIT/X11), OpenGL, and on
 Linux PulseAudio's client library (LGPL-2.1, dynamically linked).
 
 ## Build tools

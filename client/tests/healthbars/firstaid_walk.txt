@@ -1,0 +1,19 @@
+10 set animate 1
+60 camera char Medic
+110 set simspeed 6
+120 select id=@Medic@
+130 interact id=@Patient@ 10
+200 dump chars
+300 dump chars
+400 dump chars
+500 dump chars
+600 dump chars
+700 dump medical @Patient@
+800 dump chars
+1000 dump chars
+1200 dump medical @Patient@
+1400 dump chars
+1800 dump chars
+2200 dump medical @Patient@
+2400 dump chars
+2500 quit

@@ -50,6 +50,23 @@ its default to pin it. `kclient --print-defaults` lists every setting with its b
 started and no game data is read), a template or reference for the file. Only the built-in defaults appear: detected values such as the
 monitor or the remembered window layout live in their own `window.<layout>.*` lines and are never treated as defaults.
 
+**The world navmesh (OpenKenshi, the single-player binary).** The game's server needs the baked navmesh of the whole world (4096 zones, a folder
+named like `w123_0123456789abcdef`) before it starts. OpenKenshi keeps it in `navcache_shared` under your user folder: Linux
+`~/.cache/kenshi/navcache_shared`, Windows `%LOCALAPPDATA%\OpenKenshi\navcache_shared`, macOS `~/Library/Caches/OpenKenshi/navcache_shared` (the config key
+`session.navcache` or the environment variable `KENSHI_NAV_CACHE_SHARED` names another folder; the log's `navgate:` lines say which one is used). On start it counts
+the zones missing for this version of the game and your game data:
+- none missing: the world starts, no screen.
+- under 10 % missing: they are baked at start, with a progress screen, then the world starts.
+- 10 % or more (a first start): a window offers **Download** (the published bake from github.com/engival/OpenKenshi-navmesh, release `navmesh`),
+  **Bake now** (your computer bakes it: a long job that uses several cores and some GB of memory, the window shows the job count and the time left;
+  Cancel keeps the zones done and the next start continues), **Open folder** and **Exit**. Download is greyed with the reason when the published bake
+  is for another version of the game than this binary (then bake), or the disk is too small (it needs the zip plus the unpacked tree).
+  The download resumes after an interruption (the `.part` file stays), is checked against the published SHA-256, and unpacked into
+  `<tree>.tmp` then renamed, so a stopped install never leaves a half tree under the real name.
+
+By hand: download `navmesh-<tree>.zip` from the release page, and unzip it so the folder `<tree>` (4096 `zone_*.knav` files) sits directly in the
+`navcache_shared` folder (**Open folder** opens it). `session.navmesh_url` points the download at another folder (a mirror, a test server).
+
 ## 2. The title screen and menus
 
 ### 2.1 Title screen

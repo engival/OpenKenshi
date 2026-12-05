@@ -1648,6 +1648,38 @@ bool WorldBuildings::machineSlot(uint8_t space, uint64_t building, uint16_t piec
 	return true;
 }
 
+bool WorldBuildings::machineMeshBox(uint8_t space, uint64_t building, uint16_t piece, const double world[3], double local[3], double mn[3], double mx[3]) const
+{
+	if (space != 0) { return false; }
+	int index = -1;
+	if (piece != 0xFFFF) { index = layoutPieceInstance(building, piece); }
+	else if (const auto it = data_.byKey.find(building); it != data_.byKey.end()) { index = (int)it->second; }
+	if (index < 0) { return false; }
+	const BuildingInstance& b = data_.instances[(size_t)index];
+	// the inverse of partToWorld: p = origin + qrot(q, (v + off) * stretch * scale)
+	const double d[3] = { world[0] - b.x, world[1] - b.y, world[2] - b.z };
+	const float qc[4] = { b.qw, -b.qx, -b.qy, -b.qz };
+	double r[3];
+	rotate(qc, d, r);
+	double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+	bool any = false;
+	for (uint32_t k = 0; k < b.partCount; k++)
+	{
+		PartGeometry g;
+		if (!partGeometry((uint32_t)index, k, false, g)) { continue; }
+		any = true;
+		for (int a = 0; a < 3; a++)
+		{
+			// the part's own box, shifted by its offset into the instance's mesh frame
+			lo[a] = std::min(lo[a], g.bmin[a] + g.off[a]);
+			hi[a] = std::max(hi[a], g.bmax[a] + g.off[a]);
+		}
+	}
+	if (!any) { return false; }
+	for (int a = 0; a < 3; a++) { local[a] = r[a] / (b.stretch[a] * b.scale); mn[a] = lo[a]; mx[a] = hi[a]; }
+	return true;
+}
+
 bool WorldBuildings::playerCageName(const std::string& recordSid, std::string& name) const
 {
 	const auto it = data_.cageRecords.find(recordSid);

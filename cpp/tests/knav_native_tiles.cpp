@@ -19,6 +19,7 @@
 #include <iostream>
 #include <map>
 #include <queue>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -249,6 +250,37 @@ std::size_t partnerEdges(bool wall)
 	return stats.partnered;
 }
 
+// One square ground face (or a top) at height `y` with the terrain `floor` under it: the Area of its polygon (kenshi-k16.7.526).
+knav::Area squareArea(double y, double floor, bool top)
+{
+	const double x0 = kworld::kWorldMin + 20 * kworld::kZoneSize + 64.0, z0 = kworld::kWorldMin + 32 * kworld::kZoneSize + 64.0;
+	knav::native::Mesh mesh;
+	mesh.vertices = { { x0, y, z0 }, { x0 + 16, y, z0 }, { x0 + 16, y, z0 + 16 }, { x0, y, z0 + 16 } };
+	for (std::uint32_t i = 0; i < 4; ++i)
+	{
+		knav::native::Edge e;
+		e.a = i;
+		e.b = (i + 1) % 4;
+		mesh.edges.push_back(e);
+	}
+	mesh.faces = { { 0, 4, 0 } };
+	mesh.faces[0].top = top;
+	const knav::NavConfig config = knav::configForWorldZones({ 20, 32 }, { 20, 32 });
+	std::vector<knav::TileCoord> coords;
+	for (int z = config.window.z0; z <= config.window.z1; ++z)
+		for (int x = config.window.x0; x <= config.window.x1; ++x)
+			coords.push_back({ x, z });
+	const knav::NavMesh navmesh = knav::NavMesh::fromTiles(config,
+		knav::nativeTiles(config, { mesh }, coords, {}, nullptr, knav::kShippedTileCell, [floor](double, double) { return floor; }));
+	for (const knav::BakedTile& baked : navmesh.tiles())
+	{
+		const dtMeshTile* tile = navmesh.detour().getTileAt(baked.x, baked.z, 0);
+		if (tile && tile->header->polyCount > 0)
+			return static_cast<knav::Area>(tile->polys[0].getArea());
+	}
+	throw std::runtime_error("no polygon baked");
+}
+
 } // namespace
 
 int main()
@@ -256,6 +288,12 @@ int main()
 	try
 	{
 		test::require(partnerEdges(false) >= 2, "two faces sharing an edge are not linked");
+		// The sea-plane tag: a ground polygon with every corner over water is the plane whatever its stored height.
+		test::require(squareArea(105.0, 50.0, false) == knav::Area::Swim, "a lifted ground polygon over deep water is not Swim");
+		test::require(squareArea(100.0, 50.0, false) == knav::Area::Swim, "a ground polygon on the plane over deep water is not Swim");
+		test::require(squareArea(105.0, 98.0, false) == knav::Area::Land, "a lifted polygon over water under the wade depth is not Land");
+		test::require(squareArea(105.0, 150.0, false) == knav::Area::Land, "a ground polygon over land is not Land");
+		test::require(squareArea(105.0, 50.0, true) == knav::Area::Land, "a lifted top over deep water is not Land (a pier stays Land)");
 		test::require(partnerEdges(true) == 0, "a wall edge on shared vertices linked its two faces");
 		const std::string dir = knav::native::navtilesDir(KENSHI_DATA);
 		std::vector<knav::native::Mesh> meshes;

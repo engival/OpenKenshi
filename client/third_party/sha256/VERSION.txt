@@ -1,0 +1,3 @@
+amosnier/sha-2 sha-256.c / sha-256.h
+https://github.com/amosnier/sha-2  commit 565f65009bdd98267361b17d50cddd7c9beb3e6c (2024-10-21)
+Unlicense (public domain) or 0BSD: either, at your option. Files unmodified.

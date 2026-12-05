@@ -58,6 +58,7 @@ struct BuildingPartDef
 	// BUILDING_PART `is stairs`: the staircase (else a ramp) from `floor` up to the next one. WorldBuildings reads its mesh for the floor hotspot at the
 	// top step (kenshi-k16.2.236.3): the level goes up there when the followed character arrives, and back down at a click on that step.
 	bool stairs = false;
+	bool stairMate = false;	// an interior part (kind 1, or a shell part whose mesh is named *interior*) of a building that has a stairs part: WorldBuildings::stairTopStep reads its treads above the staircase mesh's last one
 	// The navmesh bake's own walkable-surface set (kenshi-k16.2.414.2; NAVMESH_CACHE.md "Bake", COLLISION_FORMAT.md 3.3), decided once at load: a shell or interior part
 	// of a BUILDING whose `path mode` is WALKABLE (3), not flagged `is unwalkable roof`, `passable` or `no collision`. PROJECTED (1) rasterises nothing, OBSTACLE (2) every
 	// triangle unwalkable, IGNORE (0) nothing: none of the three is ground. Furniture (kind 3), masks, features and props never. WorldBuildings::groundDrawn reads only these.

@@ -818,11 +818,13 @@ upward `#include` fails the build in `tools/layer_check.py` (run first by every 
 (`DEPS`): `kc_host` -> everything; `kc_dev` -> everything below `host`; `kc_debug` -> net; `kc_frame` -> input, bridge, characters, world, ui, render,
 assets, net, platform, knobs, app; `kc_input` -> bridge, characters, render, net, app; `kc_bridge` -> characters, net, platform, app;
 `kc_characters` -> render, assets, knobs, app; `kui` and `kaudio` -> render, app; `kc_world` -> render, assets, net, platform, knobs, app; `kc_render` -> assets,
-net, platform, knobs, app; `kc_platform` and `kc_assets` -> app; `kc_net`, `kc_knobs`, `kc_app`: none (`client/build/layers.txt` is the generated list).
+net, platform, knobs, app; `kc_platform` and `kc_assets` -> app; `knavfetch` (navfetch/, OpenKenshi only; host/navgate.cpp reaches it) -> none; `kc_net`, `kc_knobs`, `kc_app`: none (`client/build/layers.txt` is the generated list).
 Where a new file goes: the lowest directory whose library already has everything it includes (a file that needs a library above its directory
 belongs in the higher directory). Higher layers reach down only; a lower layer that must call up takes a hook set at start (`framehooks` in
 `frame/renderframe.hpp`: the dev lab and view draws), a forward declaration, or a split header. `ui/` is the UI worker's; its target is declared in
 the same file. A new directory: add its `kc_layer` call and its row here.
+
+**World navmesh gate (OpenKenshi only, kenshi-uqidk).** `host/navgate.cpp` runs before the in-process server starts: it sets `KENSHI_NAV_CACHE_SHARED` (`navgate::cacheRoot()`: `session.navcache`, else the env, else `plat::navCacheDir()`), surveys the tree (`ksim::surveyWorldFill`, world key = `kworld::dataHash` of the load order, off the frame), and acts on `planWorldFill`: complete, CacheOff -> start; Fill -> `WorldFill` with the `ui::NavBake` progress view; Ask -> the Ask view (Download via `navfetch/`, Bake now, `plat::openFolder`, Exit). `navfetch/` (`knavfetch`, linked by OpenKenshi only): libcurl manifest and resumable zip fetch, vendored miniz + sha-256 (`third_party/`), `<tree>.tmp` -> rename. Not in kclient. Manual route: PLAYER_GUIDE "The world navmesh".
 
 Shaders in `client/shaders/`: `lighting.inc` (the shared deferred light model), `biome.inc` (terrain splat), `terrain`, `mesh` (buildings/features/foliage), `sky`, `hdr`, `post`, `ao`, `particles`, `fogvolume`, `character` (body / armour / hair / shadow). Formulas and their game sources: `docs/reference/LIGHTING.md` (sections 1-15).
 

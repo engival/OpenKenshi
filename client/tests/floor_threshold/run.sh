@@ -590,9 +590,8 @@ run_roof_open_ground()
 # --- tower_spiral: the Hub Watchtower's spiral stair, up to floor 3 and back (kenshi-0ahkq; fix D kenshi-k16.2.547, sim fix E kenshi-k16.6.877 / kenshi-sn8ia) ----------
 # watchtower_spiral: the Wanderer on the Watchtower's ground floor (4104-D-TwoStorey.mod at -51773, 4841; floors 0/1/2/3 at y 1778 / 1902 / 1963 / 2064). Moves carry their height
 # (move X Y Z, Positions rule 6); the sim routes them up the stair. Two assertions: (1) the WIRE floor (`dump cut`, "wire floor N") runs 0 1 2 3 2 1 0 (sn8ia: it stuck at 1 before
-# fix E), a hard PASS/FAIL; (2) the SHOWN levels run 3 0 1 2 3 2 1 0 with no drop mid-flight. (2) is a KNOWN-FAIL: each stair mesh's tread list ends below the next
-# floor (flight 0->1 treads end 46 u under floor 1, 1->2 9 u, 2->3 12 u; the rest of each stair is in the Interior_0n_UPPER meshes, not "stairs parts"), so the down hotspot sits inside the
-# climb: the view goes 0 1 0 1 on the first flight and trails the wire floor by one level near the top of the others.
+# fix E), a hard PASS/FAIL; (2) the SHOWN levels run 3 0 1 2 3 2 1 0 with no drop mid-flight (kenshi-lzt0r: the first flight's top treads are in the Interior_01_UPPER mesh, which stairTopStep now
+# reads, and a spiral's bend no longer drops the feet off the flight for a frame).
 run_tower_spiral()
 {
 	local name=tower_spiral d=$out/tower_spiral lead f wire want
@@ -619,7 +618,7 @@ run_tower_spiral()
 	want='0 1 2 3 2 1 0'
 	if [ "$wire" = "$want" ]; then echo "PASS $name wire floors: $wire"
 	else echo "FAIL $name wire floors: '$wire' is not '$want'"; fail=1; fi
-	finish "$name" "$d" '^3 0 1 2 3 2 1 0$' '*shown 0/3*(following)*' "the stair meshes' tread lists end short of the next floor (0->1 by 46 u), so the view bounces 0 1 0 1 mid-flight (kenshi-ewdk5)" 
+	finish "$name" "$d" '^3 0 1 2 3 2 1 0$' '*shown 0/3*(following)*'
 }
 want_case roof_open_ground && run_roof_open_ground
 run_tower_spiral

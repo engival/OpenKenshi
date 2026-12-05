@@ -22,7 +22,7 @@ for line in open(layers):
     rows.append((d, [x for x in deps.split(',') if x]))
 allowed = {}
 for d, deps in rows:
-    allowed[d] = {lib_dir[x] for x in deps if x in lib_dir}
+    allowed.setdefault(d, set()).update(lib_dir[x] for x in deps if x in lib_dir)
 inc = re.compile(r'^\s*#\s*include\s+"([^"]+)"')
 bad = 0
 for d in sorted(allowed):

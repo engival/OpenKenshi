@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(kclient LANGUAGES CXX)
+project(kclient LANGUAGES C CXX)	# C: the vendored miniz and sha-256 of the world-bake fetch (knavfetch)
 if(APPLE)
 	# sokol_app and the Metal backend are Objective-C: src/platform/macos/sokol_impl.mm (kenshi-379.32.1)
 	enable_language(OBJCXX)
@@ -165,16 +165,16 @@ endif()
 # KCLIENT_PLATFORM: the rest of the OS layer (src/platform/*.hpp): the local server child (POSIX on Linux and macOS,
 # Winsock / CreateProcess on Windows), the per-user dirs (app/userdirs.hpp, one file per OS) and, on Windows, the GL loader (gl.hpp).
 if(WIN32)
-	set(KCLIENT_PLATFORM src/platform/windows/process.cpp src/platform/windows/userdirs.cpp src/platform/windows/console.cpp
+	set(KCLIENT_PLATFORM src/platform/windows/process.cpp src/platform/windows/openfolder.cpp src/platform/windows/userdirs.cpp src/platform/windows/console.cpp
 		src/platform/windows/gl.cpp src/platform/swapinfo_stub.cpp)	# gl.cpp: the GL entry points past 1.1 (platform/gl.hpp)
 	# sokol_app / sokol_gfx (GL) / sokol_audio (WASAPI) system libraries: MSVC takes them from the headers' #pragma comment, MinGW needs them
 	# listed (sokol_app.h "with MINGW/MSYS2 gcc"); ws2_32: the simlink socket; advapi32: the registry.
 	set(KCLIENT_WIN32_LIBS kernel32 user32 shell32 gdi32 ole32 advapi32 ws2_32)
 elseif(APPLE)
-	set(KCLIENT_PLATFORM src/platform/posix/process.cpp src/platform/posix/console.cpp src/platform/macos/userdirs.cpp src/platform/swapinfo_stub.cpp)
+	set(KCLIENT_PLATFORM src/platform/posix/process.cpp src/platform/posix/openfolder.cpp src/platform/posix/console.cpp src/platform/macos/userdirs.cpp src/platform/swapinfo_stub.cpp)
 	set(KCLIENT_WIN32_LIBS)
 else()
-	set(KCLIENT_PLATFORM src/platform/posix/process.cpp src/platform/posix/console.cpp src/platform/linux/userdirs.cpp src/platform/linux/swapinfo.cpp)
+	set(KCLIENT_PLATFORM src/platform/posix/process.cpp src/platform/posix/openfolder.cpp src/platform/posix/console.cpp src/platform/linux/userdirs.cpp src/platform/linux/swapinfo.cpp)
 	set(KCLIENT_WIN32_LIBS)
 endif()
 
@@ -488,7 +488,7 @@ kc_layer(kc_host DIR host SOURCES ${KC_SRC_HOST}
 
 # UI layer (src/ui/, docs/UI.md): widgets drawn with the game's skins and fonts. The host supplies the sokol, stb_image and stb_truetype
 # implementations (kc_platform, kc_assets) and config.cpp (kc_app); the draw list it records into is kc_render's.
-add_library(kui STATIC src/ui/xml.cpp src/ui/gfx.cpp src/ui/skin.cpp src/ui/font.cpp src/ui/widget.cpp src/ui/ui.cpp src/ui/hud.cpp src/ui/diamond.cpp src/ui/statgrid.cpp src/ui/options.cpp src/ui/keys.cpp src/ui/creator.cpp src/ui/stats.cpp src/ui/prompt.cpp src/ui/squads.cpp src/ui/overview.cpp src/ui/savepanel.cpp src/ui/menus.cpp src/ui/newgame.cpp src/ui/tutorials.cpp src/ui/jobs.cpp src/ui/prospecting.cpp src/ui/minimap.cpp src/ui/statuspopup.cpp src/ui/advanced.cpp src/ui/build.cpp src/ui/research.cpp src/ui/crafting.cpp src/ui/faction.cpp src/ui/trade.cpp src/ui/icons.cpp src/ui/itemgrid.cpp src/ui/gear.cpp src/ui/itemwindows.cpp src/ui/dialogue.cpp src/ui/bubbles.cpp src/ui/progressbars.cpp src/ui/namelabels.cpp src/ui/buildingwindow.cpp src/ui/cast.cpp src/ui/layout.cpp src/ui/style.cpp)
+add_library(kui STATIC src/ui/xml.cpp src/ui/gfx.cpp src/ui/skin.cpp src/ui/font.cpp src/ui/widget.cpp src/ui/ui.cpp src/ui/hud.cpp src/ui/diamond.cpp src/ui/statgrid.cpp src/ui/options.cpp src/ui/keys.cpp src/ui/creator.cpp src/ui/stats.cpp src/ui/prompt.cpp src/ui/squads.cpp src/ui/overview.cpp src/ui/savepanel.cpp src/ui/menus.cpp src/ui/newgame.cpp src/ui/tutorials.cpp src/ui/jobs.cpp src/ui/prospecting.cpp src/ui/minimap.cpp src/ui/statuspopup.cpp src/ui/navbake.cpp src/ui/advanced.cpp src/ui/build.cpp src/ui/research.cpp src/ui/crafting.cpp src/ui/faction.cpp src/ui/trade.cpp src/ui/icons.cpp src/ui/itemgrid.cpp src/ui/gear.cpp src/ui/itemwindows.cpp src/ui/dialogue.cpp src/ui/bubbles.cpp src/ui/progressbars.cpp src/ui/namelabels.cpp src/ui/buildingwindow.cpp src/ui/cast.cpp src/ui/layout.cpp src/ui/style.cpp)
 # The dev-only screens (src/ui/dev/, kenshi-k16.2.153.2): the playtest windows, the debug panel, trails panel and animation browser. The debug
 # view's decision tree (debugtree) comes with either option: main.cpp uses it under KCLIENT_DEBUG_VIEW.
 if(KCLIENT_DEV_TOOLS)
@@ -630,14 +630,45 @@ endif()
 # kclient is the client only (LocalServer fork()+execv of OpenKenshi-server); OpenKenshi is the full single-player target, with LocalServer running
 # ksim::runServer on a std::thread (KENSHI_EMBED_SERVER, src/platform/localserver.cpp), joined over loopback TCP, plus the ksim library. OpenKenshi
 # stays out of the default build (cmake --build ... --target OpenKenshi).
-set(KENSHI_PER_TARGET_SOURCES src/main.cpp src/platform/localserver.cpp src/host/hud.cpp src/host/logicframe.cpp src/host/events.cpp)
+set(KENSHI_PER_TARGET_SOURCES src/main.cpp src/platform/localserver.cpp src/host/hud.cpp src/host/logicframe.cpp src/host/events.cpp src/host/navgate.cpp)
+
+# The published world nav bake (kenshi-uqidk): OpenKenshi alone fetches it, with libcurl (system; TLS by the OS on Windows, schannel), miniz and sha-256
+# (third_party, credited in CREDITS.md). kclient links none of it.
+if(MINGW)
+	# A static MinGW libcurl needs its own dependency list (schannel, ws2_32, crypt32 ...): pkg-config --static has it, and CURL_STATICLIB marks the headers.
+	pkg_check_modules(CURL REQUIRED libcurl)
+	set(KC_CURL_LIBS ${CURL_STATIC_LDFLAGS})
+	set(KC_CURL_DEFS CURL_STATICLIB)
+	set(KC_CURL_INC ${CURL_STATIC_INCLUDE_DIRS})
+else()
+	find_package(CURL REQUIRED)
+	set(KC_CURL_LIBS CURL::libcurl)
+	set(KC_CURL_DEFS)
+	set(KC_CURL_INC)
+endif()
+add_library(knavfetch STATIC src/navfetch/navfetch.cpp third_party/miniz/miniz.c third_party/sha256/sha-256.c)
+target_include_directories(knavfetch PUBLIC src PRIVATE ${KC_CURL_INC})
+target_include_directories(knavfetch SYSTEM PRIVATE third_party)
+target_compile_definitions(knavfetch PRIVATE ${KC_CURL_DEFS})
+target_compile_options(knavfetch PRIVATE -Wall -Wextra)
+set_source_files_properties(third_party/miniz/miniz.c third_party/sha256/sha-256.c PROPERTIES COMPILE_OPTIONS "-w")
+target_link_libraries(knavfetch PUBLIC ${KC_CURL_LIBS} PRIVATE Threads::Threads)
+kc_edges(knavfetch DIR navfetch DEPS)
+if(KCLIENT_DEV_TOOLS)
+	# The install into a non-ASCII root over local HTTP (tools/navfetch_utf8_check.sh, kenshi-glhwg).
+	add_executable(knavfetch_test src/dev/tools/knavfetch_test.cpp)
+	target_link_libraries(knavfetch_test PRIVATE knavfetch)
+	target_compile_options(knavfetch_test PRIVATE -Wall -Wextra)
+endif()
+kc_edges(knavfetch_test DIR dev DEPS knavfetch)	# dev/tools/knavfetch_test.cpp reaches navfetch/ (not in kc_dev); declared in every build, layer_check scans dev/ either way
+kc_edges(knavfetch_host DIR host DEPS knavfetch)	# host/navgate.cpp (the OpenKenshi-only part of kc_host's directory)
 foreach(tgt kclient OpenKenshi)
 	if(tgt STREQUAL "kclient")
 		add_executable(kclient ${KENSHI_PER_TARGET_SOURCES})
 	else()
 		add_executable(OpenKenshi EXCLUDE_FROM_ALL ${KENSHI_PER_TARGET_SOURCES})
 		target_compile_definitions(OpenKenshi PRIVATE KENSHI_EMBED_SERVER)
-		target_link_libraries(OpenKenshi PRIVATE ksim)
+		target_link_libraries(OpenKenshi PRIVATE ksim knavfetch)
 	endif()
 	add_dependencies(${tgt} kclient_shaders kclient_githash kclient_layers)
 	target_link_libraries(${tgt} PRIVATE kc_host)

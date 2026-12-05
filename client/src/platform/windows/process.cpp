@@ -125,7 +125,20 @@ bool stopChild(Child& c, bool graceful)
 	return gone;
 }
 
-void setEnv(const char* name, const char* value) { _putenv_s(name, value); }
-void unsetEnv(const char* name) { _putenv_s(name, ""); }	// an empty value removes it
+namespace {
+// UTF-8 to UTF-16: the ANSI _putenv_s would mangle a non-ASCII value (a cache folder under C:\Users\Jos\u00e9).
+std::wstring wideOf(const char* s)
+{
+	const int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
+	if (n <= 0) { return std::wstring(); }
+	std::wstring w((size_t)n, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s, -1, w.data(), n);
+	w.resize((size_t)n - 1);
+	return w;
+}
+}
+
+void setEnv(const char* name, const char* value) { _wputenv_s(wideOf(name).c_str(), wideOf(value).c_str()); }
+void unsetEnv(const char* name) { _wputenv_s(wideOf(name).c_str(), L""); }	// an empty value removes it
 
 }

@@ -1010,7 +1010,7 @@ void WorldBuildings::ensurePart(uint32_t pid)
 	if (forcePrio_ >= 0) { m.pinned = true; m.pscore = std::min(m.pscore, forcePrio_); }
 	noteScore(m.score, m.scoreFrame, *m.prio, partPrio(pid));
 	if (forcePrio_ < 0) { m.needFrame = frame_; }
-	if (def.kind == 2 || def.stairs) { m.keepHull = true; }	// the mask hull (insideInterior) and a staircase (the floor hotspot reads its treads)
+	if (def.kind == 2 || def.stairs || def.stairMate) { m.keepHull = true; }	// the mask hull (insideInterior) and a staircase (the floor hotspot reads its treads)
 	if (m.state == Unloaded)
 	{
 		m.state = Loading;

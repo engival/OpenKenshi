@@ -1,0 +1,3 @@
+miniz 3.0.2 (amalgamated release zip)
+https://github.com/richgel999/miniz  tag 3.0.2  commit 293d4db1b7d0ffee9756d035b9ac6f7431ef8492
+MIT, see LICENSE. Files unmodified.

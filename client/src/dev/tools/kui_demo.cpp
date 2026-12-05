@@ -47,6 +47,7 @@
 #include "ui/prospecting.hpp"
 #include "ui/minimap.hpp"
 #include "ui/statuspopup.hpp"
+#include "ui/navbake.hpp"
 #include "ui/build.hpp"
 #include "ui/trade.hpp"
 #include "ui/dialogue.hpp"
@@ -207,6 +208,8 @@ struct Demo
 	std::string mmLog;	// the minimap's actions
 	std::unique_ptr<ui::StatusPopup> status;
 	std::string statusLog;	// StatusPopupActions::clicked calls
+	std::unique_ptr<ui::NavBake> navbake;
+	std::string navLog;	// NavBakeActions calls
 	std::unique_ptr<ui::DebugPanel> debug;
 	std::unique_ptr<ui::DebugTree> tree;
 	ui::DebugTreeState ts;
@@ -255,6 +258,7 @@ struct Demo
 	bool showAdvanced = false;	// --show advanced: the advanced options checks run (frames 118-122), the screenshot at 125
 	bool showProspect = false;	// --show prospect: the prospecting checks run (frames 119-122), the screenshot at 125
 	bool showStatus = false;	// --show statuspopup: the status popup checks (frames 119-121), the screenshot at 125
+	int showNavBake = 0;	// --show navbake (1: ask, all enabled) / navbake-version (2) / navbake-disk (3) / navbake-offline (4) / navbake-download (5) / navbake-bake (6) / navbake-error (7): the checks (frames 119-121), the screenshot at 125
 	int showMinimap = 0;	// --show minimap (1), minimap-near (2: level 0), minimap-far (3: level 3), minimap-drag (4): the minimap checks (frames 119-122), the screenshot at 125
 	bool showContext = false;	// --show context: a hold-RMB menu open at frame 71, the row under the pointer hot, for the screenshot at 73
 	bool showJobs = false;	// --show jobs: the jobs checks run (frames 119-124), the screenshot at 125
@@ -1026,6 +1030,17 @@ void build()
 		ui::StatusPopupActions spa;
 		spa.clicked = [](const std::string& key) { demo.statusLog += "clicked " + key + ";"; };
 		demo.status = std::make_unique<ui::StatusPopup>(std::move(spa));
+	}
+	{
+		ui::NavBakeActions nba;
+		nba.download = [] { demo.navLog += "download;"; };
+		nba.bake = [] { demo.navLog += "bake;"; };
+		nba.exit = [] { demo.navLog += "exit;"; };
+		nba.openFolder = [] { demo.navLog += "folder;"; };
+		nba.cancel = [] { demo.navLog += "cancel;"; };
+		nba.retry = [] { demo.navLog += "retry;"; };
+		nba.back = [] { demo.navLog += "back;"; };
+		demo.navbake = std::make_unique<ui::NavBake>(std::move(nba));
 	}
 	demo.overview = std::make_unique<ui::Overview>(std::move(oa), std::move(ma));
 	{
@@ -1910,6 +1925,148 @@ template<class Check, class Click> void statusChecks(int frame, Check check, Cli
 		shot.avoid = demo.minimap->window()->screen();
 		sp.update(shot);
 		ui::frame(ui::StatusPopup::kFade + 0.05);
+	}
+}
+
+// --show navbake*: the missing world-navmesh screen (kenshi-218mj). The Ask view's texts and buttons, each greyed reason, the Progress view for a
+// download, a bake and an error, Escape taken; then the variant's state for the screenshot. Sizes and names are stand-ins of our own.
+ui::NavBakeState navAsk()
+{
+	ui::NavBakeState s;
+	s.zonesMissing = 412;
+	s.zonesTotal = 4096;
+	s.folder = "C:\\Users\\player\\AppData\\Local\\OpenKenshi\\navcache\\w122_5f3a9c";
+	s.downloadBytes = 693'000'000;
+	s.diskBytes = 3'400'000'000;
+	s.freeBytes = 120'000'000'000;
+	s.bakeSeconds = 21 * 60;
+	s.jobs = 6;
+	return s;
+}
+
+ui::NavBakeState navVariant(int v)
+{
+	using P = ui::NavBakeState::Phase;
+	ui::NavBakeState s = navAsk();
+	if (v == 2)
+	{
+		s.downloadOk = false;
+		s.downloadWhy = "This build needs nav tree w122_5f3a9c; the published one is w121_08be41.";
+	}
+	if (v == 3)
+	{
+		s.freeBytes = 1'200'000'000;
+		s.downloadOk = s.bakeOk = false;
+		s.downloadWhy = "Not enough disk space: needs 3.4 GB, 1.2 GB free.";
+		s.bakeWhy = "Not enough disk space: needs 3.4 GB, 1.2 GB free.";
+	}
+	if (v == 4)
+	{
+		s.downloadOk = false;
+		s.downloadWhy = "No connection.";
+	}
+	if (v == 5 || v == 7)
+	{
+		s.view = ui::NavBakeState::View::kProgress;
+		s.phase = P::kDownloading;
+		s.done = 312'000'000;
+		s.total = 693'000'000;
+		s.rate = 4'200'000;
+		s.eta = 91;
+	}
+	if (v == 6)
+	{
+		s.view = ui::NavBakeState::View::kProgress;
+		s.phase = P::kBaking;
+		s.done = 1024;
+		s.total = 4096;
+		s.rate = 0.4;
+		s.eta = 16 * 60 + 40;
+	}
+	if (v == 7) { s.error = "The download stopped: the connection was reset. What is done is kept."; s.rate = s.eta = -1; }
+	return s;
+}
+
+template<class Check, class ClickOn, class Key> void navbakeChecks(int frame, Check check, ClickOn clickOn, Key key)
+{
+	using P = ui::NavBakeState::Phase;
+	ui::NavBake& nb = *demo.navbake;
+	if (frame == 119)
+	{
+		check(ui::formatBytes(693'000'000) == "693 MB" && ui::formatBytes(3'400'000'000) == "3.4 GB" && ui::formatBytes(512) == "512 bytes"
+			&& ui::formatBytes(12'600) == "13 KB", "navbake: byte sizes (decimal units, a decimal under 10)");
+		check(ui::formatDuration(45) == "45 s" && ui::formatDuration(21 * 60) == "21 min" && ui::formatDuration(3900) == "1 h 05 min" && ui::formatDuration(3590) == "1 h 00 min",
+			"navbake: durations (s, min, h mm min)");
+		check(!nb.shown(), "navbake: hidden until the host shows it");
+		nb.show(true);
+		nb.update(navAsk());
+		ui::frame(0);
+		const ui::Rect w = nb.window()->screen();
+		const float W = (float)sapp_width(), H = (float)sapp_height();
+		check(nb.shown() && std::abs(w.x + w.w / 2 - W / 2) <= 1.5f && std::abs(w.y + w.h / 2 - H / 2) <= 1.5f, "navbake: shown, centred");
+		check(nb.heading()->text == "412 of 4,096 zones missing" && nb.askView()->visible && !nb.progressView()->visible, "navbake: the heading, the Ask view up");
+		check(nb.downloadInfo()->text == "693 MB download, 3.4 GB on disk. 120 GB free." && nb.bakeInfo()->text == "About 21 min with 6 jobs."
+			&& nb.folderPath()->text == navAsk().folder, ("navbake: the size and free space, the estimate and jobs, the folder (" + nb.downloadInfo()->text + ")").c_str());
+		check(nb.downloadButton()->enabled && nb.bakeButton()->enabled && !nb.downloadWhy()->visible && !nb.bakeWhy()->visible, "navbake: all enabled, no reason lines");
+		demo.navLog.clear();
+		check(clickOn(nb.downloadButton()) && clickOn(nb.bakeButton()) && clickOn(nb.folderButton()) && clickOn(nb.exitButton())
+			&& demo.navLog == "download;bake;folder;exit;", ("navbake: each Ask button calls its action (" + demo.navLog + ")").c_str());
+		demo.navLog.clear();
+		key(SAPP_KEYCODE_ESCAPE);
+		check(nb.shown() && demo.navLog.empty(), "navbake: Escape is taken and does nothing");
+		const ui::Rect d = nb.downloadButton()->screen(), b = nb.bakeButton()->screen(), x = nb.exitButton()->screen();
+		check(d.w > 0 && std::abs(d.x - b.x) < 1 && b.y > d.bottom() && x.right() <= w.right() && x.y > nb.folderButton()->screen().bottom(), "navbake: the buttons in a column, Exit at the bottom right");
+	}
+	if (frame == 120)
+	{
+		for (int v : { 2, 4 })
+		{
+			nb.update(navVariant(v));
+			ui::frame(0);
+			demo.navLog.clear();
+			clickOn(nb.downloadButton());
+			check(!nb.downloadButton()->enabled && nb.downloadWhy()->visible && nb.downloadWhy()->text == navVariant(v).downloadWhy && nb.bakeButton()->enabled
+				&& demo.navLog.empty(), ("navbake: Download greyed with its reason: " + navVariant(v).downloadWhy).c_str());
+		}
+		nb.update(navVariant(3));
+		ui::frame(0);
+		demo.navLog.clear();
+		clickOn(nb.bakeButton());
+		check(!nb.downloadButton()->enabled && !nb.bakeButton()->enabled && nb.bakeWhy()->visible && nb.downloadInfo()->text == "693 MB download, 3.4 GB on disk. 1.2 GB free."
+			&& demo.navLog.empty(), "navbake: short of disk space, Download and Bake now greyed with the reason");
+		const ui::Rect why = nb.downloadWhy()->screen();
+		check(why.y >= nb.downloadInfo()->screen().bottom() - 1 && why.bottom() <= nb.bakeButton()->screen().y + 1, "navbake: the reason under the size, above the next row");
+	}
+	if (frame == 121)
+	{
+		nb.update(navVariant(5));
+		ui::frame(0);
+		check(!nb.askView()->visible && nb.progressView()->visible && nb.phase()->text == "Downloading..." && std::abs(nb.fill() - 312.0f / 693) < 0.001f,
+			"navbake: Progress for a download: the phase, the bar");
+		check(nb.counts()->text == "312 MB of 693 MB (45 %)" && nb.speed()->text == "Speed 4.2 MB/s     Time left 2 min",
+			("navbake: bytes done of total, speed and time left (" + nb.counts()->text + " | " + nb.speed()->text + ")").c_str());
+		demo.navLog.clear();
+		check(nb.cancelButton()->shown() && !nb.retryButton()->shown() && !nb.errorLine()->shown() && clickOn(nb.cancelButton()) && demo.navLog == "cancel;",
+			"navbake: Cancel calls the host (which keeps what is done)");
+		ui::NavBakeState s = navVariant(5);
+		s.phase = P::kVerifying;
+		s.rate = s.eta = -1;
+		nb.update(s);
+		check(nb.phase()->text == "Verifying..." && nb.speed()->text == "Speed --     Time left --", "navbake: unknown speed and time left: --");
+		s.phase = P::kUnpacking;
+		s.total = 0;
+		nb.update(s);
+		check(nb.phase()->text == "Unpacking..." && nb.fill() == 0 && nb.counts()->text == "312 MB of --", "navbake: no total yet: the bar empty, --");
+		nb.update(navVariant(6));
+		check(nb.phase()->text == "Baking..." && nb.counts()->text == "1,024 of 4,096 zones (25 %)" && nb.speed()->text == "Speed 24.0 zones/min     Time left 17 min",
+			("navbake: a bake counts zones (" + nb.counts()->text + " | " + nb.speed()->text + ")").c_str());
+		nb.update(navVariant(7));
+		ui::frame(0);
+		demo.navLog.clear();
+		check(nb.errorLine()->shown() && nb.errorLine()->text == navVariant(7).error && !nb.cancelButton()->shown() && clickOn(nb.retryButton()) && clickOn(nb.backButton())
+			&& demo.navLog == "retry;back;", "navbake: an error: the line, Retry and Back instead of Cancel");
+		nb.update(navVariant(demo.showNavBake));	// the screenshot
+		ui::frame(0);
 	}
 }
 
@@ -7494,6 +7651,7 @@ void script()
 	}
 	if (demo.showMinimap && demo.frame >= 119 && demo.frame <= 122) { minimapChecks(demo.frame, check, send, click, drag); }
 	if (demo.showStatus && demo.frame >= 119 && demo.frame <= 121) { statusChecks(demo.frame, check, click); }
+	if (demo.showNavBake && demo.frame >= 119 && demo.frame <= 121) { navbakeChecks(demo.frame, check, clickOn, key); }
 	if (demo.frame == 119 && demo.showTutorial)	// what the screenshot shows
 	{
 		ui::Tutorial cam{ "camera", "Looking around", { { "Pan the view with the movement keys and turn it with the middle mouse button; the wheel zooms.\n\nTry both now.", true },
@@ -7692,7 +7850,7 @@ void frame()
 	sg_end_pass();
 	sg_commit();
 	demo.frame++;
-	if (shooting && demo.frame == (demo.showTutorial || demo.showToast || demo.showJobs || demo.showProspect || demo.showMinimap || demo.showStatus || demo.showDebug || demo.showDebugSettings || demo.showCharBar || demo.showTree || demo.showTrails || demo.showRoads || demo.showLights || demo.showHints || demo.showAnim || demo.showScenarios || demo.showNotes || demo.showSpectator || demo.showBuild || demo.showAdvanced || demo.showResearch || demo.showCrafting || demo.showFaction || demo.showBuilding ? 125 : demo.showItems ? 130 : demo.showHudBuilding || demo.showGearBody || demo.showTag || demo.showMapTip ? 127 : demo.showMenu ? 110 : demo.showTrade || demo.showGear ? 88 : demo.showStatsMock ? 135 : 73))	// the tooltip (0.5 s at 30 fps) is up; the gear and trade ones are hovered at 72
+	if (shooting && demo.frame == (demo.showTutorial || demo.showToast || demo.showJobs || demo.showProspect || demo.showMinimap || demo.showStatus || demo.showNavBake || demo.showDebug || demo.showDebugSettings || demo.showCharBar || demo.showTree || demo.showTrails || demo.showRoads || demo.showLights || demo.showHints || demo.showAnim || demo.showScenarios || demo.showNotes || demo.showSpectator || demo.showBuild || demo.showAdvanced || demo.showResearch || demo.showCrafting || demo.showFaction || demo.showBuilding ? 125 : demo.showItems ? 130 : demo.showHudBuilding || demo.showGearBody || demo.showTag || demo.showMapTip ? 127 : demo.showMenu ? 110 : demo.showTrade || demo.showGear ? 88 : demo.showStatsMock ? 135 : 73))	// the tooltip (0.5 s at 30 fps) is up; the gear and trade ones are hovered at 72
 	{
 		save_png(demo.shot);
 		sapp_quit();
@@ -7815,6 +7973,13 @@ sapp_desc sokol_main(int argc, char** argv)
 			i++;
 		}
 		else if (a == "--show" && more && std::string(argv[i + 1]) == "statuspopup") { demo.showStatus = true; i++; }
+		else if (a == "--show" && more && std::string(argv[i + 1]).rfind("navbake", 0) == 0)
+		{
+			const std::string m = argv[i + 1];
+			const char* const names[] = { "navbake", "navbake-version", "navbake-disk", "navbake-offline", "navbake-download", "navbake-bake", "navbake-error" };
+			for (int k = 0; k < 7; k++) { if (m == names[k]) { demo.showNavBake = k + 1; } }
+			i++;
+		}
 		else if (a == "--show" && more && std::string(argv[i + 1]) == "advanced") { demo.showAdvanced = true; i++; }
 		else if (a == "--show" && more && std::string(argv[i + 1]) == "build") { demo.showBuild = true; i++; }
 		else if (a == "--show" && more && std::string(argv[i + 1]) == "research") { demo.showResearch = true; i++; }

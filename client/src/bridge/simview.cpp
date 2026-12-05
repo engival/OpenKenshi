@@ -997,11 +997,13 @@ void SimView::sync(Characters& chars, const std::function<double(double, double)
 		{
 			for (int k = 0; k < 3; k++) { p[k] = mp[k]; }
 			yaw = (float)myaw;
+			byaw = yaw;	// the drawn body takes the slot's yaw too (kenshi-mmqt1: byaw was the wire's, so a sleeper was drawn turned off the node's facing)
 		}
 		else if (posed)
 		{
 			for (int k = 0; k < 3; k++) { p[k] = b.pose[k]; }
 			yaw = b.pose[3];
+			byaw = yaw;
 		}
 		// the sim's own velocity: the displacement between the two samples around the render tick over their span (world units/s)
 		const double wvx = span > 0 ? (ib->pos[0] - ia->pos[0]) / span * kTickRate : 0.0;

@@ -32,6 +32,7 @@ jobs:
             mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-libvorbis
             mingw-w64-ucrt-x86_64-libogg
+            mingw-w64-ucrt-x86_64-curl
       - name: sokol-shdc
         run: client/tools/get_shdc.sh
       - name: Configure

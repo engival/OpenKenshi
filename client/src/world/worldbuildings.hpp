@@ -565,6 +565,9 @@ public:
 	int layoutPieceInstance(uint64_t building, uint32_t piece) const;
 	// The slot a body in a machine draws at (CHAR_DYNAMIC machine tail, kenshi-2g4v): world point, yaw, the functionality's clip name ("" none)
 	bool machineSlot(uint8_t space, uint64_t building, uint16_t piece, uint8_t slot, double pos[3], double& yaw, std::string& clip) const;
+	// kenshi-mmqt1: a world point in the machine's mesh frame (mesh units, before the part offset: what partGeometry's bounds are in) and the xz / y box of the
+	// machine's drawn parts there; false: the machine is not in this build / not loaded / has no loaded part. `dump machine`'s Bip01-in-the-mesh check.
+	bool machineMeshBox(uint8_t space, uint64_t building, uint16_t piece, const double world[3], double local[3], double mn[3], double mx[3]) const;
 	// The instance a prop (a container) is drawn and picked by and each part's pick box in world space (dev `dump prop ID`)
 	std::string propReport(uint64_t id) const;
 	// drawn: refine each part's box entry against the mesh's own triangles (a round barrel's box corners are not the barrel; k16.2.239.4.1): t is then the
@@ -832,7 +835,7 @@ private:
 	// The building's staircases' flights (ff::Flight), built once from their meshes; null until every staircase mesh is loaded (retry next frame), empty
 	// when the building has no `is stairs` part.
 	const std::vector<ff::Flight>* stairHots(uint32_t building);
-	static bool stairTopStep(const MeshEntry& m, const float offset[3], ff::Flight& flight);	// measure one staircase's flight from its mesh
+	static bool stairTopStep(const MeshEntry& m, const float offset[3], ff::Flight& flight, const std::vector<std::pair<const MeshEntry*, std::array<float, 3>>>& mates);	// measure one staircase's flight from its mesh
 	void updateFocus();
 	void logDrawn();	// one 'drawn:' line per change of the state the building pass draws (kenshi-sq6zz): the cuts' levels, the subject's indoors / roof / outside
 	int shownOf(uint32_t building) const;

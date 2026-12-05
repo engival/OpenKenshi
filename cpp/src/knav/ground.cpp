@@ -4905,7 +4905,7 @@ std::vector<std::array<std::array<double, 3>, 2>> linkEdges(const native::Mesh& 
 	return out;
 }
 
-LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer, const TileLines& tiles, double join, const LatticeLinks* links)
+LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer, const TileLines& tiles, double join, const LatticeLinks* links, const std::function<double(double, double)>& groundY)
 {
 	LatticeStats stats;
 	// The seam's corners are decided once (kenshi-k16.7.422): a corner this mesh was made with on the very point the other mesh had one goes where the
@@ -5462,6 +5462,13 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 				const double len2 = (double)dx * (double)dx + (double)dz * (double)dz;
 				// a part of a split edge runs between cell centres
 				const bool first = isFirst(from, a, b);
+				// (kenshi-k16.7.532) an edge of a ground face that meets no other mesh: its tile-line corners take the ground's height
+				bool onGround = false;
+				if (groundY && !from.linked && wholeOf(from) >= 0 && !m.faces[r.face].top && m.faces[r.face].data != 4 && m.faces[r.face].data != 5)
+				{
+					const native::Edge& whole = m.edges[(std::size_t)wholeOf(from)];
+					onGround = !whole.linked && (whole.oppositeFace < 0 || (!m.faces[(std::size_t)whole.oppositeFace].top && m.faces[(std::size_t)whole.oppositeFace].data != 4 && m.faces[(std::size_t)whole.oppositeFace].data != 5));
+				}
 				const std::array<std::array<double, 2>, 2> ends = { first ? exact[from.a0] : std::array<double, 2>{ (double)q[a].x, (double)q[a].z },
 					first ? exact[m.edges[from.old].b] : std::array<double, 2>{ (double)q[b].x, (double)q[b].z } };
 				const std::vector<std::pair<std::int64_t, std::int64_t>>* list = nullptr;
@@ -5577,7 +5584,7 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 						const double t = (double)(at.x - q[a].x) * (double)dx + (double)(at.z - q[a].z) * (double)dz;
 						if (t <= 0 || t >= len2)
 							continue;
-						const double y = m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t / len2;
+						const double y = onGround ? groundY((double)at.x * cell, (double)at.z * cell) : m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t / len2;
 						// (a corner the edge is already led through on this line is its crossing: the other mesh's, on a doorway edge)
 						bool have = false;
 						for (const auto& [ft, fv] : found)
@@ -5597,7 +5604,8 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 					if (q[v0].x == lastX && q[v0].z == lastZ)
 						continue;	// a second corner over the one just taken (another layer's)
 					std::uint32_t v = v0;
-					const double y = m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t / len2;
+					// (a corner made here on a ground edge is the ground's own height: not moved back onto the edge's plane)
+					const double y = onGround && v0 >= nv ? m.vertices[v0][1] : m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t / len2;
 					if (std::fabs(m.vertices[v0][1] - y) > meet)
 					{
 						const auto [it, fresh] = over.try_emplace({ q[v0].x, q[v0].z, std::llround(y * 1e3) }, (std::uint32_t)m.vertices.size());

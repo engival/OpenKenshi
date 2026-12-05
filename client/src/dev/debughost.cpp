@@ -851,7 +851,19 @@ bool dumpOp(const Context& cx, const std::vector<std::string>& a)
 		const double dxz = std::hypot(node[0] - slot[0], node[2] - slot[2]), dy = node[1] - slot[1];
 		printf("machine %llu building %llu piece %u slot %u resolved %d slot %.2f %.2f %.2f yaw %.2f clip \"%s\" | node %.2f %.2f %.2f dxz %.2f dy %+.2f | Bip01 %.2f %.2f %.2f (%.2f from slot xz) | pose tail %.2f %.2f %.2f yaw %.2f\n", (unsigned long long)id, (unsigned long long)d.mBuilding, (unsigned)d.mPiece, (unsigned)d.mSlot,
 			ok ? 1 : 0, slot[0], slot[1], slot[2], yaw, clip.c_str(), node[0], node[1], node[2], dxz, dy, root[0], root[1], root[2], haveRoot ? std::hypot(root[0] - slot[0], root[2] - slot[2]) : -1.0, d.pose[0], d.pose[1], d.pose[2], d.pose[3]);
-		printf("machine-check %llu %s\n", (unsigned long long)id, ok && dxz < 3.0 && std::fabs(dy) < 2.0 ? "PASS" : "FAIL");
+		// kenshi-mmqt1: Bip01 in the machine's mesh frame (mesh units) against the drawn parts' box: the root must lie inside it in xz (a bed: mid-mattress,
+		// the exe's (-1.4, 6.1, -0.4)). A machine with no loaded part skips the box (reported "n/a").
+		double bl[3] = {}, bmn[3] = {}, bmx[3] = {};
+		const bool haveBox = haveRoot && cx.buildings.machineMeshBox(d.mSpace, d.mBuilding, d.mPiece, root, bl, bmn, bmx);
+		// Tested when the body is on the machine: its root is off the node (a lying clip carries it across the mattress) or the node itself is in the box (a seat).
+		// An operator standing at a node beside the machine (a training dummy, a chopping post) has both false and is not tested.
+		double nl[3] = {}, nmn[3], nmx[3];
+		const bool nodeIn = haveBox && cx.buildings.machineMeshBox(d.mSpace, d.mBuilding, d.mPiece, slot, nl, nmn, nmx) && nl[0] >= nmn[0] && nl[0] <= nmx[0] && nl[2] >= nmn[2] && nl[2] <= nmx[2];
+		const bool onMachine = haveRoot && (std::hypot(root[0] - slot[0], root[2] - slot[2]) > 3.0 || nodeIn);
+		const bool inBox = !haveBox || !onMachine || (bl[0] >= bmn[0] && bl[0] <= bmx[0] && bl[2] >= bmn[2] && bl[2] <= bmx[2]);
+		if (haveBox) { printf("machine-mesh %llu Bip01 in mesh frame %.2f %.2f %.2f box x %.2f..%.2f y %.2f..%.2f z %.2f..%.2f xz %s\n", (unsigned long long)id, bl[0], bl[1], bl[2], bmn[0], bmx[0], bmn[1], bmx[1], bmn[2], bmx[2], !onMachine ? "not tested (stands beside the machine)" : inBox ? "inside" : "OUTSIDE"); }
+		else { printf("machine-mesh %llu n/a (no loaded part or no Bip01)\n", (unsigned long long)id); }
+		printf("machine-check %llu %s\n", (unsigned long long)id, ok && dxz < 3.0 && std::fabs(dy) < 2.0 && inBox ? "PASS" : "FAIL");
 		return true;
 	}
 	if (a.size() == 1 && a[0] == "chars")	// dump chars: every character on the wire (id, name, flags, position, yaw, CHAR_MEDICAL severed part bits, CHAR_STATS goal/strength/encumbrance, the AI tail goal/source/step/target, the stats window tail carry/resist/each skill's bar; stdout)

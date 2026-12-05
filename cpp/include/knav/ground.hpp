@@ -365,7 +365,12 @@ inline bool runsAlong(const std::array<double, 3>& a, const std::array<double, 3
 {
 	return std::fabs((b[0] - a[0]) * dx + (b[2] - a[2]) * dz) >= std::fabs((b[0] - a[0]) * dz - (b[2] - a[2]) * dx);
 }
-LatticeStats latticeMesh(native::Mesh& m, double cell, double meet = 0.101, double layer = 1.0, const TileLines& tiles = {}, double join = 0.04, const LatticeLinks* links = nullptr);
+// `groundY` (kenshi-k16.7.532, helper rule kenshi-k16.7.530 (a)): a corner made where an edge of a ground face crosses a tile line takes the ground's own
+// height at its point, not the edge's interpolated one (a simplified face is up to Params::heightError off the ground: two windows and two tiles then put one
+// y on one point, and a long face over a bay no longer lifts the sea). Only for an edge of a face that is no top and no door, with no link and no top across it:
+// those must meet the other mesh. Empty: every corner interpolates.
+LatticeStats latticeMesh(native::Mesh& m, double cell, double meet = 0.101, double layer = 1.0, const TileLines& tiles = {}, double join = 0.04, const LatticeLinks* links = nullptr,
+	const std::function<double(double, double)>& groundY = {});
 
 // Edges whose opposite's opposite is not themselves, or whose oppositeFace is not the face holding the opposite edge: an invariant of a mesh the weld
 // returns (kenshi-k16.7.228), 0.

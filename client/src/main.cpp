@@ -185,6 +185,7 @@
 #include "host/pick.hpp"
 #include "host/orders.hpp"
 #include "host/hud.hpp"
+#include "host/navgate.hpp"
 #include "host/script.hpp"
 #include "host/logicframe.hpp"
 #include "host/session.hpp"
@@ -3434,14 +3435,14 @@ void start_local_server()
 		fprintf(stderr, "kclient: server %s (%s)\n", exe.c_str(), how.c_str());
 		if (!std::filesystem::exists(exe, ec)) { fprintf(stderr, "kclient: no server binary found: build target ksim_server or set session.server\n"); }
 	}
-#if defined(KCLIENT_DEV_TOOLS) && !defined(_WIN32)
+#if defined(KCLIENT_DEV_TOOLS) && !defined(_WIN32) && !defined(KENSHI_EMBED_SERVER)
 	{
-		// The server reads the shared world nav cache only through KENSHI_NAV_CACHE_SHARED (navigator.cpp): without it every zone
+		// The forked server reads the shared world nav cache only through KENSHI_NAV_CACHE_SHARED (navigator.cpp): without it every zone
 		// the sim reaches is baked live (~3 s) and the sim stalls (kenshi-udal). A set value wins; the child inherits this environment.
-		const char* home = getenv("HOME");
-		const std::string dir = home ? std::string(home) + "/.cache/kenshi/navcache_shared" : std::string();
+		// The combined OpenKenshi binary sets it in every build and gates the start on the tree instead (host/navgate.cpp, below).
 		std::error_code ec;
-		if (!dir.empty() && std::filesystem::is_directory(dir, ec)) { setenv("KENSHI_NAV_CACHE_SHARED", dir.c_str(), 0); }
+		const std::string dir = navgate::cacheRoot();
+		if (!dir.empty() && std::filesystem::is_directory(dir, ec)) { plat::setEnv("KENSHI_NAV_CACHE_SHARED", dir.c_str()); }
 	}
 #endif
 	// The data dir the client resolved, so the server needs no built-in path (kenshi-379.13: the release binary carries none).
@@ -3449,6 +3450,11 @@ void start_local_server()
 	args.push_back(app.opt.data);
 	serverrows::append_flags(args);
 	dev::followServerArgs(args);	// --import-save, --import-report, --paused (side-by-side follow mode, kenshi-cym.40.2.5)
+#ifdef KENSHI_EMBED_SERVER
+	// The world's nav bake first (host/navgate.cpp): the survey, and the missing-navmesh screen when 10 % or more is missing. False: the gate is
+	// working; poll_local_server calls this again when it clears.
+	if (!navgate::pass(args, request_quit)) { return; }
+#endif
 	std::string err;
 	if (!app.server.start(exe, args, err))
 	{
@@ -3467,6 +3473,9 @@ void start_local_server()
 
 void poll_local_server()
 {
+#ifdef KENSHI_EMBED_SERVER
+	if (navgate::active() && navgate::tick()) { start_local_server(); }
+#endif
 	// A link that failed after it opened (bad HELLO, ERROR frame, decode error, drop): the player sees it once (kenshi-k16.2.380).
 	if (app.sim.active() && !app.sim.error().empty())
 	{

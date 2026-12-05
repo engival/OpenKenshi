@@ -6,12 +6,13 @@
 
 One row per town of the townlist, generated from the install (game derived: write OUT.tsv outside the repo). Columns:
   town_id (TOWN sid; a repeat of one record at another place gets `#n`), name, x, z, faction, type, radius, overrides;
-  gates_n, gateways_n, gates: `placement|record|kind|in x,z|out x,z|nearest-centre town|radius-rule town|inner or ring` joined by ` ; `
+  gates_n, gateways_n, gates: `placement|record|kind|in x,z|out x,z|nearest-centre town|radius-rule town|inner or ring|door or nodoor` joined by ` ; `
     (in / out stand 15 u either side of the door slab's centre: the bounding-box centre of the first door's collision placed with the
     gate's transform, as World::gateSites does; the placement origin lies 97-119 u off it on Squin's gates, kenshi-k16.7.463; a gate
     whose door has no collision falls back to the origin);
     (inner: a wall gate whose out point lies 100 u or more inside the polygon of the town's wall pieces, sorted by angle round their centroid,
-    measured along the ray centroid -> out point; needs 4+ wall pieces; gateways are always `ring`; kenshi-k16.7.471);
+    measured along the ray centroid -> out point; needs 4+ wall pieces; gateways are always `ring`; kenshi-k16.7.471;
+    nodoor: the gate record has no `doors` list (Ancient Lab Ramp, Wall B Solo Gate, Lagoon Platform): no door shape, nothing to shut, in / out stand at the placement origin; kenshi-k16.7.478);
   buildings_n, interior_n, doors_n, use_n, buildings: `placement|record|x,z|doors|layout|use` (the placements the sim's radius rule
     gives the town: a record with doors, not a gate or wall piece, not ruined);
   walls_n, wall_cx, wall_cz, wall_rmax, wall_sectors (of 16 around the centroid), walls: `placement|record|x,z`;
@@ -218,7 +219,7 @@ def build(data, gate_at=None):
 			nx, nz = gate_normal(q, door, field(door, 'int', 'door navmesh axis', 0) if door else 0)
 			cx, cz = (door_centre(geo, rec, door, iid, x, z, q) if door else None) or (x, z)
 			gates.append({'pid': pid, 'rec': rec['name'], 'sid': sid, 'kind': 'wall gate' if wall_gate else 'gateway', 'x': x, 'z': z,
-				'in': (cx - GATE_SIDE * nx, cz - GATE_SIDE * nz), 'out': (cx + GATE_SIDE * nx, cz + GATE_SIDE * nz)})
+				'in': (cx - GATE_SIDE * nx, cz - GATE_SIDE * nz), 'out': (cx + GATE_SIDE * nx, cz + GATE_SIDE * nz), 'nodoor': not doors})
 			continue
 		if field(rec, 'string', 'building category') == 'WALLS':
 			owner = bind_radius(towns, x, z, False)
@@ -286,8 +287,8 @@ def build(data, gate_at=None):
 		rows.append({
 			'town_id': t['id'], 'name': t['name'], 'x': fmt(t['x']), 'z': fmt(t['z']), 'faction': t['faction'], 'type': t['type'],
 			'radius': fmt(t['radius']), 'overrides': len(t['overrides']), 'gates_n': gates_n, 'gateways_n': len(t['gateways']),
-			'gates': ' ; '.join('%s|%s|%s|%s,%s|%s,%s|%s|%s|%s' % (g['pid'], g['rec'], g['kind'], fmt(g['in'][0]), fmt(g['in'][1]),
-				fmt(g['out'][0]), fmt(g['out'][1]), g['near']['id'], g['radius_town']['id'] if g['radius_town'] else '-', 'inner' if g['inner'] else 'ring') for g in t['gates'] + t['gateways']),
+			'gates': ' ; '.join('%s|%s|%s|%s,%s|%s,%s|%s|%s|%s|%s' % (g['pid'], g['rec'], g['kind'], fmt(g['in'][0]), fmt(g['in'][1]),
+				fmt(g['out'][0]), fmt(g['out'][1]), g['near']['id'], g['radius_town']['id'] if g['radius_town'] else '-', 'inner' if g['inner'] else 'ring', 'nodoor' if g['nodoor'] else 'door') for g in t['gates'] + t['gateways']),
 			'buildings_n': len(t['buildings']), 'interior_n': sum(1 for b in t['buildings'] if b[7]), 'doors_n': sum(b[4] for b in t['buildings']),
 			'use_n': use,
 			'buildings': ' ; '.join('%s|%s|%s,%s|%d|%s|%d' % (b[0], b[1], fmt(b[2]), fmt(b[3]), b[4], b[5], b[6]) for b in t['buildings']),

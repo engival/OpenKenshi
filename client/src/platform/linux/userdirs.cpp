@@ -38,6 +38,11 @@ std::string userCacheDir()
 	return xdg.empty() ? home() + "/.cache" : xdg;
 }
 
+std::string navCacheDir()
+{
+	return userCacheDir() + "/kenshi/navcache_shared";
+}
+
 std::string userDataDir()
 {
 	const std::string xdg = env("XDG_DATA_HOME");

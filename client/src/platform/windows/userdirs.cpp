@@ -40,6 +40,11 @@ std::string userCacheDir()
 	return localAppData() + "/OpenKenshi/cache";
 }
 
+std::string navCacheDir()
+{
+	return localAppData() + "/OpenKenshi/navcache_shared";
+}
+
 std::string userDataDir()
 {
 	return localAppData() + "/OpenKenshi/data";
