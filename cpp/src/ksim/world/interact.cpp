@@ -1489,9 +1489,8 @@ Simulation::Storage Simulation::findStorage(std::uint64_t id) const
 
 bool Simulation::reachesCharacter(const state::Fighter& who, const state::Fighter& target) const
 {
-	const RaceCombat* race = combat_ != nullptr ? combat_->data().race(target.raceSid) : nullptr;
-	const double reach = characterReach((race != nullptr ? race->footprintRadius : 2.6) * target.bodyScale(), target.dead || target.unconscious || target.down || target.carriedBy != 0, !who.walking());
-	return std::hypot(who.x - target.x, who.z - target.z) < reach && characterReachY(who.y - target.y);
+	// m = 2 only for what FUN_1407d1440 skips (rwh.317: carried or ragdolled = KO'd / dead); a conscious crawler (`down`) is m = 3.
+	return std::hypot(who.x - target.x, who.z - target.z) < lockReach(target, !who.walking()) && characterReachY(who.y - target.y);
 }
 
 bool Simulation::inStorageReach(const state::Fighter& who, const Storage& storage) noexcept

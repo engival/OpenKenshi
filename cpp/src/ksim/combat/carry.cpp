@@ -741,10 +741,8 @@ void Simulation::stepIntruders()
 	flecs::world& ecs = ecsMutable();
 	const std::uint64_t now = clockTick();
 	const auto& members = combat_->members();
-	// The scorer's kReach: the member stands at the body (the same 4 u the slave chain's planner uses). The lift starts at the interact
-	// order's own reach: a body inside a building whose inside the walk cannot enter (the Hub Bar's) stops 7 u short, and the lift still
-	// happens from there - the exe's isAtLocation is the plan's, the interact's reach is the lift's.
-	constexpr double kBodyReach = 4.0;
+	// The body's reach is the generic character reach (reachesCharacter, rwh.317). The outside point's arrival is the walk's own: this tolerance.
+	constexpr double kDropArrive = 4.0;
 
 	// The running take-outs: the goal's G4 chain drives them (task CH; dt24_223). 67 Running is the walk, 68 LIFT_PERSON the lift
 	// (beginInteract / stepCarry), the 223 goal node pops, and 224 - planned once the body is in the arms - is the moveTo outside,
@@ -969,9 +967,9 @@ void Simulation::stepIntruders()
 				const double tx = take.dropSet ? take.dropX : body->x;
 				const double tz = take.dropSet ? take.dropZ : body->z;
 				// The outside walk runs (274's mode 2) and the walker lands it up to 2 footprints short of its end (the stuck-arrival rule, 4.5 u here,
-				// over kBodyReach): its own arrival (kClearArrived, reset at the install) ends the step, or the guard stood there for ever.
+				// over kDropArrive): its own arrival (kClearArrived, reset at the install) ends the step, or the guard stood there for ever.
 				const bool walkArrived = take.dropSet && f.clearWhy == state::Fighter::kClearArrived;
-				if (!f.walking() && (take.dropSet ? (walkArrived || std::hypot(f.x - tx, f.z - tz) <= kBodyReach) : reachesCharacter(f, *body)))
+				if (!f.walking() && (take.dropSet ? (walkArrived || std::hypot(f.x - tx, f.z - tz) <= kDropArrive) : reachesCharacter(f, *body)))
 				{
 					++take.step;
 					continue;
@@ -1243,9 +1241,6 @@ void Simulation::stepSlaveTrade()
 		return;
 	flecs::world& ecs = ecsMutable();
 	const auto& members = combat_->members();
-	constexpr double kChainReach = 4.0; // the scorer's kReach: the member is at the body
-	// A conscious body (a crawler the squad shot down) keeps its collision footprint: its carrier stops about 6.5 u from it (kenshi-k16.6.28).
-	constexpr double kAwakeBodyReach = 8.0;
 	// The chain's own timings (5.8; OURS where marked): the "Restraining" bar is 12 s (kRestrainSeconds, rwh.89); a step
 	// that has not finished this much longer ends the chain rather than leaving a member waiting for ever (no terminal state).
 	constexpr double kStepGiveUpSeconds = 600.0;
@@ -1499,7 +1494,7 @@ void Simulation::stepSlaveTrade()
 				const double tz = toCage ? (bedGoal ? cage->z : caged.z) : body->z;
 				const double ty = toCage ? cage->y : body->y;
 				const double reach = toCage && gameData_ != nullptr
-					? (bedGoal ? functionalityReach(*gameData_, cage->record, putFunction, true) : caged.reach) : (body->unconscious ? kChainReach : kAwakeBodyReach);
+					? (bedGoal ? functionalityReach(*gameData_, cage->record, putFunction, true) : caged.reach) : lockReach(*body, true);
 				// The vertical gate applies to the body (rwh127 s2), not to the cage's own reach.
 				const bool sameLevel = toCage || characterReachY(f.y - body->y);
 				if (!f.walking() && sameLevel && std::hypot(f.x - tx, f.z - tz) <= reach)
@@ -1516,9 +1511,9 @@ void Simulation::stepSlaveTrade()
 				const bool noCloser = runTo(id, tx, ty, tz);
 				// A route that ends where the member stands, short of the body (the goal is over no ground: a partial path), is the exe's failed
 				// request too (it accepts only "goal reached", move_unreachable.md): not a wait of the 600 s give-up.
-				if (noCloser && !toCage && (!sameLevel || std::hypot(f.x - tx, f.z - tz) > kAwakeBodyReach))
+				if (noCloser && !toCage && (!sameLevel || std::hypot(f.x - tx, f.z - tz) > reach))
 					moveFailed = true;
-				if (noCloser && !toCage && sameLevel && std::hypot(f.x - tx, f.z - tz) <= kAwakeBodyReach)
+				if (noCloser && !toCage && sameLevel && std::hypot(f.x - tx, f.z - tz) <= reach)
 				{
 					++r.step;
 					changed = true;
@@ -1863,9 +1858,8 @@ void Simulation::stepCorpsePot()
 {
 	if (combat_ == nullptr || combat_->empty())
 		return;
-	// The scorer's kReach: the member stands at the body. The feed's reach is the machine's own (its functionality `use range` x 2 at
-	// rest, interact.cpp functionalityReach), the same gate the put-in uses.
-	constexpr double kBodyReach = 4.0;
+	// The body's reach is the generic character reach (lockReach, rwh.317). The feed's reach is the machine's own (its functionality
+	// `use range` x 2 at rest, interact.cpp functionalityReach), the same gate the put-in uses.
 	// A chain that has not finished this long after its walk started is let go rather than leaving a member holding a corpse for
 	// ever (stepSlaveTrade's give-up; OURS).
 	constexpr double kGiveUpSeconds = 600.0;
@@ -1937,7 +1931,7 @@ void Simulation::stepCorpsePot()
 		const DisposalSite* pot = r.target.kind == static_cast<std::uint8_t>(routines::SiteKind::Disposal)
 			? world_.disposalSite(r.target.object) : nullptr;
 		const double potReach = pot != nullptr && gameData_ != nullptr && !pot->recordSid.empty()
-			? functionalityReach(*gameData_, pot->recordSid, routines::kFunctionDisposal, true) : kBodyReach;
+			? functionalityReach(*gameData_, pot->recordSid, routines::kFunctionDisposal, true) : kInteractReach;
 		const auto end = [&](const char* why)
 		{
 			state::Fighter* live = combat_->find(id);
@@ -2008,7 +2002,7 @@ void Simulation::stepCorpsePot()
 				const double tx = toPot ? pot->x : body->x;
 				const double tz = toPot ? pot->z : body->z;
 				const double ty = toPot ? pot->y : body->y;
-				const double reach = toPot ? potReach : kBodyReach;
+				const double reach = toPot ? potReach : lockReach(*body, true);
 				if (!f.walking() && std::hypot(f.x - tx, f.z - tz) <= reach)
 				{
 					++r.step;
@@ -2048,7 +2042,7 @@ void Simulation::stepCorpsePot()
 				changed = true;
 				if (carry != nullptr || actor.has<state::InteractTask>())
 					break; // under way (or the order is)
-				if (f.walking() || std::hypot(f.x - body->x, f.z - body->z) > kBodyReach)
+				if (f.walking() || !reachesCharacter(f, *body))
 					break; // still on the way (the walk above)
 				beginInteract(id, bodyId, static_cast<std::uint8_t>(InteractAction::Carry), 0, {}, true);
 				break;

@@ -220,9 +220,10 @@ static const dev::BuildHooks& build_hooks()
 			o.nodesPass = l.nodesPass; o.verdict = l.verdict; o.chars = l.chars;
 			return o;
 		};
-		k.flat = [] { const buildmode::Probe::Flat f = buildmode::flat(); return dev::BuildHooks::Flat{ f.sid, f.parts, f.L, f.U, f.tol, f.scale }; };
+		k.flat = [] { const buildmode::Probe::Flat f = buildmode::flat(); return dev::BuildHooks::Flat{ f.sid, f.parts, f.L, f.U, f.tol, f.scale, f.list }; };
 		k.force = [](const std::string& sid) { buildmode::force(sid); };
 		k.setHeight = [](double h) { buildmode::setHeight(h); };
+		k.setSlope = [](double f) { buildmode::setSlope(f); };
 		return k;
 	}();
 	return h;

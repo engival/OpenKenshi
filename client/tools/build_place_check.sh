@@ -118,6 +118,24 @@ grep -E '^(build:|pbuilding |ptask |click hint|sim click|REJECTED)' "$OUT/run.lo
 } > "$OUT/script_chars.txt"
 HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_chars.txt" > "$OUT/run_chars.log" 2>&1 || true
 grep -E '^build: (dump: open|chars)' "$OUT/run_chars.log" | paste - - > "$OUT/chars.txt" || true
+# third run (kenshi-5awtn.7, kenshi-rwh.413): the ghost upright (build slope 0) at its lowest altitude over a standing Greenlander (51521, ground, 17 u hull) 12 u under its
+# parts: the part boxes sit at the mesh box centres above the ghost origin (+41.40 / +36.55 on an untilted ghost), half-extents unscaled, the standing body is not blocked
+cat > "$OUT/script_flat.txt" <<EOS
+402 set pos -50640,-935
+403 set alt 200
+404 set yaw 0
+405 set pitch -70
+421 build open
+422 build pick Small Shack
+423 build slope 0
+430 build height -100
+500 mouse pos 640 360
+720 mouse pos 720 340
+740 build dump
+745 quit
+EOS
+HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_flat.txt" > "$OUT/run_flat.log" 2>&1 || true
+grep -E '^build: (dump: open|chars)' "$OUT/run_flat.log" | paste - - > "$OUT/flat.txt" || true
 cat "$OUT/build.txt"
 fail=0
 chk() { grep -q -E "$2" "$OUT/build.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
@@ -134,6 +152,21 @@ cchk() { grep -q -E "$2" "$OUT/chars.txt" || { echo "build_place_check: FAIL: $1
 cchk "red when a standing character's box overlaps a footprint part" "state 2 .*blocked by [0-9]+ part [0-9]+ gap -[0-9.]+"
 cchk "not red just outside the part box, inside the old 2.5 u margin" "state [01] .*none bodies [0-9]+ skipped.* nearest gap (0\\.[1-9]|1\\.[0-9]|2\\.[0-4])"
 # a KO'd character is skipped by the test (the dump counts it: skipped(carried/KO/dead)); no cheap scenario puts one under a ghost: see the close report
+# the upright ghost at its lowest altitude: the part boxes at the mesh centres (rwh413: +41.40 the walls, +36.55 the upper black walls), unscaled halves, the body 17 u tall not blocked
+fchk() { grep -q -E "$2" "$OUT/flat.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
+fchk "upright ghost: walls part centre 41.40 over the ghost origin, half 37.94 21.32 63.53" 'Exterior_WALLS.mesh c [-0-9.]+ [-0-9.]+ [-0-9.]+ \(\+41\.40\) half 37\.94 21\.32 63\.53'
+fchk "upright ghost: upper black walls centre 36.55 over the origin, half 34.23 17.18 58.49" 'BLACK_UPPER.mesh c [-0-9.]+ [-0-9.]+ [-0-9.]+ \(\+36\.55\) half 34\.23 17\.18 58\.49'
+fchk "a standing human under the parts is not blocked" 'chars: none bodies [0-9]+ skipped'
+python3 -I - "$OUT/flat.txt" <<'EOP' || { echo "build_place_check: FAIL: the nearest gap is not the lowest part face over the body top"; fail=1; }
+import re, sys
+t = open(sys.argv[1]).read()
+gap = float(re.search(r'nearest gap (-?[0-9.]+) \(\d+ body [-0-9.]+ [-0-9.]+ [-0-9.]+ \.\. [-0-9.]+ ([-0-9.]+)', t).group(1))
+top = float(re.search(r'nearest gap -?[0-9.]+ \(\d+ body [-0-9.]+ [-0-9.]+ [-0-9.]+ \.\. [-0-9.]+ ([-0-9.]+)', t).group(1))
+bottoms = [float(c) - float(h) for c, h in re.findall(r'part \d \S+ c [-0-9.]+ ([-0-9.]+) [-0-9.]+ \(\+[0-9.]+\) half [0-9.]+ ([0-9.]+) ', t)]
+want = min(bottoms) - top
+print("flat: nearest gap %.2f, lowest part face minus body top %.2f" % (gap, want))
+sys.exit(0 if abs(gap - want) < 0.3 else 1)	# 0.3: the dump prints one decimal on the centre
+EOP
 chk "confirm sends one build_place" 'confirm: 1 build_place sent of 1 placed'
 chk "the sim's BUILDING record arrives" 'pbuilding .*TwoStorey.* drawn 1'
 chk "the Storm House's window on a flat plane is 45 wide (note: W = 0 - (-45))" 'flat: 3384-TwoStorey.mod parts 3 .* W 45\.00 '

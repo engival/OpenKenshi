@@ -49,12 +49,13 @@ struct Probe
 		int nodesPass = 0;
 		std::string verdict, chars;	// chars: the characters-in-the-way test (kenshi-rwh.412): the blocker, the parts tested
 	} lim;
-	struct Flat { std::string sid; size_t parts = 0; double L = 0, U = 0, tol = 0, scale = 1; };
+	struct Flat { std::string sid; size_t parts = 0; double L = 0, U = 0, tol = 0, scale = 1; std::vector<std::string> list; };
 };
 Probe probe();
 Probe::Flat flat();	// the cursor record's window on a perfectly flat plane
 void setYaw(double deg);
 void force(const std::string& sid);	// dev: ghost a record the window does not list (locked); Confirm would still be refused by the sim
 void setHeight(double h);
+void setSlope(double f);	// dev: the tilt factor (0: the ghost stays upright on a slope)
 
 }

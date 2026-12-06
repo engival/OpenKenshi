@@ -63,11 +63,13 @@ bool ensureBuilding(ResidentData& data, const World& world, flecs::world& ecs, c
 
 namespace {
 
-// The scorer's kReach: the member stands at the body.
+// A character body's reach is the generic rule (reachesCharacter, rwh.317). This is the walk-end tolerance on a point (a search spot, a
+// door, a route's last point): the walker's arrival, not a target reach.
 constexpr double kHomePointRadius = 200.0; // the town point's spread (dt33: Town vf+0x290's 200.0)
 constexpr double kHomeEpochSeconds = 60.0; // UNSURE: the town point's refresh clock
 constexpr double kHomeBox = 5000.0; // no home town: +-5000 per axis
-constexpr double kBodyReach = 4.0;
+constexpr double kWalkEnd = 4.0;
+constexpr double kCageUseRangeMissing = 20.0; // a cage record with no `use range` (functionalityReach's own default; UNSURE)
 // Watchers (183 / 260) walking to one body each take their own spot along the nearest reachable edge, this far apart (a body's R = 8).
 constexpr double kWatchSpread = 8.0;
 // 128 / 127: the distance to the destination point that counts as arrived (the mover's radius is unread, UNSURE).
@@ -935,7 +937,7 @@ void Simulation::stepWorldTasks()
 		const Route route = routeRetry(id, f, {target.x, target.y, target.z}, true);
 		if (!route.found || route.points.empty())
 			return false; // no way this second: it stands and tries again next second (never a terminal state)
-		if (std::hypot(route.points.back().x - f.x, route.points.back().z - f.z) <= kBodyReach)
+		if (std::hypot(route.points.back().x - f.x, route.points.back().z - f.z) <= kWalkEnd)
 			return true; // the nearest reachable point is where it stands: the task's own arrival test takes it from here
 		std::vector<state::RoutePoint> points;
 		for (std::size_t p = 0; p < route.points.size(); ++p)
@@ -963,7 +965,7 @@ void Simulation::stepWorldTasks()
 		const Route route = routeRetry(id, f, {toX, toY, toZ}, true);
 		if (!route.found || route.points.empty())
 			return false; // no way this second: it stands and tries again next second
-		if (std::hypot(route.points.back().x - f.x, route.points.back().z - f.z) <= kBodyReach)
+		if (std::hypot(route.points.back().x - f.x, route.points.back().z - f.z) <= kWalkEnd)
 			return false; // arrived as near as the mesh allows
 		std::vector<state::RoutePoint> points;
 		for (std::size_t p = 0; p < route.points.size(); ++p)
@@ -1532,7 +1534,7 @@ void Simulation::stepWorldTasks()
 					continue;
 				}
 				const worldres::SearchSpot& spot = route[r.searchPoint];
-				if (!f.walking() && std::hypot(f.x - spot.x, f.z - spot.z) <= kBodyReach)
+				if (!f.walking() && std::hypot(f.x - spot.x, f.z - spot.z) <= kWalkEnd)
 				{
 					// Arrived: look around for a few seconds (a turn away from the approach), then the next point.
 					RngStream look(streamSeed(streamSeed(streamSeed(seed_, kSearchStream), static_cast<std::size_t>(diceKey)),
@@ -1783,7 +1785,7 @@ void Simulation::stepWorldTasks()
 			{
 				if (actor.has<state::InteractTask>())
 					continue; // the lift's timer runs (interact.cpp)
-				if (!f.walking() && std::hypot(f.x - body->x, f.z - body->z) <= kBodyReach)
+				if (!f.walking() && reachesCharacter(f, *body))
 				{
 					beginInteract(id, r.chainTarget, static_cast<std::uint8_t>(InteractAction::Carry), 0, {}, true);
 					std::ostringstream line;
@@ -2068,7 +2070,7 @@ void Simulation::stepWorldTasks()
 				mirrorFighter(id);
 				continue;
 			}
-			if (!f.walking() && std::hypot(f.x - body->x, f.z - body->z) <= kBodyReach)
+			if (!f.walking() && reachesCharacter(f, *body))
 			{
 				beginInteract(id, r.chainTarget, static_cast<std::uint8_t>(InteractAction::Carry), 0, {}, true);
 				actor.remove<state::Routine>();
@@ -2092,7 +2094,7 @@ void Simulation::stepWorldTasks()
 			}
 			if (r.chainElapsed < 0.0)
 			{
-				if (!f.walking() && std::hypot(f.x - body->x, f.z - body->z) <= kBodyReach)
+				if (!f.walking() && reachesCharacter(f, *body))
 				{
 					f.clearRoute();
 					f.forwardSpeed = 0.0;
@@ -2333,7 +2335,7 @@ void Simulation::stepWorldTasks()
 				endTask();
 				continue;
 			}
-			if (!f.walking() && std::hypot(f.x - body->x, f.z - body->z) <= kBodyReach)
+			if (!f.walking() && reachesCharacter(f, *body))
 			{
 				const std::uint64_t cage = body->cageBuilding;
 				if (stepLockTask(id, routines::task::ReleasePrisoner, r.chainTarget) == LockStep::Done)
@@ -2475,7 +2477,7 @@ void Simulation::stepWorldTasks()
 				continue;
 			}
 			const double reach = gameData_ != nullptr && !cage->record.empty()
-				? functionalityReach(*gameData_, cage->record, routines::kFunctionCage, !f.walking()) : kBodyReach;
+				? functionalityReach(*gameData_, cage->record, routines::kFunctionCage, !f.walking()) : kCageUseRangeMissing;
 			if (!f.walking() && std::hypot(f.x - cage->x, f.z - cage->z) > reach)
 			{
 				if (inSlice(now, id))
@@ -2531,7 +2533,7 @@ void Simulation::stepWorldTasks()
 			{
 				if (actor.has<state::InteractTask>())
 					continue; // the lift's timer runs (interact.cpp)
-				if (!f.walking() && std::hypot(f.x - body->x, f.z - body->z) <= kBodyReach)
+				if (!f.walking() && reachesCharacter(f, *body))
 				{
 					beginInteract(id, r.chainTarget, static_cast<std::uint8_t>(InteractAction::Carry), 0, {}, true);
 					{
@@ -2608,7 +2610,7 @@ void Simulation::stepWorldTasks()
 			}
 			if (actor.has<state::InteractTask>())
 				continue; // the lift's timer runs (interact.cpp)
-			if (!f.walking() && std::hypot(f.x - body->x, f.z - body->z) <= kBodyReach)
+			if (!f.walking() && reachesCharacter(f, *body))
 			{
 				beginInteract(id, r.chainTarget, static_cast<std::uint8_t>(InteractAction::Carry), 0, {}, true);
 				{
@@ -2640,7 +2642,7 @@ void Simulation::stepWorldTasks()
 			}
 			if (r.chainElapsed < 0.0)
 			{
-				if (!f.walking() && std::hypot(f.x - body->x, f.z - body->z) <= kBodyReach)
+				if (!f.walking() && reachesCharacter(f, *body))
 				{
 					f.clearRoute();
 					f.forwardSpeed = 0.0;
@@ -3157,7 +3159,7 @@ void Simulation::stepWorldTasks()
 				endTask();
 				continue;
 			}
-			if (std::hypot(f.x - entry->x, f.z - entry->z) > kBodyReach)
+			if (std::hypot(f.x - entry->x, f.z - entry->z) > kWalkEnd)
 			{
 				if (inSlice(now, id))
 					walkToPoint(id, entry->x, entry->z);
@@ -3207,7 +3209,7 @@ void Simulation::stepWorldTasks()
 			if (r.holdUntil == 0)
 			{
 				const std::array<double, 2> door = doorOf(*site);
-				if (!f.walking() && std::hypot(f.x - door[0], f.z - door[1]) <= kBodyReach)
+				if (!f.walking() && std::hypot(f.x - door[0], f.z - door[1]) <= kWalkEnd)
 				{
 					f.clearRoute();
 					f.forwardSpeed = 0.0;
@@ -3287,7 +3289,7 @@ void Simulation::stepWorldTasks()
 			mirrorFighter(id);
 			continue;
 		}
-		if (!f.walking() && std::hypot(f.x - body->x, f.z - body->z) > kBodyReach)
+		if (!f.walking() && !reachesCharacter(f, *body))
 		{
 			// A walk that ends where the looter stands, within kOffMeshLootReach of the body, is at the nearest walkable point to a body that
 			// lies off the mesh: it loots from there. Otherwise it walks, and after kGiveUpSeconds it gives up with a logged reason.

@@ -552,7 +552,7 @@ public:
 	// The record's footprint parts (BUILDING_PART `affects footprint`; build mode's per-part placement tests, kenshi-v6h1f): each one's mesh box in the record's own frame
 	// (upright, scale 1: the mesh box moved by the part's offset) with its `above ground`, `footprint vertical` and `ground type`. False when the record has no shell or
 	// one of its footprint parts' meshes is not loaded yet (the test then waits); true with an empty list when no part affects the footprint.
-	struct ShellPart { double lo[3], hi[3]; bool above; double fv; int groundType; };
+	struct ShellPart { double lo[3], hi[3]; bool above; double fv; int groundType; std::string mesh; };
 	bool shellFootprintParts(const std::string& sid, std::vector<ShellPart>& out) const;
 	// The record's use nodes (position in the record's frame, record units): BuildingSet::Shell's range of BuildingSet::nodes
 	std::vector<std::array<double, 3>> shellNodes(const std::string& sid) const;

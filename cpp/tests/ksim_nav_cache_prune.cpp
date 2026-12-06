@@ -26,16 +26,29 @@ int main()
 		if (!fs::create_directory(root))
 			throw test::Failure("temp dir exists: " + root.string());
 		const auto now = fs::file_time_type::clock::now();
+		// The trees' ages are faked by setting a directory's mtime. MinGW's libstdc++ cannot (Windows CI: "cannot set file time:
+		// Permission denied", kenshi-k16.15.153): there the test skips rather than fails.
+		const auto age = [&root](const fs::path& dir, fs::file_time_type stamp)
+		{
+			std::error_code error;
+			fs::last_write_time(dir, stamp, error);
+			if (error)
+			{
+				std::cout << "ksim_nav_cache_prune: skipped, a directory's mtime cannot be set here (" << error.message() << ")\n";
+				fs::remove_all(root, error);
+				std::exit(77);
+			}
+		};
 		// w5 oldest .. w9 newest, but w5 is the tree in use: touching it on open makes it the newest.
 		for (int i = 5; i <= 9; ++i)
 		{
 			const fs::path tree = root / ("w" + std::to_string(i) + "_00ab12cd");
 			fs::create_directories(tree / "zones");
 			std::ofstream(tree / "zones" / "z.bin") << "x";
-			fs::last_write_time(tree, now - std::chrono::hours(100 - i));
+			age(tree, now - std::chrono::hours(100 - i));
 		}
 		fs::create_directories(root / "w4_0123456789ab_00ab12cd"); // the srcHash form (kenshi-k16.6.814): pruned too
-		fs::last_write_time(root / "w4_0123456789ab_00ab12cd", now - std::chrono::hours(200));
+		age(root / "w4_0123456789ab_00ab12cd", now - std::chrono::hours(200));
 		fs::create_directories(root / "keepme");
 		fs::create_directories(root / "w3_notahexZZ");
 		std::ofstream(root / "w2_00ab12cd") << "a file, not a tree";

@@ -2385,6 +2385,7 @@ add_executable(ksim_nav_cache_prune tests/ksim_nav_cache_prune.cpp)
 target_link_libraries(ksim_nav_cache_prune PRIVATE ksim)
 kdata_warnings(ksim_nav_cache_prune)
 add_test(NAME ksim_nav_cache_prune COMMAND ksim_nav_cache_prune)
+set_tests_properties(ksim_nav_cache_prune PROPERTIES SKIP_RETURN_CODE 77) # no settable directory mtime (MinGW)
 
 # The nav cache's canary: a fresh bake of one zone, its digest pinned beside kNativeCacheRecipe (kenshi-k16.7.67).
 add_executable(ksim_nav_cache_canary tests/ksim_nav_cache_canary.cpp)

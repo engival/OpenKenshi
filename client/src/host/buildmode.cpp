@@ -94,7 +94,7 @@ const Footprint& footprint(const std::string& sid)
 	{
 		buildlimits::Part q;
 		for (int a = 0; a < 3; a++) { q.lo[a] = p.lo[a]; q.hi[a] = p.hi[a]; }
-		q.above = p.above; q.fv = p.fv; q.groundType = p.groundType;
+		q.above = p.above; q.fv = p.fv; q.groundType = p.groundType; q.mesh = p.mesh;
 		f.parts.push_back(q);
 	}
 	if (!f.parts.empty())	// the tilt's four corners and the characters' footprint: the footprint parts' box
@@ -242,6 +242,21 @@ bool charsInWay(const Footprint& f)
 	buildlimits::Pose pose;
 	for (int i = 0; i < 3; i++) { pose.pos[i] = cursor.pos[i]; }
 	for (int i = 0; i < 4; i++) { pose.q[i] = cursor.quat[i]; }
+	// where the parts are: world centre (and its height over the ghost origin) and half extents (the scale is not on the half)
+	std::string suffix;
+	{
+		char g[80];
+		snprintf(g, sizeof g, " | ghost y %.2f scale %.2f", pose.pos[1], lim.rec.scale);
+		suffix = g;
+		for (size_t k = 0; k < f.parts.size() && k < 4; k++)
+		{
+			double c[3], h[3];
+			buildlimits::partBox(f.parts, pose, lim.rec.scale, k, c, h);
+			char pb[240];
+			snprintf(pb, sizeof pb, " | part %zu %s c %.1f %.1f %.1f (+%.2f) half %.2f %.2f %.2f", k, f.parts[k].mesh.c_str(), c[0], c[1], c[2], c[1] - pose.pos[1], h[0], h[1], h[2]);
+			suffix += pb;
+		}
+	}
 	int tested = 0, skipped = 0, skippedOver = 0;
 	double nearest = 1e30, nlo[3] = {}, nhi[3] = {};
 	uint64_t nid = 0;
@@ -263,23 +278,14 @@ bool charsInWay(const Footprint& f)
 			if (gap > 0) { continue; }
 			char b[200];
 			snprintf(b, sizeof b, "blocked by %llu part %zu gap %.2f body %.1f %.1f %.1f .. %.1f %.1f %.1f", (unsigned long long)id, k, gap, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
-			lim.chars = b;
+			lim.chars = b + suffix;
 			return true;
 		}
 	}
 	char b[260];
 	snprintf(b, sizeof b, "none bodies %d skipped(carried/KO/dead) %d of which overlapping %d parts %zu nearest gap %.2f (%llu body %.1f %.1f %.1f .. %.1f %.1f %.1f)", tested, skipped, skippedOver, f.parts.size(), nearest > 1e29 ? -1.0 : nearest, (unsigned long long)nid, nlo[0], nlo[1], nlo[2], nhi[0], nhi[1], nhi[2]);
 	lim.chars = b;
-	for (size_t k = 0; k < f.parts.size() && k < 4; k++)	// where the parts are: world centre and half extents (scale applied)
-	{
-		const auto& p = f.parts[k];
-		const double m[3] = { (p.lo[0] + p.hi[0]) * 0.5 * lim.rec.scale, (p.lo[1] + p.hi[1]) * 0.5 * lim.rec.scale, (p.lo[2] + p.hi[2]) * 0.5 * lim.rec.scale };
-		double r[3];
-		buildlimits::rotate(pose.q, m, r);
-		char pb[120];
-		snprintf(pb, sizeof pb, " | part %zu c %.1f %.1f %.1f half %.1f %.1f %.1f", k, pose.pos[0] + r[0], pose.pos[1] + r[1], pose.pos[2] + r[2], (p.hi[0] - p.lo[0]) * 0.5 * lim.rec.scale, (p.hi[1] - p.lo[1]) * 0.5 * lim.rec.scale, (p.hi[2] - p.lo[2]) * 0.5 * lim.rec.scale);
-		lim.chars += pb;
-	}
+	lim.chars += suffix;
 	return false;
 }
 
@@ -613,6 +619,13 @@ Probe::Flat flat()
 	buildlimits::Pose p;
 	p.pos[1] = 1000;
 	const buildlimits::Window w = buildlimits::window(f.parts, r, p, [](double, double) { return 1000.0; });	// a perfectly flat plane at y 1000
+	for (size_t k = 0; k < f.parts.size(); k++)
+	{
+		const auto& q = f.parts[k];
+		char b[320];
+		snprintf(b, sizeof b, "%zu %s lo %.2f %.2f %.2f hi %.2f %.2f %.2f above %d fv %.2f", k, q.mesh.c_str(), q.lo[0], q.lo[1], q.lo[2], q.hi[0], q.hi[1], q.hi[2], q.above ? 1 : 0, q.fv);
+		o.list.push_back(b);
+	}
 	o.sid = cursorSid; o.parts = f.parts.size(); o.L = w.L; o.U = w.U; o.tol = r.tol; o.scale = r.scale;
 	return o;
 }
@@ -621,5 +634,6 @@ void force(const std::string& sid) { forcedSid = sid; want(); }
 void setHeight(double h) { heightOffset = h; }
 
 void setYaw(double deg) { yaw = deg * kPi / 180; }
+void setSlope(double f) { slope = std::clamp(f, 0.0, 1.0); }
 
 }

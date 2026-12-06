@@ -24,12 +24,17 @@ struct FnWorld final : goap::World
 	bool holds(goap::Sym sym, std::uint64_t target, double x, double z) const override { return eval(sym, target, x, z); }
 };
 
-// The member's reach on the plan's position: at the body it is the chain's own 4 u (carry.cpp kChainReach); at a cage it is the
-// piece's functionality `use range` x2, the same gate the put-in uses (interact.cpp functionalityReach, task BY).
-constexpr double kChainReach = 4.0;
-constexpr double kAwakeBodyReach = 8.0; // carry.cpp: a conscious body keeps its footprint (kenshi-k16.6.28)
+// The walk-end tolerance on a plan position that is not a body (the outside point, a shop): the walker's arrival, not a target reach.
+constexpr double kWalkEnd = 4.0;
 
 } // namespace
+
+// The member's reach on the plan's position (isAtLocation, rwh.317): at the body it is the character reach (lockReach: R + 7 m, m 2 for a
+// KO'd / dead / carried body, else 3; x2 once the member stands still); any other plan position is the walk-end tolerance.
+double Simulation::planReach(const state::Fighter& self, const state::Fighter* body, double x, double z) const
+{
+	return body != nullptr && std::hypot(body->x - x, body->z - z) < 0.5 ? lockReach(*body, !self.walking()) : kWalkEnd;
+}
 
 goap::Plan Simulation::planSlaveChain(std::uint64_t actor, std::uint16_t goal, std::uint64_t body,
 	const routines::Site* cage) const
@@ -40,7 +45,7 @@ goap::Plan Simulation::planSlaveChain(std::uint64_t actor, std::uint16_t goal, s
 		return {};
 	double x = 0.0;
 	double z = 0.0;
-	double reach = kChainReach;
+	double reach = kWalkEnd;
 	bool cageFree = false;
 	std::uint64_t cageObject = 0;
 	std::uint16_t cageSlot = 0;
@@ -53,14 +58,14 @@ goap::Plan Simulation::planSlaveChain(std::uint64_t actor, std::uint16_t goal, s
 		z = entry->z;
 		reach = gameData_ != nullptr ? functionalityReach(*gameData_, entry->record,
 										cage->kind == routines::SiteKind::Bed ? routines::kFunctionBed : routines::kFunctionCage, true)
-									 : kChainReach;
+									 : kWalkEnd;
 		cageFree = true;
 		cageObject = cage->object;
 		cageSlot = cage->slot;
 	} else if (dude != nullptr) {
 		x = dude->x;
 		z = dude->z;
-		reach = dude->unconscious ? kChainReach : kAwakeBodyReach;
+		reach = lockReach(*dude, true);
 	}
 	// An arm that is not severed (FighterPart type 2); a race with no arm part at all can lift.
 	bool anyArm = false;
@@ -240,7 +245,7 @@ goap::Plan Simulation::planIntruder223(std::uint64_t actor, std::uint64_t body) 
 	{
 		switch (sym)
 		{
-		case goap::Sym::AtLocation: return std::hypot(self->x - px, self->z - pz) <= kChainReach;
+		case goap::Sym::AtLocation: return std::hypot(self->x - px, self->z - pz) <= planReach(*self, dude, px, pz);
 		case goap::Sym::HasOneWorkingArm: return workingArm;
 		case goap::Sym::IsMovementAllowed: return !self->dead && !self->unconscious && !self->down && self->cageBuilding == 0;
 		case goap::Sym::IsTargetDown: return !dude->dead && (dude->down || dude->unconscious);
@@ -279,7 +284,7 @@ goap::Plan Simulation::planIntruder273(std::uint64_t actor, std::uint64_t body) 
 	{
 		switch (sym)
 		{
-		case goap::Sym::AtLocation: return std::hypot(self->x - px, self->z - pz) <= kChainReach;
+		case goap::Sym::AtLocation: return std::hypot(self->x - px, self->z - pz) <= planReach(*self, dude, px, pz);
 		case goap::Sym::HasOneWorkingArm: return workingArm;
 		case goap::Sym::IsMovementAllowed: return !self->dead && !self->unconscious && !self->down && self->cageBuilding == 0;
 		case goap::Sym::IsTargetDown: return !dude->dead && (dude->down || dude->unconscious);
@@ -306,7 +311,7 @@ goap::Plan Simulation::planIntruder224(std::uint64_t actor, std::uint64_t body, 
 	{
 		switch (sym)
 		{
-		case goap::Sym::AtLocation: return std::hypot(self->x - px, self->z - pz) <= kChainReach;
+		case goap::Sym::AtLocation: return std::hypot(self->x - px, self->z - pz) <= planReach(*self, dude, px, pz);
 		case goap::Sym::IsMovementAllowed: return !self->dead && !self->unconscious && !self->down && self->cageBuilding == 0;
 		case goap::Sym::IsCarryingSomething: return self->carrying != 0;
 		case goap::Sym::IntruderIsOutside: return dude->building == 0;
@@ -333,7 +338,7 @@ goap::Plan Simulation::planIntruder274(std::uint64_t actor, std::uint64_t body, 
 	{
 		switch (sym)
 		{
-		case goap::Sym::AtLocation: return std::hypot(self->x - px, self->z - pz) <= kChainReach;
+		case goap::Sym::AtLocation: return std::hypot(self->x - px, self->z - pz) <= planReach(*self, dude, px, pz);
 		case goap::Sym::IsMovementAllowed: return !self->dead && !self->unconscious && !self->down && self->cageBuilding == 0;
 		case goap::Sym::IsCarryingSomething: return self->carrying != 0;
 		case goap::Sym::IntruderIsOutsideGates:
@@ -690,7 +695,7 @@ goap::Plan Simulation::planShopping(std::uint64_t actor, bool done, double x, do
 		switch (sym)
 		{
 		case goap::Sym::AtATown: return inTown;
-		case goap::Sym::AtLocation: return std::hypot(self->x - px, self->z - pz) <= kChainReach;
+		case goap::Sym::AtLocation: return std::hypot(self->x - px, self->z - pz) <= kWalkEnd;
 		case goap::Sym::ShoppingDone: return done;
 		default: break;
 		}
@@ -727,7 +732,7 @@ goap::Plan Simulation::planCorpsePot(std::uint64_t actor, std::uint64_t body, do
 	{
 		switch (sym)
 		{
-		case goap::Sym::AtLocation: return std::hypot(self->x - px, self->z - pz) <= kChainReach;
+		case goap::Sym::AtLocation: return std::hypot(self->x - px, self->z - pz) <= planReach(*self, dude, px, pz);
 		case goap::Sym::IsTargetDown: return dude->down || dude->unconscious || dude->dead;
 		case goap::Sym::HasOneWorkingArm: return workingArm;
 		case goap::Sym::IsMovementAllowed: return !self->dead && !self->unconscious && !self->down && self->cageBuilding == 0;

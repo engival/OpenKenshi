@@ -1865,7 +1865,14 @@ bool NavQuery::slide(const Point& from, const Point& to, const Point& halfExtent
 		moved = true;
 	}
 	if (!moved)
-		return false;
+	{
+		// The start snapped onto the mesh (above) but no polygon walks from it towards this target: a seam or corner pocket, not an off-mesh
+		// start. It stands where it is, blocked: the caller's block handling (re-path, give up) runs, and it is never told it is off the mesh with
+		// nothing to recover (a walker so told held for ever at one point, ksim_carry's town take-out, kenshi-k16.6.754).
+		out = start;
+		blocked = true;
+		return true;
+	}
 	// The detail surface under the end point: the last polygon, else an earlier visited one, else the polygon's closest point (which
 	// is detail-corrected). A point on a polygon seam can miss every detail triangle by a hair, and moveAlongSurface's own height is
 	// the flat polygon plane, metres off on a steep stair polygon (seed 6 of ksim_fight_levels, Hub bar stair (-51139, 2620.7)).

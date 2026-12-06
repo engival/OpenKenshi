@@ -109,6 +109,7 @@ int main()
 		};
 		double homeX = 0.0, homeY = 0.0, homeZ = 0.0, offX = 0.0, offY = 0.0, offZ = 0.0;
 		bool moved = false;
+		bool spread = false;
 		bool back = false;
 		std::int64_t movedAt = 0;
 		std::int64_t backAt = 0;
@@ -126,6 +127,26 @@ int main()
 			const double sinceMoved = static_cast<double>(now - movedAt) * kTickSeconds;
 			if (!moved)
 			{
+				// The capture no longer walks first when the member stands near the body: isAtLocation holds within R + 7 x 2 x 2 = 30.6 u of a KO'd
+				// body for a stopped member (rwh.317 table; the old 4 u reach made the walk certain). The members the fight left inside that
+				// (the old fixture had them 4 u+ off) are stood 45 u from the body once, as it goes down, so the walk step this test pins happens.
+				if (!spread && sim.combat()->find(kPlayer)->unconscious)
+				{
+					spread = true;
+					const state::Fighter* player = sim.combat()->find(kPlayer);
+					for (std::uint64_t id = kBoss; id < kBoss + 8; ++id)
+					{
+						state::Fighter* m = const_cast<state::Fighter*>(sim.combat()->find(id));
+						const double dx = m->x - player->x;
+						const double dz = m->z - player->z;
+						const double d = std::hypot(dx, dz);
+						if (d >= 45.0)
+							continue;
+						m->x = player->x + (d > 0.1 ? dx / d : 1.0) * 45.0;
+						m->z = player->z + (d > 0.1 ? dz / d : 0.0) * 45.0;
+						m->clearRoute();
+					}
+				}
 				// The first member that walks to the body (goal 167, no strip yet) while the player lies KO'd.
 				for (std::uint64_t id = kBoss; id < kBoss + 8 && !moved; ++id)
 				{

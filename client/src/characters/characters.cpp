@@ -565,6 +565,31 @@ void Characters::hull(const std::string& race, float out[3]) const
 	for (int k = 0; k < 3; k++) { out[k] = h[k]; }
 }
 
+float Characters::hullHeightFactor(const std::string& race, bool female, float wireHeight, float wireLeg) const
+{
+	const std::string key = folded(race) + (female ? "|f" : "|m");
+	auto it = sliderMidCache_.find(key);
+	if (it == sliderMidCache_.end())
+	{
+		std::pair<float, float> mid = { 100, 100 };
+		for (const RaceInfo& r : races_)
+		{
+			if (folded(r.name) != folded(race) || r.editor.empty()) { continue; }
+			const std::string editor = res_->locate(r.editor);
+			if (editor.empty()) { break; }
+			for (const EditorRange& e : readRanges(editor, female))
+			{
+				if (e.name == "Height") { mid.first = e.mid; }
+				else if (e.name == "Leg length") { mid.second = e.mid; }
+			}
+			break;
+		}
+		it = sliderMidCache_.emplace(key, mid).first;
+	}
+	const float h = wireHeight >= 0 ? wireHeight : it->second.first, l = wireLeg >= 0 ? wireLeg : it->second.second;
+	return h * 0.01f + l * 0.01f - 1.0f;
+}
+
 bool Characters::pathBody(const std::string& race, double& radius, float& water) const
 {
 	radius = 2.6;

@@ -102,6 +102,7 @@ bool WorldBuildings::shellFootprintParts(const std::string& sid, std::vector<She
 		p.above = def.aboveGround;
 		p.fv = def.footprintVertical;
 		p.groundType = def.groundType;
+		p.mesh = def.mesh;
 		out.push_back(p);
 	}
 	return true;

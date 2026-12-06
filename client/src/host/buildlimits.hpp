@@ -7,13 +7,14 @@
 
 #include <array>
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace host::buildlimits
 {
 
 // One footprint (a BUILDING_PART with `affects footprint`): its mesh box in the record's frame, upright, scale 1
-struct Part { double lo[3], hi[3]; bool above; double fv; int groundType; };
+struct Part { double lo[3], hi[3]; bool above; double fv; int groundType; std::string mesh; };
 // The BUILDING's own fields
 struct Rec { double maxSlopeDeg = 45, tol = 20, scale = 1; bool matchSlope = false; };
 using Ground = std::function<double(double x, double z)>;	// the terrain's height
@@ -32,8 +33,10 @@ constexpr double kNodeReach = 40.0;
 
 void rotate(const double q[4], const double v[3], double r[3]);
 
-// The characters-in-the-way test (kenshi-rwh.412, build_chars_in_way_static.md 2): the footprint part's oriented box (centre = pos + q * (box middle x scale),
-// half = half the box x scale, no margin) against a character's axis-aligned body box lo..hi. Separating-axis test over the 15 axes. Returns the largest signed separation (u): > 0 the boxes are apart, <= 0 they touch or overlap (touching blocks).
+// A footprint part's oriented box in the world (kenshi-rwh.413): centre = pos + q * (box middle x scale), half = half the mesh box, the scale NOT applied
+void partBox(const std::vector<Part>& parts, const Pose& pose, double scale, size_t part, double centre[3], double half[3]);
+
+// The characters-in-the-way test (kenshi-rwh.412, build_chars_in_way_static.md 2): the footprint part's oriented box (partBox, no margin) against a character's axis-aligned body box lo..hi. Separating-axis test over the 15 axes. Returns the largest signed separation (u): > 0 the boxes are apart, <= 0 they touch or overlap (touching blocks).
 double partBodyGap(const std::vector<Part>& parts, const Pose& pose, double scale, size_t part, const double lo[3], const double hi[3]);
 
 // theta (radians) and the unit normal of the plane through the four ground heights under the box lo..hi turned by yaw about `pos` (the diagonal cross product

@@ -649,7 +649,7 @@ bool Simulation::orderCageLock(std::uint64_t keeper, const routines::SiteEntry& 
 
 void Simulation::stepCageLockOrders(const std::function<bool(std::uint64_t, double, double)>& walk)
 {
-	constexpr double kReach = 4.0; // as the walk's own arrival (world_tasks kBodyReach)
+	constexpr double kReach = 4.0; // as the walk's own arrival (world_tasks kWalkEnd)
 	constexpr double kGiveUpSeconds = 120.0;
 	constexpr double kNearest = 40.0;
 	for (auto it = cageLockOrders_.begin(); it != cageLockOrders_.end();)

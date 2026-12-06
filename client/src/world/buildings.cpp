@@ -170,6 +170,7 @@ struct Resolver
 	}
 
 	float base[3] = {};	// summed offsets of the enclosing parts (a nested part sits in its parent's frame; parent rotation is ignored, except a wind aim)
+	int nonMesh = 0;	// inside a part whose `phs or mesh` is not a .mesh: the original builds no Footprint below it (FUN_1407e5f80, kenshi-5awtn.11); the draw still walks on
 	bool aiming = false;	// inside a wind-aimed part (rotation function 4): its children turn with it (the windmill heads' rotors)
 	float aimPivot[3] = {};
 	float aimSpeed = 0;	// the wind-aimed part's `rotation speed max`
@@ -350,7 +351,7 @@ struct Resolver
 		d.pathMode = building.intOr("path mode", 2);
 		d.walkable = (kind == 0 || kind == 1) && building.intOr("path mode", 2) == 3 && !part.boolOr("is unwalkable roof", false) && !part.boolOr("passable", false) && !part.boolOr("no collision", false);
 		d.carve = kind == 2 && !building.boolOr("interior terrain", false);
-		d.affectsFootprint = part.boolOr("affects footprint", false);
+		d.affectsFootprint = nonMesh == 0 && part.boolOr("affects footprint", false);
 		d.aboveGround = part.boolOr("above ground", false);
 		d.footprintVertical = part.floatOr("footprint vertical", 0.0f);
 		d.groundType = part.intOr("ground type", 0);
@@ -409,6 +410,10 @@ struct Resolver
 		const kdata::Record* part = gd.find(sid);
 		if (!part) { return; }
 		addPart(*part, building, seed, into);
+		std::string lowMesh = part->fileOr("phs or mesh");
+		for (char& c : lowMesh) { c = (char)tolower((unsigned char)c); }
+		const bool meshPart = lowMesh.size() >= 5 && lowMesh.compare(lowMesh.size() - 5, 5, ".mesh") == 0;
+		nonMesh += !meshPart;
 		float o[3];
 		own(*part, o);
 		for (int k = 0; k < 3; k++) { base[k] += o[k]; }
@@ -423,6 +428,7 @@ struct Resolver
 			aimSpeed = part->floatOr("rotation speed max", 0.0f);
 		}
 		walk(picks, at, depth + 1, building, seed, into);
+		nonMesh -= !meshPart;
 		aiming = savedAiming;
 		aimSpeed = savedSpeed;
 		for (int k = 0; k < 3; k++) { aimPivot[k] = savedPivot[k]; }

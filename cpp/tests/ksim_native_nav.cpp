@@ -29,7 +29,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <malloc.h>
+#if defined(__GLIBC__)
+#include <malloc.h> // malloc_trim, glibc only (kenshi-k16.15.153: macOS / MSVC have neither the header nor the call)
+#endif
 #include <map>
 #include <set>
 #include <string>
@@ -220,7 +222,13 @@ int main(int argc, char** argv)
 		test::require(afterB.size() <= bRegions.size() + 2, "the region cache is not the resident regions plus two");
 		// Every zone is generated at runtime, so two blocks of the same footprint differ in content and the allocator's reuse
 		// varies; compare RSS only on a revisit of the same block (after malloc_trim), never between different blocks.
-		const auto trimmedRssKb = []() { malloc_trim(0); return rssKb(); };
+		const auto trimmedRssKb = []()
+		{
+#if defined(__GLIBC__)
+			malloc_trim(0);
+#endif
+			return rssKb(); // 0 off Linux: the revisit check then holds trivially
+		};
 		std::size_t rssFirstC = 0;
 		std::size_t rssFirstD = 0;
 		std::cout << "cache: Hub " << rssHub / 1024 << " MB, after B (" << afterB.size() << " regions kept) " << rssB / 1024 << " MB";

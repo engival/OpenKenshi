@@ -829,6 +829,16 @@ void SimView::sync(Characters& chars, const std::function<double(double, double)
 			sl.low = isLowWire(c);
 			const Characters::Spec s = specOf(id, chars, sl.low);
 			for (float& h : sl.hull) { h *= s.scale; }	// an animal's body scale carries the pick box and the floaters' height (UNSURE: the original's hull is the race's)
+			{
+				// the body box's height factor k = Height + Leg length - 1 (rwh214 4): the wire's slider values (a custom character sends them), else the race's mids
+				float wireH = -1, wireL = -1;
+				for (const auto& [key, val] : c.look.body)
+				{
+					const std::string& kn = dec_.str(key);
+					if (kn == "Height") { wireH = val; } else if (kn == "Leg length") { wireL = val; }
+				}
+				sl.hullK = chars.hullHeightFactor(chars.nameOf(dec_.str(c.look.race)), c.look.sex != 0, wireH, wireL);
+			}
 			sl.severed = s.severed;
 			// a race body still decoding (the squad is not held by the readiness check above): no error, the character is added on a later frame
 			bool notReady = false;
@@ -2155,7 +2165,8 @@ bool SimView::bodyBox(uint64_t id, double lo[3], double hi[3]) const
 	const Slot& sl = it->second;
 	const bool tall = sl.down == Up || sl.down == Seated;	// as pick(): the prone flattening
 	lo[0] = sl.sim[0] - sl.hull[0] * 0.5; lo[1] = sl.pos[1]; lo[2] = sl.sim[2] - sl.hull[2] * 0.5;
-	hi[0] = sl.sim[0] + sl.hull[0] * 0.5; hi[1] = sl.pos[1] + (tall ? sl.hull[1] : std::max(sl.hull[0], sl.hull[2])); hi[2] = sl.sim[2] + sl.hull[2] * 0.5;
+	// the original's box: 0.5 * scale * (hull X, hull Y * k, hull Z), prone Y = max(X, Z) (rwh214 4, 140661a70); the race hull in the slot already carries the animal scale
+	hi[0] = sl.sim[0] + sl.hull[0] * 0.5; hi[1] = sl.pos[1] + (tall ? sl.hull[1] * sl.hullK : std::max(sl.hull[0], sl.hull[2])); hi[2] = sl.sim[2] + sl.hull[2] * 0.5;
 	return true;
 }
 

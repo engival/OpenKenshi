@@ -618,6 +618,14 @@ SaveLoadResult Simulation::reload(std::istream& in, bool force)
 		ai_.reset();
 		enableAi(std::move(config));
 	}
+	// The cuff's aid grace (carry.cpp: the lift waits one selector pass for the medics) is derived, not saved: a load while a slave lies shackled
+	// and down restarts the window, as the straight run's remaining grace (a save at the cuff tick is exact; ksim_slavers_sheathe). Without it the
+	// loaded cuffer lifted at once and the medics never came, a different run from the straight one (kenshi-k16.6.754).
+	if (combat_ != nullptr)
+		for (const auto& member : combat_->members())
+			if (const state::Fighter* body = combat_->find(member.id);
+				body != nullptr && body->slaveState == 1 && !body->dead && (body->unconscious || body->down) && body->carriedBy == 0)
+				aidGrace_[member.id] = clockTick() + kSquadIntervalTicks + 1;
 	if (ecs.get<state::WeatherRegions>() == nullptr)
 	{
 		weather_.reset();

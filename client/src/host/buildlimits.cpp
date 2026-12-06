@@ -99,14 +99,21 @@ double pull(double A, const Window& w)
 	return std::clamp(A, w.L, w.U);
 }
 
-double partBodyGap(const std::vector<Part>& parts, const Pose& pose, double scale, size_t part, const double lo[3], const double hi[3])
+void partBox(const std::vector<Part>& parts, const Pose& pose, double scale, size_t part, double centre[3], double half[3])
 {
 	const Part& p = parts[part];
+	// FUN_1404d2b40 / Footprint::vf3 (kenshi-rwh.413): the centre is the node position + R * (scale * mesh box centre); the half-extents are half the mesh box, the BUILDING scale
+	// NOT applied (the original scales min / max for the centre only; a vanilla record has scale 1, so no vanilla shell shows the difference)
 	const double m[3] = { (p.lo[0] + p.hi[0]) * 0.5 * scale, (p.lo[1] + p.hi[1]) * 0.5 * scale, (p.lo[2] + p.hi[2]) * 0.5 * scale };
 	double cr[3];
 	rotate(pose.q, m, cr);
-	const double ca[3] = { pose.pos[0] + cr[0], pose.pos[1] + cr[1], pose.pos[2] + cr[2] };	// the part box
-	const double ha[3] = { (p.hi[0] - p.lo[0]) * 0.5 * scale, (p.hi[1] - p.lo[1]) * 0.5 * scale, (p.hi[2] - p.lo[2]) * 0.5 * scale };
+	for (int i = 0; i < 3; i++) { centre[i] = pose.pos[i] + cr[i]; half[i] = (p.hi[i] - p.lo[i]) * 0.5; }
+}
+
+double partBodyGap(const std::vector<Part>& parts, const Pose& pose, double scale, size_t part, const double lo[3], const double hi[3])
+{
+	double ca[3], ha[3];
+	partBox(parts, pose, scale, part, ca, ha);	// the part box
 	double A[3][3];	// the part's axes (columns of its rotation)
 	for (int i = 0; i < 3; i++)
 	{

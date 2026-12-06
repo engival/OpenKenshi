@@ -1579,6 +1579,8 @@ public:
 	ShackleLockView shackleLock(std::uint64_t wearer) const;
 	// The reach to a character a lock task acts on (lock_tasks.cpp); `stopped` = the actor stands still (twice the moving reach).
 	double lockReach(const state::Fighter& target, bool stopped) const;
+	// isAtLocation's reach on a plan position (goap_sim.cpp): lockReach at the body's own position, else the walk-end tolerance.
+	double planReach(const state::Fighter& self, const state::Fighter* body, double x, double z) const;
 	// A player order for a construction task on a player building (routines::task::isConstructionTask): 2 BUILD, 71 ADD_MATERIALS, 95 REPAIR,
 	// 96 DISMANTLE, 97 USE_TRAINING_DUMMY, 156 ENTER_BUILDING, 200 LEAVE_BUILDING. The actor (a character of the player's faction) walks to the
 	// building and runs it; it replaces the actor's previous such order. False for an unknown actor or building, another faction's building or

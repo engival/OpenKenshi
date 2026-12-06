@@ -1,5 +1,5 @@
 // The `build ...` script op (kenshi-oatsn, fenced in kenshi-5awtn.1): test-only drive of the build window's placement, kept out of the game's host code.
-// build open | pick NAME|STRINGID | yaw DEG | height A | force SID | flat | dump | undo | confirm | cancel. Built only with KCLIENT_DEV_TOOLS; the dispatch in host/script.cpp is fenced too.
+// build open | pick NAME|STRINGID | yaw DEG | height A | slope F | force SID | flat | dump | undo | confirm | cancel. Built only with KCLIENT_DEV_TOOLS; the dispatch in host/script.cpp is fenced too.
 // What it needs of the window comes through BuildHooks (dev/ cannot include host/).
 #include <algorithm>
 #include <cstdio>
@@ -57,8 +57,16 @@ bool buildOp(const BuildHooks& h, const std::vector<std::string>& a)
 		printf("build: flat: %s parts %zu L %.2f U %.2f W %.2f (tol %.1f scale %.2f)\n", f.sid.c_str(), f.parts, f.L, f.U, f.U - f.L, f.tol, f.scale);
 		return true;
 	}
+	if (a[0] == "parts")	// the cursor record's footprint parts in list order, one line each (kenshi-5awtn.11)
+	{
+		const BuildHooks::Flat f = h.flat();
+		printf("build: parts: %s count %zu\n", f.sid.c_str(), f.parts);
+		for (const std::string& l : f.list) { printf("build: part: %s\n", l.c_str()); }
+		return true;
+	}
 	if (a[0] == "force" && a.size() == 2) { h.force(a[1]); return true; }	// a record the window does not list (locked); Confirm would still be refused by the sim
 	if (a[0] == "height" && a.size() == 2) { h.setHeight(atof(a[1].c_str())); return true; }
+	if (a[0] == "slope" && a.size() == 2) { h.setSlope(atof(a[1].c_str())); return true; }	// the tilt factor (0: upright on a slope)
 	if (a[0] == "yaw" && a.size() == 2) { h.setYaw(atof(a[1].c_str())); return true; }
 	return false;
 }

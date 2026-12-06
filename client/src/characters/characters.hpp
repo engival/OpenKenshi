@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <functional>
 #include <string>
@@ -253,6 +254,9 @@ public:
 	const ModInfo* modInfo(const std::string& sid) const { const auto i = mods_.find(sid); return i == mods_.end() ? nullptr : &i->second; }
 	const ItemInfo* itemInfo(const std::string& sid) const { const auto i = items_.find(sid); return i == items_.end() ? nullptr : &i->second; }
 	void hull(const std::string& race, float out[3]) const;
+	// The body's height factor k = Height + Leg length - 1 (sliders / 100; AppearanceBase+0x184, rwh214_melee_box_axes_static.md 4) that scales the hull's Y: a slider the wire
+	// sends (a negative value: not sent) else the race xml's mid for that sex, 1 when the race has no editor file (animals) or no such slider.
+	float hullHeightFactor(const std::string& race, bool female, float wireHeight, float wireLeg) const;
 	// The routing body of a race as ksim's CombatData::body has it (the route preview, kenshi-k16.2.331.2): clearance radius and water cost scale; false: the race is not in the data
 	// (out stays the default radius 2.6, no water scale)
 	bool pathBody(const std::string& race, double& radius, float& water) const;
@@ -859,6 +863,7 @@ private:
 	std::unordered_set<std::string> warmed_;	// race keys (bodies_) whose race-only build warm() did, or whose body failed (kenshi-k16.2.205.12.77)
 	// contactsOf's results by (body, clip, record, the bone sizes): a function of those alone; a crowd shares bodies and slider sets (kenshi-k16.2.205.12.76)
 	mutable std::unordered_map<std::string, Contacts> contactCache_;
+	mutable std::map<std::string, std::pair<float, float>> sliderMidCache_;	// hullHeightFactor: "race|sex" -> mid Height, Leg length (100 = 1)
 	std::unordered_map<std::string, std::unique_ptr<GpuMesh>> meshes_;	// file + body skeleton; morphed bodies: file + the pose weights
 	std::unordered_map<std::string, Tex> views_;	// texture file -> view (ready once its job ran)
 	struct Prefetch;
