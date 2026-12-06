@@ -153,6 +153,7 @@ struct Options
 	std::string weather;		// --weather NAME: pin a WEATHER record ("default" = the fixed default look); empty or "auto" = regional weather blended from the areasmap
 	float weatherBlur = 1.0f;	// --weather-blur KM: width (FWHM) of the camera blend of the regional weather
 	float frontBlur = 2.0f;		// --front-blur KM: sigma of the blur of the per-pixel weather map (softness of distant storm fronts; 0 = hard cell edges)
+	std::string mods;			// --mods FILE: the load order list file ksim_server --mods takes (kworld::resolveLoadOrder); empty = vanilla. Forwarded to a server kclient starts
 	std::string simlink;		// --simlink FILE.bin | HOST:PORT: characters from the sim link (docs/formats/SIMLINK.md)
 	bool localServer = false;	// --local-server: the title and its own server in a scripted run too (start_local_server)
 	double simlinkTick = -1;	// --simlink-tick N: a replay starts at tick N
@@ -317,6 +318,12 @@ struct App
 		int function = -1;	// the first functionality's (-1: none)
 		float outputRate = 0;
 		int mining = 0;	// the functionality's `world resource mining` (1 iron, 2 stone, 3 copper, 4 oil, 5 water, 6 farming): the focus panel's quality row (k16.19.7.1)
+		std::string sid;	// the record's stringID (the wire's record name)
+		// The BUILDING record's placement fields, read from the merged data (so a mod's edits apply; build_place_tests_static.md "Which record each field is read from"):
+		// `max slope` degrees, `match slope`, `vertical position tolerance` (signed), `scale`. The defaults are the schema's (GAMEDATA_SCHEMA.md: 45.0 / false / 20.0 / 1.0).
+		float maxSlope = 45;
+		bool matchSlope = false;
+		float tolerance = 20, scale = 1;
 		std::string selectSound;	// the record's `select sound` as the Buildings_Click switch value (ui::BuildEntry::selectSound); empty = none
 	};
 	struct InteriorSound { int ambience = 0; float integrity = 0; bool cavernous = false; };	// BUILDING `interior ambience` / `interior integrity` / `cavernous` (Enter_Building)
@@ -578,6 +585,7 @@ struct App
 	double propsThingY = 0;	// the sum of the items' and containers' drawn y at the last props build (k16.2.412.4)
 	bool propsValid = false;
 	bool propsLive = false;
+	uint32_t propsGhost = 0;	// host/buildmode's ghost serial at the last props build
 	GpuTimer gpu;
 	Hdr hdr;
 	Reflection refl;	// the water's planar reflection (drawn when the water was drawn last frame)

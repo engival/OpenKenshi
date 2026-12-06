@@ -79,11 +79,13 @@ int main(int argc, char** argv)
 		sim.enableNavigation(nav);
 
 		// ---- spawn ----
-		const std::size_t made = spawnMeshItemNodes(sim, *nav);
-		std::cout << "item nodes on the Hub mesh: " << made << "\n";
+		std::size_t unusable = 0;
+		const std::size_t made = spawnMeshItemNodes(sim, *nav, &unusable);
+		std::cout << "item nodes on the Hub mesh: " << made << " (" << unusable << " with no use point)\n";
 		test::require(made >= 10, "too few Hub item nodes: " + std::to_string(made));
 		test::require(spawnMeshItemNodes(sim, *nav) == 0, "a second spawn made nodes again");
 		std::size_t owned = 0;
+		std::size_t noUse = 0;
 		std::map<std::string, int> groups;
 		std::set<std::uint64_t> keys;
 		ecsOf(sim).each([&](const state::ItemNode& node)
@@ -93,13 +95,23 @@ int main(int argc, char** argv)
 			test::require(item != nullptr, "a new node has no item out");
 			test::require(listOf(*gd, node.groupSid).count(item->itemSid) != 0, "an item not from its group's lists: " + item->itemSid);
 			test::require(item->x == node.x && item->z == node.z && item->ownerSid == node.ownerSid, "the item is not the node's");
-			test::require(node.usable() && std::hypot(node.useX - node.x, node.useZ - node.z) <= kInteractReach, "the use point is off the node");
+			// A node exists whether or not the mesh reaches it (kenshi-k16.7.399): within kInteractReach of the mesh it has its use point there,
+			// else none (setNoUse: the point is the node itself) and it is counted.
+			if (node.usable())
+				test::require(std::hypot(node.useX - node.x, node.useZ - node.z) <= kInteractReach, "the use point is off the node");
+			else
+			{
+				++noUse;
+				test::require(node.useX == node.x && node.useZ == node.z, "a node with no use point keeps its own place");
+			}
 			owned += node.ownerSid.empty() ? 0 : 1;
 			const kdata::Record* group = gd->find(node.groupSid);
 			++groups[group != nullptr ? group->name : node.groupSid];
 		});
 		for (const auto& [name, n] : groups)
 			std::cout << "  " << name << ": " << n << "\n";
+		test::require(noUse == unusable, "the unusable count is not the nodes with no use point: " + std::to_string(unusable) + " vs " + std::to_string(noUse));
+		test::require(noUse < made, "no Hub item node has a use point");
 		test::require(owned * 2 >= made, "fewer than half the Hub nodes are owned: " + std::to_string(owned));
 
 		// ---- take one, it refills ----

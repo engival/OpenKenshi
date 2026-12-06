@@ -117,8 +117,10 @@ int main()
 
 		// Coast: land is not absurdly longer, so the default costs keep the route on land.
 		const knav::NavMesh coast = bake(terrain, { 17, 15 }, { 18, 16 });
-		const Point from{ -65502.0f, 110.0f, -76032.0f };
-		const Point to{ -64962.0f, 110.0f, -77112.0f };
+		// The pair is -65200,-75200 to -64300,-74900 since recipe 151 (k16.7.526: a ground polygon with every corner over water is a sea-plane
+		// polygon): the old pair (-65502,-76032 to -64962,-77112) has only a 2.4 % swim shortcut on the generated mesh; the rule is the same.
+		const Point from{ -65200.0f, 110.0f, -75200.0f };
+		const Point to{ -64300.0f, 110.0f, -74900.0f };
 		const knav::NavQuery coastQuery(coast);
 		knav::TravelFilter freeSwim;
 		freeSwim.cost = { 1.0f, 1.0f, 1.0f };

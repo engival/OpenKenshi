@@ -1222,7 +1222,8 @@ void Simulation::prepareWorldCarry()
 			for (const std::uint64_t slaveId : board->second.owned)
 			{
 				const state::Fighter* slave = combat_->find(slaveId);
-				if (slave != nullptr && !slave->dead && !slave->down && !slave->unconscious && slave->carriedBy == 0 && slave->followTarget != 0)
+				// a slave on foot, or one a medic is treating (its 171 follow comes only when the aid ends or is given up): the delivery waits for it
+				if (slave != nullptr && !slave->dead && slave->carriedBy == 0 && (aided(slaveId) || (!slave->down && !slave->unconscious && slave->followTarget != 0)))
 					slaveGap = std::max(slaveGap, std::hypot(slave->x - leader->x, slave->z - leader->z));
 			}
 		}

@@ -535,7 +535,7 @@ int main(int argc, char** argv)
 			record.timer = 12.5;
 			entityOf(enemy).set<state::CrimeRecord>(record);
 			rig.run(21);
-			test::require(rig.last(enemy).crime == 5 && rig.last(enemy).crimeTimer > 0.0f && rig.last(enemy).crimeTimer <= 12.5f, "a pending assault: crime 5 with its timer");
+			test::require(rig.last(enemy).crime == 5 && rig.last(enemy).crimeTimer > 0.0f && rig.last(enemy).crimeTimer <= 20.0f, "a pending assault: crime 5 with its timer"); // <= 20: a witness in view refreshes the timer to 20 s (stepCrime, witness pass; its tick moved with the crime step's phase, k16.6.869)
 			// bounties: one with an expiry, a claimed one that never expires
 			record = *entityOf(enemy).get<state::CrimeRecord>();
 			record.crime = 0;

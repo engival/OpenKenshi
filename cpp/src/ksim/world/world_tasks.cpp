@@ -82,8 +82,9 @@ constexpr double kGiveUpSeconds = 30.0;
 // OURS (UNSURE: the exe's rule for an off-mesh loot target; deferred: playtesting): a body that lies off the mesh or in a nav pinch is looted
 // from the nearest walkable point to it, within this reach (kenshi-k16.6.35: the live fixture's walk ends 6.3 u out).
 constexpr double kOffMeshLootReach = 8.0;
-// OURS: a medic (58) that is still on its patient after this long drops it (no goal may lack a terminal state; the exe's first aid took 21-59 s, rwh.9).
-constexpr double kAidGiveUpSeconds = 120.0;
+// OURS: a medic (58) whose patient's part pool has not risen for this long drops it (no goal may lack a terminal state; rwh.409 finds no
+// time cap in Task_FirstAid: an aid that progresses runs to its end condition, however long).
+constexpr double kAidStallSeconds = 20.0;
 constexpr double kStalkSeconds = 60.0; // 165's follow (UNSURE: the exe ends it when both speak, which has no duration here)
 constexpr std::uint64_t kBlockTicks = 400; // 20 s
 
@@ -1602,10 +1603,22 @@ void Simulation::stepWorldTasks()
 			const state::Fighter* patient = combat_->find(r.chainTarget);
 			const goap::Plan chain = patient != nullptr ? planMedicChain(id, r.chainTarget) : goap::Plan{};
 			const bool owed = chain.found() && std::any_of(chain.steps.begin(), chain.steps.end(), [](const goap::Step& step) { return step.task == goap::kFirstAidOrder; }); // [25, 58] or [7, 25, 58]; [58] alone = the goal already holds
-			// No terminal state is missing: a medic that has not finished in kAidGiveUpSeconds drops the patient for the 20 s block.
-			const bool gaveUp = static_cast<double>(ticksSince(now, r.since)) * kTickSeconds > kAidGiveUpSeconds;
+			// No terminal state is missing: a medic whose patient's pool has not risen for kAidStallSeconds drops the patient for the 20 s block.
+			bool gaveUp = false;
+			if (patient != nullptr)
+			{
+				double pool = 0.0;
+				for (const auto& part : patient->parts)
+					pool += part.health;
+				AidProgress& seen = aidProgress_.try_emplace({id, r.chainTarget}, AidProgress{pool, std::max(now, r.since)}).first->second;
+				if (pool > seen.pool + 1e-9)
+					seen.risen = now;
+				seen.pool = pool;
+				gaveUp = static_cast<double>(ticksSince(now, seen.risen)) * kTickSeconds > kAidStallSeconds;
+			}
 			if (patient == nullptr || patient->dead || f.dead || f.unconscious || f.down || !owed || gaveUp)
 			{
+				aidProgress_.erase({id, r.chainTarget});
 				if (gaveUp)
 					worldTaskBlocks_[{id, r.chainTarget}] = now + kBlockTicks;
 				endTask(); // a resident squad's member is handed back to the town scorer, a world squad's Routine is removed
@@ -2016,8 +2029,7 @@ void Simulation::stepWorldTasks()
 					mirrorFighter(id);
 					continue;
 				}
-				if (!f.walking() && std::hypot(f.x - body->x, f.z - body->z) <= kInteractReach
-					&& std::fabs(f.y - body->y) <= kInteractReachY)
+				if (!f.walking() && reachesCharacter(f, *body))
 				{
 					// At the body: its weapon comes off into the ground at its feet (the generic strip - the same one task BP
 					// uses), and the loop's pass 1 picks it up. A body whose weapon cannot be taken leaves the goal.
@@ -4835,7 +4847,7 @@ void Simulation::stepWorldTasks()
 			routine.since = now;
 			routine.nextScore = now;
 			if (choice.task == routines::task::FirstAid)
-				routine.nextScore = now + static_cast<std::uint64_t>(std::ceil(kAidGiveUpSeconds / kTickSeconds)) + 1; // the town scorer leaves it to the executor
+				routine.nextScore = now + 10000000; // the town scorer leaves it to the executor, which ends the aid
 			if (res.cage)
 			{
 				routine.target = {static_cast<std::uint8_t>(res.site.kind), res.site.object, res.site.slot};
@@ -4974,7 +4986,7 @@ void Simulation::syncBoardStates() const
 	const DoorSystem* doorSystem = ai_ != nullptr ? ai_->doorSystem() : nullptr;
 	const auto gateClosed = doorSystem != nullptr ? doorSystem->closedStamps() : std::vector<std::pair<std::uint64_t, std::uint64_t>>{};
 	const bool inFlight = !gateClosed.empty() || streaming || treesBuilt || travelKnown_ || (residentData_ != nullptr && !residentData_->queued.empty());
-	if (limbPlay_.empty() && alarms_.empty() && alarmDwell_.empty() && alarms_.last() == 0 && farOrders_.empty() && runAway_.empty() && !inFlight && arriveUntil_ <= clockTick())
+	if (limbPlay_.empty() && alarms_.empty() && alarmDwell_.empty() && alarms_.last() == 0 && farOrders_.empty() && runAway_.empty() && buildOrders_.empty() && !inFlight && arriveUntil_ <= clockTick())
 		return;
 	state::RunStates run;
 	// The region promotion's work in flight (v126): what a pass queued, the zones and trees the spread has done so far, the heading.
@@ -5019,6 +5031,8 @@ void Simulation::syncBoardStates() const
 	});
 	for (const auto& [member, left] : alarmDwell_)
 		run.dwells.push_back({member, left});
+	for (const auto& [member, o] : buildOrders_)
+		run.buildOrders.push_back({member, o.task, o.building, o.since, o.elapsed});
 	for (const auto& [member, o] : farOrders_)
 	{
 		state::RunStates::FarOrder& e = run.farOrders.emplace_back();
@@ -5059,6 +5073,7 @@ void Simulation::restoreBoards()
 	alarmDwell_.clear();
 	farOrders_.clear();
 	runAway_.clear();
+	buildOrders_.clear();
 	if (const state::RunStates* run = world_.ecs().get<state::RunStates>())
 	{
 		// run->cooldowns: an older save's 277 cooldown, which the exe does not have (rwh.203): dropped
@@ -5066,6 +5081,8 @@ void Simulation::restoreBoards()
 			limbPlay_[e.member] = {e.x, e.z, e.picks};
 		for (const state::RunStates::RunAway& e : run->runAways)
 			runAway_[e.member] = {e.x, e.z, e.until};
+		for (const state::RunStates::BuildOrder& e : run->buildOrders)
+			buildOrders_[e.member] = {e.task, e.building, e.since, e.elapsed};
 		for (const state::RunStates::Alarm& e : run->alarms)
 			alarms_.restore(static_cast<int>(e.town), {e.id, e.kind, e.owner, e.raiser, e.building, e.x, e.z, e.life, e.y});
 		alarms_.resume(run->lastAlarm);

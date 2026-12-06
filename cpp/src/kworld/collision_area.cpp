@@ -5,6 +5,7 @@
 #include "kworld/foliage.hpp"
 #include "kworld/gamedata.hpp"
 #include "kworld/heightmap.hpp"
+#include "kworld/townpopulate.hpp"
 #include "kworld/towns.hpp"
 #include "kworld/zones.hpp"
 
@@ -14,6 +15,7 @@
 #include <unordered_map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <shared_mutex>
 #include <string>
 
@@ -147,6 +149,47 @@ struct AreaGatherer::State
 		return out;
 	}
 
+	std::vector<TownVariant> variants;
+
+	// The zones a variant's changed buildings reach: the cells under the shape bounds of the building in both its versions.
+	void fillVariantZones(TownVariant& variant)
+	{
+		std::set<int> cells;
+		for (const auto& [index, townTemplate] : variant.templates)
+		{
+			PlacedInstance other = placed[index];
+			other.townTemplate = townTemplate;
+			for (const PlacedInstance* one : { &placed[index], &other })
+			{
+				BuiltBuilding built = buildBuilding(*one);
+				if (!built.building)
+				{
+					cells.insert(zoneIndexOf(one->positionCell));
+					continue;
+				}
+				double lo[2] = { 1e30, 1e30 }, hi[2] = { -1e30, -1e30 };
+				for (const WorldShape& shape : *built.building->shapes)
+				{
+					lo[0] = std::min<double>(lo[0], shape.min[0]);
+					hi[0] = std::max<double>(hi[0], shape.max[0]);
+					lo[1] = std::min<double>(lo[1], shape.min[2]);
+					hi[1] = std::max<double>(hi[1], shape.max[2]);
+				}
+				if (lo[0] > hi[0])
+				{
+					cells.insert(zoneIndexOf(one->positionCell));
+					continue;
+				}
+				const ZoneCell a = zoneCellOf(lo[0], lo[1]), b = zoneCellOf(hi[0], hi[1]);
+				for (int z = a.z; z <= b.z; ++z)
+					for (int x = a.x; x <= b.x; ++x)
+						cells.insert(zoneIndexOf({ x, z }));
+			}
+		}
+		for (const int index : cells)
+			variant.zones.push_back(zoneCellOfIndex(index));
+	}
+
 	State(std::string_view dataDir, const Heightmap& heightmap, const kdata::GameData* shared)
 		: root(dataDir), terrain(heightmap),
 		ownedGameData(shared == nullptr ? std::make_unique<kdata::GameData>(loadMergedGameData(dataDir)) : nullptr),
@@ -156,6 +199,16 @@ struct AreaGatherer::State
 		features(Features::join(gameData, dataDir)), towns(Towns::join(gameData, dataDir)),
 		layouts(InteriorLayouts::load(dataDir))
 	{
+		// The town populate's templates, so a building the fresh world's residents ruin is a ruin here (kenshi-k16.7.571); the sim's own World keeps the static state.
+		std::vector<TownVariantTemplates> found;
+		applyTownTemplates(gameData, towns, library, placed, &found);
+		for (TownVariantTemplates& one : found)
+		{
+			TownVariant variant{ std::move(one.root), std::move(one.sid), std::move(one.templates), {} };
+			std::sort(variant.templates.begin(), variant.templates.end());
+			fillVariantZones(variant);
+			variants.push_back(std::move(variant));
+		}
 	}
 };
 
@@ -191,14 +244,35 @@ void AreaGatherer::addPlacement(const PlacedInstance& placed)
 	state_->placed.push_back(placed);
 }
 
-AreaGeometry AreaGatherer::gather(ZoneCell min, ZoneCell max)
+const std::vector<TownVariant>& AreaGatherer::townVariants() const
+{
+	return state_->variants;
+}
+
+AreaGeometry AreaGatherer::gather(ZoneCell min, ZoneCell max, const TownVariant* variant)
 {
 	State& s = *state_;
 	const std::shared_lock<std::shared_mutex> shared(s.world);
 	AreaGeometry area;
 	for (std::size_t index = 0; index < s.placed.size(); ++index)
 	{
-		const PlacedInstance& placed = s.placed[index];
+		const PlacedInstance* shown = &s.placed[index];
+		PlacedInstance versioned;
+		std::size_t cacheIndex = index;
+		if (variant != nullptr)
+		{
+			const auto found = std::lower_bound(variant->templates.begin(), variant->templates.end(), index,
+				[](const std::pair<std::size_t, std::string>& entry, std::size_t at) { return entry.first < at; });
+			if (found != variant->templates.end() && found->first == index)
+			{
+				versioned = *shown;
+				versioned.townTemplate = found->second;
+				shown = &versioned;
+				// the variant's version of the building: a key above every placement index, one per (variant, placement)
+				cacheIndex = (static_cast<std::size_t>(variant - s.variants.data()) + 1) * (std::size_t{1} << 40) + index;
+			}
+		}
+		const PlacedInstance& placed = *shown;
 		const ZoneCell cell = placed.positionCell;
 		if (cell.x >= min.x - 1 && cell.x <= max.x + 1 && cell.z >= min.z - 1 && cell.z <= max.z + 1)
 		{
@@ -207,7 +281,7 @@ AreaGeometry AreaGatherer::gather(ZoneCell min, ZoneCell max)
 			bool have = false;
 			{
 				const std::lock_guard<std::mutex> lock(s.cacheMutex);
-				const auto cached = s.buildingCache.find(index);
+				const auto cached = s.buildingCache.find(cacheIndex);
 				if (cached != s.buildingCache.end())
 					{ built = cached->second; have = true; }
 			}
@@ -217,7 +291,7 @@ AreaGeometry AreaGatherer::gather(ZoneCell min, ZoneCell max)
 				const std::lock_guard<std::mutex> lock(s.cacheMutex);
 				if (s.buildingCache.size() >= State::kBuildingCacheMax)
 					s.buildingCache.clear();
-				s.buildingCache.emplace(index, built);
+				s.buildingCache.emplace(cacheIndex, built);
 			}
 			addCoverage(area.coverage, built.coverage);
 			if (built.building)

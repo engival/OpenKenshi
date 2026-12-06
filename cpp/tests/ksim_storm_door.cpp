@@ -165,8 +165,10 @@ int main(int argc, char** argv)
 			}
 			test::require(arrived, what + "the walk never ended");
 			const double left = std::hypot(rig.player().x - to.x, rig.player().z - to.z);
+			// A start inside the wall's clearance steps out to where the body fits (the original's r + 0.1, design call kenshi-k16.7.550): out and back
+			// is 2 r on top of the route, not a multiple of it.
 			test::require(left < 12.5, what + "ended " + std::to_string(left) + " u from the goal");
-			test::require(walked <= 1.25 * length + 10.0, what + "walked " + std::to_string(walked) + " u on a " + std::to_string(length) + " u route (backing off and retrying)");
+			test::require(walked <= length + 2.0 * 4.0 + 10.0, what + "walked " + std::to_string(walked) + " u on a " + std::to_string(length) + " u route (backing off and retrying)");
 			++walks;
 		}
 		std::cout << "ksim_storm_door: " << walks << " walks through the Hub bar's door ok\n";

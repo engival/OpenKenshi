@@ -1494,6 +1494,15 @@ is a coarser mesh than the heightmap and shipped floors sit off the collision tr
   gained five interior islands that are our bake's, listed as `bug` rows: the shipped tile joined them before the rule changed.
   `--oracle` has not been run on them.
 
+## Alt-town variants (kenshi-k16.7.572, user 2026-12-05 via kenshi-ffmi.58)
+
+A town with `override town` variants (alt-towns, swapped by `Simulation::stepTownVariants`, kenshi-k16.15.145) can differ in the bake only through the town populate's templates: a building the variant's resident templates ruin (`building ruined`, `kworld::applyTownTemplates`, kenshi-k16.7.571). The bake takes the complete list of such variants, `kworld::AreaGatherer::townVariants()`: every variant reachable from a placed default town through `override town`, with the placements whose ruin state differs from the fresh world's (the same `assignTownSites`, only that town's chain forced) and the zones those buildings' shapes reach in both versions.
+
+- **One file per variant zone**: `zonevar_<x>_<z>_<key>.knav` in the tree, the same format as `zone_`. The key is the zone key of the variant's own gather (`zoneCacheKey(zone, {}, variant)`) with the town root and the variant id mixed in; the base `zone_` file and its key are unchanged (null variant = the old path). The name does not start with `zone_`, so the pruning and the check tools that read `zone_*` leave them alone.
+- **World bake**: `ksim_navcache_bake` (a whole-world run) ends with the variant pass, each job its share (`MeshNavigator::bakeTownVariants(part, parts)`); a second run finds them all cached. 2026-12-05, recipe 157: 23 variants, 27 zone files, 5.2 MB (the world tree is ~3.4 GB).
+- **Runtime**: `MeshNavigator::swapTownVariant(root, sid)` (called by `stepTownVariants` after the version changes) reads or bakes the zone file of the new version for every zone of the town's variants and replaces the zone's resident tiles (the runtime unit is the zone); a sid that is no variant of the root is the base version. A zone that loads later (`applyStaleCheck`) loads the version its town is in. `townVersion(root)` reads it back. Test: `ksim_nav_town_variants`.
+- Variant zones bake with their own ground windows (not the shared row windows), since a variant's neighbours are gathered with the same version.
+
 ## Bake cache
 
 `knav_bake` caches every output it writes (world and single-file modes) in a content-addressed directory (kenshi-k16.15.42).

@@ -149,6 +149,8 @@ u8, `bool` 1 byte, `int32_t` 4 bytes); a nested record is its own fields in
 order; `std::vector` is a u32 count then the elements. Tag relationships
 (`MemberOf`) have no payload. Anything after the trailer is an error.
 
+Alt-towns (kenshi-k16.15.145) need no version bump: the town's current version is `TownState::activeSid`, already saved; `stepTownVariants` writes it at run time.
+
 ## Versioning rule
 
 - Any change to the body or trailer (a list entry added/removed/reordered, a
@@ -517,3 +519,6 @@ v146 -> v147 (2026-12-03, task ds/k16.6.870, kenshi-k16.6.870; `kArriveWindowVer
 v145 -> v146 (2026-12-03, task ds/k16.6.497, kenshi-k16.6.497; `kGateDutyGoneVersion`): the saved component `state::GateDuty` (unused since kenshi-k16.6.12.3 deleted its system) is removed from the component list, between `GateCrew` and `CrimeRecord`. A save before v145 carries a retired kind slot (name `GateDuty`) at that index and its entities' presence bit; the loader reads the kind name, shifts later presence bits down by one and reads and discards an old block. The old-version writer still emits the empty slot. (Version 144 is `Fighter::fistsDrawn`.)
 
 v147 -> v148 (2026-12-03, task ds/k16.6.709, kenshi-k16.6.709; `kGateClosedVersion`, coded as 148, the lead renumbers at the merge, no converter): no new component. `RunStates` gains, last (gated `ar.version >= kGateClosedVersion`), `gateClosed` (a vector of `{key u64, since u64}`, ascending by key): `DoorSystem::closedSince_`, the clock tick a crewed gate's `state::Door` was found shut by the player. The load holds it in `Simulation` and hands it to the `DoorSystem` at `enableAi`, so a save taken in the crew's reopen wait reopens on the straight run's tick. The singleton is also written while any stamp is open. An older save restarts the count.
+
+v148 -> v149 (2026-12-05, kenshi-iwuf6; `kWalkWindowVersion`, no converter): no new component. `state::Fighter` gains, right after `walkStuck` (gated `ar.version >= kWalkWindowVersion`), `walkWindowX`, `walkWindowZ`, `walkWindowAsked`, `walkWindowTime` (f64 each): the net-displacement stuck window of k16.15.139 (origin, distance asked, seconds in it). A save taken mid-window fires the stuck repath on the straight run's tick (`ksim_world_follow_saveLoad` caught the unsaved window). An older save restarts the window.
+v149 -> v150 (2026-12-06, kenshi-00zbd.8; `kBuildOrdersVersion`, coded as 150, the lead renumbers at the merge, no converter): no new component. `RunStates` gains `buildOrders` (last, gated `ar.version >= kBuildOrdersVersion`): a vector of `BuildOrder{member u64, task u16, building u64, since u64, elapsed f64}`, `Simulation::buildOrders_`, a builder's running construction order (player 97 BUILD and its siblings); the singleton is also written while one runs. A load mid-build continues it and the site completes. An older file loads none (the builder stands idle). Test `ksim_save_mid_order`.

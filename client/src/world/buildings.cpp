@@ -122,7 +122,7 @@ struct Resolver
 {
 	const kdata::GameData& gd;
 	BuildingSet& out;
-	std::map<std::tuple<std::string, std::string, float, float, int, float, float, float, bool, int, int, float, bool, float, float, float, float, float, float, int, int, bool, bool, bool, int, uint32_t, uint32_t>, uint32_t> partIds;
+	std::map<std::tuple<std::string, std::string, float, float, int, float, float, float, bool, int, int, float, bool, float, float, float, float, float, float, int, int, bool, bool, bool, int, bool, bool, float, int, uint32_t, uint32_t>, uint32_t> partIds;
 	std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> partLights;	// part record stringID -> its range in BuildingSet::lights
 	std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> partEffects;	// part record stringID -> its range in BuildingSet::effects
 	int kind = 0;		// BuildingPartDef::kind of the parts being added
@@ -350,9 +350,13 @@ struct Resolver
 		d.pathMode = building.intOr("path mode", 2);
 		d.walkable = (kind == 0 || kind == 1) && building.intOr("path mode", 2) == 3 && !part.boolOr("is unwalkable roof", false) && !part.boolOr("passable", false) && !part.boolOr("no collision", false);
 		d.carve = kind == 2 && !building.boolOr("interior terrain", false);
+		d.affectsFootprint = part.boolOr("affects footprint", false);
+		d.aboveGround = part.boolOr("above ground", false);
+		d.footprintVertical = part.floatOr("footprint vertical", 0.0f);
+		d.groundType = part.intOr("ground type", 0);
 		std::tie(d.firstLight, d.lightCount) = lightsOf(part);
 		std::tie(d.firstEffect, d.effectCount) = effectsOf(part);
-		const auto key = std::make_tuple(d.mesh, d.texture, d.tileX, d.tileY, d.materialType, d.offset[0], d.offset[1], d.offset[2], d.marker, d.rotFunction, d.rotAxis, d.rotSpeed, d.aimed, d.aimPivot[0], d.aimPivot[1], d.aimPivot[2], d.aimSpeed, d.windMin, d.windMax, d.kind, d.floor, d.stairs, d.walkable, d.carve, d.pathMode,
+		const auto key = std::make_tuple(d.mesh, d.texture, d.tileX, d.tileY, d.materialType, d.offset[0], d.offset[1], d.offset[2], d.marker, d.rotFunction, d.rotAxis, d.rotSpeed, d.aimed, d.aimPivot[0], d.aimPivot[1], d.aimPivot[2], d.aimSpeed, d.windMin, d.windMax, d.kind, d.floor, d.stairs, d.walkable, d.carve, d.pathMode, d.affectsFootprint, d.aboveGround, d.footprintVertical, d.groundType,
 			d.lightCount ? d.firstLight : 0u, d.effectCount ? d.firstEffect : 0u);
 		auto [it, fresh] = partIds.emplace(key, (uint32_t)out.parts.size());
 		if (fresh) { out.parts.push_back(d); }
@@ -826,6 +830,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 			sh.first = (uint32_t)set.partRefs.size();
 			sh.count = (uint32_t)chosen.size();
 			sh.height = r->floatOr("building height", 100.0f);
+			std::tie(sh.firstNode, sh.nodeCount) = rs.nodesOf(*r);
 			sh.nameId = nameIds.emplace(r->name, (uint32_t)set.names.size()).first->second;
 			if (sh.nameId == set.names.size()) { set.names.push_back(r->name); }
 			set.partRefs.insert(set.partRefs.end(), chosen.begin(), chosen.end());

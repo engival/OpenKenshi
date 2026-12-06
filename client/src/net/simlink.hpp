@@ -640,6 +640,10 @@ namespace simlink
 		uint32_t jobAdd(std::vector<uint8_t>& out, const std::vector<uint64_t>& ids, uint16_t type, uint64_t target);	// 76: the exe's TaskData type; target 0 = none
 		uint32_t jobRemove(std::vector<uint8_t>& out, uint64_t id, uint32_t jobId);	// 77
 		uint32_t prospect(std::vector<uint8_t>& out, uint64_t id);	// 79
+		// Build mode (SIMLINK 90 build_check = a dry run, 91 build_place): record, position, orientation quaternion (w x y z), floor 0..3
+		uint32_t buildOrder(std::vector<uint8_t>& out, uint16_t kind, const std::string& record, const float pos[3], const float quat[4], uint8_t floor);
+		// 97 build_work: n u16, ids, building u64 (0 = the session's newest 91 since its last 97 with 0), mode u8 (0 build / repair), queue u8
+		uint32_t buildWork(std::vector<uint8_t>& out, const std::vector<uint64_t>& ids, uint64_t building, uint8_t mode, uint8_t queue);
 		uint32_t jobMove(std::vector<uint8_t>& out, uint64_t id, uint32_t jobId, uint16_t index);	// 78: index in the list without the row; 0xFFFF = last
 		// Saves (SIMLINK 80-83, session controls, admin = a loopback client); each applied one is followed by SAVES
 		uint32_t saveGame(std::vector<uint8_t>& out, const std::string& name);	// 80

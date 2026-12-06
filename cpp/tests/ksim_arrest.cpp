@@ -669,7 +669,7 @@ void testCrimeGoals(Game& game)
 // kenshi-k16.6.15: a standing order whose route keeps being dropped (a failed re-plan, a path swap) still ends in the cage: the guard re-plans
 // every second while the order stands (the runner's walk step), never idling on a dropped route. Own Game: the steps above leave the world in a state
 // that depends on walker timing.
-void testRouteDrop(Game& game)
+void testRouteDrop(Game& game, bool matesFree = false)
 {
 	Simulation& sim = *game.sim;
 	CageHome home;
@@ -682,6 +682,15 @@ void testRouteDrop(Game& game)
 	fighterOf(sim, guard)->faction = home.owner.id;
 	entityOf(sim, guard).set<state::Allegiance>(state::Allegiance{home.owner.sid});
 	entityOf(sim, guard).remove<state::Routine>();
+	// The squad-mates are held down as in testArrest: a mate's package (the world selector's 168) lifts the target first on some passes' phases, and the
+	// guard then walks to a body that is carried and stands among the mates at it.
+	for (const flecs::entity& mate : members)
+		if (idOf(mate) != guard && !matesFree)
+		{
+			state::Fighter* held = fighterOf(sim, idOf(mate));
+			held->unconscious = true;
+			held->koTimer = 1.0e6;
+		}
 	const std::uint64_t third = spawnBody(sim, guard, sim.combat()->find(guard)->x + 40.0, sim.combat()->find(guard)->z);
 	sim.addBounty(third, legal, 1000);
 	test::require(sim.orderArrest(guard, third, goap::kLiftPersonSnatchingInTown), "k16.6.15: orderArrest refused");
@@ -690,6 +699,17 @@ void testRouteDrop(Game& game)
 	for (int i = 0; i < 6000 && !caged3; ++i)
 	{
 		game.tick();
+		if (matesFree)
+		{
+			// A mate holds the target in its arms (the world selector's 168 package got there first): the body stands among the mates.
+			const std::uint64_t mate = idOf(members.front());
+			state::Fighter* m = fighterOf(sim, mate);
+			state::Fighter* t = fighterOf(sim, third);
+			m->carrying = third;
+			t->carriedBy = mate;
+			t->x = m->x;
+			t->z = m->z;
+		}
 		if (i % 3 == 0 && i < 300)
 		{
 			fighterOf(sim, guard)->clearRoute();
@@ -698,6 +718,13 @@ void testRouteDrop(Game& game)
 		caged3 = sim.combat()->find(third)->cageBuilding != 0;
 		if (sim.arrestOrderCount() == 0)
 			break;
+	}
+	if (matesFree)
+	{
+		// kenshi-k16.15.132: a mate may carry the target first; the guard's order must still end (no re-walk to the carried body for ever).
+		test::require(!sim.arrestOrdered(guard) && sim.arrestOrderCount() == 0, "k16.15.132: the guard's order on a body a mate carries never ended");
+		std::cout << "k16.15.132 order ended (caged " << caged3 << ")\n";
+		return;
 	}
 	test::require(caged3, "k16.6.15: the guard whose route was dropped " + std::to_string(dropped) + " times never put the target in a cage");
 	// kenshi-k16.8.1 (a) + (b): imprisoning takes the prisoner's squad off its captors' hostile lists, and a body in a cage picks no combat target.

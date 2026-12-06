@@ -136,6 +136,9 @@ enum class CommandType : std::uint8_t
 	SetCameraFollow = 34,
 	// Order 121 set_game_option (SIMLINK.md GAME_OPTIONS): subject: the option (0 feed_animals, 1 share_food), value: 0 / 1. One command per entry.
 	SetGameOption = 35,
+	// Order 97 build_work mode 0 (BUILDINGS_SLICE.md section 10): subject the character, object the building. A replacing order
+	// (Simulation::runBuildWork): BUILD on an unbuilt site, REPAIR on a damaged built one. Checked again when it applies; a failure drops it.
+	BuildWork = 36,
 };
 
 // A building placement (SIMLINK orders 90 build_check and 91 build_place). Rotation is W first.
@@ -227,6 +230,10 @@ struct Command
 	// 40 units between two corners (retired/simulation_moveTo_heights.txt). A command whose heights do not match its points is
 	// a caller bug and is counted (Simulation::badOrders), never walked.
 	std::vector<double> heights;
+	// FighterMoveTo of a multi-select order (squad.shared_route): the member whose road route every member walks (0 = none) and this member's
+	// lateral slot offset from it in u. Runtime only; the order's route is planned when it applies.
+	std::uint64_t shareRef = 0;
+	double shareOffset = 0.0;
 	// FighterDrop: the item record's stringID.
 	std::string text;
 
@@ -266,6 +273,7 @@ struct Command
 	static Command shackleAction(state::Id subject, state::Id wearer, std::uint8_t action);
 	static Command buildPlace(const BuildOrder& order);
 	static Command buildPause(std::uint64_t building, bool paused);
+	static Command buildWork(state::Id character, std::uint64_t building);
 	static Command dialogueReply(state::Id character, state::Id speaker, std::uint32_t menuSeq, std::uint32_t option);
 	static Command endConversation(state::Id character, state::Id speaker, std::uint8_t reason);
 	static Command changeSquad(state::Id character, std::uint64_t squad);

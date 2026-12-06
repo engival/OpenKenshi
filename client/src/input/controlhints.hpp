@@ -100,6 +100,7 @@ namespace hints
 		struct CageInfo { int entries = -1; float chance = -1; };
 		std::function<CageInfo(uint64_t)> cageInfo;
 		std::function<bool(uint64_t, int)> cageOrder;
+		std::function<bool(uint64_t)> buildWork;	// order 97 build_work mode 0 on a BUILDING id for the selection (SimView::buildWork)
 		// Ground and buildings (step 8): the nav's answer at a point (0 no, 1 yes, 2 unknown: ClientNav::Reach) and the click's own move (sim_click's: the drawn hit snapped to
 		// the navmesh, the sim's moveTo, the route marker; the string is the click's whole log line, filled in by the call)
 		std::function<int(const double*)> walkable;

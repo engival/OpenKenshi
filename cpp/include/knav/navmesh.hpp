@@ -425,8 +425,9 @@ public:
 	// Only polygons of the areas `travel` allows count.
 	bool locate(const Point& point, const Point& halfExtents, PolyLoc& out, const TravelFilter& travel = {}) const;
 	// As locate, but only polygons for which `accept` is true count (the nearest of those within the
-	// half extents; every polygon whose box meets the extents is tried, not only the nearest one).
-	bool locateWhere(const Point& point, const Point& halfExtents, const std::function<bool(const PolyLoc&)>& accept,
+	// half extents; every polygon whose box meets the extents is tried, not only the nearest one). `accept` may move
+	// loc.point inside its polygon; the distance is then taken from the moved point.
+	bool locateWhere(const Point& point, const Point& halfExtents, const std::function<bool(PolyLoc&)>& accept,
 		PolyLoc& out, const TravelFilter& travel = {}) const;
 	// True when a walkable polygon exists within the half extents of `point`.
 	bool onMesh(const Point& point, const Point& halfExtents) const;
@@ -438,8 +439,10 @@ public:
 	// `crossing`: doors the walker's route was planned through while they were not locked. The lock refuses a PLAN, not a walk already
 	// under way (rwh.231 c3a, rwh.244: a walker planned at openness 0.72 crossed the 0.6 flip with no stop): the slide goes through
 	// these doors' polygons even when locked, and never through another locked door's.
+	// `corridor`: the polygons the walker's route runs through (Detour refs): a start point on one of them begins the slide on it, not on the
+	// nearest polygon, which where floors overlap can be the one under the route's.
 	bool slide(const Point& from, const Point& to, const Point& halfExtents, Point& out, bool& blocked,
-		const TravelFilter& travel = {}, const std::vector<DoorKey>& crossing = {}) const;
+		const TravelFilter& travel = {}, const std::vector<DoorKey>& crossing = {}, const std::vector<dtPolyRef>& corridor = {}) const;
 	// Path between the nearest walkable points to `from` and `to`, over the areas `travel` allows;
 	// the path is the cheapest by its area costs, `length` is its plain length.
 	// With `travel.radius` above 0 the search is ours, not Detour's: a portal is crossed only where the traveller

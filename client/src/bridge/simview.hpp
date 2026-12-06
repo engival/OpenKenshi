@@ -29,7 +29,7 @@ public:
 	static constexpr double kDelayTicks = 2.0;
 
 	// target: FILE.bin, or HOST:PORT (then dataDir resolves the load order for the hello's dataHash). False with err set.
-	bool open(const std::string& target, const std::string& dataDir, std::string& err);
+	bool open(const std::string& target, const std::string& dataDir, const std::string& modsFile, std::string& err);	// modsFile: the --mods list ("" = vanilla)
 	// The same with the hash already known (a worker computed it: ~24 ms of the startup step otherwise, kenshi-k16.2.26); a FILE target ignores it.
 	bool open(const std::string& target, std::uint64_t dataHash, std::string& err);
 	bool active() const { return mode_ != None; }
@@ -68,6 +68,9 @@ public:
 	uint64_t pickBody(const double origin[3], const double dir[3], double* tOut, const std::function<bool(uint64_t)>& skip, const std::function<int(uint64_t, std::vector<Characters::PickCapsule>&)>& capsules) const;
 	bool isPlayer(uint64_t id) const;
 	bool placed(uint64_t id, double pos[3], float hull[3]) const;
+	// The character's body box as the original's physics shape (picker.md / rwh214_melee_box_axes_static.md 4): axis-aligned (no yaw), the race hull x scale on
+	// the feet, flattened to max(X, Z) high when prone. lo / hi in world axes; false when the character is not placed (not streamed in).
+	bool bodyBox(uint64_t id, double lo[3], double hi[3]) const;
 	// The CHAR_APPEARANCE body key `scale` (animals only; SIMLINK "Body keys"): true when the character carries it (an animal), `scale` its value.
 	bool bodyScale(uint64_t id, float* scale = nullptr) const;
 	// The catch-up's own world velocity this frame (u/s, x z; the slot's catchV: the correction the legs walk besides the wire's), the log gait dump's (kenshi-h2v.1.9.1). False: no such drawn character.
@@ -203,6 +206,18 @@ public:
 	bool setToggle(uint8_t which, uint8_t value);
 	bool jobAdd(uint16_t type, uint64_t target);	// order 76 for the selection (without target itself); type: the exe's TaskData number
 	bool jobRemove(uint64_t id, uint32_t jobId);	// 77
+	// Build mode (orders 90 / 91). A check's answer goes to takeBuildChecks, never to the toast line; a place goes the normal way (REJECTED line).
+	// pos world x,y,z; quat w,x,y,z. Returns the clientSeq, 0 when not sent.
+	uint32_t buildCheck(const std::string& record, const float pos[3], const float quat[4], int floor);
+	bool buildPlace(const std::string& record, const float pos[3], const float quat[4], int floor);
+	// Confirm: one 91 per placement, then (a player character selected) one 97 build_work mode 0 building 0 for the selected player characters, all in one send:
+	// the sim resolves the 0 to the newest accepted 91 of the run (kenshi-00zbd.6). Returns the 91s sent; *work is set when the 97 went too.
+	struct BuildPlacement { std::string record; float pos[3]; float quat[4]; int floor; };
+	int buildConfirm(const std::vector<BuildPlacement>& placed, bool* work = nullptr);
+	// A right click on an unbuilt site of ours (or a damaged one: the sim repairs): 97 mode 0 on that BUILDING id for the selection. false: nothing selected / not sent
+	bool buildWork(uint64_t building);
+	struct BuildCheck { uint32_t seq = 0; bool valid = false; std::string reason; };
+	std::vector<BuildCheck> takeBuildChecks() { return std::move(buildChecks_); }
 	bool prospect(uint64_t id);	// 79: id prospects where it stands; PROSPECT (35) answers when it ends
 	bool jobMove(uint64_t id, uint32_t jobId, uint16_t index);	// 78
 	bool stop(bool hold);
@@ -476,6 +491,8 @@ private:
 	std::string reply_;	// the last answer, for the HUD
 	std::vector<std::string> replies_;
 	std::vector<OrderAnswer> orderAnswers_;	// event 9 / 10 for a sent order, awaiting takeOrderAnswers
+	std::unordered_set<uint32_t> buildCheckSent_;	// clientSeqs of build_check orders awaiting their answer
+	std::vector<BuildCheck> buildChecks_;
 	std::unordered_set<uint32_t> menuSent_;	// clientSeqs of the menu_query orders sent, awaiting takeMenuAnswers
 	std::vector<MenuAnswer> menuAnswers_;
 	uint32_t lastSentSeq_ = 0;	// the order sent last (lastSentSeq)

@@ -38,7 +38,7 @@ Walker::Walker(const NavMesh& mesh, TravelFilter travel)
 {
 }
 
-StepResult Walker::step(const Position& from, double dx, double dz, double radius, const std::vector<DoorKey>& crossing) const
+StepResult Walker::step(const Position& from, double dx, double dz, double radius, const std::vector<DoorKey>& crossing, const std::vector<std::uint64_t>& corridor) const
 {
 	StepResult result;
 	result.at = from;
@@ -58,7 +58,7 @@ StepResult Walker::step(const Position& from, double dx, double dz, double radiu
 			static_cast<float>(from.z + dz * i / hops) };
 		Point out;
 		bool blocked = false;
-		if (!query_.slide(toPoint(result.at), target, kStand, out, blocked, travel_, crossing))
+		if (!query_.slide(toPoint(result.at), target, kStand, out, blocked, travel_, crossing, corridor))
 		{
 			result.onMesh = false;
 			return result;
@@ -66,8 +66,39 @@ StepResult Walker::step(const Position& from, double dx, double dz, double radiu
 		const double walked = std::hypot(out[0] - result.at.x, out[2] - result.at.z);
 		// A hop never walks farther than it was aimed: the slide from a polygon corner has returned a point 8 u off a 0.7 u hop (ksim_fight_levels
 		// seed 5, a backpedal into the Hub bar's ledge corner, k16.8.50); that result is a block at where the hop started.
-		if (walked > std::hypot(target[0] - result.at.x, target[2] - result.at.z) + kHopOvershoot)
+		const double aimed = std::hypot(target[0] - result.at.x, target[2] - result.at.z);
+		if (walked > aimed + kHopOvershoot)
 		{
+			// A target in a seam between two polygons that link across it (two sliver triangles 1 u apart on the Hub's stair side, tile 376,588 at
+			// (-51091.2, 3152.4)): every start polygon returns the same far wall point, and a walker taking sub-unit steps never leaves. The same
+			// direction aimed past the seam lands on a polygon: walk the short step along that hop's line (the next tick snaps the point back to the mesh).
+			Point beyond;
+			bool beyondBlocked = false;
+			bool crossed = false;
+			if (aimed > 1.0e-6)
+			{
+				for (const double reach : {2.0, 4.0})
+				{
+					const double k = reach / aimed;
+					const Point far{ static_cast<float>(result.at.x + (target[0] - result.at.x) * k), static_cast<float>(result.at.y),
+						static_cast<float>(result.at.z + (target[2] - result.at.z) * k) };
+					if (query_.slide(toPoint(result.at), far, kStand, beyond, beyondBlocked, travel_, crossing, corridor) && !beyondBlocked
+						&& std::hypot(beyond[0] - far[0], beyond[2] - far[2]) < 0.1)
+					{
+						const double f = 1.0 / k;
+						const double y = result.at.y + (beyond[1] - result.at.y) * f;
+						if (std::fabs(beyond[1] - result.at.y) <= kHopRise + kMaxGradient * reach)
+						{
+							result.moved += aimed;
+							result.at = { target[0], y, target[2] };
+							crossed = true;
+						}
+						break;
+					}
+				}
+			}
+			if (crossed)
+				continue;
 			result.blocked = true;
 			break;
 		}
@@ -94,7 +125,7 @@ StepResult Walker::step(const Position& from, double dx, double dz, double radiu
 				const Point trial{ best[0] + (out[0] - best[0]) * mid, best[1], best[2] + (out[2] - best[2]) * mid };
 				Point at;
 				bool hit = false;
-				if (query_.slide(best, trial, kStand, at, hit, travel_, crossing) && query_.clearanceAt(at, kStand, static_cast<float>(radius)) >= room)
+				if (query_.slide(best, trial, kStand, at, hit, travel_, crossing, corridor) && query_.clearanceAt(at, kStand, static_cast<float>(radius)) >= room)
 					lo = mid;
 				else
 					hi = mid;
@@ -104,7 +135,7 @@ StepResult Walker::step(const Position& from, double dx, double dz, double radiu
 				const Point trial{ best[0] + (out[0] - best[0]) * lo, best[1], best[2] + (out[2] - best[2]) * lo };
 				Point at;
 				bool hit = false;
-				if (query_.slide(best, trial, kStand, at, hit, travel_, crossing))
+				if (query_.slide(best, trial, kStand, at, hit, travel_, crossing, corridor))
 				{
 					result.moved += std::hypot(at[0] - result.at.x, at[2] - result.at.z);
 					result.at = { at[0], at[1], at[2] };

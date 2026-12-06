@@ -1,5 +1,7 @@
 #include "ksim/world/buildings.hpp"
 
+#include "kworld/townpopulate.hpp"
+
 #include "ksim/core/clock.hpp"
 #include "ksim/nav/door_plan.hpp"
 #include "ksim/combat/combat.hpp"
@@ -267,23 +269,12 @@ bool navActive(double progress, double buildThresholdPercent) noexcept
 
 double townBaseRadius(int type) noexcept
 {
-	switch (type)
-	{
-	case 2: return 2500.0; // TOWN
-	case 3: return 937.5; // VILLAGE
-	case 4: return 875.0; // RUINS
-	case 9: return 437.5; // POI
-	case 8: // NEST_MARKER
-	case 10: return 0.0; // NULL
-	default: return 1250.0; // NEST, OUTPOST, SLAVE_CAMP, MILITARY, PRISON
-	}
+	return kworld::townBaseRadius(type);
 }
 
 double townRadius(int type, double radiusMult) noexcept
 {
-	if (radiusMult < 0.1)
-		radiusMult = 1.0;
-	return townBaseRadius(type) * std::clamp(radiusMult, 0.1, 5.0);
+	return kworld::townRadius(type, radiusMult);
 }
 
 bool townBlocks(int type, double radius, double distance, bool createsPlayerTown) noexcept
@@ -884,6 +875,7 @@ std::string Simulation::runBuildPlace(const BuildOrder& order, bool commit)
 	if (stands)
 		building.placement = "player/" + std::to_string(id);
 	entity.set<state::PlayerBuilding>(std::move(building));
+	lastPlaced_ = id;
 	if (stands)
 	{
 		kworld::PlacedInstance placed;
@@ -1030,6 +1022,29 @@ std::string Simulation::checkBuildPause(std::uint64_t building) const
 		return "bad_target";
 	const state::PlayerBuilding* b = entity.get<state::PlayerBuilding>();
 	return b->ownerFaction != playerFactionId(world_.ecs()) || b->built ? "bad_target" : "";
+}
+
+std::string Simulation::checkBuildWork(std::uint64_t id, std::uint64_t building) const
+{
+	const flecs::entity site = findBuilding(world_.ecs(), building);
+	if (!site.is_valid())
+		return "bad_target";
+	const state::PlayerBuilding* b = site.get<state::PlayerBuilding>();
+	if (b->ownerFaction != playerFactionId(world_.ecs()) || b->dismantled || whole(*b))
+		return "bad_target";
+	const state::Allegiance* own = fighterEntity(id).get<state::Allegiance>();
+	const state::FactionState* faction = world_.ecs().entity(playerFactionEntity(world_.ecs())).get<state::FactionState>();
+	return own == nullptr || faction == nullptr || own->factionSid != faction->templateSid ? "not_allowed" : "";
+}
+
+std::string Simulation::runBuildWork(std::uint64_t id, std::uint64_t building, bool commit)
+{
+	std::string reason = checkBuildWork(id, building);
+	if (!reason.empty() || !commit)
+		return reason;
+	const state::PlayerBuilding* b = findBuilding(world_.ecs(), building).get<state::PlayerBuilding>();
+	cancelOrders(id);
+	return orderConstructionTask(id, b->broken && !b->ruin ? routines::task::Repair : routines::task::Build, building) ? "" : "bad_target";
 }
 
 std::string Simulation::runBuildPause(std::uint64_t building, bool paused, bool commit)

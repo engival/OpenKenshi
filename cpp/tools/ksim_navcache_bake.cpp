@@ -62,7 +62,7 @@ int main(int argc, char** argv)
 	ksim::NativeCacheOptions cache;
 	cache.dir = argv[1];
 	cache.sharedDir.clear();
-	cache.shareGroundWindows = true;
+	cache.shareGroundWindows = std::getenv("KSIM_BAKE_ONDEMAND") == nullptr; // ONDEMAND: the single-zone path, to compare its files with the world bake (kenshi-k16.15.138)
 	cache.lookupName = true; // the tree a server's shared lookup finds
 	cache.worldKey = kworld::dataHash(kworld::resolveLoadOrder(KENSHI_DATA));
 	cache.keepTrees = 1000;
@@ -88,6 +88,20 @@ int main(int argc, char** argv)
 			}
 			std::cout << tag + "region wall " + std::to_string(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()) + " s\n" << std::flush;
 		}
+	// The alt-town variants (kenshi-k16.7.572): every zone a variant's buildings touch, once per variant, each job its share. Only a whole-world run.
+	if (argc == 2)
+	{
+		try
+		{
+			const auto nav = ksim::MeshNavigator::openNative(KENSHI_DATA, {}, [](const std::string& line) { std::cout << "[variants] " + line + "\n" << std::flush; }, nullptr, cache);
+			const auto stats = nav->bakeTownVariants(static_cast<std::size_t>(job), static_cast<std::size_t>(jobs));
+			std::cout << "[variants] job " << job << ": " << stats.variants << " variants, " << stats.zones << " zone files (" << stats.written << " baked now), "
+				<< stats.bytes << " bytes\n" << std::flush;
+		} catch (const std::exception& e) {
+			++failed;
+			std::cout << "[variants] FAILED: " << e.what() << "\n" << std::flush;
+		}
+	}
 #ifndef _WIN32
 	for (const pid_t pid : children)
 	{

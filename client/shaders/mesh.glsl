@@ -171,7 +171,7 @@ void main()
 	float gw = -inst_stretch.w;
 	float gbase = gw >= 210000.0 ? 210000.0 : 200000.0;
 	v_glass = gw >= 220000.0 ? 1.0 : gw >= 200000.0 ? clamp((gw - gbase) / 1000.0, 0.0, 1.0) : 1.0;
-	v_build = gw >= 200000.0 ? vec3(-1.0, local.y, gw >= 220000.0 ? 3.0 : gw >= 210000.0 ? 4.0 : 2.0) : inst_stretch.w < 0.0 ? vec3(-inst_stretch.w - h, local.y / h, h) : vec3(-1.0, local.y, 1.0);
+	v_build = gw >= 200000.0 ? vec3(-1.0, local.y, gw >= 300000.0 ? 5.0 + (gw - 300000.0) : gw >= 220000.0 ? 3.0 : gw >= 210000.0 ? 4.0 : 2.0) : inst_stretch.w < 0.0 ? vec3(-inst_stretch.w - h, local.y / h, h) : vec3(-1.0, local.y, 1.0);
 	v_vcol = colour.rgb;
 	v_oxz = vec3((inst_pos.xyz + base.xyz + camw.xyz).xz, fadep.y > 0.0 ? min(max(fadep.x, fadep.y * inst_pos.w), fadep.z) : 0.0);
 	// a severed limb: severed_limb_vs (character.hlsl) maps the blood like a cylinder round the mesh's x axis, in the mesh (bind) frame
@@ -312,7 +312,7 @@ void main()
 	// a building's foundation never fades (kenshi-k16.2.411.1, user 2026-11-19): the part's fragments under the ground floor skip the cone, and a ghosted
 	// occluder's glass draws them opaque; the base mesh holds foundation and ground walls in one, so this is per fragment, not per part
 	bool fnd = v_build.x < 0.0 && v_build.y < xray_fnd.x;
-	if (v_build.x < 0.0 && ((v_build.z > 2.5 && v_build.z < 3.5 && !fnd) || (v_build.z > 3.5 && fnd))) { discard; }	// the ghosted occluder's two draws: the solid zone opaque, the rest glass
+	if (v_build.x < 0.0 && ((v_build.z > 2.5 && v_build.z < 3.5 && !fnd) || (v_build.z > 3.5 && v_build.z < 4.5 && fnd))) { discard; }	// the ghosted occluder's two draws: the solid zone opaque, the rest glass
 	if (xray.w > 0.0 && !xex && !fnd)
 	{
 		float t = dot(v_cpos, xray.xyz) / dot(xray.xyz, xray.xyz);
@@ -340,6 +340,13 @@ void main()
 	face = dot(face, v_cpos) > 0.0 ? -face : face;
 	bool back = dot(v_normal, face) < 0.0;
 	bool ghost = v_build.x >= 0.0 && v_build.y > v_build.x;
+	// a build-mode preview (wbdraw.cpp kPreviewBuild; v_build.z = 5 green / 6 blue / 7 red): flat colour x vertex colour, unlit, as the original's greenbuilding / bluebuilding / redbuilding
+	if (v_build.x < 0.0 && v_build.z > 4.5)
+	{
+		vec3 pc = v_build.z < 5.5 ? vec3(0.0, 1.0, 0.0) : v_build.z < 6.5 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+		frag_color = vec4(pc * v_vcol, 1.0);
+		return;
+	}
 	if (ghost && ign(gl_FragCoord.xy) > 0.33) { discard; }
 	// the cut-away flip fade (renderFlip draws the faces the cull drops): the newest past eye this face's winding side faced, by the crossing time between samples;
 	// alpha falls from 1 at the turn to 0 over the sample window, a face no sample saw is not drawn
@@ -537,6 +544,7 @@ void main()
 	float fs0 = v_oxz.z > 0.0 ? v_oxz.z * fade.x : fade.x;
 	if (fade.y > 0.0 && ign(gl_FragCoord.xy) < clamp((v_dist - fs0) / (fe - fs0), 0.0, 1.0)) { discard; }
 	if (v_build.x >= 0.0 && v_build.y > v_build.x) { discard; }	// the construction ghost casts no shadow
+	if (v_build.x < 0.0 && v_build.z > 4.5) { discard; }	// nor a build-mode preview
 	if (cut.x > 0.0 && texture(sampler2D(inst_tex, inst_smp), v_uv).a < cut.x) { discard; }
 	if (cut.y > 0.5 && texture(sampler2D(inst_nrm, inst_smp), v_uv).a < 0.5) { discard; }
 }

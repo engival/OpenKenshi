@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace kdata {
@@ -69,6 +70,16 @@ struct AreaGeometry
 // building or changes a layout's furniture moves it (the nav cache's zone key folds it, kenshi-k16.7.67).
 std::uint64_t areaDigest(const AreaGeometry& area);
 
+// One alt-town version the bake covers (kenshi-k16.7.572): the town's `override town` variant, the placements whose populate template it changes
+// and the zones those buildings' shapes (intact and ruined) reach. The zones are what is baked once more for the variant; the base bake stays.
+struct TownVariant
+{
+	std::string root; // the town's default record
+	std::string sid; // the variant's record
+	std::vector<std::pair<std::size_t, std::string>> templates; // placement index (the gatherer's World order) -> townTemplate in this version
+	std::vector<ZoneCell> zones; // sorted by zone index
+};
+
 // Loads the game data once and gathers any number of zone rectangles from it
 // (a world bake gathers one per region). gather() calls may run in parallel with each other;
 // addPlacement and dropCaches wait for them (kenshi-k16.24.14).
@@ -85,7 +96,11 @@ public:
 	// min..max inclusive. Buildings and foliage one cell outside are added
 	// too, so shapes overhanging the edge are seen and a tile on the edge
 	// bakes the same as it would inside a bigger rectangle.
-	AreaGeometry gather(ZoneCell min, ZoneCell max);
+	// `variant`: the same gather with one alt-town version's templates over the placements (null: the fresh world's).
+	AreaGeometry gather(ZoneCell min, ZoneCell max, const TownVariant* variant = nullptr);
+
+	// The complete list of alt-town versions whose populate differs from the fresh world's (townpopulate.hpp applyTownTemplates), with their zones.
+	const std::vector<TownVariant>& townVariants() const;
 
 	// A placement the zone files do not carry (a save's own building, a player construction): later gathers of its zone see it.
 	void addPlacement(const PlacedInstance& placed);

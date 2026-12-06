@@ -2526,6 +2526,26 @@ struct RunStates
 		}
 	};
 	std::vector<GateClosed> gateClosed;
+	// v150 (kenshi-00zbd.8): Simulation::buildOrders_, a builder's running construction order.
+	struct BuildOrder
+	{
+		std::uint64_t member = 0;
+		std::uint16_t task = 0;
+		std::uint64_t building = 0;
+		std::uint64_t since = 0;
+		double elapsed = 0.0;
+
+		template <typename Archive, typename Self>
+		static void fields(Archive& ar, Self& self)
+		{
+			ar(self.member);
+			ar(self.task);
+			ar(self.building);
+			ar(self.since);
+			ar(self.elapsed);
+		}
+	};
+	std::vector<BuildOrder> buildOrders;
 	bool streaming = false;
 	std::vector<std::uint32_t> navZones;
 	std::vector<std::uint32_t> navFurnished;
@@ -2568,6 +2588,8 @@ struct RunStates
 			ar(self.arriveUntil);
 		if (ar.version >= kGateClosedVersion)
 			ar(self.gateClosed);
+		if (ar.version >= kBuildOrdersVersion)
+			ar(self.buildOrders);
 	}
 };
 

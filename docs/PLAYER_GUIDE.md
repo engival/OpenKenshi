@@ -851,8 +851,35 @@ greyed-out item cannot be picked up, clicked or dropped onto meanwhile; its tool
 
 `B` opens the build window: `CATEGORIES`, then `BUILDINGS` (the unlocked ones), the picked building's name between `<`
 `>` when it has variants, its picture, cost and stats, and its description. Clicking a list row picks it; the arrows
-step a group's variants. **Not built yet**: placing a building (the ghost, `CONFIRM`, `UNDO`, the build-mode keys), so
-this window only browses what is unlocked.
+step a group's variants.
+
+**Pause.** Opening the window pauses the game, as the original does. Closing it by any route restores the state you had:
+a game you had paused yourself stays paused. While the window is up, the pause, speed, stop and character-switch keys do
+nothing.
+
+**Placing.** Picking a building, or stepping its variants, puts a ghost of it on the cursor. The ghost sits on the exact
+point under the cursor, the ground or a building's surface.
+- Green: it can be placed.
+- Blue: a soft refusal, such as too close to a town or not inside your building.
+- Red: it can't go there, for example characters in the way or too close to another ghost.
+
+A refused click shows the reason.
+
+The `COMMANDS` box lists the keys (rebindable in Options, group Build):
+
+| Key | Does |
+|-----|------|
+| Left-click | place the ghost; a new one of the same building follows the cursor |
+| Right-click | clear the placed ghost under the cursor |
+| `,` / `.` (hold) | rotate, continuously; the angle is kept for the next ghost |
+| `=` / `-` (hold) | raise / lower; hold Shift for fine steps |
+| `[` / `]` (hold) | less / more tilt to the ground's slope (fully aligned when the window opens) |
+| Backspace, `UNDO` | remove the last placed ghost |
+| Esc | cancel all ghosts and close |
+| `CONFIRM`, Space, `B` | send every placed ghost as a building site, order the selected characters to build the last one, and close (`B` with nothing placed just closes; `CONFIRM` and `UNDO` are greyed out until something is placed) |
+
+**Not built yet:**
+- Walls and interior pieces come in a later slice (kenshi-5awtn).
 
 ### 4.8 A production building's window
 
@@ -938,7 +965,7 @@ follows the selection; pin it (the caption's pin) and it stays on the character 
   the server says your selected character can try). Picking a row sends your selection to the cage.
 - **Machine cursors**: over a machine that mines a world resource (a mine, a deposit) the cursor is the **pickaxe**; over any other
   machine it is the **gears**.
-- **Your own buildings** (anything your faction owns, built or still a site) are drawn where the sim puts them. A site starts as a pale dithered blue ghost and fills in from the ground up as the work progresses; a finished building is solid. The cursor over one is the **build** hammer while it is a site, the spanner when it is damaged, else the plain use cursor.
+- **Your own buildings** (anything your faction owns, built or still a site) are drawn where the sim puts them. A site starts as a pale dithered blue ghost and fills in from the ground up as the work progresses; a finished building is solid. The cursor over one is the **build** hammer while it is a site, the spanner when it is damaged, else the plain use cursor. A right click on an unbuilt site of yours: Build orders the selected characters to build it (the sim's order 97); Shift gives the same order, as it has no queued form.
 - **Camera**: middle-drag turns and tilts the camera (the original's; right-drag does only when **Right-drag** is set to `camera`, below), the wheel zooms (and sets the fly speed of
   the free camera). The keyboard camera keys are in section 7. Every mouse camera move eases after the pointer (about 40 ms: the view
   covers 95% of the distance in 0.12 s), so a fast flick glides in a few frames instead of jumping.

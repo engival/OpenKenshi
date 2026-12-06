@@ -429,6 +429,15 @@ Command Command::buildPause(std::uint64_t building, bool paused)
 	return command;
 }
 
+Command Command::buildWork(state::Id character, std::uint64_t building)
+{
+	Command command;
+	command.type = CommandType::BuildWork;
+	command.subject = character.value;
+	command.object = building;
+	return command;
+}
+
 Command Command::dialogueReply(state::Id character, state::Id speaker, std::uint32_t menuSeq, std::uint32_t option)
 {
 	Command command;
@@ -941,6 +950,11 @@ std::size_t Simulation::removeWorldSquadsNear(double x, double z, double radius,
 	return doomed.size();
 }
 
+void Simulation::removeSquad(flecs::entity squad)
+{
+	removeSquadEntity(ecsMutable(), squad);
+}
+
 void Simulation::holdScenarioArea(double x, double z, double radius, const std::set<flecs::entity_t>& keep)
 {
 	scenarioHold_ = ScenarioHold{x, z, radius, keep};
@@ -1433,6 +1447,7 @@ void Simulation::tick()
 	KSIM_PROFILE_MARK(Goals);
 	stepTraders();
 	stepEconomy();
+	stepTownVariants();
 	stepConstruction();
 	stepMeals();
 	KSIM_PROFILE_MARK(Economy);
@@ -2581,12 +2596,23 @@ void Simulation::apply(const Command& command)
 			order.qy = command.heights[3];
 			order.qz = command.heights[4];
 			order.floor = static_cast<std::uint8_t>(command.value);
+			lastPlaced_ = 0; // a failed placement leaves no site for a following 97 building 0
 			runBuildPlace(order, true); // checked when it was given; checked again, a failure drops it
 		}
 		break;
 	case CommandType::BuildPause:
 		runBuildPause(command.subject, command.value != 0, true);
 		break;
+	case CommandType::BuildWork:
+	{
+		// building 0: the newest site the BuildPlace commands just before made (order 97 building 0); the session lets one 97 use it, every member of that 97 shares it
+		const std::uint64_t building = command.object != 0 ? command.object : lastPlaced_;
+		if (building != 0)
+			runBuildWork(command.subject, building, true); // checked when it was given; checked again, a failure drops it
+		if (command.object == 0 && command.value != 0)
+			lastPlaced_ = 0; // the 97's last member used the site up (value 1 marks it)
+		break;
+	}
 	case CommandType::DialogueReply:
 		runDialogueReply(command.subject, command.object, static_cast<std::uint32_t>(command.x), static_cast<std::uint32_t>(command.value), true);
 		break;
@@ -2700,7 +2726,7 @@ void Simulation::apply(const Command& command)
 				logTask(line);
 			}
 			const bool legs = (far || std::hypot(goal.x - f->x, goal.z - f->z) > kworld::RoadNetwork::kLongMove)
-				&& startMoveOrder(command.subject, *f, goal.x, goal.z, goal.y, static_cast<std::uint32_t>(command.object), far);
+				&& startMoveOrder(command.subject, *f, goal.x, goal.z, goal.y, static_cast<std::uint32_t>(command.object), far, command.shareRef, command.shareOffset);
 			if (far && !legs)
 				break; // no first leg: the start is off the mesh, or no exit of its zone has ground
 			if (!legs)

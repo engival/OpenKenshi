@@ -40,6 +40,7 @@
 // follow (order 3) and the fight join; script names P1 P2 / E1 E2 E3 (PLAYER = P1, ENEMY = E1).
 // --scenario duel_katana: the duel with the player holding a Katana (fists don't bleed; this one grows pools).
 // --scenario duel_armour: the duel with the servant in full-coverage plate (hat, body, legs, boots), for the absorbed tail of event 1.
+// --shared-route on|off: option squad.shared_route (default on; off = the original's road route per member).
 // --follow-heading-fix [on|off]: option squad.follow_heading_fix (default off = the original's follow heading; bare = on).
 // --fix-extra-attack-slots on|off (default on): combat.fix_extra_attack_slots; off = the original's slot-loop bug (docs/COMBAT_OPTIONS.md 1).
 // --no-runaway-skills on|off (default on): xp.no_runaway_skills; off = the original's addXP past 100 (docs/COMBAT_OPTIONS.md 2).
@@ -265,7 +266,7 @@ std::vector<std::uint8_t> orderFrame(std::uint32_t seq, const std::string& line,
 // The usage text; always the usage-error exit code.
 int usage(std::ostream& err)
 {
-	err << "OpenKenshi server\nusage: OpenKenshi-server --listen HOST:PORT [--data DIR] [--sim-data DIR] [--scenario duel|duel_katana|duel_armour|squad|newgame [--start SID] [--stealth N]] [--seed N] [--no-world] [--follow-heading-fix [on|off]] [--fix-extra-attack-slots on|off] [--no-runaway-skills on|off]"
+	err << "OpenKenshi server\nusage: OpenKenshi-server --listen HOST:PORT [--data DIR] [--sim-data DIR] [--scenario duel|duel_katana|duel_armour|squad|newgame [--start SID] [--stealth N]] [--seed N] [--no-world] [--follow-heading-fix [on|off]] [--shared-route on|off] [--fix-extra-attack-slots on|off] [--no-runaway-skills on|off]"
 		" [--run-without-clients] [--bake DIR [--regions RX0 RZ0 RX1 RZ1]] [--navmesh FILE | --navworld DIR] [--no-nav-cache] [--nav-bake background|blocking] [--nav-bake-world] [--nav-zones SET (dev)] [--bake-threads N|auto] [--nav-cache-gb G] [--bake-priority lowest|normal] [--sim-priority normal|raise] [--no-ai] [--ai-routes] [--debug-view] [--trace-member ID]... [--token-speeds on|off] [--squad-limit N]"
 		" [--dismemberment 0|1|2] [--dialogue 0|1] [--log-world-squads N] [--place-squad TEMPLATE X Z]... [--force-dialogue CHARACTER DIALOGUE] [--own-container ID]... [--money N] [--give-item ITEM [COUNT]]... [--record FILE] [--order-log FILE] [--mods FILE] [--save-dir DIR] [--crash-dir DIR] [--import-save SAVEDIR [--import-report PATH]] [--paused]"
 		" [--scenario-file PATH] [--scenarios DIR] [--combat-retarget-hold SECONDS] [--turret-manning on|off] [--offscreen-medical on|off] [--offscreen-fights on|off] [--campaign-victory-ai on|off] [--npc-raids on|off] [--dialogue-pause hold|freeze]\n"
@@ -420,6 +421,8 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 				if (hasValue && (std::string_view(argv[i + 1]) == "on" || std::string_view(argv[i + 1]) == "off"))
 					options.followHeadingFix = std::string_view(argv[++i]) == "on";
 			}
+			else if (arg == "--shared-route" && hasValue)
+				options.sharedRoute = parseOnOff(argv[++i], arg);
 			else if (arg == "--fix-extra-attack-slots" && hasValue)
 				options.fixExtraAttackSlots = parseOnOff(argv[++i], arg);
 			else if (arg == "--no-runaway-skills" && hasValue)
@@ -811,11 +814,13 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		settings.substeps = 2;
 		settings.idleStride = options.idleStride; // the fight tier steps every arena step, everyone else every second (kenshi-k16.6.636)
 		settings.squadFollowHeadingFix = options.followHeadingFix;
+		settings.squadSharedRoute = options.sharedRoute;
 		settings.fixExtraAttackSlots = options.fixExtraAttackSlots;
 		settings.noRunawaySkills = options.noRunawaySkills;
 		err << "ksim_server: options combat.fix_extra_attack_slots " << (settings.fixExtraAttackSlots ? "on" : "off (the original)")
 			<< ", xp.no_runaway_skills " << (settings.noRunawaySkills ? "on" : "off (the original)")
-			<< ", squad.follow_heading_fix " << (settings.squadFollowHeadingFix ? "on" : "off (the original)") << "\n";
+			<< ", squad.follow_heading_fix " << (settings.squadFollowHeadingFix ? "on" : "off (the original)")
+			<< ", squad.shared_route " << (settings.squadSharedRoute ? "on" : "off (the original)") << "\n";
 		settings.limbLossLevel = options.dismemberment;
 		settings.retargetHold = options.retargetHold.value_or(settings.retargetHold);
 		context.retargetHold = options.retargetHold;

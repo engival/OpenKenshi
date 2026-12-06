@@ -360,7 +360,8 @@ void WorldBuildings::setProps(const std::vector<Prop>& props)
 		propMeshes_[p.id] = index;
 		propList_.push_back(index);
 		data_.instances.push_back(b);
-		setConstruction(index, p.progress);
+		if (p.tint >= 0) { data_.instances.back().tint = p.tint; }
+		else { setConstruction(index, p.progress); }
 		continue;
 	}
 		const auto cell = data_.cells.find(kworld::zoneIndexOf(kworld::zoneCellOf(p.pos[0], p.pos[2])));

@@ -9,6 +9,8 @@
 #include "kworld/collision.hpp"
 #include "kworld/gamedata.hpp"
 #include "kworld/heightmap.hpp"
+#include "kworld/townpopulate.hpp"
+#include "kworld/towns.hpp"
 #include "kworld/zones.hpp"
 
 #include <algorithm>
@@ -19,6 +21,7 @@
 #include <utility>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_set>
 
 namespace ksim {
@@ -89,6 +92,17 @@ bool gateNormal(const kworld::PlacedInstance& instance, const kdata::Record* doo
 	return true;
 }
 
+DoorSite doorSiteOf(const kworld::PlacedInstance& instance, const Building& parent, const kdata::Record* child, std::size_t index)
+{
+	return DoorSite{
+		kworld::doorKey(kworld::doorId(instance, index)), instance.x, instance.z,
+		parent.isGateway || parent.isWallGate,
+		child != nullptr && child->boolOr("always locks", false),
+		child != nullptr ? child->stringID : std::string(),
+		child != nullptr ? static_cast<double>(child->floatOr("door move speed", 0.5f)) : 0.5,
+		kworld::doorKey(kworld::placementId(instance)), instance.ownerFaction};
+}
+
 // The gate site of a placement whose first door is `doorKey`: the slab's bounding-box centre from the door shape of the
 // placement's collision (the bake's own), nothing when the door has no collision.
 void addGateSite(kworld::CollisionLibrary& library, const kdata::Record* door, const kworld::PlacedInstance& instance,
@@ -97,15 +111,7 @@ void addGateSite(kworld::CollisionLibrary& library, const kdata::Record* door, c
 	std::vector<kworld::WorldShape> shapes;
 	kworld::CollisionCoverage coverage;
 	library.addBuilding(instance, shapes, coverage);
-	const kworld::WorldShape* slab = nullptr;
-	for (const kworld::WorldShape& shape : shapes)
-	{
-		if (shape.use == kworld::NavUse::Door && shape.door == doorKey && !shape.vertices.empty())
-		{
-			slab = &shape;
-			break;
-		}
-	}
+	const kworld::WorldShape* slab = kworld::gateSlab(shapes, doorKey);
 	GateSite site;
 	if (slab == nullptr || !gateNormal(instance, door, site.nx, site.nz))
 		return;
@@ -115,8 +121,7 @@ void addGateSite(kworld::CollisionLibrary& library, const kdata::Record* door, c
 	site.ownerFaction = instance.ownerFaction;
 	site.squadTemplate = instance.squadTemplate;
 	site.townHand = instance.townHand;
-	site.x = 0.5 * (static_cast<double>(slab->min[0]) + static_cast<double>(slab->max[0]));
-	site.z = 0.5 * (static_cast<double>(slab->min[2]) + static_cast<double>(slab->max[2]));
+	std::tie(site.x, site.z) = kworld::slabCentre(*slab);
 	constexpr double kSide = 15.0; // FUN_14029cc90: centre -/+ 15 n
 	site.y = static_cast<double>(slab->min[1]);
 	site.outX = site.x + kSide * site.nx;
@@ -198,9 +203,10 @@ void addBuildingSite(kworld::CollisionLibrary& library, const kworld::PlacedInst
 		}
 		return bounds;
 	};
-	const Bounds all = boundsOf(shapes);
-	if (all.minA > all.maxA)
+	const std::optional<kworld::Footprint> footprint = kworld::footprintOf(instance, shapes);
+	if (!footprint.has_value())
 		return;
+	const Bounds all{footprint->minA, footprint->maxA, footprint->minB, footprint->maxB, footprint->minY, footprint->maxY};
 	BuildingSite site;
 	site.key = kworld::doorKey(kworld::placementId(instance));
 	site.buildingSid = instance.buildingID;
@@ -216,8 +222,8 @@ void addBuildingSite(kworld::CollisionLibrary& library, const kworld::PlacedInst
 	site.qx = instance.qx;
 	site.qy = instance.qy;
 	site.qz = instance.qz;
-	site.cx = instance.x + ax * (all.minA + all.maxA) * 0.5 - az * (all.minB + all.maxB) * 0.5;
-	site.cz = instance.z + az * (all.minA + all.maxA) * 0.5 + ax * (all.minB + all.maxB) * 0.5;
+	site.cx = footprint->cx;
+	site.cz = footprint->cz;
 	site.axisX = ax;
 	site.axisZ = az;
 	site.halfA = (all.maxA - all.minA) * 0.5;
@@ -965,6 +971,13 @@ void World::placeBuildings(const kdata::GameData& gameData, std::string_view dat
 	const kworld::Zones zones = kworld::Zones::load(root);
 	placements_ = zones.placeMerged(heightmap, gameData);
 	kworld::CollisionLibrary library(dataDir, gameData);
+	// The base version's templates, as the bake's gather sets them (kworld::applyTownTemplates, k16.7.571): a building the town's populate ruins is a
+	// ruin here too, so the sim and the navmesh agree. The variants' changes are kept for Simulation::syncWorldTownVersion (kenshi-k16.15.148).
+	townVariantTemplates_.clear();
+	kworld::applyTownTemplates(gameData, kworld::Towns::join(gameData, dataDir), library, placements_, &townVariantTemplates_);
+	baseTownTemplates_.clear();
+	for (const kworld::PlacedInstance& instance : placements_)
+		baseTownTemplates_.push_back(instance.townTemplate);
 	// The deposit records: MINING foliage whose functionality mines iron (1) or copper (3). Stone (2) is noise, not a placement.
 	std::unordered_map<std::string, std::uint8_t> depositResource;
 	for (const kdata::Record* record : gameData.byType(kworld::itemTypeByName("BUILDING")))
@@ -1089,13 +1102,7 @@ void World::placeBuildings(const kdata::GameData& gameData, std::string_view dat
 				}
 				if (index == 0 && parent.isWallGate)
 					addGateSite(library, child, instance, kworld::doorKey(kworld::doorId(instance, 0)), gateSites_);
-				doorSites_.push_back(DoorSite{
-					kworld::doorKey(kworld::doorId(instance, index++)), instance.x, instance.z,
-					parent.isGateway || parent.isWallGate,
-					child != nullptr && child->boolOr("always locks", false),
-					child != nullptr ? child->stringID : std::string(),
-					child != nullptr ? static_cast<double>(child->floatOr("door move speed", 0.5f)) : 0.5,
-					kworld::doorKey(kworld::placementId(instance)), instance.ownerFaction});
+				doorSites_.push_back(doorSiteOf(instance, parent, child, index++));
 			}
 			if (index == 0 && record != nullptr && routines::classifyPiece(gameData, *record) == routines::SiteKind::Cage)
 				addFurnitureCageSite(instance, furnitureCages_);
@@ -1119,6 +1126,40 @@ void World::placeBuildings(const kdata::GameData& gameData, std::string_view dat
 		}
 		++counts_.placedBuildings;
 	}
+}
+
+void World::setPlacementTemplates(const kdata::GameData& gameData, const std::vector<std::pair<std::size_t, std::string>>& templates)
+{
+	// A ruin has its doorways but no doors, and the site is marked: the two things the ruin state decides (the shapes are the same either way).
+	for (const auto& [index, townTemplate] : templates)
+		if (index < placements_.size())
+			placements_[index].townTemplate = townTemplate;
+	std::unordered_map<std::uint64_t, bool> ruinedByKey;
+	for (const auto& entry : templates)
+		if (entry.first < placements_.size())
+			ruinedByKey[kworld::doorKey(kworld::placementId(placements_[entry.first]))] = kworld::placementRuined(gameData, placements_[entry.first]);
+	for (BuildingSite& site : buildingSites_)
+	{
+		const auto found = ruinedByKey.find(site.key);
+		if (found != ruinedByKey.end())
+			site.ruined = found->second;
+	}
+	// The door sites again, in placement order, as placeBuildings and addPlacedBuilding make them.
+	doorSites_.clear();
+	for (const kworld::PlacedInstance& instance : placements_)
+	{
+		const auto prefab = prefabs_.find(instance.buildingID);
+		const kdata::Record* record = gameData.find(instance.buildingID);
+		const kdata::RefCategory* doors = record != nullptr ? record->findRefs("doors") : nullptr;
+		if (prefab == prefabs_.end() || prefab->second.get<Building>() == nullptr || doors == nullptr || kworld::placementRuined(gameData, instance))
+			continue;
+		const Building& parent = *prefab->second.get<Building>();
+		std::size_t index = 0;
+		for (const kdata::RefEntry& entry : doors->entries)
+			if (entry.v0 != kdata::kReferenceRemoved)
+				doorSites_.push_back(doorSiteOf(instance, parent, gameData.find(entry.targetID), index++));
+	}
+	buildingSiteByKeyValid_ = false;
 }
 
 bool World::addPlacedBuilding(const kdata::GameData& gameData, const kworld::PlacedInstance& instance)
@@ -1147,13 +1188,7 @@ bool World::addPlacedBuilding(const kdata::GameData& gameData, const kworld::Pla
 		if (doors->entries[i].v0 == kdata::kReferenceRemoved)
 			continue;
 		const kdata::Record* child = gameData.find(doors->entries[i].targetID);
-		doorSites_.push_back(DoorSite{
-			kworld::doorKey(kworld::doorId(instance, index++)), instance.x, instance.z,
-			parent.isGateway || parent.isWallGate,
-			child != nullptr && child->boolOr("always locks", false),
-			child != nullptr ? child->stringID : std::string(),
-			child != nullptr ? static_cast<double>(child->floatOr("door move speed", 0.5f)) : 0.5,
-			kworld::doorKey(kworld::placementId(instance)), instance.ownerFaction});
+		doorSites_.push_back(doorSiteOf(instance, parent, child, index++));
 	}
 	if (index == 0 && routines::classifyPiece(gameData, *record) == routines::SiteKind::Cage) // as the zone loader: a door-less function 8 (a prisoner post) is a one-point cage site
 		addFurnitureCageSite(instance, furnitureCages_);

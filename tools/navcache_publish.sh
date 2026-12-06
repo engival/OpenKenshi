@@ -2,8 +2,8 @@
 case "${1:-}" in -h|--help) echo "usage: ${0##*/} [args]"; sed -n '2,9{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;; esac # early --help / -h (kenshi-k16.15.98)
 # Publish one baked world navmesh tree as the rolling release of the navmesh repo (kenshi-379.40.3, user 2026-11-30: "Create a new github repo
 # to hold the world mesh; Commit our currently usable bake ... Allow the windows client to use the world bake"; a release asset replaced on each
-# update, repo public). Run by hand only when the user asks for a new bake upload (user 2026-11-30: "Please don't upload 1 GiB daily to
-# this."), never on a schedule or after every recipe merge; the coordinator may propose one when a recipe change matters to Windows players.
+# update, repo public). Never daily (user 2026-11-30: "Please don't upload 1 GiB daily to this."): the coordinator runs it once master's
+# nav recipe has stood 24 h with no change (user 2026-12-05, kenshi-80j.51), never on a schedule or after every recipe merge.
 #
 #   tools/navcache_publish.sh [-n] TREE
 #     TREE  a finished shared tree, w<recipe>_<datahash> (docs/formats/NAVMESH_CACHE.md "Publishing the world bake")

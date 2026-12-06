@@ -561,41 +561,54 @@ bool NavMesh::doorCentre(DoorKey door, Point& out, DoorFootprint* footprint) con
 	}
 	if (count == 0)
 		return false;
-	for (int i = 0; i < 3; ++i)
-		out[static_cast<std::size_t>(i)] = static_cast<float>(sum[i] / static_cast<double>(count));
+	// The mean of the vertices only fixes the principal axis and the height: a tile-line split repeats the corners it
+	// shares, which would bias a mean centre. The centre and the extents come from the min/max along and across the axis.
+	const double meanX = sum[0] / static_cast<double>(count), meanZ = sum[2] / static_cast<double>(count);
+	double xx = 0.0, zz = 0.0, xz = 0.0;
+	for (const dtPolyRef ref : found->second)
+	{
+		const dtMeshTile* tile = nullptr;
+		const dtPoly* poly = nullptr;
+		if (dtStatusFailed(std::as_const(*mesh_).getTileAndPolyByRef(ref, &tile, &poly)))
+			continue;
+		for (int i = 0; i < poly->vertCount; ++i)
+		{
+			const float* v = tile->verts + poly->verts[i] * 3;
+			const double dx = v[0] - meanX, dz = v[2] - meanZ;
+			xx += dx * dx;
+			zz += dz * dz;
+			xz += dx * dz;
+		}
+	}
+	const double angle = 0.5 * std::atan2(2.0 * xz, xx - zz);
+	const double ax = std::cos(angle), az = std::sin(angle);
+	double loA = 1e300, hiA = -1e300, loC = 1e300, hiC = -1e300;
+	for (const dtPolyRef ref : found->second)
+	{
+		const dtMeshTile* tile = nullptr;
+		const dtPoly* poly = nullptr;
+		if (dtStatusFailed(std::as_const(*mesh_).getTileAndPolyByRef(ref, &tile, &poly)))
+			continue;
+		for (int i = 0; i < poly->vertCount; ++i)
+		{
+			const float* v = tile->verts + poly->verts[i] * 3;
+			const double a = v[0] * ax + v[2] * az, c = -v[0] * az + v[2] * ax;
+			loA = std::min(loA, a);
+			hiA = std::max(hiA, a);
+			loC = std::min(loC, c);
+			hiC = std::max(hiC, c);
+		}
+	}
+	const double midA = 0.5 * (loA + hiA), midC = 0.5 * (loC + hiC);
+	out[0] = static_cast<float>(midA * ax - midC * az);
+	out[1] = static_cast<float>(sum[1] / static_cast<double>(count));
+	out[2] = static_cast<float>(midA * az + midC * ax);
 	if (footprint != nullptr)
 	{
-		// The principal axis of the vertices (their xz covariance), then the extents along it and across it.
-		std::vector<std::array<double, 2>> offsets;
-		double xx = 0.0, zz = 0.0, xz = 0.0;
-		for (const dtPolyRef ref : found->second)
-		{
-			const dtMeshTile* tile = nullptr;
-			const dtPoly* poly = nullptr;
-			if (dtStatusFailed(std::as_const(*mesh_).getTileAndPolyByRef(ref, &tile, &poly)))
-				continue;
-			for (int i = 0; i < poly->vertCount; ++i)
-			{
-				const float* v = tile->verts + poly->verts[i] * 3;
-				const double dx = v[0] - out[0], dz = v[2] - out[2];
-				offsets.push_back({dx, dz});
-				xx += dx * dx;
-				zz += dz * dz;
-				xz += dx * dz;
-			}
-		}
-		const double angle = 0.5 * std::atan2(2.0 * xz, xx - zz);
-		const double ax = std::cos(angle), az = std::sin(angle);
-		double along = 0.0, across = 0.0;
-		for (const std::array<double, 2>& o : offsets)
-		{
-			along = std::max(along, std::fabs(o[0] * ax + o[1] * az));
-			across = std::max(across, std::fabs(-o[0] * az + o[1] * ax));
-		}
 		footprint->axisX = static_cast<float>(ax);
 		footprint->axisZ = static_cast<float>(az);
-		footprint->halfLong = static_cast<float>(along);
-		footprint->halfDeep = static_cast<float>(across);
+		footprint->halfLong = static_cast<float>(0.5 * (hiA - loA));
+		footprint->halfDeep = static_cast<float>(0.5 * (hiC - loC));
 	}
 	return true;
 }
@@ -1007,6 +1020,7 @@ constexpr float kBodyHop = 4.0f; // walkLeg's hop for a body
 constexpr float kWallMargin = 0.5f; // walkLeg's ray: how far inside a border edge it must cross it
 constexpr float kWallNear = 2.0f; // walkLeg's ray: a wall nearer than this to the start is left to the walk
 constexpr int kProbeHops = 4; // walkLeg's probe: the hops before a ray's wall that the walk starts from
+constexpr int kSeamResumes = 6; // straightWalk: how many seam stops its corridor ray resumes from
 constexpr float kLevelTolerance = 6.0f; // walkLeg: how far a body's leg may end off its goal's height, and a side line run off the middle line's
 constexpr float kDoorClutter = 20.0f; // route corners this near a door's middle are replaced by its run-in points
 constexpr float kDoorRunIn = 8.0f; // the run-in point each side of a door's middle
@@ -1670,7 +1684,7 @@ bool NavQuery::locate(const Point& point, const Point& halfExtents, PolyLoc& out
 }
 
 bool NavQuery::locateWhere(const Point& point, const Point& halfExtents,
-	const std::function<bool(const PolyLoc&)>& accept, PolyLoc& out, const TravelFilter& travel) const
+	const std::function<bool(PolyLoc&)>& accept, PolyLoc& out, const TravelFilter& travel) const
 {
 	TravelQueryFilter filter(travel);
 	std::array<dtPolyRef, 2048> refs;
@@ -1698,8 +1712,11 @@ bool NavQuery::locateWhere(const Point& point, const Point& halfExtents,
 		loc.tileX = header->x;
 		loc.tileZ = header->y;
 		loc.poly = static_cast<int>(poly);
+		// The polygon's closest point is the least distance it can have; `accept` may move the point inside the polygon, so the distance is taken again.
+		if ((found && distance(loc.point, point) >= best) || !accept(loc))
+			continue;
 		const float dist = distance(loc.point, point);
-		if ((found && dist >= best) || !accept(loc))
+		if (found && dist >= best)
 			continue;
 		found = true;
 		best = dist;
@@ -1714,8 +1731,9 @@ bool NavQuery::onMesh(const Point& point, const Point& halfExtents) const
 	return nearestPoint(point, halfExtents, nearest);
 }
 
+
 bool NavQuery::slide(const Point& from, const Point& to, const Point& halfExtents, Point& out, bool& blocked,
-	const TravelFilter& travel, const std::vector<DoorKey>& crossing) const
+	const TravelFilter& travel, const std::vector<DoorKey>& crossing, const std::vector<dtPolyRef>& corridor) const
 {
 	if (!crossing.empty() && !travel.throughLocks)
 	{
@@ -1725,7 +1743,7 @@ bool NavQuery::slide(const Point& from, const Point& to, const Point& halfExtent
 		Point walked;
 		bool stopped = false;
 		DoorKey beyond = 0;
-		if (slide(from, to, halfExtents, walked, stopped, through)
+		if (slide(from, to, halfExtents, walked, stopped, through, {}, corridor)
 			&& (!standsOnLocked(walked, halfExtents, beyond) || std::find(crossing.begin(), crossing.end(), beyond) != crossing.end()))
 		{
 			out = walked;
@@ -1742,7 +1760,7 @@ bool NavQuery::slide(const Point& from, const Point& to, const Point& halfExtent
 		Point walked;
 		bool stopped = false;
 		DoorKey beyond = 0;
-		if (slide(from, to, halfExtents, walked, stopped, leave) && (!standsOnLocked(walked, halfExtents, beyond) || beyond == held))
+		if (slide(from, to, halfExtents, walked, stopped, leave, {}, corridor) && (!standsOnLocked(walked, halfExtents, beyond) || beyond == held))
 		{
 			out = walked;
 			blocked = stopped;
@@ -2070,16 +2088,36 @@ bool NavQuery::straightWalk(const Point& from, const Point& to, const TravelFilt
 	if (dtStatusFailed(query_->findNearestPoly(from.data(), extents, &filter, &a, nearA)) || a == 0
 		|| dtStatusFailed(query_->findNearestPoly(to.data(), extents, &filter, &b, nearB)) || b == 0)
 		return false;
+	// The ray runs polygon to polygon over the links. Where it stops short on a seam (a tile line whose links do not cover the span: the Hub
+	// tile line x -50688 stops 3 of 25 clicks, k16.15.120) and walkLeg's own walk (a locate at every hop) went clear across, the ray goes on
+	// from the polygon found just past the stop, so the door check still sees every polygon the walk crosses.
 	std::vector<dtPolyRef> hit(kMaxPathPolys);
-	float t = 0.0f;
-	float normal[3];
-	int count = 0;
-	if (dtStatusFailed(query_->raycast(a, nearA, nearB, &filter, &t, normal, hit.data(), &count, kMaxPathPolys)) || t < 1.0f - 0.3f / distance(from, to)) // the ray may stop a hair short on a boundary click
-		return false;
-	for (int i = 0; i < count; ++i)
-		if (mesh_.doorOfRef_.count(hit[static_cast<std::size_t>(i)]) != 0)
+	Point legFrom = { nearA[0], nearA[1], nearA[2] };
+	const Point legTo = { nearB[0], nearB[1], nearB[2] };
+	dtPolyRef ref = a;
+	for (int resume = 0; resume < kSeamResumes; ++resume)
+	{
+		float t = 0.0f;
+		float normal[3];
+		int count = 0;
+		if (dtStatusFailed(query_->raycast(ref, legFrom.data(), legTo.data(), &filter, &t, normal, hit.data(), &count, kMaxPathPolys)))
 			return false;
-	return true;
+		for (int i = 0; i < count; ++i)
+			if (mesh_.doorOfRef_.count(hit[static_cast<std::size_t>(i)]) != 0)
+				return false;
+		const float left = distance(legFrom, legTo);
+		if (t >= 1.0f || (1.0f - t) * left < 0.3f) // the ray may stop a hair short on a boundary click
+			return true;
+		// 0.05 u past the stop, along the leg: the polygon there, if the ground goes on
+		const Point past = { legFrom[0] + (t + 0.05f / left) * (legTo[0] - legFrom[0]), legFrom[1] + (t + 0.05f / left) * (legTo[1] - legFrom[1]),
+			legFrom[2] + (t + 0.05f / left) * (legTo[2] - legFrom[2]) };
+		dtPolyRef beyond = 0;
+		const float tight[3] = { 0.3f, 1.5f, 0.3f };
+		if (dtStatusFailed(query_->findNearestPoly(past.data(), tight, &filter, &beyond, legFrom.data())) || beyond == 0)
+			return false;
+		ref = beyond;
+	}
+	return false;
 }
 
 std::vector<CorridorPortal> NavQuery::corridor(const std::vector<Point>& points, float clearLimit, const TravelFilter& travel) const
@@ -2569,7 +2607,9 @@ bool NavQuery::buildComponents(float radius, int budget) const
 			for (std::size_t i = from; i < to; ++i)
 				build.parent.push_back(static_cast<std::uint32_t>(i));
 			build.ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count());
-			return false;
+			budget -= static_cast<int>((to - from) / 16); // the fill is this call's work too: a slice that only just finished it joins nothing more
+			if (build.parent.size() < build.total) // a whole build (budget past the world) fills it in this call and goes on to join
+				return false;
 		}
 		std::vector<std::uint32_t>& parent = build.parent;
 		const auto root = [&](std::uint32_t i)
@@ -2968,8 +3008,48 @@ PathResult NavQuery::planPathFrom(const Point& from, const Point& to, const Poin
 			std::min(halfExtents[2], 4.0f * r) };
 		PolyLoc at;
 		PolyLoc fit;
+		// A polygon fits when its closest point to the start has the body's clearance, or when the point moved away from the wall inside the
+		// same polygon (to r + kStartPush) has it: a big polygon along a wall has a closest point within r of the wall and plenty of fitting
+		// ground a unit further in (ksim_storm_door's refit landed 14 u off while ground 4 u away fit).
+		const auto fits = [&](PolyLoc& loc)
+		{
+			if (wallDistance(loc, r) >= r)
+				return true;
+			const dtMeshTile* held = mesh_.detour().getTileAt(loc.tileX, loc.tileZ, 0);
+			if (held == nullptr)
+				return false;
+			const dtPolyRef ref = mesh_.detour().getPolyRefBase(held) | static_cast<dtPolyRef>(loc.poly);
+			const dtQueryFilter walls = wallFilter();
+			Point moved = loc.point;
+			for (int round = 0; round < 3; ++round)
+			{
+				float hit = 0.0f;
+				float hitPos[3];
+				float hitNormal[3];
+				if (dtStatusFailed(query_->findDistanceToWall(ref, moved.data(), r + kStartPush, &walls, &hit, hitPos, hitNormal)))
+					return false;
+				if (hit >= r)
+				{
+					loc.point = moved;
+					return true;
+				}
+				const float awayX = moved[0] - hitPos[0];
+				const float awayZ = moved[2] - hitPos[2];
+				const float length = std::hypot(awayX, awayZ);
+				if (length < 1e-3f)
+					return false;
+				const float push = r + kStartPush - hit;
+				const Point target{ moved[0] + awayX / length * push, moved[1], moved[2] + awayZ / length * push };
+				Point inside;
+				bool over = false;
+				if (dtStatusFailed(query_->closestPointOnPoly(ref, target.data(), inside.data(), &over)))
+					return false;
+				moved = inside;
+			}
+			return false;
+		};
 		if (locate(start, reach, at, travel) && wallDistance(at, r) < r
-			&& locateWhere(start, reach, [&](const PolyLoc& loc) { return wallDistance(loc, r) >= r; }, fit, travel))
+			&& locateWhere(start, reach, fits, fit, travel))
 		{
 			const dtMeshTile* tile = mesh_.detour().getTileAt(fit.tileX, fit.tileZ, 0);
 			// First try the start's own polygon, its way out exempt from the clearance test (the character stands there; a refit across

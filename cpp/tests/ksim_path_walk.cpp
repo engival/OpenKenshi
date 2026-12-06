@@ -38,8 +38,11 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kDoorX = -50619.11; // the Hub bar door's plane and leaf ends (rwh198)
 constexpr double kLeafLo = -1170.981;
 constexpr double kLeafHi = -1141.101;
-const double kJambX = -50622.0; // the doorway's north-west jamb vertex on the mesh (the corridor portals' end, 3 u beyond the door plane)
-const double kJambZ = -1140.0;
+// The doorway's north-west jamb: the door leaf's end on the door plane (game data, rwh198). It was a mesh vertex (-50622, -1140), 3 u beyond the
+// plane; the generated mesh (recipe 154) has the doorway row's vertices elsewhere (west end -50628.7, -1141.92), and a mesh vertex moves with
+// each recipe, the frame does not (kenshi-k16.15.115).
+const double kJambX = kDoorX;
+const double kJambZ = kLeafHi;
 
 struct Pt { double x, z; };
 

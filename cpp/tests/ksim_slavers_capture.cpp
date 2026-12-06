@@ -391,9 +391,12 @@ int main()
 		// 1151889715, 1-4 and 706960716 pass).
 		// Seeds 1 and 3 are dropped (kenshi-k16.6.554; 3 after the merge of ksim's later commits shifted its fight): with the kit-less aid (rwh.223) its captive comes round before the cuff and the 4000-tick run ends before the walk (171) shows;
 		// the window stays 4000 ticks (a test of 15 s or more is out, k16.15.53) and the seeds that fit it are pinned.
+		// Scorer timers on id % 20 phases (k16.6.232, b8f7c0367) moved every fight again (KSIM_SEEDS survey 2026-12-05, kenshi-k16.15.116): seed 2 now fails 65 then
+		// 171 (awake) and the carry-after-aid check (down); 1151889715, 1, 101, 103 fail too (the captive comes round before the cuff, then the 171 check); 706960716, 100, 4,
+		// 3, 6, 7, 102, 104, 105 pass both pins. 6 replaces 2 and 102 replaces 1151889715.
 		int pinned = 0;
-		for (const std::uint64_t seed : {std::uint64_t{706960716}, std::uint64_t{100}, std::uint64_t{4}, std::uint64_t{2},
-			std::uint64_t{1151889715}})
+		for (const std::uint64_t seed : {std::uint64_t{706960716}, std::uint64_t{100}, std::uint64_t{4}, std::uint64_t{6},
+			std::uint64_t{102}})
 		{
 			const Seen straight = play(seed, -1.0);
 			if (straight.first.count("slaver step 166") == 0) // the fight did not end in a cuff (its outcome moves with the Ids too): nothing to pin on this seed

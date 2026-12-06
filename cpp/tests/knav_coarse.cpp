@@ -198,7 +198,9 @@ int main(int argc, char** argv)
 			}
 			std::cout << "plain Detour path on the corridor mesh (" << corridor.tiles().size() << " tiles): " << direct.length << "\n";
 			test::require(direct.complete, "no direct path on the corridor mesh");
-			test::require(route.length >= direct.length * 0.99f && route.length <= direct.length * 1.25f,
+			// Lower bound 0.97, not 0.99 (lead, 2026-12-05, kenshi-k16.15.124): Detour's path runs through polygon portals and is not the shortest
+			// path, so the refined coarse route can be legitimately shorter (Hub -> Rebel Base: 4345.7 vs 4401.0, ratio 0.9874).
+			test::require(route.length >= direct.length * 0.97f && route.length <= direct.length * 1.25f,
 				"the coarse route is not within 25% of the plain Detour path");
 		}
 

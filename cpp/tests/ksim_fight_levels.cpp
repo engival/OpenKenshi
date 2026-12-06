@@ -182,7 +182,10 @@ struct Rig
 				what = "teleported " + std::to_string(moved) + " u in one step";
 			else if (std::fabs(f.y - was.y) > maxRise && !continuousSurface(was, f))
 				what = "jumped " + std::to_string(f.y - was.y) + " in height in one step";
-			if (what.empty() && std::fabs(f.y - was.y) > 1.0)
+			// A step along one continuous mesh surface is walking, not a jump: the Hub bar stair is 55 degrees, and a fighter running it at 31 u/s changes y by
+			// 1.3 per step both ways (seed 5: down it at steps 1060-1072, up it again from 1089, each step on the stair's surface). The flip-flop is the user's
+			// teleport between the ledge and the ramp (kenshi-h2v.26): discontinuous steps.
+			if (what.empty() && std::fabs(f.y - was.y) > 1.0 && !continuousSurface(was, f))
 			{
 				// the user's shot: down the ramp and back up to the ledge within moments is a flip-flop, whatever each step's size
 				lastJumpStep.resize(ids.size(), -1000);

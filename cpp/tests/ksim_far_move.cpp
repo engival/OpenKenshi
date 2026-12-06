@@ -99,6 +99,14 @@ int main(int argc, char** argv)
 			f->z = kGateZ;
 		}
 		sim.run(60);
+		// A hit on the walker staggers it for about a second (a hostile on the road: the Heft route passes two near 69200, -63630); that is combat,
+		// not a leg handover, so the slow-tick count skips the second after a hit.
+		int sinceHit = 1000;
+		sim.setCombatObserver([&](const CombatEvent& e)
+		{
+			if (e.kind == CombatEvent::Kind::Hit && e.who == id)
+				sinceHit = 0;
+		});
 
 		// What a move order does with the goal (simlink move_to): a goal in a zone that is not loaded is a far order.
 		const auto order = [&](double gx, double gz, double gy, std::uint32_t seq)
@@ -122,6 +130,7 @@ int main(int argc, char** argv)
 				for (int k = 0; k < 20; ++k)
 				{
 					sim.run(1);
+					++sinceHit;
 					f = fighterOf(sim, id);
 					w.bumps += f->routeVersion != lastVersion;
 					if (f->routeVersion != lastVersion)
@@ -143,7 +152,7 @@ int main(int argc, char** argv)
 						w.legs = std::max(w.legs, held->legs);
 					if (sim.farOrder(id) != nullptr && t >= 3.0)
 					{
-						w.slowTicks += f->forwardSpeed < 0.25 * w.peak; // corners dip to ~1/3 (a gait turn); a leg-end brake goes to 0
+						w.slowTicks += f->forwardSpeed < 0.25 * w.peak && sinceHit > 40; // corners dip to ~1/3 (a gait turn); a leg-end brake goes to 0
 						w.emptyTicks += f->route.empty();
 						double d = std::fabs(f->yaw - lastYaw);
 						d = std::min(d, 2.0 * std::numbers::pi - d);
@@ -225,6 +234,74 @@ int main(int argc, char** argv)
 			test::require(off <= 10.0, "ended " + std::to_string(off) + " u from the goal, within 10 wanted");
 			test::require(sim.farOrder(id) == nullptr, "the leg-by-leg order is still held after the arrival");
 		}
+
+		// ---- squad.shared_route (kenshi-k16.6.613): two members ~450 u apart, one far move. On, both walk the reference member's road
+		// corridor (every marker within 2 x the slot offset of it); off, each has its own route from its own position. Run with the
+		// look-ahead off and at its production default (3.0): it walks order.markers, so the shared markers are what it follows. ----
+		for (const double look : {0.0, 3.0})
+		{
+			sim.setRoadLookahead(look);
+			state::Fighter* f = fighterOf(sim, id);
+			f->x = kGateX;
+			f->y = kGateY;
+			f->z = kGateZ;
+			sim.run(40);
+			state::Fighter buddy = *fighterOf(sim, id);
+			const auto spot = sim.navigation()->walker().snap({kGateX + 450.0, kGateY, kGateZ}, 200.0);
+			test::require(spot.has_value(), "no mesh for the second member");
+			buddy.x = spot->x;
+			buddy.y = spot->y;
+			buddy.z = spot->z;
+			buddy.clearRoute();
+			const std::uint64_t other = sim.spawnFighter(std::move(buddy)).get<state::Id>()->value;
+			sim.run(20);
+			const kworld::RoadNetwork net = kworld::RoadNetwork::load(KENSHI_DATA);
+			const auto distToRoute = [](const std::vector<kworld::RoadNetwork::Marker>& route, double x, double z)
+			{
+				double best = 1.0e30;
+				for (std::size_t i = 0; i + 1 < route.size(); ++i)
+					best = std::min(best, segmentDistance(x, z, route[i].x, route[i].z, route[i + 1].x, route[i + 1].z));
+				return best;
+			};
+			constexpr double kStep = 25.0; // simlink's slot step
+			const state::Fighter* a = fighterOf(sim, id);
+			const auto corridor = net.route(a->x, a->z, kGoalX, kGoalZ, sim.roadFactor(id));
+			test::require(corridor.size() >= 2, "the reference's own road route is empty");
+			for (const bool on : {true, false})
+			{
+				sim.setSquadSharedRoute(on);
+				for (int k = 0; k < 2; ++k)
+				{
+					const std::uint64_t who = k == 0 ? id : other;
+					Command c = Command::fighterMoveFar(state::Id{who}, kGoalX + 5.0 * k, kGoalZ, 1088.0, 10 + k);
+					c.shareRef = id;
+					c.shareOffset = (k - 0.5) * kStep;
+					sim.enqueue(std::move(c));
+				}
+				sim.run(2);
+				const auto* held = sim.farOrder(other);
+				test::require(held != nullptr && !held->markers.empty(), "the second member has no road markers");
+				double worst = 0.0;
+				for (const auto& m : held->markers)
+					worst = std::max(worst, distToRoute(corridor, m.x, m.z));
+				const state::Fighter* b = fighterOf(sim, other);
+				const auto own = net.route(b->x, b->z, kGoalX + 5.0, kGoalZ, sim.roadFactor(other));
+				double ownWorst = 0.0;
+				for (const auto& m : held->markers)
+					ownWorst = std::max(ownWorst, distToRoute(own, m.x, m.z));
+				std::cout << "ksim_far_move: lookahead " << look << " shared_route " << (on ? "on" : "off") << ": " << held->markers.size() << " markers, " << worst
+					<< " u from the reference corridor, " << ownWorst << " u from its own route\n";
+				if (on)
+					test::require(worst <= 2.0 * kStep + 1.0, "a shared-route marker is " + std::to_string(worst) + " u from the corridor");
+				else
+					test::require(ownWorst < (look > 0.0 ? 5.0 : 1.0), "shared_route off: the markers are not the member's own route");
+				sim.enqueue(Command::fighterMoveFar(state::Id{id}, kGateX, kGateZ, kGateY, 20)); // stand them down
+			}
+			sim.setSquadSharedRoute(true);
+			sim.removeFighter(other); // it would walk on to the goal and load its zone, which the later sections need unloaded
+			sim.run(2);
+		}
+		sim.setRoadLookahead(0.0);
 
 		// ---- a save mid-walk, then the reload: the order continues to the goal ----
 		{

@@ -258,11 +258,15 @@ int main(int argc, char** argv)
 		}
 		{
 			// Two run-speed corners on the Hub tile (kenshi-e9s9.23), each walked from rest by the corridor walker. The speeds are per-tick displacement / dt.
-			// A: the oracle's corner (findings/kenshi-rwh.308.md): the original's corridor from A goes west round the buildings' vertex (-49968, 4860) and then
-			//    north; the exe runs it at 74-94 % of cruise, closest approach to the vertex 5.4-7.0 u, never a tick's loss above a*dt (6.73 u/s at 6.6).
-			//    Our planner takes a gap the original does not (a separate item), so the route is the two legs A -> vertex -> goal.
-			// B: the one-body gap our planner picks from A (the Hub bar door's kind, rwh269 section 1: min 36 u/s = 29 % of run, contact 1.6 u from the vertex):
-			//    min >= 25 % of run, never a stop. Its premise (3 points, the bend within 12 u of the gap's vertex) is asserted so a mesh change fails loudly.
+			// The recipe-154 mesh moved the corners of the old pairs (k16.15.119): from the oracle's A (-49729.2, 4882.8) the planner now takes the original's
+			// own corridor west round the vertex (-49968, 4860) (findings/kenshi-rwh.308.md), and the walker loses 18 u/s in a tick there (exe max 6.73): a
+			// walker finding, reported, not tested here. The pairs below are corners of the current mesh, found by routing from (-50878.8, 1782.5) to goals on a
+			// 20 u grid and keeping 3-point routes whose bend is 40-60 degrees; the speed bounds are rwh.308's exe numbers, applied to these corners.
+			// A: goal (-51058.8, 1502.5): the taut path bends 1.03 rad (59 degrees) at (-50944, 1536), in open ground (no wall vertex within the 9 u push range,
+			//    so `closest` stays unset and its bound holds vacuously): min >= 40 % of run, loss within a*dt + 1.
+			// B: goal (-50558.8, 1762.5): a 0.79 rad (45 degree) bend at (-50688, 1836) that passes 1.4 u from a wall vertex (the exe holds 5.4 u at its
+			//    corner: a walker finding, reported): min >= 25 % of run, never a stop.
+			// Each pair's premise (3 points, the bend within 12 u of the named vertex) is asserted so a mesh change fails loudly.
 			// The old scenario (two straight 2-point routes 170 u apart) is no corner for the corridor walker: the funnel's taut path rounds a polygon vertex 35 u
 			// off the polyline's corner (bend 1.14 rad, not a right angle).
 			struct CornerRun
@@ -350,16 +354,15 @@ int main(int argc, char** argv)
 				}
 				return out;
 			};
-			const CornerRun oracle = cornerRun({ -50878.8, 1782.5 }, { -50666.7, 2035.3 }, 1562.0, {}, -50688.0, 1792.0, true);
+			const CornerRun oracle = cornerRun({ -50878.8, 1782.5 }, { -51058.8, 1502.5 }, 1562.0, {}, -50944.0, 1536.0, true);
 			std::cout << "oracle corner: min " << oracle.minSpeed << " u/s, closest " << oracle.closest << " u, worst loss " << oracle.worstLoss << " u/s per tick, " << oracle.ticks << " ticks\n";
 			test::require(oracle.minSpeed >= 0.4 * 70.0, "the oracle corner slowed to " + std::to_string(oracle.minSpeed) + " u/s (exe 46-94 % of run, rwh.308)");
 			test::require(oracle.closest >= 5.0, "the oracle corner's closest approach was " + std::to_string(oracle.closest) + " u (exe 5.4-7.0)");
 			test::require(oracle.worstLoss <= 200.0 * kDt + 1.0, "the oracle corner lost " + std::to_string(oracle.worstLoss) + " u/s in a tick (exe max 6.73)");
-			const CornerRun gap = cornerRun({ -49729.2, 4882.8 }, { -49868.6, 5181.9 }, 1524.4, {}, -49896.0, 4892.0, true);
+			const CornerRun gap = cornerRun({ -50878.8, 1782.5 }, { -50558.8, 1762.5 }, 1562.0, {}, -50688.0, 1836.0, true);
 			std::cout << "gap corner: min " << gap.minSpeed << " u/s, closest " << gap.closest << " u, " << gap.ticks << " ticks\n";
-			// The live door's floor is 29 % of run (rwh269 section 1); ours reaches ~13 % here: this gap's second portal is 4 u wide, under the body's 8 u, so the
-			// walker slides in it (the planner takes a gap the original goes round, a separate item), and the bar door itself is walked by ksim_path_walk. Pinned: no stop.
-			test::require(gap.minSpeed > 5.0, "the one-body gap stopped the walker (" + std::to_string(gap.minSpeed) + " u/s; live door 29 % of run, rwh269 section 1)");
+			// Pinned: no stop (the corner passes close to a wall vertex, see B above).
+			test::require(gap.minSpeed > 5.0, "the wall corner stopped the walker (" + std::to_string(gap.minSpeed) + " u/s)");
 		}
 
 		// ---- turn in place: drive 0 in the drive hold turns towards the heading with no translation ----

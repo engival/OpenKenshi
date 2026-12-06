@@ -63,6 +63,59 @@ bool WorldBuildings::propRay(uint64_t id, const double origin[3], const double d
 
 
 // The pick's broad-phase boxes: every instance's box over its pickable Ready parts; a door leaf's box moved by its pose (setDoors), as the leaf is drawn.
+bool WorldBuildings::shellFootprint(const std::string& sid, double lo[3], double hi[3]) const
+{
+	const auto shell = data_.shells.find(sid);
+	if (shell == data_.shells.end()) { return false; }
+	BuildingInstance b;
+	b.firstPart = shell->second.first;
+	b.partCount = shell->second.count;
+	bool any = false;
+	for (int a = 0; a < 3; a++) { lo[a] = 1e30; hi[a] = -1e30; }
+	for (uint32_t k = 0; k < b.partCount; k++)
+	{
+		double plo[3], phi[3];
+		if (!partWorldBox(b, k, plo, phi)) { continue; }
+		for (int a = 0; a < 3; a++) { lo[a] = std::min(lo[a], plo[a]); hi[a] = std::max(hi[a], phi[a]); }
+		any = true;
+	}
+	return any;
+}
+
+bool WorldBuildings::shellFootprintParts(const std::string& sid, std::vector<ShellPart>& out) const
+{
+	out.clear();
+	const auto shell = data_.shells.find(sid);
+	if (shell == data_.shells.end()) { return false; }
+	for (uint32_t k = 0; k < shell->second.count; k++)
+	{
+		const uint32_t pid = data_.partRefs[shell->second.first + k];
+		const BuildingPartDef& def = data_.parts[pid];
+		if (def.kind == 2 || !def.affectsFootprint) { continue; }
+		const int mesh = partRt_[pid].mesh;
+		if (mesh < 0 || meshes_[mesh].state != Ready) { out.clear(); return false; }
+		const MeshEntry& m = meshes_[mesh];
+		double off[3];
+		toMesh(offsetFrame, def.offset, off);
+		ShellPart p;
+		for (int a = 0; a < 3; a++) { p.lo[a] = m.bmin[a] + off[a]; p.hi[a] = m.bmax[a] + off[a]; }
+		p.above = def.aboveGround;
+		p.fv = def.footprintVertical;
+		p.groundType = def.groundType;
+		out.push_back(p);
+	}
+	return true;
+}
+
+std::vector<std::array<double, 3>> WorldBuildings::shellNodes(const std::string& sid) const
+{
+	std::vector<std::array<double, 3>> r;
+	const auto shell = data_.shells.find(sid);
+	if (shell == data_.shells.end()) { return r; }
+	for (uint32_t k = 0; k < shell->second.nodeCount; k++) { const auto& n = data_.nodes[shell->second.firstNode + k]; r.push_back({ n.pos[0], n.pos[1], n.pos[2] }); }
+	return r;
+}
+
 void WorldBuildings::refreshPickBoxes() const
 {
 	if (pickBoxData_ == dataGen_ && pickBoxHold_ == holdGen_ && pickBoxDoor_ == doorGen_) { return; }
@@ -84,7 +137,7 @@ void WorldBuildings::refreshPickBoxes() const
 		{
 			const auto mixBits = [&](const void* p, size_t n) { uint64_t u = 0; std::memcpy(&u, p, n); stamp = (stamp ^ u) * 1099511628211ull; };
 			mixBits(&b.x, 8); mixBits(&b.y, 8); mixBits(&b.z, 8); mixBits(&b.scale, 4); mixBits(&b.qw, 4); mixBits(&b.qx, 4); mixBits(&b.qy, 4); mixBits(&b.qz, 4);
-			mixBits(&b.stretch[0], 4); mixBits(&b.stretch[1], 4); mixBits(&b.stretch[2], 4); mixBits(&b.firstPart, 4); mixBits(&b.partCount, 4);
+			mixBits(&b.stretch[0], 4); mixBits(&b.stretch[1], 4); mixBits(&b.stretch[2], 4); mixBits(&b.firstPart, 4); mixBits(&b.partCount, 4); mixBits(&b.tint, 4);
 		}
 		if (b.door)
 		{
@@ -95,7 +148,7 @@ void WorldBuildings::refreshPickBoxes() const
 		rebuilt++;
 		PickBox pb{ i, { 1e30f, 1e30f, 1e30f }, { -1e30f, -1e30f, -1e30f } };
 		bool any = false;
-		for (uint32_t k = 0; k < b.partCount; k++)
+		for (uint32_t k = 0; k < (b.tint >= 0 ? 0u : b.partCount); k++)	// a preview ghost is never picked
 		{
 			if (!partPickable(data_.parts[data_.partRefs[b.firstPart + k]])) { continue; }
 			double plo[3], phi[3];

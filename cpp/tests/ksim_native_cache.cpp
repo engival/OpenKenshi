@@ -289,8 +289,11 @@ int main()
 		// ---- the shared tree: found by recipe + world data alone, never by the source hash (kenshi-k16.7.214) ----
 		{
 			const fs::path shared = kScratch / "shared";
+			// The tree key is the world key folded with the solid features list (kenshi-k16.24.32), not the world key alone.
+			ksim::NativeCacheOptions keyed;
+			keyed.worldKey = worldKey;
 			char hex[17];
-			std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(worldKey));
+			std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(MeshNavigator::cacheKey(keyed)));
 			const std::string name = "w" + std::to_string(MeshNavigator::nativeCacheRecipe()) + "_" + hex;
 			fs::create_directories(shared / name);
 			for (const auto& entry : fs::directory_iterator(cold.tree))

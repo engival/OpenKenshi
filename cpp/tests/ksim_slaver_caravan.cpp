@@ -593,6 +593,9 @@ void caravanWithAi(const std::string& bake)
 	game.teleport(kHubX + 18.0, kHubZ);
 	sim.run(2);
 	Placed caravan = placeHostile(game, "3387-gamedata.base", 2, kHubX, kHubZ);
+	// The squad's members are scored on their own tick of the second (k16.6.232, b8f7c0367), so the trip comes up to a second after the build.
+	for (int i = 0; i < 40 && (caravan.squad.get<state::TraderTrip>() == nullptr || !caravan.squad.get<state::TraderTrip>()->staying); ++i)
+		sim.run(1);
 	const state::TraderTrip* trip = caravan.squad.get<state::TraderTrip>();
 	const Detail* detail = caravan.squad.get<Detail>();
 	test::require(trip != nullptr && trip->staying, "the AI gives the caravan a trade trip, staying in the Hub");

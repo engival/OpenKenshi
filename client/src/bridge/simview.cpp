@@ -67,10 +67,10 @@ static float trimmed_mean8(const float (&win)[8])
 	return 0.5f * (s[3] + s[4]);
 }
 
-bool SimView::open(const std::string& target, const std::string& dataDir, std::string& err)
+bool SimView::open(const std::string& target, const std::string& dataDir, const std::string& modsFile, std::string& err)
 {
 	if (std::ifstream in{ target, std::ios::binary }) { return open(target, 0, err); }	// a replay file: no hash, no data needed
-	try { return open(target, kworld::dataHash(kworld::resolveLoadOrder(dataDir)), err); }
+	try { return open(target, kworld::dataHash(kworld::resolveLoadOrder(dataDir, modsFile)), err); }
 	catch (const std::exception& e) { err = std::string("data hash: ") + e.what(); return false; }
 }
 
@@ -1806,6 +1806,7 @@ void SimView::answers()
 			continue;
 		}
 		if (e.kind != 9 && e.kind != 10) { continue; }
+		if (buildCheckSent_.erase((uint32_t)e.a)) { buildChecks_.push_back({ (uint32_t)e.a, e.kind == 9, e.kind == 9 ? std::string() : dec_.str(e.str) }); continue; }	// order 90: a dry run, never a toast
 		if (menuSent_.erase((uint32_t)e.a)) { menuAnswers_.push_back({ (uint32_t)e.a, e.kind == 9, e.kind == 9 ? std::string() : dec_.str(e.str) }); }	// order 99: the host takes it off takeMenuAnswers
 		if (const auto go = gameOptionSent_.find((uint32_t)e.a); go != gameOptionSent_.end())	// order 121: a log line either way; the checkbox follows GAME_OPTIONS
 		{
@@ -2144,6 +2145,17 @@ bool SimView::placed(uint64_t id, double pos[3], float hull[3]) const
 	const auto it = slots_.find(id);
 	if (it == slots_.end() || it->second.index < 0) { return false; }
 	for (int k = 0; k < 3; k++) { pos[k] = it->second.pos[k]; hull[k] = it->second.hull[k]; }
+	return true;
+}
+
+bool SimView::bodyBox(uint64_t id, double lo[3], double hi[3]) const
+{
+	const auto it = slots_.find(id);
+	if (it == slots_.end() || it->second.index < 0) { return false; }
+	const Slot& sl = it->second;
+	const bool tall = sl.down == Up || sl.down == Seated;	// as pick(): the prone flattening
+	lo[0] = sl.sim[0] - sl.hull[0] * 0.5; lo[1] = sl.pos[1]; lo[2] = sl.sim[2] - sl.hull[2] * 0.5;
+	hi[0] = sl.sim[0] + sl.hull[0] * 0.5; hi[1] = sl.pos[1] + (tall ? sl.hull[1] : std::max(sl.hull[0], sl.hull[2])); hi[2] = sl.sim[2] + sl.hull[2] * 0.5;
 	return true;
 }
 
@@ -2740,6 +2752,59 @@ bool SimView::jobAdd(uint16_t type, uint64_t target)
 	double at[3];
 	const bool seen = target && wirePos(target, at);
 	for (const uint64_t id : ids) { keepOrder(id, seq, "job", target, seen ? at : nullptr, seen, false); }	// kenshi-4bps.1
+	return true;
+}
+
+uint32_t SimView::buildCheck(const std::string& record, const float pos[3], const float quat[4], int floor)
+{
+	if (mode_ != Live) { return 0; }
+	std::vector<uint8_t> out;
+	const uint32_t seq = orders_.buildOrder(out, 90, record, pos, quat, (uint8_t)floor);
+	buildCheckSent_.insert(seq);
+	return send(out, "build_check") ? seq : 0;
+}
+
+bool SimView::buildPlace(const std::string& record, const float pos[3], const float quat[4], int floor)
+{
+	if (mode_ != Live) { return false; }
+	std::vector<uint8_t> out;
+	sent_[lastSentSeq_ = orders_.buildOrder(out, 91, record, pos, quat, (uint8_t)floor)] = "build_place";
+	return send(out, "build_place");
+}
+
+int SimView::buildConfirm(const std::vector<BuildPlacement>& placed, bool* work)
+{
+	if (work) { *work = false; }
+	if (mode_ != Live || placed.empty()) { return 0; }
+	std::erase_if(selected_, [&](uint64_t id) { return !dec_.chars.count(id); });
+	std::vector<uint64_t> ids;
+	std::copy_if(selected_.begin(), selected_.end(), std::back_inserter(ids), [&](uint64_t id) { return isPlayer(id); });
+	std::vector<uint8_t> out;
+	for (const BuildPlacement& b : placed) { sent_[lastSentSeq_ = orders_.buildOrder(out, 91, b.record, b.pos, b.quat, (uint8_t)b.floor)] = "build_place"; }
+	if (!ids.empty())
+	{
+		sent_[lastSentSeq_ = orders_.buildWork(out, ids, 0, 0, 0)] = "build_work";
+		tasked(ids, false);
+	}
+	if (!send(out, "build_place")) { return 0; }
+	if (work) { *work = !ids.empty(); }
+	return (int)placed.size();
+}
+
+bool SimView::buildWork(uint64_t building)
+{
+	std::erase_if(selected_, [&](uint64_t id) { return !dec_.chars.count(id); });
+	std::vector<uint64_t> ids;
+	std::copy_if(selected_.begin(), selected_.end(), std::back_inserter(ids), [&](uint64_t id) { return isPlayer(id); });
+	if (mode_ != Live || ids.empty() || !building) { return false; }
+	std::vector<uint8_t> out;
+	const uint32_t seq = orders_.buildWork(out, ids, building, 0, 0);
+	sent_[lastSentSeq_ = seq] = "build_work " + std::to_string(building);
+	tasked(ids, false);
+	if (!send(out, "build_work")) { return false; }
+	double at[3];
+	const bool seen = wirePos(building, at);
+	for (const uint64_t id : ids) { keepOrder(id, seq, "build", building, seen ? at : nullptr, seen, false); }
 	return true;
 }
 

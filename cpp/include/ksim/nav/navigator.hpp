@@ -48,6 +48,7 @@ namespace kworld {
 class AreaGatherer;
 class Heightmap;
 class NavHashSource;
+struct TownVariant;
 }
 
 namespace ksim {
@@ -603,6 +604,29 @@ public:
 	// Our fresh bake of one zone's tiles, uncached (knav_stalegeom's calibration). Needs openNative.
 	std::vector<knav::BakedTile> rebakeZone(kworld::ZoneCell zone) const { return bakeNativeZone(zone); }
 
+	// Alt-town versions (kenshi-k16.7.572, docs/formats/NAVMESH_CACHE.md "Alt-town variants"): every zone a variant's buildings touch is baked once per
+	// variant, as its own cache file (`zonevar_<x>_<z>_<key>.knav`, the variant in the key; the base zone file is unchanged). The complete list comes from
+	// kworld::applyTownTemplates. Needs openNative.
+	const std::vector<kworld::TownVariant>& townVariants() const;
+	struct VariantBakeStats
+	{
+		std::size_t variants = 0; // variants with at least one zone
+		std::size_t zones = 0; // variant zone files, written or already there
+		std::size_t written = 0; // of them baked now
+		std::uint64_t bytes = 0; // size of all variant zone files
+	};
+	// The world bake's variant pass: every variant zone is read from the cache or baked and written. Needs a cache tree.
+	// `part` of `parts`: every parts-th variant, for the bake jobs that share a tree.
+	VariantBakeStats bakeTownVariants(std::size_t part = 0, std::size_t parts = 1) const;
+	// The town `rootSid` is now in version `sid` (a variant of it; any other sid, "" included, is its base version): each of the town's variant zones
+	// takes the cache file of that version (baked and written when missing) and, when resident, swaps its tiles in the mesh. A zone that loads later
+	// is read for the version the town is in. False when the root has no variants. Called on the tick thread, as standBuilding is.
+	bool swapTownVariant(const std::string& rootSid, const std::string& sid) const;
+	// A digest of the resident tiles of one zone (their data and door polygons): what the mesh holds there now. 0 when none is resident.
+	std::uint64_t residentZoneDigest(kworld::ZoneCell zone) const;
+	// The version `rootSid` was last swapped to ("" = base).
+	std::string townVersion(const std::string& rootSid) const;
+
 	// A building the zone files do not carry (a save's player town, a construction): the one path that gives it collision and nav. Its
 	// placement joins the gatherer, the zone is baked with our recipe and the tiles the building's shapes cover (clipped to its zone,
 	// one tile of margin) replace the mesh's, now when the zone is resident and whenever it comes back. Needs openNative; false
@@ -672,7 +696,12 @@ private:
 	// both read; declaration order matters: the hash source refers into the gatherer, the gatherer into the terrain).
 	void openNativeData() const;
 	std::vector<knav::BakedTile> bakeNativeZone(kworld::ZoneCell zone) const;
-	std::vector<knav::BakedTile> bakeNativeZoneFresh(kworld::ZoneCell zone) const;
+	std::vector<knav::BakedTile> bakeNativeZoneFresh(kworld::ZoneCell zone, const kworld::TownVariant* variant = nullptr) const;
+	// The variant of a town now in a non-base version that holds `zone` among its zones, or null.
+	const kworld::TownVariant* variantAt(kworld::ZoneCell zone) const;
+	std::vector<knav::BakedTile> variantZoneTiles(kworld::ZoneCell zone, const kworld::TownVariant* variant, bool* written = nullptr) const;
+	mutable std::map<std::string, std::string> townVersions_; // root -> variant sid (absent: base)
+	mutable std::mutex townVersionMutex_;
 	std::vector<knav::BakedTile> convertNativeRegion(int rx, int rz) const;
 	// `tilesLock`: the lock of `tiles` when other threads read it (a Background job); the check itself runs outside it.
 	bool applyStaleCheck(std::vector<knav::BakedTile>& tiles, kworld::ZoneCell zone, std::mutex* tilesLock = nullptr) const;
@@ -701,7 +730,7 @@ private:
 	// The disk cache (docs/formats/NAVMESH_CACHE.md "Patch cache"): resolve the tree, key the entries, read and write them.
 	void openNativeCache(const NativeCacheOptions& cache);
 	std::uint64_t regionCacheKey(int rx, int rz) const;
-	std::uint64_t zoneCacheKey(kworld::ZoneCell zone, const std::vector<std::uint64_t>& interiorUids) const;
+	std::uint64_t zoneCacheKey(kworld::ZoneCell zone, const std::vector<std::uint64_t>& interiorUids, const kworld::TownVariant* variant = nullptr) const;
 	static std::uint64_t heightmapDigest(const std::string& path);
 	std::string cacheEntryPath(const char* kind, int x, int z, std::uint64_t key) const;
 	std::optional<std::vector<knav::BakedTile>> readCacheEntry(const std::string& path, const knav::NavConfig& expected,

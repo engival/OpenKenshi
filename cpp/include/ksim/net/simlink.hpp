@@ -907,6 +907,7 @@ private:
 	std::uint32_t navMeshId_ = 0;
 	std::unordered_map<std::uint64_t, std::uint32_t> knownInventory_; // player character id -> inventory version the client has
 	std::uint32_t tradeWindows_ = 0;
+	bool placedSince97_ = false; // a 91 passed since this session's last 97 with building 0 (that 97 names the newest such site; not saved)
 	std::map<std::uint64_t, OpenTrade> trades_; // actor id -> its open trade (session state: the sim keeps only the stock and the wallets)
 	std::map<std::uint64_t, std::pair<std::uint64_t, std::vector<std::uint8_t>>> stealSent_; // opened id -> the steal tail last sent (actor, percents)
 	std::map<std::uint64_t, std::set<std::uint64_t>> openLoots_; // opened body / container id -> the session's looters that opened it (loot open)

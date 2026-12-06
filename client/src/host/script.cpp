@@ -170,6 +170,7 @@
 #include "world/worldbuildings.hpp"
 #include "world/worldmap.hpp"
 #include "host/orders.hpp"
+#include "host/buildmode.hpp"
 #include "host/pick.hpp"
 #include "host/logicframe.hpp"
 #include "host/script.hpp"
@@ -183,10 +184,68 @@ namespace host
 // debug panel, lab the animation lab, physics the Jolt smoke worlds, playtest the playtest store's entry point. The rest of
 // the language drives the game as a player would.
 // A ground pick at world x z (args from i; "building ID" after them names a player's building): the control-hints cases' pointer-less target
+#ifdef KCLIENT_DEV_TOOLS
+// The `build` script op's view of the build window (dev/buildscript.cpp, kenshi-5awtn.1).
+static const dev::BuildHooks& build_hooks()
+{
+	static const dev::BuildHooks h = []
+	{
+		dev::BuildHooks k;
+		k.open = [] { app.build->show(true); };
+		k.confirm = [] { buildmode::confirm(); };
+		k.undo = [] { buildmode::undo(); };
+		k.cancel = [] { buildmode::cancel(); };
+		k.records = []
+		{
+			std::vector<dev::BuildHooks::Rec> r;
+			for (const auto& [sid, b] : app.buildRecs) { r.push_back({ sid, b.name, b.category, b.group.empty() ? b.name : b.group, b.materials }); }
+			return r;
+		};
+		k.pick = [](const std::string& category, const std::string& group, int step) { app.buildCategory = category; app.buildGroup = group; app.buildStep = step; buildmode::want(); };
+		k.setYaw = [](double deg) { buildmode::setYaw(deg); };
+		k.probe = []
+		{
+			const buildmode::Probe p = buildmode::probe();
+			dev::BuildHooks::Probe o;
+			o.open = p.open; o.placing = p.placing; o.cursorValid = p.cursorValid; o.pausedByUs = p.pausedByUs;
+			o.sid = p.sid; o.reason = p.reason; o.state = p.state; o.simPaused = (int)(app.sim.clock().pauseBits & 1);
+			for (int i = 0; i < 3; i++) { o.pos[i] = p.pos[i]; }
+			for (int i = 0; i < 4; i++) { o.quat[i] = p.quat[i]; }
+			o.yawDeg = p.yawDeg; o.slope = p.slope; o.height = p.height; o.placed = p.placed;
+			if (app.build->undoButton() && app.build->confirmButton()) { o.haveButtons = true; o.undoEnabled = app.build->undoButton()->enabled; o.confirmEnabled = app.build->confirmButton()->enabled; }
+			const buildmode::Probe::Limits& l = p.lim;
+			o.parts = l.parts; o.nodeCount = l.nodeCount; o.hasParts = l.hasParts; o.haveAbove = l.haveAbove; o.haveBelow = l.haveBelow; o.fallbackL = l.fallbackL; o.fallbackU = l.fallbackU;
+			o.clamped = l.clamped; o.matchSlope = l.matchSlope; o.tiltRed = l.tiltRed; o.s1Red = l.s1Red; o.groundOk = l.groundOk; o.nodesOk = l.nodesOk;
+			o.L = l.L; o.U = l.U; o.A = l.A; o.thetaDeg = l.thetaDeg; o.clampDeg = l.clampDeg; o.tiltDeg = l.tiltDeg; o.normalY = l.normalY; o.maxSlopeDeg = l.maxSlopeDeg; o.tol = l.tol; o.scale = l.scale;
+			o.nodesPass = l.nodesPass; o.verdict = l.verdict; o.chars = l.chars;
+			return o;
+		};
+		k.flat = [] { const buildmode::Probe::Flat f = buildmode::flat(); return dev::BuildHooks::Flat{ f.sid, f.parts, f.L, f.U, f.tol, f.scale }; };
+		k.force = [](const std::string& sid) { buildmode::force(sid); };
+		k.setHeight = [](double h) { buildmode::setHeight(h); };
+		return k;
+	}();
+	return h;
+}
+#endif
+
 static Pick ground_pick(const std::vector<std::string>& a, size_t i)
 {
 	Pick p;
 	p.kind = Pick::Ground;
+	if (a[i] == "site")	// groundclick right site: the newest unbuilt building of the player's (the build-mode test does not know the id the sim mints)
+	{
+		uint64_t best = 0;
+		for (const auto& [id, b] : app.sim.decoder().buildings)
+		{
+			if (!app.sim.playerBuilding(b) || (b.flags & simlink::SimLinkDecoder::Building::kBuilt) || id < best) { continue; }
+			best = id;
+			p.hit[0] = b.pos[0]; p.hit[1] = b.pos[1]; p.hit[2] = b.pos[2];
+		}
+		p.building = best != 0;
+		p.id = best;
+		return p;
+	}
 	p.hit[0] = strtod(a[i].c_str(), nullptr);
 	p.hit[2] = strtod(a[i + 1].c_str(), nullptr);
 	p.hit[1] = app.hm ? app.hm->height(p.hit[0], p.hit[2]) : 0;
@@ -1006,18 +1065,21 @@ void exec_cmd(const Cmd& c)
 		if (!t) { script_error(c); }
 		else { Pick p; p.id = t->id; p.kind = t->kind == simlink::Interactable::kContainer ? Pick::Container : Pick::Item; hints::Context cx = hints_context(); cx.labelId = t->id; fputs(hints::format_hover(hints::hints_for(p, cx)).c_str(), stdout); }
 	}
+#ifdef KCLIENT_DEV_TOOLS
+	else if (c.op == "build" && dev::buildOp(build_hooks(), a)) {}	// build open|pick NAME|yaw DEG|dump|undo|confirm|cancel: the build window's placement (kenshi-oatsn)
+#endif
 	else if (c.op == "hints" && a.size() >= 3 && a[0] == "ground")	// hints ground X Z [building ID]: the list the ground at world x z (a player's building when its id follows) offers now
 	{
 		Pick p = ground_pick(a, 1);
 		fputs(hints::format_hover(hints::hints_for(p, hints_context())).c_str(), stdout);
 	}
 #ifdef KCLIENT_DEV_TOOLS
-	else if (c.op == "groundclick" && a.size() >= 2)	// groundclick [right] [shift] X Z [building ID]: sim_click on the ground at world x z (the control-hints cases; `click hint:` + `sim click` lines)
+	else if (c.op == "groundclick" && a.size() >= 2)	// groundclick [right] [shift] X Z [building ID] | site: sim_click on the ground at world x z (the control-hints cases; `click hint:` + `sim click` lines)
 	{
 		bool right = false, shift = false;
 		size_t i = 0;
 		for (; i < a.size() && (a[i] == "right" || a[i] == "shift"); i++) { (a[i] == "right" ? right : shift) = true; }
-		if (a.size() < i + 2) { script_error(c); }
+		if (a.size() < i + 2 && !(a.size() == i + 1 && a[i] == "site")) { script_error(c); }
 		else { g_forcePickGround = ground_pick(a, i); sim_click(app.mouseX, app.mouseY, right, shift); g_forcePickGround = Pick{}; }
 	}
 	else if (c.op == "thingclick" && a.size() >= 1)	// thingclick [right] [shift] [label] ID: sim_click on that thing wherever the pointer is (`click hint:` + `sim click` lines)

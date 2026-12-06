@@ -224,9 +224,9 @@ int main(int argc, char** argv)
 			replayFirstPoint(nav);
 		}
 		// A click on the Hub's ramp top (-50802, 2756), kenshi-k16.8.10 (client live check, 2026-11-09). The mesh there exists only at y 1554.97,
-		// 31 u over the ground beside it. Without a click height the goal is the ground nearest in xz, so the route ends on the ramp top (the
-		// goal snap used to be redone in 3D from the walker's own height and picked the ground 5.6 u away, and the radius-4 goal push made it
-		// 12 u from the click). With the client's heightmap y (1524, the terrain under the ramp) the nearest point in 3D is that ground:
+		// 31 u over the ground beside it. A click with no height is an outdoor point (ARCHITECTURE "Positions" rules 5-6, decided 2026-12-01): the
+		// terrain seeds its height (1524, under the ramp), then the snap, so it routes exactly as the click given the terrain height, to the ground
+		// at the nearest fit, not up the ramp (the old "ground nearest in xz" ended on the ramp top; the rule replaced it, kenshi-k16.7.400).
 		// UNSURE (ours, default "nearest fit"; deferred: playtesting): the route ends at the nearest point the body fits at that height
 		// (12 u; no fitting ground is nearer, the nearest fitting polygon is 27 u off), not on the ramp 31 u higher.
 		{
@@ -236,13 +236,13 @@ int main(int argc, char** argv)
 			for (int i = 0; i < 2; ++i)
 			{
 				const ksim::Route top = nav->routeFrom({ fromX[i], fromY[i], fromZ[i] }, -50802.0, 2756.0, std::nullopt, false, 4.0, true);
-				test::require(top.found && !top.approach, "the ramp-top click (no y) routes to the click itself");
-				test::require(std::hypot(top.points.back().x + 50802.0, top.points.back().z - 2756.0) < 2.0 && std::fabs(top.heights.back() - 1554.97) < 1.0,
-					"the ramp-top click (no y) ends within 2 u of the ramp top, on its floor");
 				const ksim::Route ground = nav->routeFrom({ fromX[i], fromY[i], fromZ[i] }, -50802.0, 2756.0, 1524.0, false, 4.0, true);
 				test::require(ground.found && std::hypot(ground.points.back().x + 50802.0, ground.points.back().z - 2756.0) < 13.0
 						&& std::fabs(ground.heights.back() - 1524.0) < 3.0,
 					"the ramp-top click at the terrain height ends on the ground, at the nearest fit");
+				test::require(top.found && top.approach == ground.approach && std::hypot(top.points.back().x - ground.points.back().x, top.points.back().z - ground.points.back().z) < 0.5
+						&& std::fabs(top.heights.back() - ground.heights.back()) < 0.5,
+					"the ramp-top click (no y) is not the click at the terrain height: an outdoor point goes terrain seed, then snap");
 			}
 		}
 		return 0;

@@ -139,6 +139,7 @@ struct PlacedInstance
 	std::string zonePath;
 	std::string ownerFaction; // ZoneInstance::ownerFaction of the surviving instance
 	std::string squadTemplate; // ... its squadTemplate, interiorLayout and label
+	std::string townTemplate; // the template the town's populate gave it (townpopulate.hpp), "" = not run: the bake's gather sets it, the sim's World keeps the static state
 	std::string interiorLayout;
 	std::string label;
 	std::uint64_t townHand = 0;

@@ -66,7 +66,8 @@ int main()
 			return byHeight;
 		};
 		const auto total = [&](const std::map<int, int>& byHeight) { int n = 0; for (const auto& [h, c] : byHeight) n += c; return n; };
-		const int spotsBefore = total(heights());
+		const std::map<int, int> before = heights();
+		const int spotsBefore = total(before);
 		const std::size_t placementsBefore = sim.world().placements().size();
 		const std::size_t doorsBefore = sim.world().doorSites().size();
 		const std::size_t sitesBefore = sim.world().buildingSites().size();
@@ -79,10 +80,26 @@ int main()
 		test::require(sim.world().placements().size() == placementsBefore + 1, "sim.world().placements().size() == placementsBefore + 1");
 		test::require(sim.world().doorSites().size() > doorsBefore, "sim.world().doorSites().size() > doorsBefore");
 		test::require(sim.world().buildingSites().size() == sitesBefore + 1, "sim.world().buildingSites().size() == sitesBefore + 1");
-		const int spotsAfter = total(heights());
-		std::cout << "footprint grid: " << spotsBefore << " walkable spots before, " << spotsAfter << " after\n";
-		// The walls and the footprint took the terrain out: fewer places to stand than the terrain running straight through.
-		test::require(spotsAfter < spotsBefore, "the building's collision removed walkable ground");
+		const std::map<int, int> afterHeights = heights();
+		const int spotsAfter = total(afterHeights);
+		// Spots by height over the pose (5 u buckets): the terrain relief under the 300 u grid spans -5..25 before, so up to kTerrainBand is the ground
+		// level and above it is the building's own surfaces (the footprint grid probes -20..160 over the pose).
+		constexpr int kTerrainBand = 30;
+		const auto groundSpots = [&](const std::map<int, int>& byHeight) { int n = 0; for (const auto& [h, c] : byHeight) if (h <= kTerrainBand) n += c; return n; };
+		for (const auto* byHeight : { &before, &afterHeights })
+		{
+			std::cout << (byHeight == &before ? "before" : "after") << " by height over the pose:";
+			for (const auto& [h, c] : *byHeight)
+				std::cout << " " << h << ":" << c;
+			std::cout << "\n";
+		}
+		std::cout << "footprint grid: " << spotsBefore << " walkable spots before, " << spotsAfter << " after (ground level " << groundSpots(before) << " -> "
+			<< groundSpots(afterHeights) << ", building surfaces " << spotsBefore - groundSpots(before) << " -> " << spotsAfter - groundSpots(afterHeights) << ")\n";
+		// The walls and the footprint took the terrain out: fewer places to stand at ground level than the terrain running straight through.
+		test::require(groundSpots(afterHeights) < groundSpots(before), "the building's collision removed walkable ground");
+		// The mesh follows collision shapes only (user 2026-11-27): the building's floors, decks and roof are walkable surfaces of their own, so the grid's
+		// total need not drop; there are walkable spots above the terrain band where there were none.
+		test::require(spotsAfter - groundSpots(afterHeights) > spotsBefore - groundSpots(before), "the building's floors and roof are walkable");
 		// The door is reachable from outside: some street point 250 u out on the ring routes to the door's own spot.
 		std::size_t reached = 0;
 		for (int k = 0; k < 8; ++k)

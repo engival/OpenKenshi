@@ -169,3 +169,13 @@ SpawnReport spawnDefaultWorld(flecs::world& ecs, const kdata::GameData& gameData
 	const std::vector<BuildingSite>* buildings = nullptr);
 
 } // namespace ksim
+
+namespace ksim {
+
+// One town's populate again for the version its TownState holds (alt-towns, kenshi-k16.15.147): the squads the town's lists and buildings give
+// in that version spawn, with the same rule as the new game (assignTownSites / populate), the dice a pure function of `seed`. The caller
+// removes the old version's squads first. Returns the squads spawned.
+std::size_t respawnTownPopulation(flecs::world& ecs, const kdata::GameData& gameData, const kworld::Towns& towns, std::uint64_t seed, double nowHours,
+	const std::vector<GateSite>* gates, const std::vector<BuildingSite>* buildings, flecs::entity town);
+
+} // namespace ksim

@@ -20,6 +20,7 @@
 // argv: [1] the output directory (the report and the nav cache tree live there), default ".";
 //       [2] the baseline file, default the checked-in one;
 //       `--zones X0 Z0 X1 Z1`: only the blocks that hold these zones (a window; the test then gates nothing but --expect[-absent]);
+//       `--shared DIR`: a baked tree's root; <DIR>/w<recipe>_<worldkey> is read when it exists, the rest bakes (default: KENSHI_NAV_CACHE_SHARED, else cold);
 //       `--expect X Z R` anywhere after: instead of the baseline, fail unless a candidate lies within R of (X, Z) (the self-check:
 //       the Heft Longhouse on a build without k16.6.229's recipe 5);
 //       `--expect-absent X Z R A`: fail if a candidate of A u2 or more lies within R of (X, Z) (the self-check: Outpost s-IV's floor
@@ -394,6 +395,7 @@ int main(int argc, char** argv)
 		bool expectAbsent = false;
 		double absentX = 0.0, absentZ = 0.0, absentR = 0.0, absentArea = 0.0;
 		int positional = 0;
+		std::string sharedRoot; // --shared DIR
 		std::string writeBaseline; // --write-baseline FILE: the gated islands not in the baseline, as pending lines
 		int zoneBox[4] = { 0, 0, kworld::kZoneCellsPerAxis - 1, kworld::kZoneCellsPerAxis - 1 }; // --zones X0 Z0 X1 Z1: a window of the world
 		for (int i = 1; i < argc; ++i)
@@ -419,6 +421,8 @@ int main(int argc, char** argv)
 			{
 				writeBaseline = argv[++i];
 			}
+			else if (std::string(argv[i]) == "--shared" && i + 1 < argc)
+				sharedRoot = argv[++i];
 			else if (std::string(argv[i]) == "--oracle")
 				throw std::runtime_error("--oracle is retired: it compared against the shipped navtiles, which are no longer loaded (kenshi-k16.7.189)");
 			else if (std::string(argv[i]) == "--oracle-band" && i + 1 < argc)
@@ -449,6 +453,7 @@ int main(int argc, char** argv)
 		ksim::NativeCacheOptions cache;
 		cache.dir = outDir + "/navcache";
 		cache.worldKey = kworld::dataHash(order);
+		cache.sharedDir = sharedRoot;
 		cache.keepTrees = 1; // this test's own tree dir: a dead recipe's tree is ~3.4 GB (kenshi-k16.6.814)
 		// ---- the walk graph over the whole world ----
 		// The blocks of the window: `onBlock` runs with the zones resident (the mesh is the navigator's now). Block rows [row0, row1).

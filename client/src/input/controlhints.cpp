@@ -670,6 +670,24 @@ void ground_hints(Hover& h, const Pick& p, const Context& ctx)
 	else if (!p.building && ctx.walkable && ctx.walkable(p.hit) == 0) { cursor = "invalidmove"; h.rule = "terrain / foliage with no navmesh under it (walkable = no) -> invalidmove"; }
 	else if (p.building) { h.rule = "building shape -> arrow (a foreign building sets no cursor: the original's hover candidate)"; }
 	else { h.rule = std::string("ground, walkable ") + (ctx.walkable && ctx.walkable(p.hit) == 1 ? "yes" : "unknown") + " -> arrow (a right click moves there)"; }
+	if (const simlink::SimLinkDecoder::Building* pb = p.building && p.id ? ctx.sim.building(p.id) : nullptr; pb && cursor == "build" && ctx.buildWork)
+	{
+		// An unbuilt site of ours: the right click orders BUILD on that BUILDING id (order 97 mode 0; the original's world click, task 2). The order has no queued
+		// form on the wire (queue 1 is `unsupported`), so Shift gets the same row.
+		Action a;
+		a.gesture = Gesture::kRightClick;
+		a.kind = "build_site";
+		a.label = "Build " + ctx.sim.nameOf(pb->record, ctx.chars);
+		a.cursor = "build";
+		a.log = "build site " + ull(p.id);
+		a.run = [bw = ctx.buildWork, id = p.id] { return bw(id); };
+		h.actions.push_back(a);
+		a.gesture = Gesture::kShiftRightClick;
+		h.actions.push_back(a);
+		h.rule += " -> right click orders BUILD (97)";
+		h.actions.push_back(deselect_action(ctx));
+		return;
+	}
 	// the click's whole log line is the move's own (it carries the snapped point), so the rows share one text slot the run fills and `after` reads
 	const auto text = std::make_shared<std::string>();
 	order_rows(h, "move", "move_queue", "Move here", cursor, "", [gm = ctx.groundMove, text](bool queue) { return gm && gm(queue, *text); });
@@ -678,6 +696,7 @@ void ground_hints(Hover& h, const Pick& p, const Context& ctx)
 }
 }
 
+HINT_KIND("build_site", "an unbuilt site of yours: Build");
 HINT_KIND("menu_follow", "a character (Follow, Bodyguard");
 HINT_KIND("menu_bodyguard", "a character (Follow, Bodyguard");
 HINT_KIND("menu_talk", "Talk / Attack");

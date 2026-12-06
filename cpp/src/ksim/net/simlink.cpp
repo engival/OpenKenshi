@@ -43,6 +43,8 @@ constexpr std::uint64_t kMedicalIntervalTicks = 8; // CHAR_MEDICAL: 2.5 Hz
 constexpr std::uint64_t kCharStatsIntervalTicks = 20; // CHAR_STATS: at most 1 Hz per character
 // move_diverged log (the click vs the route's end): a snap farther than these is worth a line (OURS, diagnostics only).
 constexpr double kMoveDivergeXZ = 20.0;
+// The lateral step between two members' slots on a shared route (squad.shared_route), in u.
+constexpr double kSharedSlotStep = 25.0;
 constexpr double kMoveDivergeY = 10.0;
 
 const char* typeName(std::uint16_t type)
@@ -935,6 +937,8 @@ std::vector<const state::Inventory::Entry*> flatEntries(const state::Inventory& 
 static bool appliesWhilePaused(const InventoryOrder& order)
 {
 	return order.kind == 68 && order.trader != 0;
+	// Orders 91 build_place and 97 build_work also apply at once on a paused clock (Confirm in the user's paused build mode: the sites appear and
+	// the BUILD task is set with no tick; kenshi-00zbd.7): their cases set whilePaused themselves.
 }
 
 bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordWriter& out)
@@ -947,6 +951,8 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 		refuse(out, "truncated order frame");
 		return false;
 	}
+	if (kind != 90 && kind != 91 && kind != 97)
+		placedSince97_ = false; // the marker lives only through a run of 91s and their 97 (kenshi-00zbd.6)
 	const std::uint64_t now = sim_.clockTick();
 	const std::uint64_t next = now + 1;
 	const CombatArena* arena = sim_.combat();
@@ -1042,6 +1048,35 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 		RngStream scatter(streamSeed(kClickStream, ids.size()));
 		std::vector<std::pair<std::pair<double, double>, double>> stand;
 		const MeshNavigator* nav = sim_.navigation();
+		// squad.shared_route (SQUAD_FOLLOW.md, user 2026-11-20): the member nearest the click plans the road route every member walks: its
+		// route is the shortest, so no other member has to walk back along it. Slot offsets are spread about the corridor's centre.
+		std::uint64_t shareRef = 0;
+		if (ids.size() > 1)
+		{
+			double best = 0.0;
+			for (const std::uint64_t id : ids)
+			{
+				const double d = std::hypot(arena->find(id)->x - x, arena->find(id)->z - z);
+				if (shareRef == 0 || d < best)
+				{
+					shareRef = id;
+					best = d;
+				}
+			}
+		}
+		// The pacing group is built from the selection at order time (1407f97c0, rwh.251): the members in group speed mode share one group.
+		const std::uint64_t groupKey = *std::min_element(ids.begin(), ids.end());
+		for (const std::uint64_t id : ids)
+		{
+			if (ids.size() > 1 && arena->find(id)->moveMode == 3)
+				commands.push_back(Command::fighterSpeedMode(state::Id{id}, 3, groupKey));
+		}
+		const auto shared = [&](Command command, std::size_t slot)
+		{
+			command.shareRef = shareRef;
+			command.shareOffset = (static_cast<double>(slot) - 0.5 * static_cast<double>(ids.size() - 1)) * kSharedSlotStep;
+			return command;
+		};
 		for (std::size_t i = 0; i < ids.size(); ++i)
 		{
 			const std::uint64_t id = ids[i];
@@ -1064,7 +1099,7 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 			const std::optional<double> farY = yValid ? std::optional<double>(y) : sim_.groundHeight(goalX, goalZ);
 			if (nav != nullptr && farY && nav->farGoal(arena->find(id)->x, arena->find(id)->z, goalX, goalZ))
 			{
-				commands.push_back(Command::fighterMoveFar(state::Id{id}, goalX, goalZ, *farY, seq, queue));
+				commands.push_back(shared(Command::fighterMoveFar(state::Id{id}, goalX, goalZ, *farY, seq, queue), i));
 				continue;
 			}
 			if (nav != nullptr)
@@ -1109,7 +1144,7 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 					ctx_.log(line);
 				}
 			}
-			commands.push_back(Command::fighterMoveTo(state::Id{id}, std::move(route.points), std::move(route.heights), seq, queue, route.approach));
+			commands.push_back(shared(Command::fighterMoveTo(state::Id{id}, std::move(route.points), std::move(route.heights), seq, queue, route.approach), i));
 		}
 		break;
 	}
@@ -1795,11 +1830,68 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 		}
 		reject = sim_.checkBuildPlace(order);
 		if (!reject.empty())
+		{
+			if (kind == 91)
+				placedSince97_ = false; // a refused 91 ends the message's run: nothing earlier may be picked up by its 97
 			break;
+		}
 		if (kind == 90)
 			simulated = false;
 		else
+		{
 			commands.push_back(Command::buildPlace(order));
+			whilePaused = true;
+			placedSince97_ = true;
+		}
+		break;
+	}
+	case 97: // build_work: ids, building, mode, queue (BUILDINGS_SLICE.md section 10)
+	{
+		readIds();
+		const std::uint64_t building = r.u64();
+		const std::uint8_t mode = r.u8();
+		const std::uint8_t queue = r.u8();
+		if (r.bad)
+			break;
+		text = "build_work ids=" + joinIds(ids) + " building=" + std::to_string(building) + " mode=" + std::to_string(mode)
+			+ " queue=" + std::to_string(queue);
+		movesActor = queue == 0;
+		if (mode > 1 || queue > 1)
+		{
+			reject = "bad_value";
+			break;
+		}
+		if (!checkIds())
+			break;
+		if (mode == 1 || queue == 1) // operate belongs to the machines theme; a queued order cannot carry a construction task yet
+		{
+			reject = "unsupported";
+			break;
+		}
+		whilePaused = true;
+		if (building == 0) // the newest site this session placed by 91 since its last such 97 (kenshi-00zbd.6); the sim resolves it in order
+		{
+			if (!placedSince97_)
+			{
+				reject = "bad_target";
+				break;
+			}
+			placedSince97_ = false;
+		} else {
+			for (const std::uint64_t id : ids)
+			{
+				reject = sim_.checkBuildWork(id, building);
+				if (!reject.empty())
+					break;
+			}
+		}
+		if (reject.empty())
+		{
+			for (const std::uint64_t id : ids)
+				commands.push_back(Command::buildWork(state::Id{id}, building));
+			if (building == 0 && !commands.empty())
+				commands.back().value = 1; // the last member of a 97 building 0 ends the run in the sim (lastPlaced_)
+		}
 		break;
 	}
 	case 94: // build_pause: building, paused

@@ -39,7 +39,7 @@ namespace ui
 		std::string category, picked;	// ids; empty: none
 		std::string title;	// BuildingName, between the arrows
 		bool variants = false;	// the < > arrows: the group has two or more unlocked members
-		bool canUndo = false;	// UNDO enabled: something placed
+		bool canUndo = false;	// UNDO and CONFIRM enabled: something placed
 		PortraitRef image = {};	// BuildingImage; tex 0: none
 		std::vector<BuildLine> stats;
 		std::string description;	// rich text (layoutRich)

@@ -5557,14 +5557,19 @@ void script()
 		demo.bs.placing = true;
 		demo.bs.chooser = false;
 		demo.bs.variants = false;
-		demo.bs.canUndo = true;
+		demo.bs.canUndo = false;
 		bu.update(demo.bs);
 		ui::message("");
 		ui::message("Too close to another building.");	// the host's, on a failed placement click
 	}
 	if (demo.frame == 122 && demo.showBuild)
 	{
-		check(!bu.mainPanel()->shown() && bu.buttonPanel()->shown() && bu.commandsPanel()->shown() && ui::messageBox()->alpha() > 0 && bu.undoButton()->enabled
+		demo.menuLog.clear();
+		check(!bu.confirmButton()->enabled && !bu.undoButton()->enabled && (clickOn(bu.confirmButton()), demo.menuLog.empty()),
+			"build: nothing placed: CONFIRM and UNDO off, a click on CONFIRM ignored");
+		demo.bs.canUndo = true;
+		bu.update(demo.bs);
+		check(!bu.mainPanel()->shown() && bu.buttonPanel()->shown() && bu.commandsPanel()->shown() && ui::messageBox()->alpha() > 0 && bu.undoButton()->enabled && bu.confirmButton()->enabled
 			&& !bu.prevButton()->shown(), "build: placing shows the buttons, commands and the message; no arrows without variants");
 		demo.menuLog.clear();
 		clickOn(bu.confirmButton());

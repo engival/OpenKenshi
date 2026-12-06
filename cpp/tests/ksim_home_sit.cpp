@@ -116,9 +116,20 @@ int main(int argc, char** argv)
 				continue;
 			if (goalOf(sim, m.id) == routines::task::StayInHome)
 				squatters.push_back(m.id);
-			else if (goalOf(sim, m.id) == routines::task::Shopkeeper && m.fighter.building != 0)
-				barman = m.id;
 		}
+		// The Bar's building is the one the Bar blackmarket squad's members stand in (as ksim_barman_node finds him), not found by goal 20: no Hub
+		// member holds it at this point of the new game (kenshi-k16.15.114).
+		ecsOf(sim).each([&](flecs::entity squad, const state::SquadInstance& instance, const state::TraderStock&)
+		{
+			const kdata::Record* record = sim.gameData()->find(instance.templateSid);
+			if (record == nullptr || record->name != "Bar blackmarket" || barman != 0)
+				return;
+			ecsOf(sim).query_builder<const state::Id>().with<state::MemberOf>(squad).build().each([&](flecs::entity, const state::Id& id)
+			{
+				const std::uint64_t building = sim.combat()->find(id.value) != nullptr ? fighterRef(sim, id.value).building : 0;
+				barman = barman == 0 && building != 0 ? id.value : barman;
+			});
+		});
 		// The Hub has no building with a table-less chair (below), so 43's finder returns 0 for all of them (rwh.203: no Indoors slot, no goal): none
 		// of its residents may hold 43 by the finder. Whoever holds it is the scorer's fallback (nothing plannable), which has no target.
 		for (const std::uint64_t id : squatters)

@@ -723,8 +723,8 @@ int main(int argc, char** argv)
 
 			// A lockpick order on a locked gate, from off to one side of it (moved from ksim_interact: the Hub's gates are ruins). The walk
 			// used to end at the edge of the shut slab, 12.4 units from its centre (> kInteractReach), and the order failed with event 13
-			// result 2 "unreachable".
-			bool beyondCentre = false;
+			// result 2 "unreachable". With doorCentre's centre at the strip's middle (kenshi-k16.15.118) the walk ends 3.7 from the centre, so
+			// that case no longer occurs here; the test asserts the order succeeds and ends within reach of the slab.
 			std::size_t picked = 0;
 			for (const std::uint64_t id : gateIds)
 			{
@@ -766,7 +766,6 @@ int main(int argc, char** argv)
 					test::require(result && result->result == 0 && gate->state == 1,
 						"the lockpick order on a gate ended with event 13 result " + std::to_string(result ? result->result : -1));
 					test::require(slab.distanceTo(f.x, f.z) <= kInteractReach, "the gate order ended out of reach of the slab");
-					beyondCentre = beyondCentre || std::hypot(f.x - gate->x, f.z - gate->z) > kInteractReach;
 					++picked;
 					rig.f(picker).dead = true; // out of the way of the next
 					gate->state = 0;
@@ -774,7 +773,6 @@ int main(int argc, char** argv)
 				}
 			}
 			test::require(picked > 0, "no gate on the Stack mesh to pick from either side");
-			test::require(beyondCentre, "no gate walk ended beyond kInteractReach of the centre: the regression is not exercised");
 		}
 
 		// ---- H3: a resident that spawns inside a building is in it, sees the intruder and takes it out ----

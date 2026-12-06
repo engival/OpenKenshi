@@ -540,12 +540,22 @@ public:
 	struct Prop { uint64_t id = 0; std::string sid; double pos[3] = {}; bool placedOnly = false, item = false; float yaw = 0; bool cut = false;
 		bool limb = false; float limbSkin[3] = { 0, 0, 0 }, limbBlood[3] = { 0, 0, 0 }, limbScale[3] = { 1, 1, 1 };
 		bool building = false; float rot[4] = { 1, 0, 0, 0 }, progress = 1;
+		int tint = -1;	// building: a build-mode preview ghost, flat 0 green / 1 blue / 2 red (mesh.glsl, kPreviewBuild); never picked, casts no shadow
 		// a container's wire tail (SIMLINK kind 3): the layout piece that draws it, by its building's doorKey and the piece's data index (hasPiece false:
 		// none, the client matches a piece by position as before)
 		uint64_t pieceBuilding = 0;
 		uint32_t pieceIndex = 0xFFFF;
 		bool hasPiece = false; };	// building: a player's building (SIMLINK BUILDING 47), sid its record: the record's shell parts (BuildingSet::shells) at pos turned by rot (w, x, y, z), under construction while progress < 1 (setConstruction)	// yaw: about +y (a ground item's rest yaw); cut: on a floor the cut hides (main.cpp cut_hidden: the stair rule)
 	void setProps(const std::vector<Prop>& props);
+	// A record's shell box in its own frame (the Ready parts' mesh boxes at the origin, upright): false when the record has no shell or no part is loaded yet.
+	bool shellFootprint(const std::string& sid, double lo[3], double hi[3]) const;
+	// The record's footprint parts (BUILDING_PART `affects footprint`; build mode's per-part placement tests, kenshi-v6h1f): each one's mesh box in the record's own frame
+	// (upright, scale 1: the mesh box moved by the part's offset) with its `above ground`, `footprint vertical` and `ground type`. False when the record has no shell or
+	// one of its footprint parts' meshes is not loaded yet (the test then waits); true with an empty list when no part affects the footprint.
+	struct ShellPart { double lo[3], hi[3]; bool above; double fv; int groundType; };
+	bool shellFootprintParts(const std::string& sid, std::vector<ShellPart>& out) const;
+	// The record's use nodes (position in the record's frame, record units): BuildingSet::Shell's range of BuildingSet::nodes
+	std::vector<std::array<double, 3>> shellNodes(const std::string& sid) const;
 	// Door leaves (BuildingInstance::door, a BUILDING's `doors`): each leaf draws moved by its door's offset (world axes, the pose function of doorpose.hpp
 	// the pick uses too); a door not listed stays in its frame. Replaces the last call's; call before update().
 	// a moved door repacks: the leaf offsets are applied in the cull / pack pass the dirty tracking skips (kenshi-k16.2.205.11 x k16.2.241.1)

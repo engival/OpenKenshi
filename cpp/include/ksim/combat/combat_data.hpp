@@ -239,6 +239,9 @@ struct CombatSettings
 	// including the 180-degree near-fixed point (SQUAD_FOLLOW.md s9); on snaps the smoothed heading to the
 	// leader's direction when they differ by more than 150 degrees.
 	bool squadFollowHeadingFix = false;
+	// `squad.shared_route` (user 2026-11-20, kenshi-k16.6.603; SQUAD_FOLLOW.md): a multi-select far move walks one road route, the reference
+	// member's, each member at its slot offset. Off = the original: a road route per member from its own position.
+	bool squadSharedRoute = true;
 	// FACTION `squad formation` of the player faction (SQUAD_FOLLOW.md s3): 0 random, 1 caravan, 2 military.
 	// UNSURE: the player faction's value is not read from the data yet; 0 is what 23 of 30 factions have.
 	int squadFormation = 0;

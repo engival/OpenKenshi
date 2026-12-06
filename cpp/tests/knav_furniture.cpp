@@ -18,7 +18,6 @@
 namespace {
 
 constexpr float kMinSize = 12.0f; // both xz extents: smaller pieces may sit inside the agent radius of a walkable gap
-constexpr float kCentreReach = 2.0f; // a walkable point this close to the centre means the piece was not cut
 
 } // namespace
 
@@ -77,8 +76,10 @@ int main(int argc, char** argv)
 					continue;
 				++checked;
 				const knav::Point centre = { 0.5f * (lo[0] + hi[0]), lo[1], 0.5f * (lo[2] + hi[2]) };
+				// The centre point itself, no xz reach: a thin diagonal partition (Interior Wall ~3 u wide) is cut exactly as in the
+				// shipped tile, yet the floor beside it lies within 2 u of its centre (helper, kenshi-k16.7.550); neither mesh has a polygon at the centre.
 				// The piece's own floor: from a little below its base to a little above (a stool top is not a floor).
-				if (!query.onMesh(centre, { kCentreReach, 6.0f, kCentreReach }))
+				if (!query.onMesh(centre, { 0.0f, 6.0f, 0.0f }))
 				{
 					++cut;
 					continue;

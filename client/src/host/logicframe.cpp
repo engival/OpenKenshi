@@ -171,6 +171,7 @@
 #include "world/worldmap.hpp"
 
 #include "host/app.hpp"
+#include "host/buildmode.hpp"
 #include "host/uihost.hpp"
 #include "host/pick.hpp"
 #include "host/orders.hpp"
@@ -465,6 +466,7 @@ static void logic_paths(FramePacket& pk)
 	// Ragdolls on the sim's clock (PHYSICS.md 4): still while paused, a fixed 1/60 s step each, more of them with the speed (capped at
 	// kRagdollMaxSteps). The pull kicks ahead of every substep, so it follows the body one step at a time at any game speed.
 	const double dtPhys = app.sim.active() ? app.sim.dtSim() : dt;
+	buildmode::update(dt);	// the build window's pause, held keys, cursor ray and checks (kenshi-oatsn)
 	app.physics.stepFixed(dtPhys, kRagdollMaxSteps, [&](double h) { app.ragdolls.substep(app.sim, app.hm ? &*app.hm : nullptr, h); });
 	// The colliders run once the world has a body, or a ragdoll waits for its floor (the first ragdoll on a building floor).
 	if ((app.physics.started() || !app.ragdolls.waitingAt().empty()) && app.hm) { app.statics.update(app.collide.gathered(), *app.hm, app.physics.dynamicBodies(), app.ragdolls.waitingAt(), 80); }
@@ -714,7 +716,7 @@ static void logic_paths(FramePacket& pk)
 		{ CPUSTAGE_ACC("+props.thingY");
 		for (const auto& [id, th] : app.sim.things()) { if (th.kind == simlink::Interactable::kItem || th.kind == simlink::Interactable::kContainer) { thingYSig += app.sim.thingY(id, th); } } }
 		const bool dirty = !app.propsValid || thingYSig != app.propsThingY || thingsSerial != app.propsSerial || buildSerial != app.propsBuildSerial || cutSig != app.propsCut
-			|| app.propsLive || app.scriptBuild >= 0;
+			|| app.propsLive || app.scriptBuild >= 0 || buildmode::serial() != app.propsGhost;
 		if (dirty && !ablate::on("noprops"))	// KCLIENT_ABL: noprops keeps the list empty (an upper-bound measurement)
 		{
 			std::vector<WorldBuildings::Prop>& props = app.props;
@@ -766,6 +768,8 @@ static void logic_paths(FramePacket& pk)
 				if (p.progress < 1.0f) { live = true; }	// its progress is extrapolated from the tick: never cache it
 				props.push_back(std::move(p));
 			}
+			buildmode::appendProps(props);	// the build window's ghosts (kenshi-oatsn)
+			app.propsGhost = buildmode::serial();
 			app.propsValid = true;
 			app.propsSerial = thingsSerial;
 			app.propsBuildSerial = buildSerial;

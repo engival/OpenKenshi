@@ -315,6 +315,7 @@ struct LatticeStats
 	std::size_t seamTaken = 0; // corners put where the other mesh's pass put its copy of them (LatticeLinks::moved)
 	std::size_t linkLed = 0; // corners made on a streaming-link edge where the other mesh has one
 	std::size_t pairedAcross = 0; // edge pairs made opposites over one xz run at two heights (a spike between them went)
+	std::vector<std::pair<std::int64_t, std::int64_t>> lineAt; // lattice points of the corners this pass made (tile lines, doorways): a later pass's `prior` (kenshi-k16.7.541)
 	double areaIn = 0, areaOut = 0; // xz area of the faces before and after
 };
 
@@ -369,8 +370,10 @@ inline bool runsAlong(const std::array<double, 3>& a, const std::array<double, 3
 // height at its point, not the edge's interpolated one (a simplified face is up to Params::heightError off the ground: two windows and two tiles then put one
 // y on one point, and a long face over a bay no longer lifts the sea). Only for an edge of a face that is no top and no door, with no link and no top across it:
 // those must meet the other mesh. Empty: every corner interpolates.
+// `prior` (kenshi-k16.7.541): LatticeStats::lineAt of an earlier pass over this mesh. Its corners count as already on their tile line for the one-step
+// guard, though removeSurroundedVertices dropped them between: pass 2 would else cross the line 1-3 steps along and leave a 1/64 u stub beside the old corner.
 LatticeStats latticeMesh(native::Mesh& m, double cell, double meet = 0.101, double layer = 1.0, const TileLines& tiles = {}, double join = 0.04, const LatticeLinks* links = nullptr,
-	const std::function<double(double, double)>& groundY = {});
+	const std::function<double(double, double)>& groundY = {}, const std::vector<std::pair<std::int64_t, std::int64_t>>* prior = nullptr);
 
 // Edges whose opposite's opposite is not themselves, or whose oppositeFace is not the face holding the opposite edge: an invariant of a mesh the weld
 // returns (kenshi-k16.7.228), 0.

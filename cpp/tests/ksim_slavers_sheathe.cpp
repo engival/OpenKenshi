@@ -162,7 +162,11 @@ int main()
 				const std::string tag = "seed " + std::to_string(seed) + " member " + std::to_string(r.id) + ": ";
 				test::require(!r.fight && r.technique < 0, tag + "out of the fight");
 				test::require(r.goal != 16 && r.goal != 5 && r.goal != 143 && r.goal != 32, tag + "no attack goal (" + std::to_string(r.goal) + ")");
-				test::require(!r.weapon, tag + "weapon sheathed");
+				// The original has no follow stand-down (findings/rwh237_follow_weapon_precondition_static.md, SLAVERY.md log 2026-12-02, k16.6.564): a fought member keeps its
+				// weapon out until a goal whose plan holds a hasWeaponEquipped = 0 row runs (idle 14, patrol 22, town 36 / 37 / 43). 141 / 171 (follow) and 53 (pre
+				// IS_CROUCHING_OR_LYING=0, hasDestinationTown=1; findings/dt27_eat_hunt_slavetrade.md) plan no 7, and 192 is Task_Blank over 53's walk.
+				const bool noSheatheRow = r.goal == 141 || r.goal == 171 || r.goal == 192 || r.goal == 53;
+				test::require(noSheatheRow || !r.weapon, tag + "weapon sheathed");
 			}
 		}
 		std::cout << "ksim_slavers_sheathe ok\n";

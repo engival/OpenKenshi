@@ -184,6 +184,7 @@
 #include "host/app.hpp"
 #include "host/pick.hpp"
 #include "host/orders.hpp"
+#include "host/buildmode.hpp"
 #include "host/hud.hpp"
 #include "host/navgate.hpp"
 #include "host/script.hpp"
@@ -632,6 +633,7 @@ hints::Context hints_context()
 	c.drive = [](uint64_t id) { app.inspect = 0; app.panelProducer = 0; app.sim.select(id, false); set_follow_id(id); return true; };
 	c.leaveDrive = [] { leave_follow(); return true; };
 	// Items, beds, producers and doors (steps 4 and 5): the old sim_click's own calls
+	c.buildWork = [](uint64_t building) { return app.sim.buildWork(building); };
 	c.thingOrder = [](uint64_t id, int action, bool queue) { return app.sim.interact(id, (uint8_t)action, queue); };
 	c.showMachine = [](uint64_t id) { const simlink::Interactable* mt = app.sim.thing(id); if (!mt || mt->kind != simlink::Interactable::kMachine) { app.machine = id; } app.panelProducer = id; };	// the panel follows the last clicked thing (k16.19.8.2)
 	c.producerOpen = [](uint64_t id, bool queue) { app.panelProducer = id; return open_container(id, queue); };
@@ -3448,6 +3450,7 @@ void start_local_server()
 	// The data dir the client resolved, so the server needs no built-in path (kenshi-379.13: the release binary carries none).
 	args.push_back("--data");
 	args.push_back(app.opt.data);
+	if (!app.opt.mods.empty()) { args.push_back("--mods"); args.push_back(app.opt.mods); }	// the same load order as this client's (kenshi-v6h1f)
 	serverrows::append_flags(args);
 	dev::followServerArgs(args);	// --import-save, --import-report, --paused (side-by-side follow mode, kenshi-cym.40.2.5)
 #ifdef KENSHI_EMBED_SERVER
@@ -3500,7 +3503,7 @@ void poll_local_server()
 	if (const std::string at = app.server.address(); !at.empty())
 	{
 		std::string err;
-		if (app.sim.open(at, app.opt.data, err)) { sim_opened(); }
+		if (app.sim.open(at, app.opt.data, app.opt.mods, err)) { sim_opened(); }
 		else { fprintf(stderr, "kclient: local server %s: %s\n", at.c_str(), err.c_str()); ui::message("Cannot reach the game server: " + err); app.serverErr = "cannot reach the game server: " + err; app.local = false; }
 	}
 	else if (!app.server.running())
@@ -3689,7 +3692,16 @@ ui::ResearchActions research_actions()
 
 // The build window from the unlocked buildings (UNLOCKS 36) after kinspect findings/build_menu.md: categories = the raw `building category`, groups =
 // `building group` (else the record's name), both sorted byte-wise; the arrows step a group's members by `build materials`, highest first, wrapping.
+static ui::BuildState build_state_lists();
 ui::BuildState build_state()
+{
+	host::buildmode::shown("");
+	ui::BuildState s = build_state_lists();
+	host::buildmode::fill(s);
+	return s;
+}
+
+static ui::BuildState build_state_lists()
 {
 	ui::BuildState s;
 	std::map<std::string, std::map<std::string, std::vector<const App::BuildRec*>>> tree;	// category -> group -> members (std::map: byte-wise)
@@ -3713,6 +3725,7 @@ ui::BuildState build_state()
 	app.buildStep = ((app.buildStep % n) + n) % n;
 	const App::BuildRec& b = *members[app.buildStep];
 	s.variants = n >= 2;
+	host::buildmode::shown(b.sid);
 	s.title = b.name;
 	s.description = b.description;
 	// the stats (build_menu.md 3): Ka (the game's Building speed, 1 until the sim carries it) x Kb 6, read live
@@ -4076,7 +4089,7 @@ void print_defaults()
 
 void usage()
 {
-	fprintf(stderr, "usage: kclient [--data DIR] [--pos x,z] [--at PLACE|x,z] [--alt H] [--yaw DEG] [--pitch DEG] [--walk] [--fog DIST]\n"
+	fprintf(stderr, "usage: kclient [--data DIR] [--mods FILE] [--pos x,z] [--at PLACE|x,z] [--alt H] [--yaw DEG] [--pitch DEG] [--walk] [--fog DIST]\n"
 		"               [--size WxH] [--time HH.H] [--exposure auto|N] [--adapt] [--day N] [--sky-hours H] [--timescale N] [--simspeed N] [--weather NAME|auto] [--weather-blur KM] [--front-blur KM] [--bradius CELLS] [--fradius CELLS] [--foliage-range F] [--no-features] [--no-interiors] [--no-foliage] [--no-grass] [--no-fog-volumes] [--grass-range F] [--grass-density F] [--grass-map disk|paint] [--no-water] [--no-shadows] [--map GUI_Map.dds] [--squads FILE] [--character SPEC]... [--creator RACE[/female]] [--simlink FILE.bin|HOST:PORT] [--simlink-tick N] [--local-server] [--camera-pos X Y Z] [--camera-yaw DEG] [--camera-pitch DEG] [--camera-dist D] [--screenshot out.png] [--script FILE] [--follow NAME|id=N]\n"
 		"               [--console]  (Windows: open a console for the log; otherwise it goes to <user data>\\logs\\openkenshi.log. KCLIENT_CONSOLE=1 does the same)\n"
 		"               [--list-mods] [--mod KEY=on|off]... [--save-mods] [--set KEY=VALUE]... [--print-defaults] [--check-options]\n"
@@ -4171,6 +4184,7 @@ sapp_desc sokol_main(int argc, char* argv[])
 		const std::string a = argv[i];
 		const bool more = i + 1 < argc;
 		if (a == "--data" && more) { o.data = argv[++i]; }
+		else if (a == "--mods" && more) { o.mods = argv[++i]; }
 		else if (a == "--pos" && more) { if (sscanf(argv[++i], "%lf,%lf", &o.x, &o.z) != 2) { usage(); exit(2); } hasPos = true; }
 		else if (a == "--at" && more) { o.at = argv[++i]; }
 		else if (a == "--alt" && more) { o.alt = atof(argv[++i]); }

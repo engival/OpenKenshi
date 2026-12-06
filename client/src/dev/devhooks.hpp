@@ -36,6 +36,34 @@ namespace kworld { class Heightmap; }
 namespace dev
 {
 #ifdef KCLIENT_DEV_TOOLS
+	// What the `build` script op asks of the build window (host/script.cpp fills it from host::buildmode and the App; dev/ cannot include host/).
+	struct BuildHooks
+	{
+		struct Probe
+		{
+			bool open = false, placing = false, cursorValid = false, pausedByUs = false, undoEnabled = false, confirmEnabled = false, haveButtons = false;
+			std::string sid, reason;
+			int state = 0, simPaused = 0;
+			double pos[3] = {}, yawDeg = 0, slope = 1, height = 0;
+			float quat[4] = {};
+			size_t placed = 0;
+			size_t parts = 0, nodeCount = 0;	// the last pose's limits (host::buildmode::Probe::Limits)
+			bool hasParts = false, haveAbove = false, haveBelow = false, fallbackL = false, fallbackU = false, clamped = false, matchSlope = false, tiltRed = false, s1Red = false, groundOk = true, nodesOk = true;
+			double L = 0, U = 0, A = 0, thetaDeg = 0, clampDeg = 0, tiltDeg = 0, normalY = 1, maxSlopeDeg = 0, tol = 0, scale = 1;
+			int nodesPass = 0;
+			std::string verdict, chars;
+		};
+		struct Flat { std::string sid; size_t parts = 0; double L = 0, U = 0, tol = 0, scale = 1; };
+		struct Rec { std::string sid, name, category, group; int materials = 0; };
+		std::function<void()> open, confirm, undo, cancel;
+		std::function<std::vector<Rec>()> records;
+		std::function<void(const std::string& category, const std::string& group, int step)> pick;	// the window's pick and variant, placement started
+		std::function<void(double)> setYaw;	// degrees
+		std::function<Probe()> probe;
+		std::function<Flat()> flat;	// the cursor record's window on a flat plane
+		std::function<void(const std::string&)> force;	// a record the window does not list
+		std::function<void(double)> setHeight;
+	};
 	// What the dev tools know of the running game: only main.cpp can answer. Filled once, before init().
 	struct Env
 	{
@@ -147,6 +175,7 @@ namespace dev
 	bool dumpOp(const Context& cx, const std::vector<std::string>& args);	// the `dump` ops that read the sim, the buildings, the sky / weather / gpu / effects and the item windows (dev/debughost.cpp): false when args is not one of them
 	bool machineOp(const Context& cx, const std::vector<std::string>& args);	// the `machine id=N` script op: opens N's machine window (dev/debughost.cpp); false when args is not one
 	bool hintsOp(const Context& cx, const std::vector<std::string>& args);	// the `hints at X Y` / `hints kinds` script ops (dev/hintsop.cpp): the resolved control hints at a screen point, or the kind registry; false when args is not one
+	bool buildOp(const BuildHooks& h, const std::vector<std::string>& args);	// the `build ...` script op (dev/buildscript.cpp): the build window's placement driven from a script; false when args is not one
 	bool charsOp(const Context& cx, const std::string& op, const std::vector<std::string>& args);	// the chars / anim ops (dev/charops.cpp): `dump contacts|feet|bones|anim|idle|motion|bars`, `log feet|hits` (op "dump" or "log"); false when not one of them
 	void footFrame(const Context& cx, double dt);	// every frame: the `log feet` lines (dev/charops.cpp)
 	bool debugOp(const Context& cx, const std::vector<std::string>& args);	// the `debug weather|weff|time` script ops (dev/debughost.cpp; main.cpp calls it only under KCLIENT_DEBUG_VIEW): false when args is not one of them

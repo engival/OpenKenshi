@@ -302,6 +302,8 @@ set(KC_SRC_FRAME
 	src/frame/trails.cpp
 )
 set(KC_SRC_HOST
+	src/host/buildmode.cpp
+	src/host/buildlimits.cpp
 	src/host/orders.cpp
 	src/host/panels.cpp
 	src/host/pick.cpp
@@ -440,6 +442,7 @@ if(KCLIENT_DEV_TOOLS)
 		src/dev/scriptlog.cpp
 		src/dev/viewmesh.cpp
 		src/dev/hintsop.cpp
+		src/dev/buildscript.cpp
 		src/dev/packetdigest.cpp
 		src/dev/shotsidecars.cpp
 		src/dev/colloverlay.cpp

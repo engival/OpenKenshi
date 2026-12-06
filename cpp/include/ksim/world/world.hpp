@@ -12,6 +12,7 @@
 #include "ksim/economy/machines.hpp"
 #include "ksim/core/state.hpp"
 #include "ksim/core/templates.hpp"
+#include "kworld/townpopulate.hpp"
 #include "kworld/zones.hpp"
 
 #include <flecs.h>
@@ -414,6 +415,14 @@ public:
 	// Adds a building placement the zone files do not carry (a save's player town, a construction): the placement, its entity, its door sites and
 	// its building site, as placeBuildings gives a zone's own. False when its BUILDING record is unknown or the instance id is already placed.
 	bool addPlacedBuilding(const kdata::GameData& gameData, const kworld::PlacedInstance& instance);
+	// Sets PlacedInstance::townTemplate on these placements (index into placements(), the template, "" = none) and re-derives what the ruin state
+	// decides: the door sites (a ruin has none) and BuildingSite::ruined. An alt-town version's buildings (Simulation::stepTownVariants,
+	// kenshi-k16.15.148); the door sites are rebuilt whole, in placement order.
+	void setPlacementTemplates(const kdata::GameData& gameData, const std::vector<std::pair<std::size_t, std::string>>& templates);
+	// The alt-town versions whose buildings differ from the base version's (kworld::applyTownTemplates's list, the bake's), and the base version's
+	// townTemplate of every placement at load (index into placements(); "" = none). The World loads in the base version's state.
+	const std::vector<kworld::TownVariantTemplates>& townVariantTemplates() const noexcept { return townVariantTemplates_; }
+	const std::string& baseTownTemplate(std::size_t index) const noexcept { static const std::string none; return index < baseTownTemplates_.size() ? baseTownTemplates_[index] : none; }
 	// The site with this key (BuildingSite::key), or null: the placement key Simulation::buildingAt and Fighter::building use.
 	// A map over buildingSites_, built on first use.
 	const BuildingSite* buildingSite(std::uint64_t buildingKey) const;
@@ -505,6 +514,8 @@ private:
 	std::vector<BuildingSite> buildingSites_;
 	std::vector<BuildingSite> furnitureCages_;
 	std::vector<kworld::PlacedInstance> placements_;
+	std::vector<kworld::TownVariantTemplates> townVariantTemplates_;
+	std::vector<std::string> baseTownTemplates_;
 	mutable std::unordered_map<std::uint64_t, std::uint32_t> buildingSiteByKey_; // built on first use (buildingSite)
 	mutable bool buildingSiteByKeyValid_ = false;
 	std::string dataDir_;

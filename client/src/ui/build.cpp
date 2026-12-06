@@ -193,7 +193,7 @@ namespace ui
 		fill(*list_, s.buildings, s.picked);
 		title_->text = s.title;
 		prev_->visible = next_->visible = s.variants;
-		undo_->enabled = s.canUndo;
+		undo_->enabled = confirm_->enabled = s.canUndo;	// as the original: its Undo handler disables both at 0 placed (build20_static.md, 1404e22f0)
 		image_->set(s.image);
 		const Color ink = style().textColour(Look::kInset, State::kNormal, false);
 		while (lines_.size() < s.stats.size())

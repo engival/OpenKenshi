@@ -4905,7 +4905,8 @@ std::vector<std::array<std::array<double, 3>, 2>> linkEdges(const native::Mesh& 
 	return out;
 }
 
-LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer, const TileLines& tiles, double join, const LatticeLinks* links, const std::function<double(double, double)>& groundY)
+LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer, const TileLines& tiles, double join, const LatticeLinks* links, const std::function<double(double, double)>& groundY,
+	const std::vector<std::pair<std::int64_t, std::int64_t>>* prior)
 {
 	LatticeStats stats;
 	// The seam's corners are decided once (kenshi-k16.7.422): a corner this mesh was made with on the very point the other mesh had one goes where the
@@ -5568,7 +5569,7 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 						for (const std::int64_t step : { std::int64_t(-1), std::int64_t(1) })
 						{
 							const Q beside = axis == 0 ? Q{ line, other + step } : Q{ other + step, line };
-							bool taken = onLine.count({ beside.x, beside.z }) != 0;
+							bool taken = onLine.count({ beside.x, beside.z }) != 0 || (prior != nullptr && std::binary_search(prior->begin(), prior->end(), std::pair{ beside.x, beside.z }));
 							if (const auto here = cells.find(cellKeyOf(blockOf(beside.x), blockOf(beside.z))); here != cells.end() && !taken)
 								for (const std::uint32_t c : here->second)
 									taken = taken || (q[c].x == beside.x && q[c].z == beside.z);
@@ -6014,6 +6015,8 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 	m = std::move(out);
 	for (const native::Face& f : m.faces)
 		stats.areaOut += std::fabs(faceArea(f));
+	for (const auto& [key, list] : onLine)
+		stats.lineAt.push_back(key);
 	return stats;
 }
 

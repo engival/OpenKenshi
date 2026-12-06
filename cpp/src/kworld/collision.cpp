@@ -529,7 +529,8 @@ std::string doorId(const PlacedInstance& placed, std::size_t index)
 
 bool placementRuined(const kdata::GameData& gameData, const PlacedInstance& placed)
 {
-	const kdata::Record* squad = placed.squadTemplate.empty() ? nullptr : gameData.find(placed.squadTemplate);
+	const std::string& sid = placed.townTemplate.empty() ? placed.squadTemplate : placed.townTemplate;
+	const kdata::Record* squad = sid.empty() ? nullptr : gameData.find(sid);
 	return squad != nullptr && squad->boolOr("building ruined", false);
 }
 

@@ -37,6 +37,34 @@ double routeLeft(const state::Fighter& f)
 	return left;
 }
 
+// The shared corridor as one member walks it: it joins at the marker nearest its own position (the markers before are not walked) and every
+// marker is moved sideways by `offset` (clamped to 0.4 of the road's width), along the left normal of the road's direction there.
+std::vector<kworld::RoadNetwork::Marker> sharedMarkers(const std::vector<kworld::RoadNetwork::Marker>& route, double x, double z, double offset)
+{
+	std::size_t first = 0;
+	for (std::size_t i = 1; i < route.size(); ++i)
+	{
+		if (std::hypot(route[i].x - x, route[i].z - z) < std::hypot(route[first].x - x, route[first].z - z))
+			first = i;
+	}
+	std::vector<kworld::RoadNetwork::Marker> out;
+	for (std::size_t i = first; i < route.size(); ++i)
+	{
+		kworld::RoadNetwork::Marker m = route[i];
+		const kworld::RoadNetwork::Marker& a = route[i > 0 ? i - 1 : 0];
+		const kworld::RoadNetwork::Marker& b = route[std::min(i + 1, route.size() - 1)];
+		const double len = std::hypot(b.x - a.x, b.z - a.z);
+		if (len > 1.0e-6)
+		{
+			const double off = m.width > 0.0 ? std::clamp(offset, -0.4 * m.width, 0.4 * m.width) : offset;
+			m.x += -(b.z - a.z) / len * off;
+			m.z += (b.x - a.x) / len * off;
+		}
+		out.push_back(m);
+	}
+	return out;
+}
+
 double routePointsLength(const Route& leg, const knav::Position& from)
 {
 	double len = 0.0;
@@ -239,7 +267,8 @@ bool Simulation::planFarLeg(const state::Fighter& f, FarOrder& order, const knav
 	}
 }
 
-bool Simulation::startMoveOrder(std::uint64_t id, state::Fighter& f, double goalX, double goalZ, std::optional<double> goalY, std::uint32_t seq, bool far)
+bool Simulation::startMoveOrder(std::uint64_t id, state::Fighter& f, double goalX, double goalZ, std::optional<double> goalY, std::uint32_t seq, bool far,
+	std::uint64_t shareRef, double shareOffset)
 {
 	if (navigation_ == nullptr)
 		return false;
@@ -255,15 +284,24 @@ bool Simulation::startMoveOrder(std::uint64_t id, state::Fighter& f, double goal
 	{
 		ensureRoads();
 		if (roads_ != nullptr)
-			order.markers = roads_->route(f.x, f.z, goalX, goalZ, roadFactor(id));
-		// R: the scale x the route's median road width (one value per order, so a width change between roads does not jump the circle).
-		std::vector<double> widths;
-		for (const kworld::RoadNetwork::Marker& m : order.markers)
-			widths.push_back(m.width > 0.0 ? m.width : kDefaultRoadWidth);
-		if (!widths.empty())
 		{
-			std::nth_element(widths.begin(), widths.begin() + widths.size() / 2, widths.end());
-			order.lookR = order.scale * widths[widths.size() / 2];
+			// squad.shared_route (user 2026-11-20, kenshi-k16.6.603): the reference member's road route, joined at the marker nearest this
+			// member and walked at its slot offset; the original plans one per member from its own position. The look-ahead then walks
+			// these shared (offset) markers like any road route: its circle and picks run on order.markers.
+			const state::Fighter* ref = shareRef != 0 && combat_ != nullptr && combatSettings_.squadSharedRoute ? combat_->find(shareRef) : nullptr;
+			if (ref != nullptr && !ref->dead)
+				order.markers = sharedMarkers(roads_->route(ref->x, ref->z, goalX, goalZ, roadFactor(shareRef)), f.x, f.z, shareOffset);
+			if (order.markers.empty())
+				order.markers = roads_->route(f.x, f.z, goalX, goalZ, roadFactor(id));
+			// R: the scale x the route's median road width (one value per order, so a width change between roads does not jump the circle).
+			std::vector<double> widths;
+			for (const kworld::RoadNetwork::Marker& m : order.markers)
+				widths.push_back(m.width > 0.0 ? m.width : kDefaultRoadWidth);
+			if (!widths.empty())
+			{
+				std::nth_element(widths.begin(), widths.begin() + widths.size() / 2, widths.end());
+				order.lookR = order.scale * widths[widths.size() / 2];
+			}
 		}
 	}
 	if (order.markers.empty() && !far)

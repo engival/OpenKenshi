@@ -313,6 +313,7 @@ void build(Load how)
 	rig.tick(40);
 	test::require(rig.sim.holdsOrder(rig.member), "build: no order held before the save");
 	saveAndLoad(rig, how);
+	test::require(rig.sim.constructionOrderCount() == 1 && rig.sim.holdsOrder(rig.member), "build: the construction order did not survive the load");
 	const Verdict v = after(rig, rig.member);
 	say("construction order", how, v.held ? "resumes" : "drops (the order is the player's: the member is free)");
 }

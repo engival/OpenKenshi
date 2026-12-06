@@ -503,9 +503,17 @@ int main(int argc, char** argv)
 			test::require(rig.at(walker).target == 0, "a member on a move order joined");
 			test::require(rig.at(follower).followTarget == victim && rig.at(sneaker).sneak, "orders lost");
 		}
-		// The join range is the sight geometry, not a distance (PERCEPTION_LIVE.md; the retired proxy cut it at 880). 1000 units
-		// away on a clear day: a member facing the fight senses the victim (R 1500, c near 1) and joins; a member joins only while it
-		// senses the victim (below), so the geometry gates the ally, not the attacker (k16.6.495).
+		// The join range is the sight geometry, not a distance (PERCEPTION_LIVE.md; oracle kenshi-rwh.325). Player-controlled
+		// pairs (140857500 head) sense each other inside 1000 u with no cone and no line test, bounded by the observer's vision
+		// range (1500 day / 750 night), so a player member joins at 900 u whichever way it faces. An NPC member is seen through
+		// the cone and reach (coneFactor (dot - 0.2) / 0.8: 1 facing, 0.18 at 70 degrees off, <= 0 facing away; reach = R x c,
+		// so 266 u at 70 degrees, and c 0.67 is the threshold for reach 1000 at R 1500); its noise range (175-300 awake) is far
+		// short of 1000 u. A member joins only while ITS OWN sensor holds the victim fresh (+0x38 / +0x39) and the attacker stands
+		// within 150 u of it (plan 13, rwh.228 s4; k16.6.495, k16.6.783), so the geometry gates the ally, not the attacker.
+		// The failed-cone branch also senses an ally in combat (tgtCombat && sameBuilding); the sensed flags below assert what
+		// each member actually held, so the block checks the sight rule it names.
+		struct JoinCase { bool player; double distance; };
+		for (const JoinCase c : {JoinCase{true, 900.0}, JoinCase{false, 1000.0}, JoinCase{true, 999.0}, JoinCase{true, 1001.0}})
 		{
 			Rig rig(data, gd, nav);
 			const std::uint64_t victim = rig.spawn(kHubX, kHubZ);
@@ -513,15 +521,11 @@ int main(int argc, char** argv)
 			double z = 0.0;
 			test::require(rig.spotAt(kHubX, kHubZ, 40.0, x, z), "no spot for the enemy");
 			const std::uint64_t enemy = rig.spawn(x, z, 1, false, std::atan2(kHubX - x, kHubZ - z));
-			test::require(rig.spotAt(kHubX, kHubZ, 1000.0, x, z, 5), "no spot 1000 away");
+			test::require(rig.spotAt(kHubX, kHubZ, c.distance, x, z, 5), "no spot at the member distance");
 			const double toFight = std::atan2(kHubX - x, kHubZ - z);
-			const std::uint64_t facing = rig.spawn(x, z, 0, true, toFight);
-			const std::uint64_t away = rig.spawn(x, z, 0, true, toFight + 3.14159265358979);
-			const std::uint64_t off = rig.spawn(x, z, 0, true, toFight + 1.22);
-			// A member joins an ally's fight when ITS OWN sensor holds the ally fresh (+0x38 / +0x39) and the attacker stands within 150 u of the
-			// ally (plan 13, rwh.228 s4; the attacker itself need not be in the member's records: the ally senses it fresh or I hold any record).
-			// So the sight geometry decides on the ALLY: a member that never senses the victim must not join, whatever way it faces
-			// (k16.6.783: this block required the member to be aware of the attacker, the gate k16.6.495 replaced).
+			const std::uint64_t facing = rig.spawn(x, z, 0, c.player, toFight);
+			const std::uint64_t away = rig.spawn(x, z, 0, c.player, toFight + 3.14159265358979);
+			const std::uint64_t off = rig.spawn(x, z, 0, c.player, toFight + 1.22);
 			std::map<std::uint64_t, bool> sensedVictim;
 			for (int t = 0; t < 100; ++t)
 			{
@@ -531,10 +535,22 @@ int main(int argc, char** argv)
 						if (r.target == victim && r.seen && (r.knownNow || r.sinceSensed <= 0.0))
 							sensedVictim[who] = true;
 			}
+			std::cout << "join " << (c.player ? "player" : "npc") << " at " << c.distance << ": sensed facing " << sensedVictim[facing]
+				<< " away " << sensedVictim[away] << " off " << sensedVictim[off] << "\n";
 			test::require(rig.at(enemy).target == victim, "the hostile did not pick the victim");
-			test::require(sensedVictim[facing] && rig.at(facing).target == enemy, "a member facing the fight 1000 away did not join");
-			test::require(sensedVictim[away] || rig.at(away).target == 0, "a member that never sensed the victim joined (facing away)");
-			test::require(sensedVictim[off] || rig.at(off).target == 0, "a member that never sensed the victim joined (70 degrees off)");
+			for (const std::uint64_t who : {facing, away, off})
+				test::require((rig.at(who).target == enemy) == sensedVictim[who] || rig.at(who).target == 0,
+					"a member joined without sensing the victim");
+			if (c.player && c.distance < 1000.0) // the pair rule is dist < 1000: any facing
+			{
+				for (const std::uint64_t who : {facing, away, off})
+					test::require(sensedVictim[who] && rig.at(who).target == enemy, "a player member inside the pair range did not sense and join");
+			} else {
+				// an NPC, or a player pair at 1001 u (the pair rule is off): only the cone and reach sense it
+				test::require(sensedVictim[facing] && rig.at(facing).target == enemy, "a member facing the fight 1000 away did not join");
+				test::require(!sensedVictim[away] && rig.at(away).target == 0, "a member facing away sensed the victim or joined");
+				test::require(!sensedVictim[off] && rig.at(off).target == 0, "a member 70 degrees off sensed the victim or joined");
+			}
 		}
 
 		// ---- SELF_PRESERVATION (goal 32; kinspect f5784bb + c1a305f): a player answers an attacker on ITSELF only

@@ -147,7 +147,10 @@ Result pass(const std::shared_ptr<const CombatData>& data, const kdata::GameData
 			const double ax = last[i].first - px;
 			const double az = last[i].second - pz;
 			const double al = std::hypot(ax, az);
-			if (mv > 0.05 && al > 1e-6 && !pushedOnce[i]) // the first push of each body: later steps can be a neighbour's shove (a body bulldozed 20 u into the next)
+			// The first push of each body: later steps can be a neighbour's shove (a body bulldozed 20 u into the next). Only a move with the runner inside the
+			// contact distance R = 8 is the runner's push: a body the slide for room left under 8 u from its neighbour relaxes away from that neighbour
+			// before the runner arrives (body 7 at 12 u from the runner moved 0.1 u at 45 deg off radial, the Hub mesh of recipe 154).
+			if (mv > 0.05 && al > 1e-6 && al <= 8.5 && !pushedOnce[i])
 			{
 				pushedOnce[i] = true;
 				out.minRadial = std::min(out.minRadial, (mx * ax + mz * az) / (mv * al));

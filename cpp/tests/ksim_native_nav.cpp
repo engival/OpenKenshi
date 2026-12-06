@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <malloc.h>
 #include <map>
 #include <set>
 #include <string>
@@ -47,6 +48,8 @@ double msSince(std::chrono::steady_clock::time_point start)
 {
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
+
+constexpr std::size_t kRevisitSlackKb = 160 * 1024; // measured revisit deltas over 5 runs: -26..+127 MB over 10 runs (runtime-baked content varies)
 
 // Resident set size in kB (the loader's memory is the point of the comparison; Linux only, 0 elsewhere).
 std::size_t rssKb()
@@ -215,22 +218,34 @@ int main(int argc, char** argv)
 			hubOldestKept = hubOldestKept || region == std::make_pair(4, 7);
 		test::require(!hubOldestKept, "the oldest Hub region stayed cached after the coverage moved far away");
 		test::require(afterB.size() <= bRegions.size() + 2, "the region cache is not the resident regions plus two");
-		std::size_t rssLast = 0;
-		std::size_t rssPrev = 0;
+		// Every zone is generated at runtime, so two blocks of the same footprint differ in content and the allocator's reuse
+		// varies; compare RSS only on a revisit of the same block (after malloc_trim), never between different blocks.
+		const auto trimmedRssKb = []() { malloc_trim(0); return rssKb(); };
+		std::size_t rssFirstC = 0;
+		std::size_t rssFirstD = 0;
 		std::cout << "cache: Hub " << rssHub / 1024 << " MB, after B (" << afterB.size() << " regions kept) " << rssB / 1024 << " MB";
 		for (const std::vector<kworld::ZoneCell>* far : { &farC, &farD, &farE, &farF })
 		{
 			nav->setCoverage(*far);
 			test::require(nav->nativeCachedRegions().size() <= regionsOf(*far).size() + 2,
 				"the region cache is not the resident regions plus two");
-			rssPrev = rssLast;
-			rssLast = rssKb();
-			std::cout << ", " << rssLast / 1024 << " MB";
+			const std::size_t rssHop = trimmedRssKb();
+			if (far == &farC)
+				rssFirstC = rssHop;
+			if (far == &farD)
+				rssFirstD = rssHop;
+			std::cout << ", " << rssHop / 1024 << " MB";
 		}
 		std::cout << " over C-F\n";
-		// The working set reaches its peak converting a second block of regions (the allocator keeps the freed conversion
-		// temporaries), then holds: the last two hops of the same footprint must not grow it again.
-		test::require(rssLast <= rssPrev + 16 * 1024, "RSS keeps growing with the coverage hops (more than 16 MB after the peak)");
+		nav->setCoverage(farC);
+		const std::size_t rssRevisitC = trimmedRssKb();
+		nav->setCoverage(farD);
+		const std::size_t rssRevisitD = trimmedRssKb();
+		std::cout << "revisit: C " << rssFirstC / 1024 << " -> " << rssRevisitC / 1024 << " MB, D " << rssFirstD / 1024 << " -> "
+				  << rssRevisitD / 1024 << " MB\n";
+		// No leak with the hops: a block visited again after E and F holds about what it held the first time.
+		test::require(rssRevisitC <= rssFirstC + kRevisitSlackKb && rssRevisitD <= rssFirstD + kRevisitSlackKb,
+			"RSS keeps growing with the coverage hops (a revisited block holds more than on its first visit)");
 
 		// Beside a world bake of the same zones (the numbers the streaming coverage was measured with).
 		if (argc >= 2 && std::string(argv[1]) != "-")

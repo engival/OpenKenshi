@@ -292,18 +292,18 @@ int main(int argc, char** argv)
 		test::require(r.sim.discoveredPlaces().empty(), "a new faction has discovered nothing");
 		r.lists.clear();
 
-		// ---- once per sim-second: the check runs on ticks that are multiples of 20 ----
+		// ---- once per sim-second: the check runs on ticks of the discovery phase (kDiscoveryPhase, k16.6.869: off the squad pass's tick % 20 == 0) ----
 		{
 			Rig o(order, gd, data, nav);
 			const Pick& p = picks.at(1);
-			while (o.sim.clockTick() % Simulation::kDiscoveryIntervalTicks != 5)
+			while (o.sim.clockTick() % Simulation::kDiscoveryIntervalTicks != (Simulation::kDiscoveryPhase + Simulation::kDiscoveryIntervalTicks - 15) % Simulation::kDiscoveryIntervalTicks)
 				o.tick();
 			o.lists.clear();
 			o.put(p.x + 100.0, p.z);
 			o.tick(14);
 			test::require(o.lists.empty() && !o.discovered(p.sid), "no check between two sim-seconds (tick " + std::to_string(o.sim.clockTick()) + ")");
 			o.tick(1);
-			test::require(o.sim.clockTick() % Simulation::kDiscoveryIntervalTicks == 0 && o.discovered(p.sid), "the check runs on the whole second");
+			test::require(o.sim.clockTick() % Simulation::kDiscoveryIntervalTicks == Simulation::kDiscoveryPhase && o.discovered(p.sid), "the check runs on the whole second");
 			test::require(o.lists.size() == 1, "one frame 37 for the change");
 		}
 
@@ -351,7 +351,7 @@ int main(int argc, char** argv)
 			test::require(!f.lists.empty(), "a change sends frame 37");
 			const Wire37& last = f.lists.back();
 			const std::vector<Simulation::DiscoveredPlace> after = f.sim.discoveredPlaces();
-			test::require(last.places.size() == after.size() && last.tick % Simulation::kDiscoveryIntervalTicks == 0, "the frame is the whole list");
+			test::require(last.places.size() == after.size() && last.tick % Simulation::kDiscoveryIntervalTicks == Simulation::kDiscoveryPhase, "the frame is the whole list");
 			const std::vector<const kdata::Record*> records = gd->byType(kworld::itemTypeByName("TOWN"));
 			std::size_t cursor = 0;
 			for (std::size_t i = 0; i < after.size(); ++i)

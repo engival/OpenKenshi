@@ -232,6 +232,9 @@ struct WorldRuntime
 	std::map<std::uint64_t, double> memberScores_; // member Id -> its template's score, for a member with no record (token_fights.cpp; derived, not saved)
 	// Task BO: the (member, body) pairs a world task gave up on and the tick they may be tried again (derived, not saved).
 	std::map<std::pair<std::uint64_t, std::uint64_t>, std::uint64_t> worldTaskBlocks_;
+	// 58 first aid's progress watch: (medic, patient) -> the patient's part-pool total and the tick it last rose (derived, not saved).
+	struct AidProgress { double pool = 0.0; std::uint64_t risen = 0; };
+	std::map<std::pair<std::uint64_t, std::uint64_t>, AidProgress> aidProgress_;
 	bool routeTrace_ = false; // setRouteTrace
 	// A walking interact that has not moved: where it stood and since which tick (stepInteractions' stall watch; derived, not saved).
 	struct InteractStall { double x = 0.0; double z = 0.0; std::uint64_t since = 0; double left = 0.0; bool onRoute = false; };
@@ -276,7 +279,7 @@ struct WorldRuntime
 		std::uint64_t since = 0; // the tick it was given: the walk gives up after kGiveUpSeconds
 		double elapsed = 0.0; // 71's warm-up progress (0..1)
 	};
-	std::map<std::uint64_t, ConstructionOrder> buildOrders_; // actor -> its construction order (unsaved)
+	std::map<std::uint64_t, ConstructionOrder> buildOrders_; // actor -> its construction order (RunStates::buildOrders)
 	std::map<std::uint64_t, double> buildPower_; // building -> this tick's summed builder power (Sum skillMult x 0.75^k, stepConstruction reads it)
 	std::map<std::uint64_t, unsigned> buildersOn_; // building -> builders counted this tick (the damping index k)
 	using LiftRun = state::RoutineLift; // the run of one Task_LiftSomething variant (liftStep, carry.cpp), kept in the member's saved Routine::lift
@@ -543,6 +546,7 @@ public:
 		bool trader = false; // a merchant squad's stock (state::TraderStock + Inventory): orders 68 only (trade.hpp); the range is the trader character's
 		double reach = kTransferReach; // a producer's is its `use range`: an operator may stand that far from it
 		double reachStopped = 2.0 * kTransferReach; // once the actor stands still (interact.hpp, the shared reach rule)
+		double reachY = kInteractReachY; // a body's is kReachFloorY (characterReachY)
 		double x = 0.0;
 		double y = 0.0;
 		double z = 0.0;
@@ -607,6 +611,8 @@ public:
 	void unequipFromFighter(std::uint64_t id, const std::string& itemSid);
 	// Whether the character `who` stands within the use range of the storage (kTransferReach in xz, kInteractReachY in height).
 	static bool inStorageReach(const state::Fighter& who, const Storage& storage) noexcept;
+	// The exe's reach gate for a character target (rwh127 s2): xz within R + 7 x (down ? 2 : 3), x2 once `who` stands, and characterReachY.
+	bool reachesCharacter(const state::Fighter& who, const state::Fighter& target) const;
 	// Grid inventory orders 64-68 (inventory_orders.cpp). The reason it is refused, "" when it would apply: "stale" (the INVENTORY
 	// version is not the client's), "no_room", "occupied", "not_allowed", "bad_value", "bad_target", "unknown_id", and the
 	// container reasons of task AX: "locked" (a `has lock` box, state 2), "item_type" (its `itemtype limit` refuses the kind),
@@ -685,6 +691,8 @@ public:
 	// `combat.retarget_hold_s` (COMBAT_OPTIONS.md 6): the arena's copy and ours, seconds >= 0.
 	void setRetargetHold(double seconds);
 	double retargetHold() const noexcept { return combatSettings_.retargetHold; }
+	// squad.shared_route (tests flip it; the server sets it at start).
+	void setSquadSharedRoute(bool on) noexcept { combatSettings_.squadSharedRoute = on; }
 	// G5 (task BU): the sensor flags' world inputs (sensor.hpp): the live faction relation (factionRelation over the loaded data) and
 	// the player faction's Id (0 = none). Built per call; the flags read it at the resolver.
 	sensor::Context sensorContext() const;
@@ -749,6 +757,9 @@ public:
 	std::string townBlocker(double x, double z, bool createsPlayerTown, std::uint64_t faction) const;
 	// The reason a pause order is refused, "": "bad_target" (no such building, not the player faction's, or already built).
 	std::string checkBuildPause(std::uint64_t building) const;
+	// Order 97 mode 0: the reason a character's build / repair order on a building is refused, "": "bad_target" (no such building, another
+	// faction's, dismantled, or built and whole), "not_allowed" (the character is not of the player faction).
+	std::string checkBuildWork(std::uint64_t id, std::uint64_t building) const;
 	// Ka, the new-game `bs` knob (ADVANCED_OPTIONS_STATIC.md), clamped to 0.5..2; 1.0 until the options slice carries it. Configuration
 	// like the combat settings (not saved): a loaded save needs the same value.
 	double buildSpeed() const noexcept { return buildSpeed_; }
@@ -1348,6 +1359,15 @@ public:
 	// consumption, clamped to [0, 2 x target]. Between ticks.
 	void seedEconomy(EconomyMode mode);
 	void stepEconomy();
+	// Alt-towns (town_variants.cpp): every resident interval each town re-reads its `override town` chain against the live world states and swaps
+	// TownState::activeSid (and the owner) to the variant that holds, unless a player character stands in the town. townVariant: the TOWN record in force
+	// (the accessor the navigator reads), null for no town.
+	void stepTownVariants();
+	// A swapped town's populate follows its version (kenshi-k16.15.147): the old version's resident, bar and roaming squads go (a squad of the player,
+	// or one with a member who carries or holds a player character, stays) and the new version's spawn through kworld::assignTownSites / the new game's populate.
+	void repopulateTown(flecs::entity town);
+	// Removes a squad and its living members; a dead member stays in the world as a body (lootable), out of the squad (simulation.cpp removeSquadEntity).
+	void removeSquad(flecs::entity squad);
 	// The economy's Lua hooks (economy_script.hpp, TOWN_LIFE_SLICE 7.8 / 7.13): nullptr -- the default, and always in `original` mode,
 	// which calls no hook -- runs the engine's rules. A process setting, never saved; the caller loads the script (Hooks::load).
 	void setEconomyHooks(std::shared_ptr<economy::Hooks> hooks);
@@ -1738,7 +1758,8 @@ private:
 	void stepFarOrders();
 	// Starts a move order for `f` towards the true goal: far goals and road moves walk in legs, anything else is one route. False: no first leg
 	// (no navmesh, the start off it, no exit with ground): the order is not started. `fromRoute`: the route already planned for a near goal.
-	bool startMoveOrder(std::uint64_t id, state::Fighter& f, double goalX, double goalZ, std::optional<double> goalY, std::uint32_t seq, bool far);
+	bool startMoveOrder(std::uint64_t id, state::Fighter& f, double goalX, double goalZ, std::optional<double> goalY, std::uint32_t seq, bool far,
+		std::uint64_t shareRef = 0, double shareOffset = 0.0);
 	// Plans the next leg of `order` from `from`: skips road nodes that cannot be routed (Skip road node), advances the marker when the leg is
 	// not clamped. False: the goal's leg is not routable (order.blocked is set by the caller).
 	bool planFarLeg(const state::Fighter& f, FarOrder& order, const knav::Position& from, Route& leg) const;
@@ -2145,6 +2166,7 @@ private:
 	// Refills the empty placement item nodes whose time has come (hourly; interact.cpp).
 	void stepItemNodes(std::uint64_t now);
 	void spawnProducer(const ProducerSite& site, double useX, double useY, double useZ);
+	std::uint64_t lastPlaced_ = 0; // the id runBuildPlace made last (0: the last BuildPlace failed); read by BuildWork building 0, never saved
 	std::uint64_t scenarioProducers_ = 0; // placeScenarioBuilding: the next scenario producer's Id offset
 	// The foliage deposits of a zone cell (cached; empty when the foliage inputs cannot be read).
 	const std::vector<ProducerSite>& foliageProducers(int cellX, int cellZ);
@@ -2158,6 +2180,8 @@ private:
 	// buildings.cpp: applies a placement / pause (commit) or only judges it; the reason as checkBuildPlace / checkBuildPause.
 	std::string runBuildPlace(const BuildOrder& order, bool commit);
 	std::string runBuildPause(std::uint64_t building, bool paused, bool commit);
+	// buildings.cpp: order 97 mode 0, a replacing order: BUILD (2) on an unbuilt site or ruin, REPAIR (95) on a damaged built one.
+	std::string runBuildWork(std::uint64_t id, std::uint64_t building, bool commit);
 	// After the jobs (buildings.cpp): every unfinished site gains HP from its builders, up to what its delivered materials allow.
 	void stepConstruction();
 	std::string judgeBuild(const BuildOrder& order, struct BuildJudge& judge) const;
@@ -2556,6 +2580,15 @@ private:
 	std::unique_ptr<AiSystem> ai_;
 	std::unique_ptr<CombatArena> combat_;
 	std::shared_ptr<const MeshNavigator> navigation_;
+	// The town version each root was last handed to navigation_ (stepTownVariants; derived, never saved): a load, a new game's default pick and a
+	// swap all bring the navigator to TownState::activeSid. Reset when the navigator is replaced.
+	std::map<std::string, std::string> navTownVersions_;
+	// The version of each alt-town root the sim World's buildings hold (syncWorldTownVersion; derived, never saved: a load brings the World to
+	// TownState::activeSid at the next pass; the World loads in the base version, "").
+	std::map<std::string, std::string> worldTownVersions_;
+	void syncWorldTownVersion(const std::string& root, const std::string& version);
+	std::shared_ptr<const kworld::Towns> towns_; // the placed towns, joined on the first alt-town respawn; derived
+	const MeshNavigator* navTownVersionsFor_ = nullptr;
 	std::string navSidecar_;
 	std::optional<flecs::query<const state::TownState>> wtTownQuery_;
 	std::optional<flecs::query<const state::Door>> doorQuery_; // the doors the sight rays read (a cached query: syncLineOfSight, k16.13.4)
@@ -2691,6 +2724,9 @@ private:
 	mutable std::vector<std::pair<towncircle::Circle, flecs::entity_t>> townCircles_;
 	mutable std::size_t townCirclesFor_ = ~std::size_t(0);
 	const state::TownState* townStateAt(double x, double z) const;
+public:
+	const kdata::Record* townVariant(state::EntityRef town) const;
+private:
 	flecs::entity_t townEntityAt(double x, double z) const; // the TownState's entity of the town circle holding the point, 0 = none
 	// The raid phase packages (raid_phases.cpp): the campaign hook of a campaign squad's Blackboard, and the force's leader squad (the lowest
 	// Id of the squads with the same campaign and target and a live order), rebuilt once per selector pass (derived, never saved).

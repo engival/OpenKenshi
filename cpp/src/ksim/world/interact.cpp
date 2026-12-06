@@ -63,6 +63,7 @@ InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* ar
 			const bool down = fighter->dead || fighter->unconscious;
 			target.reach = characterReach(radius, down, false);
 			target.reachStopped = characterReach(radius, down, true);
+			target.reachY = kReachFloorY;
 			return target;
 		}
 	}
@@ -1125,6 +1126,49 @@ double segmentDistance(double px, double pz, double ax, double az, double bx, do
 	return std::hypot(px - (ax + t * dx), pz - (az + t * dz));
 }
 
+// Distance from the segment a-b to the door's slab (centre, unit long axis, half extents), in xz; 0 when the segment crosses it. A wide
+// door's mat is not within kDoorPassReach of its centre along its whole length: the route over its end passes 8.1 u from the centre
+// of a 30 u slab (Hub door 1099511627776, recipe 154), and the walker never stopped for it.
+double segmentSlabDistance(const state::Door& door, double ax, double az, double bx, double bz)
+{
+	const auto local = [&](double x, double z, double& u, double& v)
+	{
+		u = (x - door.x) * door.axisX + (z - door.z) * door.axisZ;
+		v = -(x - door.x) * door.axisZ + (z - door.z) * door.axisX;
+	};
+	double au, av, bu, bv;
+	local(ax, az, au, av);
+	local(bx, bz, bu, bv);
+	// Liang-Barsky: the part of the segment inside the box.
+	double t0 = 0.0;
+	double t1 = 1.0;
+	const double p[4] = {-(bu - au), bu - au, -(bv - av), bv - av};
+	const double q[4] = {au + door.halfLong, door.halfLong - au, av + door.halfDeep, door.halfDeep - av};
+	bool inside = true;
+	for (int k = 0; k < 4 && inside; ++k)
+	{
+		if (p[k] == 0.0)
+		{
+			inside = q[k] >= 0.0;
+		} else {
+			const double r = q[k] / p[k];
+			if (p[k] < 0.0)
+				t0 = std::max(t0, r);
+			else
+				t1 = std::min(t1, r);
+			inside = t0 <= t1;
+		}
+	}
+	if (inside)
+		return 0.0;
+	// Else the nearest approach is at an endpoint (to the box) or at a corner (to the segment).
+	const auto toBox = [&](double u, double v) { return std::hypot(std::max(std::fabs(u) - door.halfLong, 0.0), std::max(std::fabs(v) - door.halfDeep, 0.0)); };
+	double best = std::min(toBox(au, av), toBox(bu, bv));
+	for (int k = 0; k < 4; ++k)
+		best = std::min(best, segmentDistance((k & 1) != 0 ? door.halfLong : -door.halfLong, (k & 2) != 0 ? door.halfDeep : -door.halfDeep, au, av, bu, bv));
+	return best;
+}
+
 } // namespace
 
 Route routeToInteract(const MeshNavigator& nav, const state::Fighter& who, const InteractTarget& target, std::uint8_t action, bool planned,
@@ -1213,6 +1257,7 @@ void Simulation::cancelOrders(std::uint64_t id)
 		reportInteract(id, lock->second.cage != 0 ? lock->second.cage : lock->second.victim, lock->second.action, InteractEvent::kCancelled, 0); // a player shackle or cage order (order 60 actions 15..20)
 		lockOrders_.erase(lock);
 	}
+	buildOrders_.erase(id); // a replacing order ends a construction order (order 97, a job's builder task)
 	entity.remove<state::DoorStep>(); // a replaced walk or door action: the saved route is dropped with it
 	entity.remove<state::ProspectTask>(); // a replacing order cancels a running prospect with no result
 	// A lift that a new order interrupts stops: before the body attached nothing happened, after it the carrier holds the body.
@@ -1274,6 +1319,7 @@ void Simulation::beginInteract(std::uint64_t id, std::uint64_t target, std::uint
 			line += std::to_string(static_cast<int>(p.x)) + "," + std::to_string(static_cast<int>(p.z)) + ";";
 		logTask(line);
 	}
+	interactStall_.erase(id); // a new task starts its stall clock from nothing: the last one's baseline would end a long walk after one tick
 	f->routeTries = 0;
 	f->drive = state::DriveMode::Stop;
 	f->driveStrafe = 0;
@@ -1432,6 +1478,7 @@ Simulation::Storage Simulation::findStorage(std::uint64_t id) const
 	const RaceCombat* race = combat_->data().race(fighter->raceSid);
 	storage.reach = characterReach((race != nullptr ? race->footprintRadius : 2.6) * fighter->bodyScale(), true, false);
 	storage.reachStopped = characterReach((race != nullptr ? race->footprintRadius : 2.6) * fighter->bodyScale(), true, true);
+	storage.reachY = kReachFloorY;
 	storage.x = fighter->x;
 	storage.y = fighter->y;
 	storage.z = fighter->z;
@@ -1440,9 +1487,16 @@ Simulation::Storage Simulation::findStorage(std::uint64_t id) const
 	return storage;
 }
 
+bool Simulation::reachesCharacter(const state::Fighter& who, const state::Fighter& target) const
+{
+	const RaceCombat* race = combat_ != nullptr ? combat_->data().race(target.raceSid) : nullptr;
+	const double reach = characterReach((race != nullptr ? race->footprintRadius : 2.6) * target.bodyScale(), target.dead || target.unconscious || target.down || target.carriedBy != 0, !who.walking());
+	return std::hypot(who.x - target.x, who.z - target.z) < reach && characterReachY(who.y - target.y);
+}
+
 bool Simulation::inStorageReach(const state::Fighter& who, const Storage& storage) noexcept
 {
-	return std::hypot(who.x - storage.x, who.z - storage.z) <= (who.routeNext < who.route.size() ? storage.reach : storage.reachStopped) && std::fabs(who.y - storage.y) <= kInteractReachY;
+	return std::hypot(who.x - storage.x, who.z - storage.z) <= (who.routeNext < who.route.size() ? storage.reach : storage.reachStopped) && std::fabs(who.y - storage.y) <= storage.reachY;
 }
 
 namespace
@@ -2332,10 +2386,9 @@ void Simulation::stepDoorSteps()
 				continue;
 			if (door->state == 2 && fighter.playerControlled)
 				continue; // a player's walk plans no unlock: the paint is a wall to it
-			double nearest = segmentDistance(door->x, door->z, fighter.x, fighter.z,
-				fighter.route[fighter.routeNext].x, fighter.route[fighter.routeNext].z);
+			double nearest = segmentSlabDistance(*door, fighter.x, fighter.z, fighter.route[fighter.routeNext].x, fighter.route[fighter.routeNext].z);
 			for (std::size_t k = fighter.routeNext + 1; k < fighter.route.size(); ++k)
-				nearest = std::min(nearest, segmentDistance(door->x, door->z, fighter.route[k - 1].x, fighter.route[k - 1].z,
+				nearest = std::min(nearest, segmentSlabDistance(*door, fighter.route[k - 1].x, fighter.route[k - 1].z,
 					fighter.route[k].x, fighter.route[k].z));
 			if (nearest > kDoorPassReach)
 				continue;
@@ -2530,7 +2583,11 @@ void Simulation::stepInteractions()
 			// A walker that really travels is never stalled, whatever routeNext says (kenshi-k16.6.832: a walk through a portal corridor or a re-plan
 			// moved ~270 u with routeNext pinned and the distance left unchanged): on a route, moving kInteractStallTravel from the baseline counts too.
 			const double moved = std::hypot(fighter.x - stall.x, fighter.z - stall.z);
-			const bool progressed = onRoute ? (left < stall.left - 2.0 || moved > kInteractStallTravel) : moved > 2.0;
+			// A door step that is bashing (phase 2) or picking (5) makes its own progress at a standing spot (the door's hp, the lock's timer) and ends
+			// with its own result: a gate takes minutes (ksim_interact's unarmed Smash: 66 s of blows, the stall stop ended it at 30 s).
+			const state::DoorStep* working = actor.get<state::DoorStep>();
+			const bool busy = working != nullptr && (working->phase == 2 || working->phase == 5);
+			const bool progressed = onRoute ? (left < stall.left - 2.0 || moved > kInteractStallTravel) : (moved > 2.0 || busy);
 			if (stall.since == 0 || progressed || stall.onRoute != onRoute)
 				stall = InteractStall{fighter.x, fighter.z, clockTick(), left, onRoute};
 			else if (clockTick() - stall.since > (onRoute ? kInteractStallTicks : 2 * kInteractStallTicks))

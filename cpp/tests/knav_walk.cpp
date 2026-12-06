@@ -1,8 +1,10 @@
 // The movement step (knav/walk.hpp) on the baked Hub: stays on the mesh, slides along edges,
 // reports blocked, follows a route to its end exactly, y comes from the surface and agrees with
-// the terrain on open ground, and it is deterministic.
+// the terrain on open ground (outside building footprints: decks and floors are walkable), and it is deterministic.
 
 #include "knav/navmesh.hpp"
+#include "kworld/collision_area.hpp"
+#include "kworld/coords.hpp"
 #include "knav/walk.hpp"
 #include "kworld/heightmap.hpp"
 #include "test_util.hpp"
@@ -10,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <array>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -102,6 +105,30 @@ int main(int argc, char** argv)
 		constexpr double kWallEndSlack = 0.5; // units; the worst blocked step of the seed's 6000 is printed below
 		double worstY = 0.0;
 		long nearTerrain = 0;
+		constexpr double kOpenHeightError = 15.0; // knav::ground Params::heightError
+		long openSteps = 0; // steps outside every building's footprint: open ground
+		long openOff = 0; // open-ground steps further off the terrain than heightError plus the step's own slack
+		double worstOpenY = 0.0;
+		// A building's floors and decks are walkable (the mesh follows collision, user 2026-11-27), some of them below the terrain, so only a step
+		// outside the xz box of every shape of every placed building (the zone and its neighbours, the shapes the bake reads) is held to the terrain.
+		std::vector<std::array<float, 4>> footprints; // minX, minZ, maxX, maxZ per building shape
+		{
+			kworld::AreaGatherer gatherer(KENSHI_DATA, terrain);
+			const kworld::ZoneCell zone = kworld::zoneCellOf(kHubX, kHubZ);
+			const kworld::AreaGeometry area = gatherer.gather({ zone.x - 1, zone.z - 1 }, { zone.x + 1, zone.z + 1 });
+			for (const kworld::AreaBuilding& building : area.buildings)
+				if (building.shapes)
+					for (const kworld::WorldShape& shape : *building.shapes)
+						footprints.push_back({ shape.min[0], shape.min[2], shape.max[0], shape.max[2] });
+			test::require(!footprints.empty(), "no building shapes gathered round the Hub");
+		}
+		const auto inFootprint = [&](double x, double z)
+		{
+			for (const auto& box : footprints)
+				if (x >= box[0] - 5.0 && x <= box[2] + 5.0 && z >= box[1] - 5.0 && z <= box[3] + 5.0)
+					return true;
+			return false;
+		};
 		for (int i = 0; i < 6000; ++i)
 		{
 			const double heading = rng.next() * 2.0 * kPi;
@@ -123,13 +150,25 @@ int main(int argc, char** argv)
 			const double dy = std::fabs(r.at.y - terrain.terrainHeight(r.at.x, r.at.z));
 			worstY = std::max(worstY, dy);
 			nearTerrain += dy <= 3.0 ? 1 : 0;
+			if (!inFootprint(r.at.x, r.at.z))
+			{
+				++openSteps;
+				// Ground up to heightError off the heightmap is the recipe itself (ground.hpp Params heightError = borderHeight = 15, the original's own
+				// numbers, rwh291 / kenshi-ffmi.23; the shipped tile is as coarse there, kenshi-k16.7.555): a face may sit that far from the terrain,
+				// and the step's own length is its slack (the terrain moves under it).
+				openOff += dy > kOpenHeightError + asked ? 1 : 0;
+				worstOpenY = std::max(worstOpenY, dy);
+			}
 			blockedSteps += r.blocked ? 1 : 0;
 			++steps;
 			p = r.at;
 		}
 		std::cout << "random drive: " << steps << " steps, " << blockedSteps << " blocked, worst |y - terrain| "
 			<< worstY << ", within 3 units of the terrain: " << nearTerrain << ", worst overshoot of a step " << overshoot << "\n";
-		test::require(nearTerrain * 10 >= steps * 8, "the surface is mostly not at the terrain height");
+		std::cout << "open ground (outside every building footprint): " << openSteps << " steps, " << openSteps - openOff << " within heightError (15 u) of the terrain, worst "
+			<< worstOpenY << "\n";
+		test::require(openSteps * 5 >= steps, "fewer than a fifth of the random steps are on open ground");
+		test::require(openOff == 0, "an open-ground step is further from the terrain than the recipe's heightError (15 u) plus the step");
 		test::require(blockedSteps > 0, "6000 random steps in the Hub never met an edge");
 		// 60, was 40: with the wall band kept in the mesh (18289478, no bake-time erosion) the random drive climbs a raised surface it
 		// never reached before, at about (-50709, 2937): 45 u above the terrain, reached by a steady rise (about 2 u a step) and with no

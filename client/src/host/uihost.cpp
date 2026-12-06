@@ -175,6 +175,7 @@
 #include "host/app.hpp"
 #include "host/pick.hpp"
 #include "host/orders.hpp"
+#include "host/buildmode.hpp"
 #include "host/hud.hpp"
 #include "host/script.hpp"
 #include "host/logicframe.hpp"
@@ -547,10 +548,13 @@ void init_ui()
 	pa.select = [](const std::string& id) { app.prospectRes = id; };
 	app.prospect = std::make_unique<ui::Prospecting>(std::move(pa));
 	ui::BuildActions ba;
-	ba.close = [] { app.build->show(false); };
+	ba.close = [] { buildmode::cancel(); };
+	ba.confirm = [] { buildmode::confirm(); };
+	ba.undo = [] { buildmode::undo(); };
+	ba.build = [] { buildmode::cancel(); };	// the hammer: cancel all + close (docs/UI.md)
 	ba.category = [](const std::string& id) { if (id != app.buildCategory) { app.buildCategory = id; app.buildGroup.clear(); } };
-	ba.pick = [](const std::string& id) { app.buildGroup = id; app.buildStep = 0; };
-	ba.step = [](int d) { app.buildStep += d; };	// wrapped by build_state
+	ba.pick = [](const std::string& id) { app.buildGroup = id; app.buildStep = 0; buildmode::want(); };	// picking a building starts placement
+	ba.step = [](int d) { app.buildStep += d; buildmode::want(); };	// wrapped by build_state
 	app.build = std::make_unique<ui::Build>(std::move(ba));
 	app.creatorUi = std::make_unique<ui::Creator>(creator_actions());
 	if (app.creator.active()) { app.creatorUi->show(true); }

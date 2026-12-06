@@ -51,6 +51,7 @@ struct Result
 	double minPart = 1.0; // the lowest part health fraction seen (wounded runs)
 	double maxBleed = 0.0;
 	bool tookOrder = false; // the combat target has been the ordered enemy at some step
+	int tookStep = -1; // first step after the order with target == the ordered enemy
 	int goal32Steps = 0; // steps spent on a goal 32 pick before the order's pick took over (the fight the order interrupted)
 	std::string trace; // wounded runs: one line per second
 };
@@ -114,6 +115,8 @@ Result run(const kdata::GameData& gd, const std::shared_ptr<const CombatData>& d
 		if (wounded)
 		{
 			out.maxBleed = std::max(out.maxBleed, static_cast<double>(me->wounds.size()));
+			if (me->target == kTarget && out.tookStep < 0)
+				out.tookStep = step;
 			out.tookOrder = out.tookOrder || me->target == kTarget;
 			out.pickedSelfPreservation = out.pickedSelfPreservation || (out.tookOrder && me->combatGoal == 32);
 			out.goal32Steps += me->combatGoal == 32 ? 1 : 0;
@@ -188,7 +191,34 @@ int main(int argc, char** argv)
 			test::require(r.hits > 0 && r.maxBleed > 0.0, "the pack hits the ordered character and it bleeds");
 			test::require(!r.dropped, "the attack order holds while the ordered character is hit and bleeding");
 			test::require(!r.pickedSelfPreservation, "once the order's pick holds the target, no SELF_PRESERVATION pick replaces it");
+			// rwh.243: the order replaces the fight-picked target on the order tick (the first step; one re-plan = a hit's stop + restart, allow 2 steps = 0.1 s).
+			test::require(r.tookStep >= 0 && r.tookStep <= 2, "the ordered target replaces the fight-picked one within one re-plan of the order");
 			test::require(r.reached, "the wounded ordered character reaches the far target");
+		}
+		// The order ends when the ordered enemy goes down while the orderer is in Stumble (pickTarget does not run there; k16.6.689 review point 3).
+		for (std::uint64_t seed = 5; seed < 9; ++seed)
+		{
+			CombatArena arena(data, CombatSettings{}, seed);
+			std::uint64_t rng = seed;
+			for (const std::uint64_t id : {std::uint64_t{1}, kTarget})
+			{
+				state::Fighter f = data->makeFighter(gd, servant->stringID, "", rng);
+				f.ranged = state::FighterRanged{};
+				f.x = id == 1 ? 0.0 : 30.0;
+				f.team = id == 1 ? 0 : 1;
+				f.playerControlled = id == 1;
+				arena.add(id, std::move(f));
+			}
+			arena.step(kDt);
+			state::Fighter* me = arena.find(1);
+			me->orderTarget = kTarget;
+			me->state = state::CombatState::Stumble;
+			me->stumbleTimer = 1.0;
+			arena.step(kDt);
+			test::require(arena.find(1)->orderTarget == kTarget, "the order stands while its enemy is up");
+			arena.find(kTarget)->unconscious = true;
+			arena.step(kDt);
+			test::require(arena.find(1)->orderTarget == 0, "the order ends when the ordered enemy goes down, in Stumble too");
 		}
 		std::printf("ksim_order_attack_far: ok\n");
 		return 0;

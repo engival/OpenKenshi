@@ -192,7 +192,10 @@ public:
 	// body's radius, or than the start was when it began nearer, so a move leaves the clearance the query convention owes the body (no baked
 	// ring, kenshi-k16.7.129); the hop that would is cut short at the largest fraction that keeps it, and the step is `blocked`.
 	// `crossing`: the doors the route was planned through (NavQuery::slide).
-	StepResult step(const Position& from, double dx, double dz, double radius = 0.0, const std::vector<DoorKey>& crossing = {}) const;
+	// `corridor`: the Detour refs of the polygons the route runs through; a start on one of them walks from it, so a walker on a stair stays on the
+	// stair where a floor lies under it (NavQuery::slide).
+	StepResult step(const Position& from, double dx, double dz, double radius = 0.0, const std::vector<DoorKey>& crossing = {},
+		const std::vector<std::uint64_t>& corridor = {}) const;
 
 	// Direct drive for dt seconds at `speed` units/s along `heading` (radians, 0 = +z, increasing
 	// towards +x, as the sim's yaw). Backward moves against the heading at kBackpedalFactor of the

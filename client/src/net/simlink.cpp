@@ -1711,6 +1711,30 @@ uint32_t OrderWriter::prospect(std::vector<uint8_t>& out, uint64_t id)
 	return seq_;
 }
 
+uint32_t OrderWriter::buildOrder(std::vector<uint8_t>& out, uint16_t kind, const std::string& record, const float pos[3], const float quat[4], uint8_t floor)
+{
+	Writer w(out, kOrder);
+	w.put(++seq_);
+	w.put(kind);
+	w.str(record);
+	for (int i = 0; i < 3; i++) { w.put(pos[i]); }
+	for (int i = 0; i < 4; i++) { w.put(quat[i]); }
+	w.put(floor);
+	return seq_;
+}
+
+uint32_t OrderWriter::buildWork(std::vector<uint8_t>& out, const std::vector<uint64_t>& ids, uint64_t building, uint8_t mode, uint8_t queue)
+{
+	Writer w(out, kOrder);
+	w.put(++seq_);
+	w.put((uint16_t)97);
+	w.ids(ids);
+	w.put(building);
+	w.put(mode);
+	w.put(queue);
+	return seq_;
+}
+
 uint32_t OrderWriter::jobRemove(std::vector<uint8_t>& out, uint64_t id, uint32_t jobId)
 {
 	Writer w(out, kOrder);

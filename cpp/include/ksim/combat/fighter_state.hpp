@@ -900,8 +900,16 @@ struct Fighter
 	bool driveTurn = false;
 	// Seconds a walking character has barely moved (a move order or a route): 5 s re-paths (the original, s70 section 4).
 	double walkStuck = 0.0;
+	// The net-displacement stuck window (saved from v149, kWalkWindowVersion; an older save restarts it): the position it started at, the distance asked and the time spent in it.
+	double walkWindowX = 0.0;
+	double walkWindowZ = 0.0;
+	double walkWindowAsked = 0.0;
+	double walkWindowTime = 0.0;
+	void restartWalkWindow() noexcept { walkWindowAsked = walkWindowTime = 0.0; } // the origin is taken at the walker's next step
 	// Seconds the walk has been off its route (the exe's timeOffPath); 5 s re-requests the path. Saved from v131 (older saves load 0).
 	double offPath = 0.0;
+	// Seconds the portal level gate has held this walker at its next portal (combat.cpp, kenshi-e9s9.44). Derived, never saved: a load restarts the count.
+	double levelHold = 0.0;
 	std::uint64_t orderTarget = 0; // attack order: pickTarget keeps this enemy until it is down
 	// Task dt25 (45 BODYGUARD): the protected hand, the original's AITaskSystem+0x10 - the character a bodyguard order (a
 	// player's 45 job, or a package's bodyguard row on a squad) put under this character's guard. The combat picker adds +10
@@ -1167,6 +1175,7 @@ struct Fighter
 			++routeVersion;
 			clearWhy = why;
 		}
+		restartWalkWindow();
 		route.clear();
 		portals.clear();
 		routeDoors.clear();
@@ -1314,6 +1323,13 @@ struct Fighter
 			ar(self.lifespan);
 		}
 		ar(self.walkStuck);
+		if (ar.version >= kWalkWindowVersion)
+		{
+			ar(self.walkWindowX);
+			ar(self.walkWindowZ);
+			ar(self.walkWindowAsked);
+			ar(self.walkWindowTime);
+		}
 		ar(self.orderTarget);
 		ar(self.hold);
 		ar(self.orderStop);

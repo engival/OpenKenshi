@@ -651,7 +651,9 @@ Placed apply(Simulation& sim, const kdata::GameData& gd, const CombatData& data,
 	// The streaming mesh holds the zones around every character (a mesh without streaming has what it has).
 	if (nav->streaming())
 	{
-		std::vector<kworld::ZoneCell> wanted = nav->coveredZones();
+		// The file's own zones come first: the mesh holds a bounded number (applyCoverage keeps the first ones asked for), and a
+		// scenario far from where the mesh already stands must not be trimmed for the zones it held before.
+		std::vector<kworld::ZoneCell> wanted;
 		for (const Char& c : file.chars)
 		{
 			const kworld::ZoneCell at = kworld::zoneCellOf(c.x, c.z);
@@ -661,6 +663,8 @@ Placed apply(Simulation& sim, const kdata::GameData& gd, const CombatData& data,
 					wanted.push_back({at.x + dx, at.z + dz});
 			}
 		}
+		for (const kworld::ZoneCell held : nav->coveredZones())
+			wanted.push_back(held);
 		nav->setCoverage(wanted);
 	}
 

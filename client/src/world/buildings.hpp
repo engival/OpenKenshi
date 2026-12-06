@@ -66,6 +66,11 @@ struct BuildingPartDef
 	int pathMode = 2;	// the BUILDING's `path mode` (0 IGNORE, 1 PROJECTED, 2 OBSTACLE, 3 WALKABLE; default OBSTACLE, as the bake reads it): why `walkable` is false (WorldBuildings::walkableReport)
 	// An interior mask part (kind 2) of a BUILDING with `interior terrain` 0: the bake leaves the terrain inside this volume out of the mesh, so a sunk building's floor is the ground there
 	bool carve = false;
+	// BUILDING_PART placement fields (build mode's footprint list, kenshi-v6h1f; kinspect build_place_tests_static.md): only a part with `affects footprint` makes a
+	// footprint; `above ground` picks the side of the altitude window it limits, `footprint vertical` is its height over the origin (x the BUILDING's scale), `ground type` 1 = LAND.
+	bool affectsFootprint = false, aboveGround = false;
+	float footprintVertical = 0;
+	int groundType = 0;
 	uint32_t firstLight = 0, lightCount = 0;	// the part record's `lights` in BuildingSet::lights
 	uint32_t firstEffect = 0, effectCount = 0;	// the part record's `effects` (EFFECT instances) in BuildingSet::effects
 };
@@ -111,6 +116,7 @@ struct BuildingInstance
 	// one when the server sent no tail, and the item draws as before
 	float limbSkin[3] = { 0, 0, 0 }, limbBlood[3] = { 0, 0, 0 };
 	bool limb = false;
+	int tint = -1;			// build mode's preview ghost (WorldBuildings::Prop::tint): 0 green, 1 blue, 2 red flat; -1 an ordinary instance
 	float ground = 0;		// terrain height under the origin
 	uint32_t firstPart = 0, partCount = 0;	// range in BuildingSet::partRefs
 	// Interiors. A furniture instance (parent >= 0) is a BUILDING from the layout, placed in the building instance `parent`; its position and
@@ -171,7 +177,7 @@ struct BuildingSet
 	std::unordered_map<std::string, PartRange> storage;
 	// Every other BUILDING record's shell parts, by stringID: the player's buildings (SIMLINK BUILDING 47) that no placed instance draws, drawn as
 	// a world-placed building of that record is (WorldBuildings::setProps, Prop::building). height / nameId as BuildingInstance's.
-	struct Shell { uint32_t first = 0, count = 0, nameId = 0; float height = 100; };
+	struct Shell { uint32_t first = 0, count = 0, nameId = 0; float height = 100; uint32_t firstNode = 0, nodeCount = 0; };	// firstNode / nodeCount: the record's use nodes in `nodes` (build mode's 40 u node test)
 	std::unordered_map<std::string, Shell> shells;
 	std::unordered_map<std::string, std::string> cageRecords;	// every BUILDING record with a function-8 functionality (a Prisoner Pole, Cage ...) -> its name: a player's building of one is a cage for the carry layer (kenshi-fyo79)
 	std::unordered_set<std::string> shopCounters;	// the has-inventory records whose `functionality` has `function` 9 (a shop counter, docs/formats/TOWN_ROUTINE_DATA.md): CURSORS_LIVE B4b's building type 9 (UNSURE: the exe's type and this function id are taken as one)

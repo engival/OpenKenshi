@@ -100,10 +100,11 @@ int main(int argc, char** argv)
 					if (!move.found)
 						continue;
 					const std::string what = "move " + std::to_string(from.x) + "," + std::to_string(from.z) + " -> " + std::to_string(to.x) + "," + std::to_string(to.z) + ": ";
-					// A sideways move costs about its straight length (kenshi-k16.6.357: a start in the wall's clearance band was refit up to
-					// 4 r away and the route went back and forth, 29 u for 10).
+					// A sideways move costs about its straight length plus the step out of the clearance: a start inside it steps out to where
+					// the body fits (the original's r + 0.1, a design call, kenshi-k16.7.550), out and back at most 2 r (2 r + 3 u slack; kenshi-k16.6.357: a refit
+					// up to 4 r away sent the route back and forth, 29 u for 10).
 					const double direct = std::hypot(to.x - from.x, to.z - from.z);
-					test::require(legLength(from, move) <= direct * 1.3 + 2.0, what + "the route is " + std::to_string(legLength(from, move)) + " u for a " + std::to_string(direct) + " u move:" + dump(move));
+					test::require(legLength(from, move) <= direct + 2.0 * kRadius + 3.0, what + "the route is " + std::to_string(legLength(from, move)) + " u for a " + std::to_string(direct) + " u move:" + dump(move));
 					for (const auto& point : move.points)
 						test::require(point.z <= -1157.5, what + "a point left the building side (z " + std::to_string(point.z) + "):" + dump(move));
 					++walks;
@@ -119,10 +120,11 @@ int main(int argc, char** argv)
 			const Route move = plan(from, start->y, to, end->y);
 			test::require(move.found, "the bead's pose: a route");
 			const double direct = std::hypot(to.x - from.x, to.z - from.z);
-			test::require(legLength(from, move) <= direct * 1.3 + 2.0, "the bead's pose " + std::to_string(fromX) + ": " + std::to_string(legLength(from, move)) + " u for " + std::to_string(direct) + ":" + dump(move));
+			test::require(legLength(from, move) <= direct + 2.0 * kRadius + 3.0, "the bead's pose " + std::to_string(fromX) + ": " + std::to_string(legLength(from, move)) + " u for " + std::to_string(direct) + ":" + dump(move));
 		}
 		// A start exactly on a polygon edge (the midpoint and the ends of every edge shared with a neighbour) must not U-turn the funnel
-		// (kenshi-k16.6.357): the same bound, over the edges inside the grid's area.
+		// (kenshi-k16.6.357): the same bound, over the edges inside the grid's area. The mesh's inner edges are the long diagonals of the
+		// floor's big polygons: none lies in the wall-start rows (z -1166..-1160), the nearest at z -1175 (x -50619..-50611), 17 u off the wall.
 		int edgeStarts = 0;
 		const dtNavMesh& detour = nav->mesh().detour();
 		for (int t = 0; t < detour.getMaxTiles(); ++t)
@@ -145,7 +147,7 @@ int main(int argc, char** argv)
 					{
 						const Spot from{ a[0] + (b[0] - a[0]) * along, a[2] + (b[2] - a[2]) * along };
 						const double fromY = a[1] + (b[1] - a[1]) * along;
-						if (from.x < -50632.0 || from.x > -50604.0 || from.z > -1160.0 || from.z < -1166.0 || std::fabs(fromY - 1080.0) > 3.0)
+						if (from.x < -50632.0 || from.x > -50604.0 || from.z > -1172.0 || from.z < -1177.0 || std::fabs(fromY - 1080.0) > 3.0)
 							continue;
 						for (const double step : { -10.0, 10.0 })
 						{
@@ -157,7 +159,7 @@ int main(int argc, char** argv)
 							if (!move.found)
 								continue;
 							const double direct = std::hypot(to.x - from.x, to.z - from.z);
-							test::require(legLength(from, move) <= direct * 1.3 + 2.0, "edge start " + std::to_string(from.x) + "," + std::to_string(from.z) + " -> " + std::to_string(to.x) + "," + std::to_string(to.z) + ": " + std::to_string(legLength(from, move)) + " u for " + std::to_string(direct) + ":" + dump(move));
+							test::require(legLength(from, move) <= direct + 2.0 * kRadius + 3.0, "edge start " + std::to_string(from.x) + "," + std::to_string(from.z) + " -> " + std::to_string(to.x) + "," + std::to_string(to.z) + ": " + std::to_string(legLength(from, move)) + " u for " + std::to_string(direct) + ":" + dump(move));
 							++edgeStarts;
 						}
 					}
@@ -165,7 +167,7 @@ int main(int argc, char** argv)
 			}
 		}
 		std::cout << edgeStarts << " edge-start moves\n";
-		test::require(edgeStarts > 0, "no edge starts in the grid");
+		test::require(edgeStarts > 0, "no edge starts in the grid: the leg checks nothing");
 		test::require(walks > 40, "the grid found too few walkable moves: " + std::to_string(walks));
 		std::cout << walks << " sideways moves stay inside\n";
 		std::cout << "ksim_route_wall_start: ok\n";

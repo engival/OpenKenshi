@@ -30,7 +30,7 @@ int main()
 		knav::NavQuery live(mesh);
 		for (const float radius : radii)
 			live.componentsDigest(radius);
-		test::require(live.componentStat(0) == radii.size(), "one whole build per radius");
+		test::require(live.componentStat(0) == radii.size(), "one whole build per radius (builds " + std::to_string(live.componentStat(0)) + ")");
 
 		// Tiles near the middle of the set: swap one for itself, remove two neighbours, put them back, remove a lone one.
 		const std::vector<knav::BakedTile> all = mesh.tiles();

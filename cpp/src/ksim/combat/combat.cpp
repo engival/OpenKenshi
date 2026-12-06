@@ -194,6 +194,8 @@ constexpr double kFollowReplan = 2.0;
 // A walk (move order or chase) blocked mid-way re-routes at most this many times, then is abandoned
 // (move order: cleared; chase: stands for kChaseCooldown seconds, then plans again).
 constexpr std::uint32_t kMaxReroutes = 3;
+constexpr double kNetWindow = 10.0; // seconds of the net-displacement stuck window (k16.15.139)
+constexpr double kLevelGateGiveUp = 0.5; // seconds the portal level gate may hold a walker at one portal before it lets it pass (e9s9.44)
 constexpr double kStuckRepath = 5.0; // seconds of barely moving on a walk before it re-paths (s70 section 4)
 // timeOffPath (HAVOKCHAR_EXE.md 3 step 6, C100-C102): a walk that stays off its route this long (5.0 s) re-requests the path to the same goal.
 // The exe is off the route when the walker's face is outside the faces of route nodes [nextEdge-1 .. nextEdge+4]; ours has no faces, so it is
@@ -1865,6 +1867,24 @@ struct CombatArena::Ctx
 		return picked;
 	}
 
+	// An attack order (a player's, an NPC's, a dialogue's: rwh.243) stays on that enemy, at any distance, until it is down. Not gated on
+	// enemy(): the order is an attack task of its own (the player may attack a neutral), and the swing admits its current target. A hit only
+	// re-plans, never clears it (job_queue [5, 16]); an enemy that is no longer targetable ends the order. Null when there is none.
+	Member* applyOrderTarget(Member& m)
+	{
+		Fighter& f = m.fighter;
+		if (f.orderTarget == 0)
+			return nullptr;
+		Member* ordered = member(f.orderTarget);
+		if (ordered != nullptr && targetable(ordered->fighter))
+		{
+			setTarget(m, ordered->id, kAttackOrderGoal, Why{1, static_cast<std::uint8_t>(perception::senseOf(f, ordered->id)), 0});
+			return ordered;
+		}
+		f.orderTarget = 0;
+		return nullptr;
+	}
+
 	Member* pickTargetPlain(Member& m)
 	{
 		Fighter& f = m.fighter;
@@ -1880,19 +1900,11 @@ struct CombatArena::Ctx
 				setTarget(m, 0);
 			return nullptr;
 		}
-		if (f.orderTarget != 0)
+		if (Member* ordered = applyOrderTarget(m); ordered != nullptr)
 		{
-			// A player's attack order: stays on that enemy, at any distance, until it is down. Not gated on enemy(): the order is an
-			// attack task of its own (the player may attack a neutral), and the swing admits its current target.
-			Member* ordered = member(f.orderTarget);
-			if (ordered != nullptr && targetable(ordered->fighter))
-			{
-				setTarget(m, ordered->id, kAttackOrderGoal, Why{1, static_cast<std::uint8_t>(perception::senseOf(f, ordered->id)), 0});
-				if (std::vector<CombatArena::FightCandidate> none; fightTraced(m))
-					traceFight(m, ordered->id, kAttackOrderGoal, true, none);
-				return ordered;
-			}
-			f.orderTarget = 0;
+			if (std::vector<CombatArena::FightCandidate> none; fightTraced(m))
+				traceFight(m, ordered->id, kAttackOrderGoal, true, none);
+			return ordered;
 		}
 		// RUN_AWAY_FORCED (DIALOGUE.md 5, step 6b): a fleeing character takes no target, so its run is not dropped for a fight. UNSURE
 		// whether the original's runner fights back when attacked (kinspect 6b question).
@@ -3955,6 +3967,12 @@ struct CombatArena::Ctx
 		// acceleration-limits it; ours applies the push to the position only, and the bent step is taken off the route (the next step re-aims).
 		// The chase step has no sidestep yet (its target is usually the neighbour).
 		const double pushed = std::hypot(m.pushX, m.pushZ);
+		// The polygons the walk is on (a portal's ref is the polygon before it): where floors overlap the step starts on the route's, not the floor under it.
+		std::vector<std::uint64_t> corridor;
+		if (pw)
+			for (std::size_t i = f.portalNext > 0 ? f.portalNext - 1 : 0; i < std::min<std::size_t>(f.portalNext + 2, f.portals.size()); ++i)
+				if (f.portals[i].ref != 0)
+					corridor.push_back(f.portals[i].ref);
 		knav::StepResult r;
 		if (pushed > 0.0 && toGo > 1.0e-6 && (m.pushX * toX + m.pushZ * toZ) / (toGo * pushed) < -0.8)
 		{
@@ -3962,9 +3980,9 @@ struct CombatArena::Ctx
 			const double uz = toZ / toGo;
 			const double side = m.pushX * uz - m.pushZ * ux < 0.0 ? -0.5 : 0.5;
 			const double step = speed * dt;
-			r = n->walker().step({f.x, f.y, f.z}, (ux + side * uz) * step, (uz - side * ux) * step, bodyRoom(f));
+			r = n->walker().step({f.x, f.y, f.z}, (ux + side * uz) * step, (uz - side * ux) * step, bodyRoom(f), {}, corridor);
 		} else {
-			r = n->walker().step({f.x, f.y, f.z}, v.x * dt, v.z * dt);
+			r = n->walker().step({f.x, f.y, f.z}, v.x * dt, v.z * dt, 0.0, {}, corridor);
 		}
 		if (r.onMesh && !pw)
 			at = passedWaypoints(f, at, r.at.x, r.at.z);
@@ -3980,6 +3998,25 @@ struct CombatArena::Ctx
 		const knav::Velocity carried = pw && r.blocked && r.onMesh ? knav::Velocity{(r.at.x - f.x) / dt, (r.at.z - f.z) / dt} : v;
 		const double progress = std::hypot(toX + m.pushX, toZ + m.pushZ) - std::hypot((pw ? cornerX : next.x) - r.at.x, (pw ? cornerZ : next.z) - r.at.z);
 		f.walkStuck = asked > 0.01 && progress < 0.1 * asked ? f.walkStuck + dt : 0.0;
+		// The per-tick progress above credits a step the push takes back (a walker pushed by its escort or slave steps ~0.4 u forward, loses ~0.3 u to
+		// the push and sidesteps, and shows 20% progress a tick while standing still: k16.15.139, a caravan boss pinned 18000 ticks). The net
+		// displacement over a window is the check that cannot be fooled: under 10% of the distance the steps asked in kNetWindow seconds is stuck.
+		// OURS: the exe's no-progress rule is not decoded beyond s70's 5 s.
+		// A window that starts (restartWalkWindow, or the last one closed) takes its origin before this step: checked after the step, a restarted
+		// window's time is already dt and the origin stayed the old walk's.
+		if (f.walkWindowTime == 0.0)
+		{
+			f.walkWindowX = f.x;
+			f.walkWindowZ = f.z;
+		}
+		f.walkWindowAsked += asked;
+		f.walkWindowTime += dt;
+		if (f.walkWindowTime >= kNetWindow)
+		{
+			if (std::hypot(r.at.x - f.walkWindowX, r.at.z - f.walkWindowZ) < 0.1 * f.walkWindowAsked)
+				f.walkStuck = kStuckRepath;
+			f.walkWindowAsked = f.walkWindowTime = 0.0;
+		}
 		if (r.onMesh)
 		{
 			f.x = r.at.x;
@@ -4019,8 +4056,24 @@ struct CombatArena::Ctx
 						// Or within a step (at least 1 u) of it: the aim would flip to behind the walker next tick, reverse the velocity through zero and stall it at the point (kenshi-e9s9.20).
 						passed = (f.x - pt.lx) * (pt.lx - a.x) + (f.z - pt.lz) * (pt.lz - a.z) >= 0.0 || std::hypot(f.x - pt.lx, f.z - pt.lz) < std::max(1.0, speed * dt);
 					}
+					// Where floors overlap the plane test alone is passed from the floor under the stair: a portal is passed only from the route's own level at it (kenshi-e9s9.44). A leg is a chord over terrain, so the slack grows with its length (a road leg sags 20 u off the chord). A walker held kLevelGateGiveUp at one portal is let through: the route's y can sit on a floor the walker cannot climb to from where it stands.
+					if (passed && pt.point > 0 && pt.point < f.route.size() && f.levelHold < kLevelGateGiveUp)
+					{
+						const state::RoutePoint& la = f.route[pt.point - 1];
+						const state::RoutePoint& lb = f.route[pt.point];
+						const double lx = lb.x - la.x;
+						const double lz = lb.z - la.z;
+						const double len2 = lx * lx + lz * lz;
+						const double t = len2 > 1.0e-9 ? std::clamp(((f.x - la.x) * lx + (f.z - la.z) * lz) / len2, 0.0, 1.0) : 1.0;
+						if (std::fabs(f.y - (la.y + (lb.y - la.y) * t)) > kOffSurface + 0.1 * std::sqrt(len2))
+						{
+							f.levelHold += dt;
+							passed = false;
+						}
+					}
 					if (!passed)
 						break;
+					f.levelHold = 0.0;
 					++f.portalNext;
 				}
 				if (snap)
@@ -4072,6 +4125,7 @@ struct CombatArena::Ctx
 		if (stuck)
 		{
 			f.walkStuck = 0.0;
+			f.restartWalkWindow();
 			// Held within one footprint sum of the end (characters stand on it): arrived, as close as the crowd allows. OURS, UNSURE: the exe's
 			// arrival in a crowd is not decoded (BQ16 follow-up).
 			const state::RoutePoint& end = f.route.back();
@@ -4171,6 +4225,7 @@ struct CombatArena::Ctx
 			f.clearRoute(blocked ? Fighter::kClearWayShut : Fighter::kClearArrived); // arrived, or the way is shut
 			f.forwardSpeed = 0.0;
 			f.walkStuck = 0.0;
+			f.restartWalkWindow();
 		}
 		f.swingProgress = computeSwingProgress(f);
 	}
@@ -4217,6 +4272,7 @@ struct CombatArena::Ctx
 		setRoute(f, std::move(points), n, bodyOf(f));
 		f.offPath = 0.0;
 		++f.routeVersion;
+		f.restartWalkWindow();
 		f.clearWhy = why;
 		f.routeChase = chase;
 		f.routeApproach = approach;
@@ -4927,6 +4983,9 @@ struct CombatArena::Ctx
 			f.forwardSpeed = 0.0;
 			return;
 		}
+		// The order replaces a fight-picked target on the order tick whatever the state: pickTarget does not run in Defend / Stumble,
+		// which let the old pick stand for seconds (rwh.243). Below the down / KO return: a KO tick sets no target.
+		applyOrderTarget(m);
 		if (f.getUpLeft > 0.0)
 		{
 			f.forwardSpeed = 0.0;
@@ -5176,7 +5235,11 @@ struct CombatArena::Ctx
 			if (!f.unconscious && !f.down && beforeDist > ringOuter() + 2.0 && !routing && !leadingOn)
 				f.walkStuck += dt;
 			else
+			{
 				f.walkStuck = 0.0;
+				f.restartWalkWindow();
+			}
+			f.restartWalkWindow();
 		}
 	}
 
@@ -5197,11 +5260,49 @@ struct CombatArena::Ctx
 		}
 		return cap;
 	}
+	// The waypoint direction the original's group sums (the next route point, else the velocity); (0, 0) when the member goes nowhere.
+	static std::pair<double, double> groupHeading(const Fighter& f)
+	{
+		double dx = f.velX;
+		double dz = f.velZ;
+		if (f.routeNext < f.route.size())
+		{
+			dx = f.route[f.routeNext].x - f.x;
+			dz = f.route[f.routeNext].z - f.z;
+		}
+		const double len = std::hypot(dx, dz);
+		return len > 1.0e-9 ? std::pair<double, double>{dx / len, dz / len} : std::pair<double, double>{0.0, 0.0};
+	}
+	// The member ahead of the group's centroid along the summed heading by d is slowed x max(0.8, 1 - 0.001 d) (1407f5740, rwh.251:
+	// live 89.70 = 0.8 x 112.12); the others and a standing group are not.
+	double groupAheadScale(const Fighter& f) const
+	{
+		double sumX = 0.0, sumZ = 0.0, dirX = 0.0, dirZ = 0.0;
+		int count = 0;
+		for (const Member& m : arena.members_)
+		{
+			if (m.fighter.speedGroup != f.speedGroup || !usable(m.fighter))
+				continue;
+			const auto [hx, hz] = groupHeading(m.fighter);
+			sumX += m.fighter.x;
+			sumZ += m.fighter.z;
+			dirX += hx;
+			dirZ += hz;
+			++count;
+		}
+		if (count < 2)
+			return 1.0;
+		const double offX = f.x - sumX / count;
+		const double offZ = f.z - sumZ / count;
+		if (dirX * offX + dirZ * offZ <= 0.0)
+			return 1.0;
+		return std::max(0.8, 1.0 - 0.001 * std::hypot(offX, offZ));
+	}
 	knav::Gait gaitOf(const Fighter& f) const
 	{
 		knav::Gait gait = ksim::gaitOf(data, f);
 		if (f.moveMode == 3 && f.speedGroup != 0)
-			gait.cap = groupCap(f);
+			gait.cap = groupCap(f) * groupAheadScale(f);
 		return gait;
 	}
 	double gaitSpeed(const Fighter& f) const { return knav::gaitSpeed(gaitOf(f)); }

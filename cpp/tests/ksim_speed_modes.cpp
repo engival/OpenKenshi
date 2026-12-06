@@ -239,10 +239,52 @@ int main(int argc, char** argv)
 			const double startX = rig.at(fast).x;
 			const double startZ = rig.at(fast).z;
 			const double heading = openHeading(rig, fast, startX, startZ, 250.0);
+			// Both members are driven together (a member ahead of the centroid is paced down, 1407f5740): stacked, d = 0, so the fast one is
+			// held to the slowest member's run speed.
 			rig.place(fast, startX, startZ);
+			rig.place(slow, startX, startZ);
+			rig.sim.enqueue(Command::fighterDrive(state::Id{slow}, 1, heading, 1));
 			const double grouped = driveTop(rig, fast, heading, 8.0);
+			rig.sim.enqueue(Command::fighterDrive(state::Id{slow}, 0, heading, 2));
+			rig.run(10);
 			std::printf("speed modes: Group %.3f u/s (slow member's run %.3f, fast %.3f)\n", grouped, slowPhysics, fastPhysics);
 			test::require(std::fabs(grouped - slowPhysics) < 1.0, "Group is not capped at the slowest member's run speed");
+
+			// Pacing (rwh.251, 1407f5740): the member ahead of the centroid by d runs at the slowest x max(0.8, 1 - 0.001 d); the one
+			// behind at the slowest. Fast starts 100 u ahead of slow (d = 50: x 0.95), both driven along the heading.
+			{
+				const double lead = 100.0;
+				const double open = openHeading(rig, slow, startX, startZ, 250.0);
+				rig.place(slow, startX, startZ);
+				rig.place(fast, startX + std::sin(open) * lead, startZ + std::cos(open) * lead);
+				rig.sim.enqueue(Command::fighterDrive(state::Id{fast}, 1, open, 1));
+				rig.sim.enqueue(Command::fighterDrive(state::Id{slow}, 1, open, 1));
+				double aheadTop = 0.0;
+				double behindTop = 0.0;
+				const double gap0 = lead;
+				double lastFast[2] = {rig.at(fast).x, rig.at(fast).z};
+				double lastSlow[2] = {rig.at(slow).x, rig.at(slow).z};
+				for (int i = 0; i < 3 * 20; ++i)
+				{
+					rig.run(1);
+					aheadTop = std::max(aheadTop, std::hypot(rig.at(fast).x - lastFast[0], rig.at(fast).z - lastFast[1]) / ksim::kTickSeconds);
+					behindTop = std::max(behindTop, std::hypot(rig.at(slow).x - lastSlow[0], rig.at(slow).z - lastSlow[1]) / ksim::kTickSeconds);
+					lastFast[0] = rig.at(fast).x;
+					lastFast[1] = rig.at(fast).z;
+					lastSlow[0] = rig.at(slow).x;
+					lastSlow[1] = rig.at(slow).z;
+				}
+				const double gap1 = std::hypot(rig.at(fast).x - rig.at(slow).x, rig.at(fast).z - rig.at(slow).z);
+				std::printf("speed modes: pacing ahead %.3f u/s (slowest %.3f x 0.95 = %.3f), behind %.3f, gap %.1f -> %.1f\n",
+					aheadTop, slowPhysics, slowPhysics * 0.95, behindTop, gap0, gap1);
+				test::require(aheadTop < slowPhysics * 0.95 + 1.0 && aheadTop > slowPhysics * 0.95 - 2.0, "the member ahead of the centroid is not slowed by the formula");
+				test::require(std::fabs(behindTop - slowPhysics) < 1.0, "the member behind the centroid is not at the slowest speed");
+				test::require(gap1 < gap0 - 5.0, "the pair did not close over the walk");
+				rig.sim.enqueue(Command::fighterDrive(state::Id{fast}, 0, open, 2));
+				rig.sim.enqueue(Command::fighterDrive(state::Id{slow}, 0, open, 2));
+				rig.run(10);
+				rig.place(fast, startX, startZ);
+			}
 
 			// A save round trip keeps the mode and the group.
 			const std::string path = std::string(KSIM_BINARY_DIR) + "/ksim_speed_modes_test.ksav";

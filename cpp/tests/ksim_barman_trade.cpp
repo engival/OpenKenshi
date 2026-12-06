@@ -36,6 +36,15 @@ std::uint64_t barmanOf(Rig& r, std::uint64_t me)
 		barman = barman == 0 ? id.value : barman;
 	});
 	test::require(barman != 0 && r.sim->traderSquad(barman) != 0, "the barman is a merchant's character");
+	// He holds his home point (the first door) while the routine's first slot runs, then walks to his post: ask only once he stands there (k16.15.131).
+	const state::Fighter home = r.fighter(barman);
+	int waited = 0;
+	while (waited < 600 && (std::hypot(r.fighter(barman).x - home.x, r.fighter(barman).z - home.z) < 1.0 || r.fighter(barman).walking()))
+	{
+		r.tick(1);
+		++waited;
+	}
+	test::require(waited < 600, "the barman reached his post and stands still");
 	state::Fighter& hero = r.fighter(me);
 	const state::Fighter& bar = r.fighter(barman);
 	hero.x = bar.x + 2.0;
@@ -218,7 +227,15 @@ int main(int argc, char** argv)
 					b = static_cast<std::uint16_t>(priced[1].index);
 					rig.setWallet(std::max(priced[0].buy, priced[1].buy));
 				}
-				std::uint32_t carried(std::uint16_t index) { return rig.carried(me, std::get<0>(rig.inv.at(stock).items[index])); }
+				// Units of an item held in any slot: a bought item may auto-place into a worn slot, which `carried` does not count (the stock varies with the tick).
+				std::uint32_t owned(const std::string& item)
+				{
+					std::uint32_t total = 0;
+					for (const state::Inventory::Entry& e : rig.entityWithId(me).get<state::Inventory>()->items)
+						total += e.itemSid == item ? e.count : 0;
+					return total;
+				}
+				std::uint32_t carried(std::uint16_t index) { return owned(std::get<0>(rig.inv.at(stock).items[index])); }
 			};
 			Run live(order, gd, data, nav, saveDir);
 			const std::size_t logged0 = live.rig.context.orderLog.size();
@@ -232,13 +249,13 @@ int main(int argc, char** argv)
 			live.rig.context.paused = true;
 			const std::size_t statsBefore = live.rig.charStatsIds.size();
 			test::require(live.rig.transfer68(live.me, live.stock, live.rig.inv.at(live.stock).version, live.b, 1, true).empty(), "the paused buy is accepted");
-			test::require(live.rig.carried(live.me, itemB) == haveB + 1, "the paused buy applied at once");
+			test::require(live.owned(itemB) == haveB + 1, "the paused buy applied at once");
 			// The pack got heavier: CHAR_STATS (encumbrance) follows at once, not at the 1 Hz slot a paused clock never reaches (k16.20.15).
 			test::require(std::find(live.rig.charStatsIds.begin() + static_cast<std::ptrdiff_t>(statsBefore), live.rig.charStatsIds.end(), live.me)
 				!= live.rig.charStatsIds.end(), "the paused buy sends the buyer's CHAR_STATS");
 			live.rig.context.paused = false;
 			live.rig.tick(5);
-			test::require(live.rig.carried(live.me, itemA) == haveA, "the queued buy failed: the paused one took the money first");
+			test::require(live.owned(itemA) == haveA, "the queued buy failed: the paused one took the money first");
 			const auto& log = live.rig.context.orderLog;
 			test::require(log.size() == logged0 + 2 && log[logged0].immediate && !log[logged0 + 1].immediate && log[logged0].tick == log[logged0 + 1].tick,
 				"the log holds the paused buy ahead of the queued one for the same tick");

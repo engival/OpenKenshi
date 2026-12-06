@@ -47,6 +47,7 @@ struct ServerConfig
 	bool navBakeWorld = false;
 	bool navCache = true; // --no-nav-cache: no native patch cache on disk (docs/formats/NAVMESH_CACHE.md "Patch cache")
 	bool followHeadingFix = false; // squad.follow_heading_fix
+	bool sharedRoute = true; // squad.shared_route
 	bool fixExtraAttackSlots = true; // --fix-extra-attack-slots on|off: CombatSettings::fixExtraAttackSlots (COMBAT_OPTIONS.md 1)
 	bool noRunawaySkills = true; // --no-runaway-skills on|off: CombatSettings::noRunawaySkills (COMBAT_OPTIONS.md 2)
 	bool runWithoutClients = false; // keep ticking with no ready session

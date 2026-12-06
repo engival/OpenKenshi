@@ -168,6 +168,7 @@
 #include "world/worldbuildings.hpp"
 #include "world/worldmap.hpp"
 #include "host/app.hpp"
+#include "host/buildmode.hpp"
 #include "host/pick.hpp"
 #include "host/orders.hpp"
 #include "host/hud.hpp"
@@ -529,6 +530,7 @@ void event(const sapp_event* e)
 	// Mid-drag a right press is ignored, as the original's (kenshi-rwh.134): no camera grip, no hold menu, no window, no order on its release; the
 	// box keeps going. Before ui::event and the switch, so the press never reaches either.
 	if (app.boxDown && e->type == SAPP_EVENTTYPE_MOUSE_DOWN && e->mouse_button == SAPP_MOUSEBUTTON_RIGHT) { return; }
+	if (app.uiOn && !app.hideUi && buildmode::event(*e)) { return; }	// build mode's keys and clicks while its window is up (kenshi-oatsn)
 	if (!app.uiOn || app.hideUi) { ui::keys::track(*e); }	// ui::event tracks the held keys itself
 	if (app.uiOn && !app.hideUi && ui::event(*e)) { return; }
 	switch (e->type)

@@ -223,6 +223,8 @@ add_library(kworld
 	src/kworld/loadorder.cpp
 	src/kworld/zones.cpp
 	src/kworld/towns.cpp
+	src/kworld/townpopulate.cpp
+	src/kworld/worldstate.cpp
 	src/kworld/pathing.cpp
 	src/kworld/features.cpp
 	src/kworld/foliage.cpp
@@ -268,6 +270,9 @@ target_link_libraries(kroads_normalize PRIVATE kworld)
 target_compile_definitions(kroads_normalize PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(kroads_normalize)
 
+add_executable(kworld_town_templates tools/kworld_town_templates.cpp)
+target_link_libraries(kworld_town_templates PRIVATE kworld)
+target_compile_definitions(kworld_town_templates PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 add_executable(kworld_features_dump tools/kworld_features.cpp)
 target_link_libraries(kworld_features_dump PRIVATE kworld)
 target_compile_definitions(kworld_features_dump PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -498,6 +503,7 @@ add_library(ksim
 	src/ksim/world/region.cpp
 	src/ksim/core/state.cpp
 	src/ksim/world/world_state.cpp
+	src/ksim/world/town_variants.cpp
 	src/ksim/core/clock.cpp
 	src/ksim/core/rng.cpp
 	src/ksim/world/spawn.cpp
@@ -1500,6 +1506,13 @@ target_compile_definitions(ksim_buildings_place PRIVATE KENSHI_DATA="${KENSHI_DA
 kdata_warnings(ksim_buildings_place)
 add_test(NAME ksim_buildings_place COMMAND ksim_buildings_place ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 set_tests_properties(ksim_buildings_place PROPERTIES FIXTURES_REQUIRED knav_cache)
+add_executable(ksim_build_work tests/ksim_build_work.cpp ../client/src/net/simlink.cpp)
+target_include_directories(ksim_build_work PRIVATE ../client/src tests)
+target_link_libraries(ksim_build_work PRIVATE ksim)
+target_compile_definitions(ksim_build_work PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_build_work)
+add_test(NAME ksim_build_work COMMAND ksim_build_work ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
+set_tests_properties(ksim_build_work PROPERTIES FIXTURES_REQUIRED knav_cache)
 add_executable(ksim_buildings_build tests/ksim_buildings_build.cpp ../client/src/net/simlink.cpp)
 target_include_directories(ksim_buildings_build PRIVATE ../client/src tests)
 target_link_libraries(ksim_buildings_build PRIVATE ksim)
@@ -2277,6 +2290,12 @@ add_executable(ksim_heightmap_digest tests/ksim_heightmap_digest.cpp)
 target_link_libraries(ksim_heightmap_digest PRIVATE ksim)
 target_compile_definitions(ksim_heightmap_digest PRIVATE KSIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME ksim_heightmap_digest COMMAND ksim_heightmap_digest)
+add_executable(ksim_nav_town_variants tests/ksim_nav_town_variants.cpp)
+target_link_libraries(ksim_nav_town_variants PRIVATE ksim)
+target_compile_definitions(ksim_nav_town_variants PRIVATE KENSHI_DATA="${KENSHI_DATA}" KSIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+kdata_warnings(ksim_nav_town_variants)
+add_test(NAME ksim_nav_town_variants COMMAND ksim_nav_town_variants)
+set_tests_properties(ksim_nav_town_variants PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(knav_sidecar tests/knav_sidecar.cpp)
 target_link_libraries(knav_sidecar PRIVATE ksim)
 target_compile_definitions(knav_sidecar PRIVATE KENSHI_DATA="${KENSHI_DATA}" KSIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
@@ -2291,14 +2310,6 @@ kdata_warnings(ksim_native_nav)
 add_test(NAME ksim_native_nav COMMAND ksim_native_nav)
 set_tests_properties(ksim_native_nav PROPERTIES SKIP_RETURN_CODE 77)
 
-# The original's stale-tile check in the runtime loader (NAVMESH_CACHE.md "Runtime mesh"): the pinned zone and interior
-# decisions (zone 10,10 shipped, the Hub rebaked, one interior of each kind). Reads the install at run time.
-add_executable(ksim_native_stale tests/ksim_native_stale.cpp)
-target_link_libraries(ksim_native_stale PRIVATE ksim)
-target_compile_definitions(ksim_native_stale PRIVATE KENSHI_DATA="${KENSHI_DATA}")
-kdata_warnings(ksim_native_stale)
-add_test(NAME ksim_native_stale COMMAND ksim_native_stale)
-set_tests_properties(ksim_native_stale PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(ksim_nav_resident tests/ksim_nav_resident.cpp)
 target_link_libraries(ksim_nav_resident PRIVATE ksim)
 target_compile_definitions(ksim_nav_resident PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -2409,11 +2420,18 @@ target_compile_definitions(ksim_nav_islands PRIVATE KENSHI_DATA="${KENSHI_DATA}"
 kdata_warnings(ksim_nav_islands)
 # 7.5 GB peak (k16.6.290): one at a time on the host, across ctest runs (CI, rc, workers), not only within one (RUN_SERIAL). flock waits;
 # the lock is held only for this test, so it cannot cycle with remote_ctest's ctest lock (kenshi-k16.6.336, kenshi-80j.29).
+# KSIM_NAV_ISLANDS_SHARED: a baked tree's root (CI: the navcheck shared dir); the test reads <root>/w<recipe>_<worldkey> and bakes only
+# what it lacks. Empty = cold bake (kenshi-k16.15.150).
+set(KSIM_NAV_ISLANDS_SHARED "" CACHE PATH "Shared baked nav tree root for ksim_nav_islands (empty: cold bake)")
+set(ksim_islands_shared)
+if(KSIM_NAV_ISLANDS_SHARED)
+	set(ksim_islands_shared --shared ${KSIM_NAV_ISLANDS_SHARED})
+endif()
 find_program(KSIM_FLOCK flock)
 if(KSIM_FLOCK)
-	add_test(NAME ksim_nav_islands COMMAND ${KSIM_FLOCK} /tmp/ksim_nav_islands.lock $<TARGET_FILE:ksim_nav_islands> ${CMAKE_BINARY_DIR}/nav_islands)
+	add_test(NAME ksim_nav_islands COMMAND ${KSIM_FLOCK} /tmp/ksim_nav_islands.lock $<TARGET_FILE:ksim_nav_islands> ${CMAKE_BINARY_DIR}/nav_islands ${ksim_islands_shared})
 else()
-	add_test(NAME ksim_nav_islands COMMAND ksim_nav_islands ${CMAKE_BINARY_DIR}/nav_islands)
+	add_test(NAME ksim_nav_islands COMMAND ksim_nav_islands ${CMAKE_BINARY_DIR}/nav_islands ${ksim_islands_shared})
 endif()
 # RUN_SERIAL: the world graph peaks at 7.6 GB RSS (k16.7.43), which beside a -j12 suite's other tests on the 31 GB dev box can
 # exhaust memory; alone it costs the suite about its own wall time (4 min cached).
@@ -4403,10 +4421,32 @@ target_compile_definitions(ksim_stand_at_node PRIVATE
 kdata_warnings(ksim_stand_at_node)
 add_test(NAME ksim_stand_at_node COMMAND ksim_stand_at_node)
 
+# Alt-towns (town_variants.cpp): a town swaps to its `override town` variant when the variant's world state holds, holds while a player character
+# is in it, and the version survives save / load.
+add_executable(ksim_town_variants tests/ksim_town_variants.cpp)
+target_link_libraries(ksim_town_variants PRIVATE ksim)
+target_compile_definitions(ksim_town_variants PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+)
+kdata_warnings(ksim_town_variants)
+add_test(NAME ksim_town_variants COMMAND ksim_town_variants)
+
+# A swapped alt-town's populate follows its version (kenshi-k16.15.147): resident squads and buildings' templates respawn while unobserved; spawn and the
+# stepper pick the same version on a fresh world; the version and the navigator's tiles survive a save / load.
+add_executable(ksim_town_repopulate tests/ksim_town_repopulate.cpp)
+target_link_libraries(ksim_town_repopulate PRIVATE ksim)
+target_compile_definitions(ksim_town_repopulate PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+)
+kdata_warnings(ksim_town_repopulate)
+add_test(NAME ksim_town_repopulate COMMAND ksim_town_repopulate)
+
 # Tests of 20 s or more: label `slow` (ctest cost data on dev, 2026-11-13; user 2026-11-13: "automate the test like you said to skip the
 # long tests"). Workers run `ctest -LE slow` plus the slow tests their change touches; the sim lead runs the full suite on each ksim head
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
+	ksim_town_repopulate
+	ksim_nav_town_variants
 	ksim_wilderness_gates
 	ksim_contained_place
 	knav_sidecar
@@ -4766,32 +4806,8 @@ if(NOT EXISTS "${KENSHI_DATA}/gamedata.base")
 		endif()
 	endforeach()
 endif()
-# Navmesh tests off while the navmesh rework lands (user 2026-11-23, docs/INTENT.md): the tests of the mesh itself and of walking it are disabled
-# ("Not Run (Disabled)", not a failure) until the new system works and the user has judged it live against the collision overlay. The four fixture
-# bakes stay on (other tests read their files), and so do the new generators' own tests, knav_ground and knav_surfgen (ksim 2026-11-25: they
-# test the new system, not the old mesh). -DKSIM_NAV_TESTS=ON runs them for diagnosis.
-option(KSIM_NAV_TESTS "run the navmesh tests (off while the navmesh rework lands, user 2026-11-23)" OFF)
-if(NOT KSIM_NAV_TESTS)
-	foreach(test IN LISTS allTests)
-		if(test MATCHES "^(knav_|ksim_nav_|ksim_native_|ksim_door_(sweep|plan)$|ksim_foyer_route$|ksim_storm_door$|ksim_route_|ksim_path_walk$|ksim_walk_kinematics$|ksim_stair_|ksim_move_(detour|no_route)$|ksim_offmesh_travel$|ksim_siv_|ksim_stand_building$)"
-			AND NOT test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|gate_interior_door|longhouse_door|hub|native_tiles|door|storm_house|sidecar|surrounded|resident_trim|stand_deferred|tile_codec|components_sliced|walk_world_point|positions_points|raised_door|navvalid)$")
-			set_tests_properties(${test} PROPERTIES DISABLED TRUE)
-		endif()
-	endforeach()
-	# Behaviour tests that walk the mesh and went red on the reworked mesh (CI 61da2d72; bisected to cc2eab22 / c6df7cb9 /
-	# the 1bfa3cbc chain), fenced with the rest so the red stop does not hold unrelated work while the rework is on hold
-	# behind kenshi-ffmi.1. Owners: kenshi-c2w6, kenshi-eq2y, kenshi-bdyl; they come back on at the surfgen landing
-	# (kenshi-k16.7.182), and each is fixed or bisected again then.
-	foreach(test IN ITEMS ksim_straight_walk ksim_home_sit ksim_aggro_drop ksim_height_sweep ksim_town_patrol ksim_slave_goals
-		ksim_arrest ksim_arrest_vs_capture_b ksim_arrest_vs_capture_f ksim_arrest_vs_capture_g ksim_arrest_auto ksim_path_offroute
-		ksim_far_move ksim_perception_cheese ksim_fight_prop  ksim_interact ksim_chase_scen ksim_caravan_idle
-		ksim_counter_path ksim_melee_table ksim_bar_fight)
-		if(TEST ${test})
-			set_tests_properties(${test} PROPERTIES DISABLED TRUE)
-		endif()
-	endforeach()
-endif()
-
+# Navmesh tests still red on the reworked mesh are disabled by list (cpp/tests/nav_fenced.tsv, below); -DKSIM_NAV_TESTS=ON runs them for diagnosis.
+option(KSIM_NAV_TESTS "run the navmesh tests that are still red on the reworked mesh (cpp/tests/nav_fenced.tsv)" OFF)
 
 # World tests run on the runtime mesh (the shipped navtiles converted at load, the mesh the server and the game use; tests/nav_source.hpp),
 # with the nav cache in the build tree: the stale check and the rebakes are paid once per build, not per test (kenshi-k16.6.252).
@@ -4827,29 +4843,21 @@ if(KSIM_DEV)
 	endforeach()
 endif()
 if(NOT KSIM_NAV_TESTS)
-	# Whole-world navmesh landing (user 2026-11-25: "DISABLE ANY TESTS that goes anywhere near this. Off screen combat, any combat, anything! DO NOT
-	# GET BOGGED DOWN with 6 hours of testing before you merge a single line"; kenshi-k16.7.204): every test that reads a navmesh bake fixture, and
-	# every combat / movement / squad / off-screen test by name, is off too. The generator tests and the fixture bakes above stay on. Back on
-	# test by test after the whole-world mesh works (kenshi-k16.15.76 judges the reds then).
-	# It runs after every test is defined (the _s12 stride variants come after the fences above; CI df7ca1c4 still ran them, kenshi-3thz).
-	# By name too: the CI df7ca1c4 reds that walk, route or load the world without a matching name (kenshi-3thz, kenshi-edo3, kenshi-by2t).
+	# Navmesh landing fence, by list (kenshi-k16.15.109; history kenshi-k16.15.76): cpp/tests/nav_fenced.tsv has one row per still-red test,
+	# test<TAB>owner item. The tests that pass on recipe 154 run in CI again. A row is removed in the commit that makes its test pass.
+	# It runs after every test is defined (the _s12 stride variants included).
 	set(navFenced 0)
-	get_property(fenceTests DIRECTORY PROPERTY TESTS)
-	foreach(test IN LISTS fenceTests)
-		get_test_property(${test} FIXTURES_REQUIRED testFixtures)
-		get_test_property(${test} DISABLED testDisabled)
-		if(testDisabled OR test MATCHES "^knav_(bake_(hub|hub_single|stack|world_sample)|ground|ground_features|ground_objects|ground_buildings|ground_tops|surfgen|cutover|cull|dropin|gate_interior_door|longhouse_door|native_tiles|door|storm_house|sidecar|surrounded|resident_trim|stand_deferred|tile_codec|components_sliced|walk_world_point|positions_points|raised_door|navvalid)$")
-			continue()
+	file(STRINGS tests/nav_fenced.tsv fenceRows)
+	foreach(row IN LISTS fenceRows)
+		string(REGEX REPLACE "\t.*$" "" test "${row}")
+		if(NOT TEST ${test})
+			message(FATAL_ERROR "tests/nav_fenced.tsv names no test: ${test}")
 		endif()
-		if(testFixtures MATCHES "knav_" OR test MATCHES "^(knav_hub|ksim_(bw_orders|empty_machine|gate_crew|medic|self_aid|mine_node_cut|newgame_settled|reload_hygiene|road_exe_rule|road_lookahead|server_import|server_native_default|simlink|world_hub|cheat_slavers|shackle_orders))$" OR test MATCHES "(fight|combat|brawl|melee|duel|chase|aggro|attack|raid|army|squad|patrol|offscreen|off_screen|wild|hunt|caravan|travel|walk|route|move|follow|crowd|scen|town|guard|arrest|capture|slave|cage|carry|bar_|door|stair|nav|interact|path|stride|detail|token|promot|spawn|resident|home|bed|sleep)")
-			set_tests_properties(${test} PROPERTIES DISABLED TRUE)
-			math(EXPR navFenced "${navFenced} + 1")
-		endif()
+		set_tests_properties(${test} PROPERTIES DISABLED TRUE)
+		math(EXPR navFenced "${navFenced} + 1")
 	endforeach()
-	# Every reader of the world_sample fixture is fenced above, and its bake runs past the 1200 s cap since the bakeZone cutover
-	# (kenshi-i6u4; CI f974f052 / 3bc7b3e7 spent 40 min per run on it, rerun included): off with its readers.
-	set_tests_properties(knav_bake_world_sample PROPERTIES DISABLED TRUE)
-	message(STATUS "navmesh landing fence: ${navFenced} more tests disabled (KSIM_NAV_TESTS=OFF)")
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tests/nav_fenced.tsv)
+	message(STATUS "navmesh fence: ${navFenced} tests disabled by tests/nav_fenced.tsv (KSIM_NAV_TESTS=OFF)")
 endif()
 # A read-only shared nav cache root (kenshi-k16.7.190): empty = none. Only the dev bake job writes it; set it in a build dir's config.
 set(KSIM_NAV_CACHE_SHARED "" CACHE PATH "Read-only shared nav cache root (read through before baking)")

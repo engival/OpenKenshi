@@ -51,6 +51,12 @@ using namespace ksim;
 constexpr double kTolWire = 1e-6; // |wire y - navmesh face y|: the same number
 constexpr double kTolLevel = 2.00; // |face - nearest collision hit under it|: flat ground and slopes measure up to 1.8 (the detail mesh floats over the terrain, k16.7.14)
 constexpr double kRayStart = 20.0; // the client's ray starts this far over the navmesh point (rwh.130)
+// The ray (face + 20 down, up to 60 under the face) must not end more than LineOfSight::kSunkMargin (10 u) under the heightfield: LineOfSight reads
+// such an end as "sunk in a building" and skips the terrain (los.cpp traceImpl, k16.7.412). The sweep's old fixed 80 u ray ended 60 u under every face on
+// open ground, so flat, slope, deck and stair faces had 0 hits, not even the terrain (3267 of 9589 samples; kenshi-k16.15.124). A face that is itself
+// under the terrain keeps the 60 u ray (hulls only: its floor).
+constexpr double kRayDepth = 60.0;
+constexpr double kRayEndAboveSunk = 9.0; // the ray end stays at most this far under the terrain
 constexpr double kTownRadius = 260.0; // u around the town centre that is sampled
 constexpr double kGridStep = 16.0; // u: the open-ground and interior grids
 constexpr double kStairGrad = 0.35; // navmesh slope above which a point is a stair / ramp
@@ -205,7 +211,8 @@ int main(int argc, char** argv)
 				double nearest = 1e9;
 				for (; s.hits < 8; ++s.hits)
 				{
-					const LineOfSight::Hit hit = los->traceGround({ p.x, top, p.z }, { p.x, top - 80.0, p.z });
+					const double bottom = s.terrainY - kRayEndAboveSunk < p.y - 1.0 ? std::max(p.y - kRayDepth, s.terrainY - kRayEndAboveSunk) : p.y - kRayDepth;
+					const LineOfSight::Hit hit = los->traceGround({ p.x, top, p.z }, { p.x, std::min(top - 0.1, bottom), p.z });
 					if (!hit.blocked)
 						break;
 					if (std::fabs(hit.x[1] - p.y) < nearest)

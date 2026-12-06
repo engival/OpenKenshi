@@ -184,6 +184,13 @@ namespace host
 constexpr int kRecordsFrameMs = 16;	// the characters step's panel records per frame (kenshi-k16.2.26): the budget is the loading screen's own frame
 const cfg::Bool kStandRay{ cfg::Group{ "Simulation" }, "sim.stand_ray", true, "Standing height (kenshi-k16.2.344): a drawn standing character is placed by a vertical ray from its wire y onto the client collision (nearest hit) and the heightmap; off draws the wire y" };
 
+// The merged game data the client reads (the build records, the characters): the sim's own load order (kenshi-v6h1f): --mods FILE is the list ksim_server --mods takes,
+// none = the vanilla order. The same resolveLoadOrder the server runs, so a mod changes the data and no code path knows it; the hello's data hash catches a mismatch.
+static kdata::GameData load_client_gamedata()
+{
+	return kworld::loadMergedGameData(kworld::resolveLoadOrder(app.opt.data, app.opt.mods));
+}
+
 // Whether this run needs the game data and character assets (kenshi-k16.2.26): the characters step loads them, and the first step starts that load on a
 // worker so it overlaps the terrain and map steps instead of blocking the window.
 static bool wants_characters()
@@ -268,8 +275,8 @@ void init()
 		{ "graphics: HDR target, fog volumes, shadows", []()
 		{
 			app.detailFut = std::async(std::launch::async, [] { return app.terrain.detail.prepare(app.opt.data); });	// the slowest part of startup (CPU only), overlapped with the steps below
-			if (wants_characters()) { app.charsFut = std::async(std::launch::async, [] { return kworld::loadMergedGameData(app.opt.data); }); }	// the characters step's CPU work (kenshi-k16.2.26): overlaps these steps, never a frame
-			if (!app.opt.simlink.empty()) { app.hashFut = std::async(std::launch::async, [] { return kworld::dataHash(kworld::resolveLoadOrder(app.opt.data)); }); }	// the simlink hello's data hash (kenshi-k16.2.26)
+			if (wants_characters()) { app.charsFut = std::async(std::launch::async, [] { return load_client_gamedata(); }); }	// the characters step's CPU work (kenshi-k16.2.26): overlaps these steps, never a frame
+			if (!app.opt.simlink.empty()) { app.hashFut = std::async(std::launch::async, [] { return kworld::dataHash(kworld::resolveLoadOrder(app.opt.data, app.opt.mods)); }); }	// the simlink hello's data hash (kenshi-k16.2.26)
 			app.hdr.init(app.swapFormat);
 			app.refl.init();
 			app.hdr.loadHaze(app.opt.data);
@@ -522,7 +529,7 @@ bool init_characters()
 		// scripted run waits here (it runs every step in one frame for deterministic shots, where polling would only spin).
 		if (app.charsPhase == 0)
 		{
-			if (!app.charsFut.valid()) { app.charsFut = std::async(std::launch::async, [] { return kworld::loadMergedGameData(app.opt.data); }); }
+			if (!app.charsFut.valid()) { app.charsFut = std::async(std::launch::async, [] { return load_client_gamedata(); }); }
 			// Both workers' results before either is consumed (a .get() on a retried phase must not be needed twice).
 			const bool charsIn = app.scripted() || app.charsFut.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 			const bool hashIn = !app.hashFut.valid() || app.scripted() || app.hashFut.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
@@ -613,6 +620,11 @@ bool init_characters()
 					const kdata::GameData& gd = *gdp;
 					App::BuildRec b;
 					b.name = r->name;
+					b.sid = r->stringID;
+					b.maxSlope = r->floatOr("max slope", 45.0f);	// the schema default (GAMEDATA_SCHEMA.md; build_place_tests_static.md section 3: "45.0 (schema default)")
+					b.matchSlope = r->boolOr("match slope", false);
+					b.tolerance = r->floatOr("vertical position tolerance", 20.0f);
+					b.scale = r->floatOr("scale", 1.0f);
 					b.category = r->stringOr("building category", "misc");
 					b.group = r->stringOr("building group");
 					b.description = r->stringOr("Description");

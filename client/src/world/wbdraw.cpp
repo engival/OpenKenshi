@@ -43,6 +43,7 @@ constexpr float kInteriorFade = 0.8f;	// the dithered fade of interior parts and
 // ready the whole instance switches to its real look over kStandinFade, dithered against the stand-in (a character's colour stage, about 0.2 s).
 constexpr double kStandinFade = 0.2;
 constexpr float kGlassFndBuild = 210000.0f, kFndOnlyBuild = 220000.0f;	// a ghosted occluder's glass without its solid zone: -(kGlassFndBuild + opacity x 1000); its solid zone alone, opaque: -kFndOnlyBuild (mesh.glsl inst_vs)
+constexpr float kPreviewBuild = 300000.0f;	// a build-mode preview ghost: stretch w = -(kPreviewBuild + tint), tint 0 green / 1 blue / 2 red (mesh.glsl inst_vs)
 constexpr float kGlassBuild = 200000.0f;	// a peeked part: stretch w = -(kGlassBuild + opacity x 1000) (mesh.glsl inst_vs)
 #ifdef KCLIENT_DEV_TOOLS
 // dev.building_standin_hold (KCLIENT_DEV_TOOLS, kenshi-k16.2.258.4): hold every building in its stand-in (its textures counted as not ready) until this many
@@ -510,7 +511,7 @@ void WorldBuildings::update(const double cam[3], const float mvp[16], float fogD
 			// world_particles.md §8-10): a standalone placement (kind 11) lights outside [sunrise, sunset); furniture on a structure's hand always, once the
 			// structure is complete. The original keeps a structure's furniture dark until its interior first streams in (+0x19d): a streaming artefact, not copied.
 			if ((furniture || night) && !c.far) { for (uint32_t k = 0; k < b.ownLightCount; k++) { addOwnLight(b, ii, b.firstOwnLight + k, cam, planes, maxDist); } }
-			const float build = cons == construction_.end() ? 0.0f : -(std::max(1.0f, std::round(b.height)) + std::clamp(cons->second, 0.0f, 0.999f));
+			const float build = b.tint >= 0 ? -(kPreviewBuild + (float)b.tint) : cons == construction_.end() ? 0.0f : -(std::max(1.0f, std::round(b.height)) + std::clamp(cons->second, 0.0f, 0.999f));
 			// glass at glassAlpha: a ghosted occluder (ghosts_) all of it, else a peeked one (peeks) the parts above its floor while it is not sliced
 			const auto gh = build == 0.0f ? ghosts_.find(owner) : ghosts_.end();
 			const auto pk = build == 0.0f && gh == ghosts_.end() && shown >= data_.instances[owner].maxFloor ? peeks.find(owner) : peeks.end();

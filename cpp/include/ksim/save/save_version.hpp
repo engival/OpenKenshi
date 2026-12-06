@@ -44,4 +44,10 @@ inline constexpr std::uint32_t kArriveWindowVersion = 147;
 // 148: RunStates::gateClosed (kenshi-k16.6.709; coded as 148, the lead renumbers at the merge): DoorSystem::closedSince_, the tick a crewed gate was found shut by the player, so a save during the crew's reopen wait reopens on the straight run's tick. An older save restarts the count.
 inline constexpr std::uint32_t kGateClosedVersion = 148;
 
+// 149: Fighter::walkWindowX / walkWindowZ / walkWindowAsked / walkWindowTime (kenshi-iwuf6, the net-displacement stuck window of k16.15.139): a save taken mid-window keeps its origin, distance asked and time, so the stuck repath fires on the straight run's tick. An older save restarts the window (0).
+inline constexpr std::uint32_t kWalkWindowVersion = 149;
+
+// 150: RunStates::buildOrders (kenshi-00zbd.8; coded as 150, the lead renumbers at the merge): Simulation::buildOrders_, the running construction order of a player's 97 BUILD (task, building, start tick, warm-up progress), so a load mid-build continues. An older file loads none (the builder stands idle).
+inline constexpr std::uint32_t kBuildOrdersVersion = 150;
+
 } // namespace ksim

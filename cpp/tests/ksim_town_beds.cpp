@@ -440,8 +440,32 @@ void everyoneHasAGoal(const HomeRig& rig, Simulation& sim)
 		test::require(member.get<state::Routine>()->goal != 0, "no member is ever without a goal (" + clockText(sim) + ")");
 }
 
+// Where setupHome stood a member: beside the door.
+struct Spot
+{
+	std::uint64_t id;
+	double x, y, z;
+};
+
+// A sleeper's place is its bed's slot point from data (ARCHITECTURE Positions rule 9, k16.7.397), and leaving is the snap to the mesh (rule 3)
+// followed by the walk to the door. This world has no navmesh, so neither can happen: whoever got up stands beside the door again.
+void standBesideDoor(Simulation& sim, const std::vector<Spot>& spots)
+{
+	for (const Spot& spot : spots)
+	{
+		state::Fighter& m = fighterOf(sim, spot.id);
+		if (!m.asleep && !m.machineUse.in() && std::hypot(m.x - spot.x, m.z - spot.z) > 20.0)
+		{
+			m.x = spot.x;
+			m.y = spot.y;
+			m.z = spot.z;
+		}
+	}
+}
+
 // A shop closes and reopens, from 21:00 to 08:00: lock, sleep, open, counter. Returns the stateHash at 08:00 (determinism).
-std::uint64_t shopNight(const kworld::LoadOrder& order, const std::shared_ptr<const CombatData>& combat, bool verify, const std::string& savePath, std::uint64_t* hashAtSave)
+std::uint64_t shopNight(const kworld::LoadOrder& order, const std::shared_ptr<const CombatData>& combat, bool verify, const std::string& savePath, std::uint64_t* hashAtSave,
+	std::vector<Spot>* spotsOut = nullptr)
 {
 	Simulation sim = newGame(order);
 	enable(sim, combat);
@@ -452,6 +476,14 @@ std::uint64_t shopNight(const kworld::LoadOrder& order, const std::shared_ptr<co
 	test::require(pick != nullptr, "a shop squad that opens, closes and sleeps");
 	const HomeRig rig = setupHome(sim, *pick, 0);
 	const flecs::entity keeper = rig.members.front(); // the squad's first member by Id: the leader, who has the shop list
+	std::vector<Spot> spots;
+	for (const flecs::entity member : rig.members)
+	{
+		const state::Fighter& at = fighterOf(sim, idOf(member));
+		spots.push_back({idOf(member), at.x, at.y, at.z});
+	}
+	if (spotsOut != nullptr)
+		*spotsOut = spots;
 	const std::uint64_t keeperId = idOf(keeper);
 	std::set<std::uint16_t> keeperGoals;
 	bool lockedAtNight = false;
@@ -467,6 +499,7 @@ std::uint64_t shopNight(const kworld::LoadOrder& order, const std::shared_ptr<co
 		const bool lockWindow = verify && hourOf(sim) >= 22.0 && hourOf(sim) < 23.6;
 		sim.run(std::min<std::uint64_t>(lockWindow ? 4 : kTicksPerGameHour / 8, end - sim.clockTick()));
 		const double hour = hourOf(sim);
+		standBesideDoor(sim, spots);
 		keeperGoals.insert(keeper.get<state::Routine>()->goal);
 		if (lockWindow && doorState(rig) != 2 && keeper.get<state::Routine>()->goal != 0)
 		{
@@ -833,7 +866,8 @@ void determinism(const kworld::LoadOrder& order, const std::shared_ptr<const Com
 {
 	const std::string path = std::string(KSIM_BINARY_DIR) + "/ksim_town_beds_test_" + std::to_string(getpid()) + ".ksav";
 	std::uint64_t midnight = 0;
-	const std::uint64_t first = shopNight(order, combat, false, path, &midnight);
+	std::vector<Spot> spots;
+	const std::uint64_t first = shopNight(order, combat, false, path, &midnight, &spots);
 	const std::uint64_t second = shopNight(order, combat, false, "", nullptr);
 	test::require(first == second, "the same seed gives the same hash after a night of locking and sleeping");
 
@@ -851,7 +885,11 @@ void determinism(const kworld::LoadOrder& order, const std::shared_ptr<const Com
 	std::size_t locked = 0;
 	ecsOf(loaded).each([&](const state::Door& d) { locked += d.state == 2 ? 1 : 0; });
 	test::require(locked == 1, "and the shop door is still locked");
-	loaded.run(tickAt(2, 8, 0) - loaded.clockTick());
+	while (loaded.clockTick() < tickAt(2, 8, 0)) // the uninterrupted run's steps (shopNight)
+	{
+		loaded.run(std::min<std::uint64_t>(kTicksPerGameHour / 8, tickAt(2, 8, 0) - loaded.clockTick()));
+		standBesideDoor(loaded, spots);
+	}
 	test::require(loaded.stateHash() == first, "load mid-night and continue gives the uninterrupted run's hash at 08:00");
 	std::remove(path.c_str());
 	std::cout << "determinism and save / load ok (" << asleep << " asleep and a locked door at the save)\n";

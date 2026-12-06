@@ -193,7 +193,10 @@ static int run(int idle, bool npc)
 				const double gap = std::hypot(c->x - b->x, c->z - b->z);
 				worstGap = std::max(worstGap, gap);
 				// A detour round an obstacle (a captive in a pocket the boss has passed walks 400 u of route for 300 u of gap) is a transient; falling behind for good is not.
-				farRun = gap > kFarGap ? farRun + 1 : 0;
+				// OURS bar: ticks while the slave is being aided do not count. The original's aid has no time cap (rwh.409) and its leader
+				// does not wait for it (rwh.9: a 0.4-1.5 km gap), so the gap may open during the aid; it must close after it.
+				if (!sim.aided(kPlayer))
+					farRun = gap > kFarGap ? farRun + 1 : 0;
 				longestFar = std::max(longestFar, farRun);
 			}
 			state::Fighter* held = i >= 1500 ? const_cast<state::Fighter*>(c) : nullptr;

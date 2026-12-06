@@ -745,7 +745,6 @@ void Simulation::stepIntruders()
 	// order's own reach: a body inside a building whose inside the walk cannot enter (the Hub Bar's) stops 7 u short, and the lift still
 	// happens from there - the exe's isAtLocation is the plan's, the interact's reach is the lift's.
 	constexpr double kBodyReach = 4.0;
-	constexpr double kLiftReach = kInteractReach;
 
 	// The running take-outs: the goal's G4 chain drives them (task CH; dt24_223). 67 Running is the walk, 68 LIFT_PERSON the lift
 	// (beginInteract / stepCarry), the 223 goal node pops, and 224 - planned once the body is in the arms - is the moveTo outside,
@@ -769,6 +768,7 @@ void Simulation::stepIntruders()
 		f.routeChase = false;
 		f.routeApproach = route.approach;
 		f.routeTries = 0;
+		f.clearWhy = 0; // the Running step below reads the walk's own arrival from it
 		f.moveMode = mode; // NPC carriers walk (mode 0, bumped to mode 1 by the gait cap); 274 forces RUN (mode 2)
 		mirrorFighter(id);
 		return true;
@@ -968,7 +968,10 @@ void Simulation::stepIntruders()
 				// 67 Running: the walk to the step's position - the body before the lift, the outside point after it.
 				const double tx = take.dropSet ? take.dropX : body->x;
 				const double tz = take.dropSet ? take.dropZ : body->z;
-				if (!f.walking() && std::hypot(f.x - tx, f.z - tz) <= (take.dropSet ? kBodyReach : kLiftReach) && (take.dropSet || std::fabs(f.y - body->y) < kBodyReachY))
+				// The outside walk runs (274's mode 2) and the walker lands it up to 2 footprints short of its end (the stuck-arrival rule, 4.5 u here,
+				// over kBodyReach): its own arrival (kClearArrived, reset at the install) ends the step, or the guard stood there for ever.
+				const bool walkArrived = take.dropSet && f.clearWhy == state::Fighter::kClearArrived;
+				if (!f.walking() && (take.dropSet ? (walkArrived || std::hypot(f.x - tx, f.z - tz) <= kBodyReach) : reachesCharacter(f, *body)))
 				{
 					++take.step;
 					continue;
@@ -997,7 +1000,7 @@ void Simulation::stepIntruders()
 					stuck = true; // the order ended without a lift: refused, unreachable, the body woke (the old executor's rule)
 					break;
 				}
-				if (f.walking() || std::hypot(f.x - body->x, f.z - body->z) > kLiftReach || std::fabs(f.y - body->y) >= kBodyReachY)
+				if (f.walking() || !reachesCharacter(f, *body))
 					break; // still on the way (the 67 step's route)
 				beginInteract(id, take.target, static_cast<std::uint8_t>(InteractAction::Carry), 0, {}, true);
 				take.liftOrdered = true;
@@ -1446,7 +1449,8 @@ void Simulation::stepSlaveTrade()
 			ended = "the catcher is down";
 		else if (!lifted && body->cageBuilding != 0 && arrestRaised(r))
 			ended = "the body is already caged";
-		else if (!lifted && body->carriedBy != 0 && !arrestRaised(r)) // the arrest lifts decide a carried body themselves (213 snatches it, 240 refuses it)
+		else if (!lifted && body->carriedBy != 0 && body->carriedBy != id // only 213 (snatchOnce) takes a carried body off its carrier: every other lift ends (k16.15.132)
+			&& std::none_of(r.plan.begin(), r.plan.end(), [](std::uint16_t t) { return goap::isLiftTask(t) && goap::liftRule(t).snatchOnce; }))
 			ended = "another member carries it";
 		else if (!lifted && body->slaveState != 1 && !(body->unconscious || body->down) && !(barRunning && r.chainElapsed >= 0.0) && !arrestRaised(r) // the arrest lifts wait for the body (liftStep's own timers)
 			&& std::none_of(r.plan.begin(), r.plan.end(), [](std::uint16_t t) { return !goap::liftRule(t).endsWhenWoke; }))
@@ -1497,7 +1501,7 @@ void Simulation::stepSlaveTrade()
 				const double reach = toCage && gameData_ != nullptr
 					? (bedGoal ? functionalityReach(*gameData_, cage->record, putFunction, true) : caged.reach) : (body->unconscious ? kChainReach : kAwakeBodyReach);
 				// The vertical gate applies to the body (rwh127 s2), not to the cage's own reach.
-				const bool sameLevel = toCage || std::fabs(f.y - body->y) < kBodyReachY;
+				const bool sameLevel = toCage || characterReachY(f.y - body->y);
 				if (!f.walking() && sameLevel && std::hypot(f.x - tx, f.z - tz) <= reach)
 				{
 					++r.step;

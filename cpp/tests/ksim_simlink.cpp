@@ -2533,7 +2533,12 @@ int main()
 			const std::uint64_t t0 = c.lastSnapshotEnd;
 			test::require(c.pump([&]() { return c.lastSnapshotEnd >= t0 + 40; }, 20000), "far ring: ticks did not run after the promotion");
 			test::require(elevens() == before, "far ring: promotion sent an event 11 (the ids must carry over)");
-			test::require((lastFlags(members.front()) & simlink::kLowDetail) == 0, "far ring: a promoted member is still low detail");
+			// Not the last frame: this squad has no Detail component, so the next resident pass folds it back (a squad off the mesh's
+			// fights is demoted) and it is a far figure again. Promotion itself shows as full-detail frames after t0.
+			bool full = false;
+			for (const auto& [t, flags] : c.extras.dynLog[members.front()])
+				full = full || (t >= t0 && (flags & simlink::kLowDetail) == 0);
+			test::require(full, "far ring: a promoted member is still low detail");
 			std::cout << "far ring: " << members.size() << " members low detail, promoted with no event 11\n";
 		}
 
@@ -3388,7 +3393,22 @@ int main()
 			victim->y = shooter->y;
 			victim->z = shooter->z + 200.0;
 			shooter->ranged = data->makeRanged(*crossbow, 0.5);
-			constexpr std::uint64_t kTurretKey = 0x1234567890abcdefULL;
+			// A real turret's key and a Use order on it: the sim dismounts a player character without that order (interact.cpp) and a
+			// routine gunner without a ManTurrets goal, so the bare mount of the old test never lasted (k16.15.131).
+			const ksim::MachineSite* turretSite = nullptr;
+			for (const ksim::MachineSite& site : rw.sim->world().machineSites())
+				if (site.producerId == 0 && rw.sim->world().machineInfo(site).kind == ksim::machines::Kind::Turret)
+				{
+					turretSite = &site;
+					break;
+				}
+			test::require(turretSite != nullptr, "ranged wire: no turret machine in the world");
+			const std::uint64_t kTurretKey = turretSite->key;
+			rw.sim->world().ecs().each([&](flecs::entity e, const ksim::state::Id& id)
+			{
+				if (id.value == rw.duel.player)
+					e.set<ksim::state::InteractTask>({turretSite->id, static_cast<std::uint8_t>(ksim::InteractAction::Use), 0, 0});
+			});
 			// the arc's middle: toward +z, where the victim stands; mountTurret also puts the gunner in the turret machine (bit 26)
 			test::require(arena->mountTurret(rw.duel.player, kTurretKey, shooter->x, shooter->y, shooter->z, 0.0, shooter->ranged), "mountTurret refused the gunner");
 			std::promise<int> portPromise;

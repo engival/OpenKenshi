@@ -100,12 +100,15 @@ inline constexpr std::uint8_t kInteractFlagArrestLift = 4;
 // Symbol 7 isTargetDown (rwh.124 4.1) on a fighter: KO'd, dead, carried, caged, ragdolled (down) or crouched (posture >= 2).
 bool isTargetDown(const state::Fighter& f);
 
-// How near the use point a character must stand to act (xz units; 3D height within kInteractReachY). UNSURE: a guess.
+// How near the use point a character must stand to act (xz units; 3D height within kInteractReachY: machines, storage, ground items, doors;
+// a character target uses characterReachY). UNSURE: a guess.
 inline constexpr double kInteractReach = 12.0;
 inline constexpr double kInteractReachY = 30.0;
-// The vertical half of the reach rule (rwh127 s2: isAtOrCanReachTarget): |dy| < 10, or < 35 on the same floor (ours: the walkable ground counts as one
-// floor). A body a storey up or down is out of reach: the actor walks (or gives up), it never strips or lifts it through the floor.
-inline constexpr double kBodyReachY = 35.0;
+// The vertical half of a character target's reach (rwh127 s2, AI::checkTargetReachable's character branch): |dy| < 10, or < 35 on the same
+// floor. We have no floor id: the walkable ground is one floor (and so is a building's, until the navmesh layer is read), so the rule is
+// |dy| < 35 here; a body a storey up or down is out of reach and the actor walks (or gives up), never strips or lifts it through the floor.
+inline constexpr double kReachFloorY = 35.0;
+inline constexpr bool characterReachY(double dy) noexcept { return dy < kReachFloorY && dy > -kReachFloorY; }
 // A producer's: its arrival is horizontal only (MQ9); this keeps a mine from being worked through a floor or from a cliff top.
 // UNSURE: the value is ours (the iron deposit's walkable ring lies 10-36 above its use point).
 inline constexpr double kProducerReachY = 80.0;
@@ -120,7 +123,7 @@ inline constexpr double kDoorFaceSnap = 6.0;
 // centre to centre. The threshold is tight while the actor moves and larger once it has stopped. A character target: R + 7 x 3 (a human
 // 23.6; 44.6 stopped); a KO'd one: R + 7 x 2 (16.6; 30.6); R = the race's `pathfind footprint radius`. A ground item: 21 (42). A building:
 // its `use range` (x 2 stopped). A point goal (a move order): 12, which kInteractReach keeps for a door. Heights stay kInteractReachY
-// (the exe's is |dy| < 10, or < 35 on the same floor; 15 / 45 / 130 by building kind: not modelled).
+// (a character target uses characterReachY, the exe's rule; for the rest the 30 is UNSURE, 15 / 45 / 130 by building kind: not modelled).
 inline constexpr double kReachStep = 7.0;
 inline constexpr double kReachGroundItem = 21.0;
 inline constexpr double kReachStorage = 25.0; // a General storage's `use range`; UNSURE for the other containers (the record is not read)
@@ -140,7 +143,7 @@ inline constexpr double characterReach(double footprintRadius, bool down, bool s
 // stands still - the same rule the targets above carry as reach / reachStopped. A cage 25 (50 stopped), a storage 25, a bed 15.
 double functionalityReach(const kdata::GameData&, std::string_view pieceSid, std::int32_t function, bool stopped, double missing = 20.0) noexcept;
 // A character walking a route stops at a closed or locked door within this many xz units of its centre (when its route passes
-// within kDoorPassReach of the centre). UNSURE: the original's approach points are not read.
+// within kDoorPassReach of the door's slab). UNSURE: the original's approach points are not read.
 inline constexpr double kDoorStopReach = 14.0; // plus two ticks of the walker's speed: it must stop before the mat (the paint blocks a locked one)
 inline constexpr double kDoorPassReach = 8.0;
 // MEASURED (DOORS_LIVE.md): the door toggles when its openness crosses 0.6. Openness grows by `door move speed` per second

@@ -11,6 +11,7 @@
 #include "kdata/gamedata.hpp"
 #include "kworld/gamedata.hpp"
 #include "kworld/towns.hpp"
+#include "kworld/townpopulate.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -255,7 +256,54 @@ public:
 		, builder_(ecs, gameData, rng_, nowHours)
 		, townType_(typeId("TOWN"))
 		, squadType_(typeId("SQUAD_TEMPLATE"))
+		, holds_([this](const kdata::Record& variant) { return builder_.worldStateHolds(variant); })
 	{
+	}
+
+	// One town's populate again, for the version its TownState holds now (kenshi-k16.15.147): the caller has removed the old squads. Every
+	// town is bound as it stands (its own TownState::activeSid, not the world states), so the sites and the town order are the ones a new game
+	// with these versions would give. Returns the squads spawned.
+	std::size_t respawnTown(flecs::entity town)
+	{
+		const state::TownState* state = town.get<state::TownState>();
+		const kdata::Record* root = state != nullptr ? data_.find(state->rootSid) : nullptr;
+		const kdata::Record* active = state != nullptr ? data_.find(state->activeSid.empty() ? state->rootSid : state->activeSid) : nullptr;
+		if (root == nullptr || active == nullptr)
+			return 0;
+		adoptFactions();
+		std::unordered_set<std::string> inForce;
+		ecs_.each([&](const state::TownState& other)
+		{
+			const kdata::Record* start = data_.find(other.rootSid);
+			std::unordered_set<std::string> seen;
+			std::vector<std::string> path;
+			if (start != nullptr && !other.activeSid.empty() && findVariantPath(*start, other.activeSid, seen, path))
+				inForce.insert(path.begin(), path.end());
+		});
+		holds_ = [&](const kdata::Record& variant) { return inForce.count(variant.stringID) != 0; };
+		std::unordered_map<std::string, const kworld::TownRecord*> placedRoots;
+		for (const kworld::TownRecord& record : towns_.towns())
+		{
+			if (!record.placementIndices.empty())
+				placedRoots.emplace(record.stringID, &record);
+		}
+		const auto placed = placedRoots.find(root->stringID);
+		if (placed == placedRoots.end())
+			return 0;
+		const std::vector<const kdata::Record*> records = bindTowns();
+		townOrdinal_ = 0;
+		for (const kdata::Record* other : records)
+		{
+			if (other == root)
+				break;
+			if (overrideTargets_.count(other->stringID) == 0 && placedRoots.count(other->stringID) != 0)
+				++townOrdinal_;
+		}
+		const kworld::TownPlacement& placement = towns_.placements()[placed->second->placementIndices.front()];
+		PlacedTown placedTown{town, active, placement.x, placement.z, placement.hand};
+		const std::size_t before = report_.squads;
+		spawnTownSquads(placedTown);
+		return report_.squads - before;
 	}
 
 	SpawnReport run()
@@ -289,6 +337,33 @@ private:
 		return found == factions_.end() ? flecs::entity{} : found->second;
 	}
 
+	// The factions of a world that already has them (a town respawn): the entities with a FactionState.
+	void adoptFactions()
+	{
+		ecs_.each([&](flecs::entity entity, const state::FactionState& faction) { factions_.emplace(faction.templateSid, entity); });
+	}
+
+	// The `override town` chain from `at` down to `target`: the variants in between and `target` itself, in order (empty when at == target).
+	bool findVariantPath(const kdata::Record& at, const std::string& target, std::unordered_set<std::string>& seen, std::vector<std::string>& path) const
+	{
+		if (at.stringID == target)
+			return true;
+		if (!seen.insert(at.stringID).second)
+			return false;
+		bool found = false;
+		forEachRef(at, "override town", [&](const kdata::RefEntry& entry)
+		{
+			const kdata::Record* variant = found ? nullptr : recordOf(entry.targetID, townType_);
+			if (variant == nullptr)
+				return;
+			path.push_back(variant->stringID);
+			found = findVariantPath(*variant, target, seen, path);
+			if (!found)
+				path.pop_back();
+		});
+		return found;
+	}
+
 	void spawnFactions()
 	{
 		const std::vector<const kdata::Record*> records = data_.byType(typeId("FACTION"));
@@ -313,30 +388,10 @@ private:
 		}
 	}
 
-	// Follows `override town` in stored order; the first variant whose own
-	// `world state` holds wins, and its chain is followed in turn.
+	// kworld::activeTownVariant with the live world's states: the first variant whose own `world state` holds wins.
 	const kdata::Record* activeVariant(const kdata::Record& root) const
 	{
-		const kdata::Record* current = &root;
-		std::unordered_set<std::string> seen;
-		while (seen.insert(current->stringID).second)
-		{
-			const kdata::Record* next = nullptr;
-			forEachRef(*current, "override town", [&](const kdata::RefEntry& entry)
-			{
-				if (next != nullptr)
-					return;
-				// UNSURE: a variant id with no TOWN record is skipped;
-				// world_model.py would fail on it (none in the shipped data).
-				const kdata::Record* variant = recordOf(entry.targetID, townType_);
-				if (variant != nullptr && builder_.worldStateHolds(*variant))
-					next = variant;
-			});
-			if (next == nullptr)
-				break;
-			current = next;
-		}
-		return current;
+		return kworld::activeTownVariant(data_, root, holds_);
 	}
 
 	// The town each gate belongs to: the nearest town centre by xz, no cutoff (gatebind.hpp, shared with DoorSystem::bind). Returns,
@@ -355,58 +410,63 @@ private:
 		return bound;
 	}
 
-	// The town each building and gate is populated by (townbind_static.md Q1, kinspect 2026-11-04): a new game's zones are all fresh, and in a
-	// fresh zone the exe rebinds every non-player building by position, whatever hand its zone state stores: the nearest town centre among the
-	// towns whose radius covers it (townRadius: the type's base x `town radius mult`; a marker town, type 8, is skipped), else the default
-	// (wilderness) town, 0 here. A building with an `interior` the default town took falls back to the nearest town within 10000 u, ignoring the
-	// radius (Q1 step 5). Gates are buildings and bind the same way. UNSURE: the exe scans only the 3x3 zone cells around the point (a radius of
-	// 2500 x 5 can reach past them); the `vf 0x270` skip and the parent case (furniture binds through its outer building) are not modelled.
-	static constexpr double kInteriorTownReach = 10000.0;
-
-	struct TownCover
+	// The town each building and gate is populated by, and the template each holds after the town's populate: kworld::assignTownSites, the
+	// rule the bake's gather applies too (townpopulate.hpp). No random number: the residents' `housemates` are drawn later, per town.
+	void assignTownSites()
 	{
-		double x = 0.0;
-		double z = 0.0;
-		double radius = 0.0;
-		bool marker = false;
-		std::uint64_t hand = 0;
-	};
-
-	void bindTownHands(const std::vector<TownCover>& towns)
-	{
-		const auto bind = [&](double x, double z, bool interior) -> std::uint64_t
-		{
-			const TownCover* best = nullptr;
-			double bestD = 0.0;
-			for (const TownCover& town : towns)
-			{
-				const double d = std::hypot(x - town.x, z - town.z);
-				if (!town.marker && d <= town.radius && (best == nullptr || d < bestD))
-				{
-					best = &town;
-					bestD = d;
-				}
-			}
-			if (best == nullptr && interior)
-			{
-				for (const TownCover& town : towns)
-				{
-					const double d = std::hypot(x - town.x, z - town.z);
-					if (d <= kInteriorTownReach && (best == nullptr || d < bestD))
-					{
-						best = &town;
-						bestD = d;
-					}
-				}
-			}
-			return best != nullptr ? best->hand : 0;
-		};
-		buildingHands_.clear();
-		gateHands_.clear();
+		std::vector<kworld::TownSiteIn> sites;
 		for (std::size_t i = 0; buildings_ != nullptr && i < buildings_->size(); ++i)
-			buildingHands_.push_back(bind((*buildings_)[i].cx, (*buildings_)[i].cz, (*buildings_)[i].hasInterior));
+		{
+			const BuildingSite& building = (*buildings_)[i];
+			sites.push_back({building.key, false, building.cx, building.cz, building.hasInterior, building.buildingSid, building.interiorLayout,
+				recordOf(building.squadTemplate, squadType_)});
+		}
+		const std::size_t gateBase = sites.size();
 		for (std::size_t i = 0; gates_ != nullptr && i < gates_->size(); ++i)
-			gateHands_.push_back(bind((*gates_)[i].x, (*gates_)[i].z, false));
+		{
+			const GateSite& gate = (*gates_)[i];
+			sites.push_back({gate.building, true, gate.x, gate.z, false, gate.buildingSid, {}, recordOf(gate.squadTemplate, squadType_)});
+		}
+		kworld::TownAssignment assignment = kworld::assignTownSites(data_, towns_, holds_, sites);
+		report_.residentsDropped += assignment.dropped;
+		buildingSites_.assign(assignment.sites.begin(), assignment.sites.begin() + static_cast<std::ptrdiff_t>(gateBase));
+		gateSites_.assign(assignment.sites.begin() + static_cast<std::ptrdiff_t>(gateBase), assignment.sites.end());
+	}
+
+	// Binds the gates and every site to the towns (assignTownSites) with the versions `holds_` names; returns the TOWN records in spawn order.
+	std::vector<const kdata::Record*> bindTowns()
+	{
+		std::unordered_map<std::string, const kworld::TownRecord*> placedRoots;
+		for (const kworld::TownRecord& town : towns_.towns())
+		{
+			if (!town.placementIndices.empty())
+				placedRoots.emplace(town.stringID, &town);
+		}
+
+		std::vector<const kdata::Record*> records = data_.byType(townType_);
+		overrideTargets_.clear();
+		for (const kdata::Record* record : records)
+		{
+			forEachRef(*record, "override town", [&](const kdata::RefEntry& entry)
+			{
+				overrideTargets_.insert(entry.targetID);
+			});
+		}
+
+		// The placed default roots in spawn order (the loop below), for binding the gates to towns.
+		std::vector<std::pair<double, double>> centres;
+		for (const kdata::Record* root : records)
+		{
+			const auto placed = placedRoots.find(root->stringID);
+			if (overrideTargets_.count(root->stringID) != 0 || placed == placedRoots.end())
+				continue;
+			const kworld::TownPlacement& placement =
+				towns_.placements()[placed->second->placementIndices.front()];
+			centres.emplace_back(placement.x, placement.z);
+		}
+		townGates_ = bindGates(centres);
+		assignTownSites();
+		return records;
 	}
 
 	void spawnTowns()
@@ -417,34 +477,8 @@ private:
 			if (!town.placementIndices.empty())
 				placedRoots.emplace(town.stringID, &town);
 		}
-
-		const std::vector<const kdata::Record*> records = data_.byType(townType_);
-		std::unordered_set<std::string> overrideTargets;
-		for (const kdata::Record* record : records)
-		{
-			forEachRef(*record, "override town", [&](const kdata::RefEntry& entry)
-			{
-				overrideTargets.insert(entry.targetID);
-			});
-		}
-
-		// The placed default roots in spawn order (the loop below), for binding the gates to towns.
-		std::vector<std::pair<double, double>> centres;
-		std::vector<TownCover> covers;
-		for (const kdata::Record* root : records)
-		{
-			const auto placed = placedRoots.find(root->stringID);
-			if (overrideTargets.count(root->stringID) != 0 || placed == placedRoots.end())
-				continue;
-			const kworld::TownPlacement& placement =
-				towns_.placements()[placed->second->placementIndices.front()];
-			centres.emplace_back(placement.x, placement.z);
-			const kdata::Record& active = *activeVariant(*root);
-			const int type = active.intOr("type", 2);
-			covers.push_back({placement.x, placement.z, buildings::townRadius(type, active.floatOr("town radius mult", 1.0f)), type == buildings::kTownTypeMarker, placement.hand});
-		}
-		townGates_ = bindGates(centres);
-		bindTownHands(covers);
+		const std::vector<const kdata::Record*> records = bindTowns();
+		const std::unordered_set<std::string>& overrideTargets = overrideTargets_;
 		townOrdinal_ = 0;
 
 		for (const kdata::Record* root : records)
@@ -551,124 +585,46 @@ private:
 		bool gate = false;
 		std::size_t index = 0; // into buildings_ or gates_
 		std::uint64_t home = 0; // SquadInstance::homeBuilding
-		const std::string* buildingSid = nullptr;
-		const std::string* layout = nullptr; // the placement's `interior layout name` ("" = none; a gate has none)
-		bool eligible = false; // the original's assign test: an interior, or a gate
 		double x = 0.0;
 		double z = 0.0;
-		const kdata::Record* assigned = nullptr; // the SQUAD_TEMPLATE at the original's b+0xf0
+		const kdata::Record* assigned = nullptr; // the SQUAD_TEMPLATE the building holds after populate (the original's b+0xf0)
+		bool fallback = false; // ... and it is the town's default resident
 	};
 
 	// The town's buildings, buildings first then gates, each in World order (UNSURE: the order of the original's town building list, which
 	// only breaks score ties). A building's preset template is its zone state's `squad template` (the editor's populate, saved in the data).
 	std::vector<TownSite> townSites(const PlacedTown& town) const
 	{
-		static const std::string noLayout;
 		std::vector<TownSite> sites;
 		for (std::size_t i = 0; buildings_ != nullptr && i < buildings_->size(); ++i)
 		{
 			const BuildingSite& building = (*buildings_)[i];
-			if (buildingHands_[i] != town.hand)
+			if (buildingSites_[i].hand != town.hand)
 				continue;
-			sites.push_back(TownSite{false, i, building.key, &building.buildingSid, &building.interiorLayout, building.hasInterior, building.cx, building.cz,
-				recordOf(building.squadTemplate, squadType_)});
+			sites.push_back(TownSite{false, i, building.key, building.cx, building.cz, buildingSites_[i].assigned, buildingSites_[i].fallback});
 		}
 		for (std::size_t i = 0; gates_ != nullptr && i < gates_->size(); ++i)
 		{
 			const GateSite& gate = (*gates_)[i];
-			if (gateHands_[i] != town.hand)
+			if (gateSites_[i].hand != town.hand)
 				continue;
-			sites.push_back(TownSite{true, i, gate.building, &gate.buildingSid, &noLayout, true, gate.outX, gate.outZ, recordOf(gate.squadTemplate, squadType_)});
+			sites.push_back(TownSite{true, i, gate.building, gate.outX, gate.outZ, gateSites_[i].assigned, gateSites_[i].fallback});
 		}
 		return sites;
 	}
 
-	// Town::populateBuildings (GRADES_GATESQUADS_KO_STATIC_b "How a town assigns"; kinspect findings/town_populate.md), for any building. The
-	// zone data has already given most buildings a template (TownSite::assigned, the GAMESTATE_BUILDING `squad template` the exe loads into
-	// b+0xf0). Then the `residents` entries (the owner faction's first unless the town has `residents override`), priority 5 to 0 (`v1`; 100
-	// counts as 0), each take up to `v0` buildings by selectBuildingForEntry: a building not taken this pass whose template is none or the
-	// `default resident` (a preset building never counts toward an entry), score 1, x10 if its type is in the template's `building` list,
-	// x0.05 if in `building dislike`; argmax, ties to the first. A gate is a candidate only for a template with a non-empty `building` list
-	// that names it and no `layout interior`. Every eligible building still empty gets the `default resident`. Then every building with a
-	// template spawns it (Building::spawnResidents): each `housemates` ref v0 times (rand v0..v1 when v1 > 0), then the template once, all
-	// homed there: a gate's crew on the outside point (+ GateCrew), anyone else at the building's centre (the AI's first step snaps to the
-	// navmesh). An entry that finds no building is dropped: the original only spawns residents through buildings, with no retry.
-	// A template with a `layout interior` does not take a building placed with another interior layout (rwh.35, 14055ad40). UNSURE:
-	// a building with no layout name is still taken (a strict test dropped the Guard town squads), the 0.4 base score ("layout exterior" test) and the exe's
-	// exact layout comparison are not modelled. Town membership is
-	// the zone state's town hand (the exe does not read it; where its town building list comes from is open).
-	void populate(const PlacedTown& town, flecs::entity_t owner, std::vector<TownSite> sites)
+	// Town::populateBuildings, the spawn half: every building with a template (kworld::assignTownSites gave them, with the zone state's presets)
+	// spawns it (Building::spawnResidents): each `housemates` ref v0 times (rand v0..v1 when v1 > 0), then the template once, all homed
+	// there: a gate's crew on the outside point (+ GateCrew), anyone else at the building's centre (the AI's first step snaps to the
+	// navmesh). Town membership is the town hand assignTownSites bound (the exe does not read the zone state's; where its town building
+	// list comes from is open).
+	void populate(const PlacedTown& town, flecs::entity_t owner, const std::vector<TownSite>& sites)
 	{
-		const std::vector<const kdata::RefEntry*> residents = townList(town, "residents");
-		std::string defaultSid;
-		for (const kdata::RefEntry* entry : townList(town, "default resident"))
-			defaultSid = entry->targetID; // the town's own wins over its faction's
-		const kdata::Record* fallback = recordOf(defaultSid, squadType_);
-		std::vector<bool> used(sites.size(), false);
-		const auto lists = [](const kdata::RefCategory* refs, const std::string& type)
-		{
-			return refs != nullptr && std::any_of(refs->entries.begin(), refs->entries.end(),
-				[&](const kdata::RefEntry& entry) { return !entry.opaqueEntry && entry.v0 != kdata::kReferenceRemoved && entry.targetID == type; });
-		};
-		for (std::int32_t priority = 5; priority >= 0; --priority)
-		{
-			for (const kdata::RefEntry* entry : residents)
-			{
-				const std::int32_t entryPriority = entry->v1 == 100 ? 0 : entry->v1;
-				const kdata::Record* squad = recordOf(entry->targetID, squadType_);
-				if (entryPriority != priority || squad == nullptr)
-					continue;
-				const kdata::RefCategory* listed = squad->findRefs("building");
-				const kdata::RefCategory* disliked = squad->findRefs("building dislike");
-				const bool listsAny = listed != nullptr && !listed->entries.empty();
-				const std::string layoutName = squad->stringOr("layout interior", "");
-				const bool hasLayout = !layoutName.empty();
-				// A building already preset with this very template counts toward the entry (rwh.35: the Hub's one Bar blackmarket, one
-				// Thieves Guild and 7 hub squatters are the zone data's presets; the entries add none).
-				std::int32_t left = entry->v0;
-				for (const TownSite& site : sites)
-					if (site.assigned == squad)
-						--left;
-				for (; left > 0; --left)
-				{
-					std::size_t best = sites.size();
-					double bestScore = 0.0;
-					for (std::size_t i = 0; i < sites.size(); ++i)
-					{
-						const TownSite& site = sites[i];
-						if (used[i] || !site.eligible || (site.assigned != nullptr && site.assigned != fallback))
-							continue;
-						if (hasLayout && !site.layout->empty() && *site.layout != layoutName)
-							continue;
-						if (site.gate && (!listsAny || hasLayout || !lists(listed, *site.buildingSid)))
-							continue;
-						const double score = (lists(listed, *site.buildingSid) ? 10.0 : 1.0) * (lists(disliked, *site.buildingSid) ? 0.05 : 1.0);
-						if (score > bestScore)
-						{
-							bestScore = score;
-							best = i;
-						}
-					}
-					if (best == sites.size())
-					{
-						report_.residentsDropped += static_cast<std::size_t>(left);
-						break;
-					}
-					used[best] = true;
-					sites[best].assigned = squad;
-				}
-			}
-		}
-		for (TownSite& site : sites)
-		{
-			if (site.assigned == nullptr && site.eligible)
-				site.assigned = fallback;
-		}
 		for (const TownSite& site : sites)
 		{
 			if (site.assigned == nullptr)
 				continue;
-			const SpawnSource source = site.assigned == fallback ? SpawnSource::TownDefaultResident : SpawnSource::TownResident;
+			const SpawnSource source = site.fallback ? SpawnSource::TownDefaultResident : SpawnSource::TownResident;
 			forEachRef(*site.assigned, "housemates", [&](const kdata::RefEntry& entry)
 			{
 				const kdata::Record* housemate = recordOf(entry.targetID, squadType_);
@@ -718,7 +674,7 @@ private:
 		std::vector<TownSite> sites = buildings_ != nullptr && town.hand != 0 ? townSites(town) : std::vector<TownSite>{};
 		if (!sites.empty())
 		{
-			populate(town, owner, std::move(sites));
+			populate(town, owner, sites);
 			// `bar squads` are not residents (their own spawner, 1409fcd20, kinspect findings/town_populate.md Q1): per entry (n = v0, p = v1)
 			// int(p x 0.005 x n) squads when n > 2, then one more per rand(0..100) <= p until a roll fails or n is reached; they stand at a
 			// town spawn node, else the town position (we have no town nodes: the town position). UNSURE: the exe repeats it on a timer (a
@@ -872,18 +828,26 @@ private:
 	const std::vector<GateSite>* gates_;
 	const std::vector<BuildingSite>* buildings_;
 	std::vector<std::vector<std::size_t>> townGates_; // per placed default town, in spawn order: the gates bound to it
-	std::vector<std::uint64_t> buildingHands_; // per building / gate: the town hand that populates it (bindTownHands)
-	std::vector<std::uint64_t> gateHands_;
+	std::vector<kworld::TownSiteOut> buildingSites_; // per building / gate: the town hand that populates it and the template it holds (assignTownSites)
+	std::vector<kworld::TownSiteOut> gateSites_;
 	std::size_t townOrdinal_ = 0;
+	std::unordered_set<std::string> overrideTargets_; // the TOWN records some record's `override town` names (bindTowns)
 	RngStream rng_;
 	SquadBuilder builder_;
 	std::int32_t townType_;
 	std::int32_t squadType_;
+	kworld::VariantHolds holds_; // which variant of a town is in force: the world states at a new game, the towns' own versions at a respawn
 	std::unordered_map<std::string, flecs::entity> factions_;
 	SpawnReport report_;
 };
 
 } // namespace
+
+std::size_t respawnTownPopulation(flecs::world& ecs, const kdata::GameData& gameData, const kworld::Towns& towns, std::uint64_t seed, double nowHours,
+	const std::vector<GateSite>* gates, const std::vector<BuildingSite>* buildings, flecs::entity town)
+{
+	return Spawner(ecs, gameData, towns, seed, nowHours, gates, buildings).respawnTown(town);
+}
 
 SpawnReport spawnDefaultWorld(flecs::world& ecs, const kdata::GameData& gameData,
 	const kworld::Towns& towns, const SpawnOptions& options, const std::vector<GateSite>* gates, const std::vector<BuildingSite>* buildings)

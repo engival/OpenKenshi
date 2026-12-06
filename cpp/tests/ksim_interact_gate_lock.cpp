@@ -200,9 +200,10 @@ int main(int argc, char** argv)
 			test::require(osc >= 300, "the oscillating walk ended before the 15 s stall limit (" + std::to_string(osc) + " ticks): the stall stop was not what ended it");
 			std::cout << "oscillating walker -> event 13 unreachable after " << osc << " ticks\n";
 		}
-		// A walker that really travels is not stalled (kenshi-k16.6.832): the same walk again, the body pushed 0.3 u per tick AWAY from its next
-		// route point (the distance left grows, so only travel from the stall baseline shows progress). 400 ticks, past the 300 limit, must not
-		// end it by the stall stop.
+		// A walker pushed away from its goal (kenshi-k16.6.832): the same walk again, the body moved 0.3 u per tick AWAY from its next route point
+		// with forwardSpeed forced to 0. The intent is that the displaced walk ends, unreachable, within a bound, and never hangs. Either stop may
+		// end it (lead's call, kenshi-k16.15.121 / .125): the stall stop, or the walker's own stuck rule (walkStuck 5 s x kMaxReroutes 3, ending
+		// at tick ~252 with routesBlocked +1); a walker that makes no progress toward the point is stuck, so that end is legitimate.
 		{
 			bool done = false;
 			std::uint8_t res = 255;
@@ -235,7 +236,7 @@ int main(int argc, char** argv)
 			double pz = 0.0;
 			bool have = false;
 			int drift = 0;
-			for (; drift < 400 && !done; ++drift)
+			for (; drift < 1200 && !done; ++drift)
 			{
 				state::Fighter* w = fighterOf(sim, who);
 				if (w->walking())
@@ -253,8 +254,8 @@ int main(int argc, char** argv)
 				}
 				sim.tick();
 			}
-			test::require(!(done && res == InteractEvent::kUnreachable), "a walker travelling away from its next point was ended by the stall stop after " + std::to_string(drift) + " ticks");
-			std::cout << "travelling walker not stalled (" << drift << " ticks, ended " << done << ")\n";
+			test::require(done && res == InteractEvent::kUnreachable, "a walker pushed away from its next point never ended unreachable within " + std::to_string(drift) + " ticks (ended " + std::to_string(done) + ")");
+			std::cout << "displaced walker ended unreachable after " << drift << " ticks\n";
 		}
 		std::cout << "ksim_interact_gate_lock: ok after " << tick << " ticks\n";
 		return 0;

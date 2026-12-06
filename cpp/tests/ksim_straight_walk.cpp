@@ -1,10 +1,11 @@
 // A clear click walks straight to the exact point (kenshi-k16.7.45, PATHFINDING_STATIC section 1.8, rwh.144 exe 1403aaa90): no goal snap, no
 // wall push, no search. Hub sample starts and goals taken 4.2 u off a wall contact (a slide from open ground into the wall: the body fits, r 4,
-// but the click lies inside r + 0.5 u of the wall, where the old planPath pushed the end off the click). Every pair whose body walk to the click is clear must route as the two points start -> click, ending on the click within 0.05 u. Needs the Hub zone (else exit 77).
+// but the click lies inside r + 0.5 u of the wall, where the old planPath pushed the end off the click). Every pair whose body walk to the click is clear must route as the two points start -> click, ending on the click: within the route's own exact-click distance (knav::kClickExact, 0.75 u, route.hpp: the end counts as the clicked spot, not an approach point; the generated mesh ends such a route up to 0.3 u off, k16.15.115). Needs the Hub zone (else exit 77).
 
 #include "ksim/nav/navigator.hpp"
 
 #include "knav/navmesh.hpp"
+#include "knav/route.hpp"
 #include "kworld/coords.hpp"
 
 #include "nav_source.hpp"
@@ -75,7 +76,7 @@ int main(int argc, char** argv)
 			continue; // a walk through a door polygon keeps the door routing (the shortcut refuses it)
 		const Route route = nav->routeFrom(*from, click[0], click[2], std::optional<double>(click[1]), false, 4.0);
 		++taken;
-		const bool exact = route.found && route.points.size() == 2 && std::hypot(route.points.back().x - click[0], route.points.back().z - click[2]) < 0.05;
+		const bool exact = route.found && route.points.size() == 2 && !route.approach && std::hypot(route.points.back().x - click[0], route.points.back().z - click[2]) < knav::kClickExact;
 		if (!exact)
 		{
 			++bad;

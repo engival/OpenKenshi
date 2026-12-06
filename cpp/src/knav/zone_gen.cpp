@@ -1186,7 +1186,7 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		local.surrounded = ground::removeSurroundedVertices(world, surroundedParams);
 	if (local.surrounded.removed > 0 || local.surrounded.merged > 0 || local.surrounded.nudged > 0)
 	{
-		local.surroundedLattice = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04, nullptr, groundY);
+		local.surroundedLattice = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04, nullptr, groundY, &local.lattice.lineAt);
 		ground::weldMesh(world);
 		local.surrounded.facesAfter = world.faces.size();
 		local.groundFaces = world.faces.size();

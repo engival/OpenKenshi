@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include "nav_source.hpp"
@@ -33,8 +34,10 @@ namespace {
 
 using namespace ksim;
 
-struct Click { double x, z; };
-const Click kClicks[] = {{-50616, -1130}, {-50616, -1200}, {-50590, -1230}, {-50578, -1246}};
+// y: the pick height of a click on a raised floor (the client's stairs_walk script orders its last move at the deck, y 1142); a click without one is a
+// 2D source and the outdoor rule gives it the street (positions rule 5), so the deck is never reached by a heightless click.
+struct Click { double x, z; std::optional<double> y; };
+const Click kClicks[] = {{-50616, -1130, {}}, {-50616, -1200, {}}, {-50590, -1230, {}}, {-50578, -1246, 1142.0}};
 
 }
 
@@ -78,7 +81,7 @@ int main(int argc, char** argv)
 		for (const Click& c : kClicks)
 		{
 			const state::Fighter& f = find();
-			const Route route = sim.navigation()->routeFrom({f.x, f.y, f.z}, c.x, c.z, std::nullopt, false, sim.combat()->data().pathRadius(f.raceSid), true);
+			const Route route = sim.navigation()->routeFrom({f.x, f.y, f.z}, c.x, c.z, c.y, false, sim.combat()->data().pathRadius(f.raceSid), true);
 			test::require(route.found, "move_to " + std::to_string(c.x) + " " + std::to_string(c.z) + " from (" + std::to_string(f.x) + " " + std::to_string(f.y) + " "
 				+ std::to_string(f.z) + ") gets no route: the server would answer REJECTED, not stay silent");
 			sim.enqueue(Command::fighterMoveTo(state::Id{id}, route.points, route.heights, seq++, false, route.approach));
