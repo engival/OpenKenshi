@@ -335,6 +335,10 @@ File parseFile(const std::string& path)
 			if (r.need("owner") != "player")
 				fail(path, line, "town: owner must be `player`");
 			file.towns.push_back(std::move(t));
+		} else if (tag == "research") {
+			if (file.version < 2)
+				fail(path, line, "`research` records need `KSCEN 2`");
+			file.research.push_back({r.need("sid")});
 		} else if (tag == "container") {
 			if (file.version < 2)
 				fail(path, line, "`container` records need `KSCEN 2`");
@@ -540,10 +544,18 @@ std::vector<std::string> unmappedStats(const std::map<std::string, double>& stat
 
 // What a saved character is, applied onto `f` (built from the template by makeFighter, or by the importer from the member's own template):
 // its name, sex, stats, the equipment on the body (what is carried goes to `carried`), limbs, blood and modes. Position, team and squad are the caller's.
-void applyChar(const kdata::GameData& gd, const CombatData& data, const Char& c, state::Fighter& f, std::vector<Item>& carried, std::set<std::string>& unmapped)
+void applyChar(const kdata::GameData& gd, const CombatData& data, const Char& c, state::Fighter& f, std::vector<Item>& carried, std::set<std::string>& unmapped, std::uint64_t entryState)
 {
 	f.name = c.name;
-	f.look.female = c.female ? 1 : 0; // the file's own sex, not makeFighter's roll
+	const std::uint8_t female = c.female ? 1 : 0; // the file's own sex, not makeFighter's roll
+	// A rolled template look follows the final sex (a stored body or an animal has no sliders and keeps none; k16.6.891).
+	if (female != f.look.female && entryState != 0 && !f.look.sliders.empty())
+	{
+		f.look.female = female;
+		if (const RaceCombat* race = data.race(f.raceSid))
+			CombatData::rollSliders(f, *race, entryState);
+	}
+	f.look.female = female;
 	if (c.age >= 0.0)
 	{
 		const double from = f.bodyScale();
@@ -688,12 +700,13 @@ Placed apply(Simulation& sim, const kdata::GameData& gd, const CombatData& data,
 		// Task CC: the character's stable dice identity, the file's own per-character spawn value (the build rng before makeFighter
 		// advances it), not its entity Id: an unrelated entity spawned first moves every Id and used to re-roll the whole fight.
 		const std::uint64_t dice = splitMix64(rng);
+		const std::uint64_t entry = rng == 0 ? 1 : rng;
 		state::Fighter f = data.makeFighter(gd, c.templateSid, c.race, rng, squad != squadOf.end() ? squad->second->templateSid : std::string());
 		f.diceSeed = dice;
 		f.playerControlled = c.player;
 		f.yaw = c.yaw;
 		std::vector<Item> carried;
-		applyChar(gd, data, c, f, carried, unmapped);
+		applyChar(gd, data, c, f, carried, unmapped, entry);
 
 		// On the navmesh's nearest walkable ground, from the saved height; open ground takes the terrain's height like a step does
 		// (Simulation::placeOnGround).
@@ -863,6 +876,20 @@ Placed apply(Simulation& sim, const kdata::GameData& gd, const CombatData& data,
 	{
 		if (!sim.scenarioTownToPlayer(t.name, file.centreX, file.centreZ))
 			throw std::runtime_error("scenario: town `" + t.name + "` is not in the world or the file has no player faction");
+	}
+	if (!file.research.empty())
+	{
+		std::vector<std::string> sids;
+		for (const Research& r : file.research)
+			sids.push_back(r.sid);
+		const std::vector<std::string> bad = sim.scenarioResearch(sids);
+		if (!bad.empty())
+		{
+			std::string list;
+			for (const std::string& sid : bad)
+				list += (list.empty() ? "" : ", ") + sid;
+			throw std::runtime_error("scenario: research is not a live RESEARCH record, or the file has no player faction: " + list);
+		}
 	}
 	for (const Container& c : file.containers)
 	{

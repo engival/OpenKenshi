@@ -3402,15 +3402,19 @@ void Session::writeAppearance(RecordWriter& out, std::uint64_t tick, const Comba
 	out.strid("hairColour", made.hairColour.empty() ? 0 : sid(made.hairColour));
 	out.f32("skinTone", static_cast<float>(made.skin));
 	// body: the creator's slider values by name, then "Idle stance" (1..N, the creator's stance slider; no field of its own).
-	out.list("body", (made.custom ? made.sliders.size() + 1 : 0) + 1 + (fighter.animal ? 2 : 1), 8);
-	if (made.custom)
+	out.list("body", (fighter.animal ? 0 : made.sliders.size()) + (made.custom ? 1 : 0) + 1 + (fighter.animal ? 2 : 1), 8);
+	if (!fighter.animal)
 	{
+		// every human sends every slider it holds (the creator's, or the template roll saved at creation, kenshi-k16.6.885); an absent key is the race mid
 		for (const state::LookSlider& slider : made.sliders)
 		{
 			out.item();
 			out.strid("key", strings_.intern(4, slider.name));
 			out.f32("value", static_cast<float>(slider.value));
 		}
+	}
+	if (made.custom)
+	{
 		out.item();
 		out.strid("key", strings_.intern(4, "Idle stance"));
 		out.f32("value", static_cast<float>(made.stance));
@@ -3472,11 +3476,8 @@ void Session::writeDynamic(RecordWriter& out, std::uint64_t tick, const CombatAr
 		flags |= kFlagBlockMode;
 	if (fighter.sneak)
 		flags |= kFlagStealth;
-	// A fighter strolling on a non-urgent goal moves at the walk speed (gaitOf), so the wire says Walk: the client picks its clip from these.
-	const std::uint32_t wireMode = fighter.strolling ? 0u : static_cast<std::uint32_t>(fighter.moveMode) & 3u;
-	if (wireMode != 0)
-		flags |= kFlagRun;
-	flags |= wireMode << kFlagSpeedModeShift;
+	// A fighter strolling on a non-urgent goal (or a follower of a walking leader) shows the walk (animWalk): the client picks its clip from these.
+	flags |= speedModeFlags(fighter);
 	if (fighter.hold)
 		flags |= kFlagHold;
 	if (fighter.passive)

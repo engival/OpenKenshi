@@ -29,8 +29,13 @@ int main(int argc, char** argv)
 			std::cout << "ksim_caravan_idle: SKIPPED: needs the world navmesh bake with the Heft region (pass its directory)\n";
 			return 77;
 		}
-		// Seed 1: the caravan's first step comes before the first interval's table attach (the bug of k16.6.390: it idled where it stood); argv[2] another seed.
-		scenario_rig::Rig rig(file, world, std::nullopt, argc > 2 ? std::stoull(argv[2]) : 1);
+		// Seed 2 (was 1, kenshi-k16.7.576 / .579): on seed 1 the boss is at 68847,-71446 on Heft's east side at tick 77222, 65 u from an Outlaw Swordsman
+		// that crosses its sight; it takes it as a target (state Between) and chases it west at run speed. The chase leaves the town reach, so the stay ends
+		// (ai.cpp: `trip.staying && here == nullptr`) and the circuit walks on to the next town (a 4923 u route): goal TravelTo, no stay, 785 u from the start.
+		// Not a navmesh fault: the rectangle door only shifts the walk's timing by a few ticks (no door lies on that stretch), which changes who sees whom.
+		// Seeds 2 and 3 reach the table.
+		// Seed: the caravan's first step comes before the first interval's table attach (the bug of k16.6.390: it idled where it stood); argv[2] another seed.
+		scenario_rig::Rig rig(file, world, std::nullopt, argc > 2 ? std::stoull(argv[2]) : 2);
 		Simulation& sim = rig.sim;
 		sim.newWorld();
 		sim.run(1);

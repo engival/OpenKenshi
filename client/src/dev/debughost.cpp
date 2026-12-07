@@ -882,6 +882,24 @@ bool dumpOp(const Context& cx, const std::vector<std::string>& a)
 			if (ch.cur.flags & simlink::kMounted) { snprintf(mounted, sizeof mounted, " MOUNTED turret %llu", (unsigned long long)ch.cur.turret); }
 			strncat(mounted, machine, sizeof mounted - strlen(mounted) - 1);
 			printf("char %llu \"%s\" race %s (%s) flags 0x%x%s%s%s at %.0f %.0f %.0f building %llu floor %d yaw %.2f severed 0x%x%s\n", (unsigned long long)id, sim.decoder().str(ch.look.name).c_str(), sim.decoder().str(ch.look.race).c_str(), chars.nameOf(sim.decoder().str(ch.look.race)).c_str(), ch.cur.flags, ch.cur.flags & simlink::kHostile ? " HOSTILE" : "", ch.cur.flags & simlink::kIndoors ? " INDOORS" : "", mounted, at[0], at[1], at[2], (unsigned long long)ch.cur.building, (int)ch.cur.floor, ch.cur.yaw, med == sim.decoder().medical.end() ? 0 : med->second.severed, rest);
+			{
+				// every human's editor sliders from the wire (k16.2.551): the decoded values against the race + sex mids, and the body box's k
+				const std::string raceName = chars.nameOf(sim.decoder().str(ch.look.race));
+				const std::pair<float, float> mid = chars.sliderMids(raceName, ch.look.sex != 0);
+				float wh = -1, wl = -1;
+				std::string list;
+				int n = 0;
+				for (const auto& [key, val] : ch.look.body)
+				{
+					const std::string& kn = sim.decoder().str(key);
+					if (kn == "muscle" || kn == "skinny" || kn == "scale" || kn == "age") { continue; }
+					n++;
+					if (kn == "Height") { wh = val; } else if (kn == "Leg length") { wl = val; }
+					if (kn == "Height" || kn == "Leg length" || kn == "Age" || kn == "Posture") { char t[64]; snprintf(t, sizeof t, " %s %g", kn.c_str(), val); list += t; }
+				}
+				printf("  sliders %d on the wire:%s | race+sex mid Height %g Leg length %g | k %.3f (mid k %.3f)%s\n", n, list.c_str(), mid.first, mid.second, sim.bodyK(id),
+					chars.hullHeightFactor(raceName, ch.look.sex != 0, -1, -1), n ? "" : " (none: all at the mids)");
+			}
 			if (float bs = 0; sim.bodyScale(id, &bs)) { printf("  body scale %.3f (CHAR_APPEARANCE) hull %.2f %.2f %.2f\n", bs, hull[0], hull[1], hull[2]); }
 			const auto cs = sim.decoder().charStats.find(id);
 			if (cs != sim.decoder().charStats.end())

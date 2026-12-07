@@ -211,6 +211,8 @@ struct InteractTarget
 	double reachStopped = kInteractReach;
 	// How far above or below the target the actor may stand (a producer's arrival is horizontal only, kinspect item59 MQ9).
 	double reachY = kInteractReachY;
+	// A door's pivot reach for a player's open / close order (rwh.217: 45 u gate leaf, 25 u house door, x 2 stopped, |dy| < 130; 0 = none).
+	double pivotReach = 0.0;
 	// A producer's collision bounds (xz), all 0 = none: standing inside them x 1.2 about their centre also counts as arrived (MQ9:
 	// the iron deposit's use range 50 to the origin lies inside its own rock).
 	double boxMinX = 0.0;
@@ -257,6 +259,11 @@ struct InteractTarget
 		return kind == InteractKind::Container ? nearEnough(who.x, who.y, who.z, kArriveContainer) : within(who);
 	}
 };
+
+// The reach of a player's OPEN_DOOR / CLOSE_DOOR order (rwh.217, kenshi-k16.6.794): xz centre to the leaf pivot under pivotReach (x 2 once
+// stopped), |dy| < kDoorOrderReachY. Never for a lock (the lock orders walk to the stand point). False for any other target or order.
+inline constexpr double kDoorOrderReachY = 130.0;
+bool doorOrderArrived(const InteractTarget& target, const state::Fighter& who, std::uint8_t action, std::uint8_t flags);
 
 // The door, ground item or fighter with this id; kind None if there is none.
 // `sim`: resolves a bed's site id (routines::siteId); null in the callers that never see one.

@@ -1,0 +1,10 @@
+# build_site (kenshi-5awtn.8): the player alone on open ground (the cage_outdoor spot, no town in range) with five Building Materials in the pack, the
+# Small Shack's whole need (T = 5). tools/build_place_check.sh's third run places a Small Shack ~140 u away and Confirms: the character walks over,
+# adds the materials and builds, so the site's progress rises.
+KSCEN 2
+scenario title=Build%20site setup=The%20player%20alone%20on%20open%20ground%20with%20five%20building%20materials. look_for=Place%20a%20Small%20Shack%20nearby%20and%20confirm%3A%20the%20character%20walks%20over%20and%20builds%20it. bead=kenshi-5awtn.8 metrics=fight_s
+source save=playtest game=1.0.68 radius=150 centre=81808,46963 leader=Wanderer
+clock day=1 hour=11 minute=0
+squad id=1 name=Wanderer faction=204-gamedata.base player=1 money=0
+char id=1 squad=1 name=Wanderer template=1533662-rebirth.mod faction=204-gamedata.base x=81780 y=1000 z=46940 yaw=0 leader=1 player=1 chase=1 ranged=1
+item char=1 sid=580-gamedata.base qty=5

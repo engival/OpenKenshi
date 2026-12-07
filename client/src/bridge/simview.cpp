@@ -641,7 +641,14 @@ Characters::Spec SimView::specOf(uint64_t id, const Characters& chars, bool low)
 	{
 		const std::string k = dec_.str(key);
 		if (k == "muscle") { s.muscle = val; haveMuscle = true; }
+		else if (k == "skinny") {}	// not drawn yet (not this item's scope)
 		else if (k == "scale" && val > 0.01f) { s.scale = val; }	// animals only (SIMLINK "Body keys"): the final body size, no race base size on top
+		else if (k == "age") {}	// an animal's growth stage; no editor slider
+		else if (k == "Posture") { s.posture = val; }	// the posture sliders are Spec fields (the posture clips), not shape values
+		else if (k == "Shoulder set") { s.shoulderSet = val; }
+		else if (k == "Neck position") { s.neckPosition = val; }
+		else if (k == "Idle stance") {}	// a custom character's stance: the creator's, not a body shape
+		else { s.shape.push_back({ k, val }); }	// every human's editor slider (k16.6.885): an absent one stays at the race xml's mid (Characters::add)
 	}
 	if (!haveMuscle && warnedNoMuscle_.insert(id).second) { fprintf(stderr, "kclient: ERROR: character %llu's CHAR_APPEARANCE has no body key \"muscle\" (old server?): Spec::muscle stays 0, the body is drawn at the wrong size\n", (unsigned long long)id); }
 	return s;

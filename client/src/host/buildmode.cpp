@@ -79,7 +79,7 @@ buildlimits::Rec recOf(const std::string& sid)
 	buildlimits::Rec r;
 	const auto b = app.buildRecs.find(sid);
 	if (b == app.buildRecs.end()) { return r; }	// the schema defaults
-	r.maxSlopeDeg = b->second.maxSlope; r.matchSlope = b->second.matchSlope; r.tol = b->second.tolerance; r.scale = b->second.scale;
+	r.maxSlopeDeg = b->second.maxSlope; r.matchSlope = b->second.matchSlope || b->second.insideClass; r.tol = b->second.tolerance; r.scale = b->second.scale;
 	return r;
 }
 
@@ -154,7 +154,17 @@ const char* reasonText(const std::string& r)
 	return "That cannot be built here.";	// OURS
 }
 
-bool softReason(const std::string& r) { return r == "too_close_town" || r == "not_your_building" || r == "must_be_inside" || r == "must_be_outside"; }
+// The ghost constructor (rwh416_build_location_rule_static.md section 1): a piece the location rule is active for (`is interior furniture` / `is node`) starts with
+// the altitude offset zeroed (and `match slope` forced, recOf); the keys can still move it afterwards
+void newGhost(const std::string& sid)
+{
+	cursorSid = sid;
+	check = {};
+	const auto b = app.buildRecs.find(sid);
+	if (b != app.buildRecs.end() && b->second.insideClass) { heightOffset = 0; }
+}
+
+bool softReason(const std::string& r) { return r == "too_close_town" || r == "not_your_building" || r == "must_be_inside" || r == "must_be_outside" || r == "incomplete_building"; }	// build20 Q6: rows 5 / 7 blue (6 as the same branch), 14 red
 
 void bump() { ghostSerial++; }
 
@@ -509,9 +519,9 @@ void update(double dt)
 	{
 		placingOn = true;
 		wantStart = false;
-		if (cursorSid != shownSid) { cursorSid = shownSid; check = {}; }
+		if (cursorSid != shownSid) { newGhost(shownSid); }
 	}
-	if (placingOn && shownSid != cursorSid && !shownSid.empty()) { cursorSid = shownSid; check = {}; }	// the < > arrows or another pick: the ghost follows
+	if (placingOn && shownSid != cursorSid && !shownSid.empty()) { newGhost(shownSid); }	// the < > arrows or another pick: the ghost follows
 	if (!placingOn) { return; }
 	const bool shift = app.keys[SAPP_KEYCODE_LEFT_SHIFT] || app.keys[SAPP_KEYCODE_RIGHT_SHIFT];
 	double turn = 0;

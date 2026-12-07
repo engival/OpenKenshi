@@ -72,6 +72,7 @@ InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* ar
 		if (instance.value != id)
 			return;
 		target = {InteractKind::Door, entity.id(), id, door.x, door.y, door.z, door.axisX, door.axisZ, door.halfLong, door.halfDeep};
+		target.pivotReach = door.gate ? 45.0 : 25.0; // UNSURE: the slab centre stands for the leaf pivot (DoorStuff+0x3b0)
 	});
 	if (target.kind != InteractKind::None)
 		return target;
@@ -1171,6 +1172,15 @@ double segmentSlabDistance(const state::Door& door, double ax, double az, double
 
 } // namespace
 
+bool doorOrderArrived(const InteractTarget& target, const state::Fighter& who, std::uint8_t action, std::uint8_t flags)
+{
+	if (target.kind != InteractKind::Door || target.pivotReach <= 0.0 || !who.playerControlled || (flags & kInteractFlagLock) != 0
+		|| (action != static_cast<std::uint8_t>(InteractAction::Open) && action != static_cast<std::uint8_t>(InteractAction::Close)))
+		return false;
+	const double reach = who.walking() ? target.pivotReach : 2.0 * target.pivotReach;
+	return std::hypot(who.x - target.x, who.z - target.z) < reach && std::fabs(who.y - target.y) < kDoorOrderReachY;
+}
+
 Route routeToInteract(const MeshNavigator& nav, const state::Fighter& who, const InteractTarget& target, std::uint8_t action, bool planned,
 	Body body)
 {
@@ -1384,7 +1394,7 @@ void Simulation::stepOrderQueues()
 					return navigation_->routeFrom({fighter.x, fighter.y, fighter.z}, next.x, next.z, next.y, false, body(fighter));
 				const InteractTarget target = findInteractTarget(ecs, combat_.get(), next.target, this);
 				if (target.kind == InteractKind::None || !checkInteract(ecs, *combat_, id, target, next.action, next.flags, gameData_.get(), this).empty()
-					|| target.arrived(fighter))
+					|| target.arrived(fighter) || doorOrderArrived(target, fighter, next.action, next.flags))
 					return Route{true};
 				return routeToInteract(*navigation_, fighter, target, next.action, false, body(fighter));
 			}();
@@ -1879,7 +1889,7 @@ bool Simulation::orderShutDoor(std::uint64_t actor, std::uint64_t door, DoorSide
 		return false;
 	std::vector<state::RoutePoint> points;
 	bool approach = false;
-	if (!target.within(*f))
+	if (!target.within(*f) && !doorOrderArrived(target, *f, action, flags))
 	{
 		if (navigation_ == nullptr)
 			return false; // no mesh to route on; a door within reach needs none
@@ -2559,6 +2569,20 @@ void Simulation::stepInteractions()
 				}
 			}
 		}
+		if (fighter.walking() && !actor.has<state::DoorStep>()
+			&& (task.action == static_cast<std::uint8_t>(InteractAction::Open) || task.action == static_cast<std::uint8_t>(InteractAction::Close)))
+		{
+			// The player's door order's walk ends at the reach (rwh.217), not at the door: the move step ends on the first tick the close's own
+			// precondition holds, and the close stops the mover.
+			const InteractTarget now = findInteractTarget(ecs, combat_.get(), task.target, this);
+			if (doorOrderArrived(now, fighter, task.action, task.flags))
+			{
+				state::Fighter* walker = combat_->find(members[i].id);
+				walker->clearRoute();
+				walker->forwardSpeed = 0.0;
+				walker->lateralSpeed = 0.0;
+			}
+		}
 		if (fighter.walking() || actor.has<state::DoorStep>())
 		{
 			// A walk that goes nowhere ends the order (the bounded-ticks rule: no layer reaches a terminal state, an interact always ends with
@@ -2615,7 +2639,7 @@ void Simulation::stepInteractions()
 			finish(InteractEvent::kRefused);
 			continue;
 		}
-		if (!target.arrived(fighter))
+		if (!target.arrived(fighter) && !doorOrderArrived(target, fighter, task.action, task.flags))
 		{
 			// A producer Use whose walk ended out of reach: the move failed (Task_Move::onMoveFailedOrGiveUp, move_unreachable.md): the deposit is
 			// blocked for this member like a capture walk's body (k16.6.702; stepWorldTasks re-arms it while it stays unreachable).

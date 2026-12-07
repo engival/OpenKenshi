@@ -198,7 +198,7 @@ static const dev::BuildHooks& build_hooks()
 		k.records = []
 		{
 			std::vector<dev::BuildHooks::Rec> r;
-			for (const auto& [sid, b] : app.buildRecs) { r.push_back({ sid, b.name, b.category, b.group.empty() ? b.name : b.group, b.materials }); }
+			for (const auto& [sid, b] : app.buildRecs) { r.push_back({ sid, b.name, b.category, b.group.empty() ? b.name : b.group, b.materials, b.insideClass, b.outsideClass, b.createsTown, std::any_of(app.sim.decoder().unlocked.begin(), app.sim.decoder().unlocked.end(), [&](uint32_t u) { return app.sim.decoder().str(u) == sid; }) }); }
 			return r;
 		};
 		k.pick = [](const std::string& category, const std::string& group, int step) { app.buildCategory = category; app.buildGroup = group; app.buildStep = step; buildmode::want(); };

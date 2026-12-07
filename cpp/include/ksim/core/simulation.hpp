@@ -1197,6 +1197,9 @@ public:
 	// origin, `stayTicks` / `retreatTicks`, the campaign) and records the raid in `factionSid`'s FactionAI, so the group layer marches the force
 	// and the faction layer follows it. False (nothing changed) when the town, faction or a squad is missing.
 	bool scenarioTownToPlayer(const std::string& townName, double x, double z);
+	// KSCEN `research`: the sids join the first player faction's completed research (after its start set, no duplicates). Returns the sids that are no
+	// live RESEARCH record (all sids when there is no player faction); those are not added.
+	std::vector<std::string> scenarioResearch(const std::vector<std::string>& sids);
 	bool scenarioRaid(const std::string& factionSid, const std::string& campaignSid, const std::string& townName, double x, double z,
 		const std::vector<flecs::entity>& squads, std::uint64_t stayTicks, std::uint64_t retreatTicks);
 	// A token squad of a SQUAD_TEMPLATE, its members drawn from the template as the default world's spawner does (SquadBuilder) with `seed`: the platoon
@@ -2187,6 +2190,8 @@ private:
 	// After the jobs (buildings.cpp): every unfinished site gains HP from its builders, up to what its delivered materials allow.
 	void stepConstruction();
 	std::string judgeBuild(const BuildOrder& order, struct BuildJudge& judge) const;
+	// buildings.cpp: the town test and the original's location rule (inside / outside, host built, ownership); "" or the first failing reason.
+	std::string judgeLocation(const kdata::Record& record, const BuildOrder& order, struct BuildJudge& judge) const;
 	// The derived footprint data the placement tests read, built on first use (null without game data).
 	std::shared_ptr<struct BuildingGeometry> buildingGeometry() const;
 public:

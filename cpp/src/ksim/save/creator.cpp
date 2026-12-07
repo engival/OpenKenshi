@@ -57,7 +57,12 @@ std::vector<EditorSlider> readRanges(const std::string& path, bool female)
 		if (const std::size_t cat = xml.rfind("<Category name=\"", at); cat != std::string::npos && cat > xml.rfind("<Config ", at))
 			slider.category = xml.substr(cat + 16, xml.find('"', cat + 16) - cat - 16);
 		const std::string mid = attr("mid");
-		slider.mid = mid.empty() ? std::round(slider.min + (slider.max - slider.min) * 0.5f) : static_cast<float>(std::atof(mid.c_str()));
+		slider.mid = mid.empty() ? std::round(slider.min + (slider.max - slider.min) * 0.5f)
+			: std::clamp(static_cast<float>(std::atof(mid.c_str())), slider.min, slider.max);
+		const std::string group = attr("random_group");
+		slider.group = group.empty() ? -1 : std::atoi(group.c_str());
+		const std::string variation = attr("random_variation");
+		slider.variation = std::round((slider.max - slider.min) * (variation.empty() ? 0.2f : static_cast<float>(std::atoi(variation.c_str())) * 0.01f));
 		out.push_back(std::move(slider));
 	}
 	return out;
@@ -175,6 +180,29 @@ private:
 };
 
 } // namespace
+
+std::vector<EditorSlider> editorSliders(std::string_view dataDir, const std::string& editorLimits, bool female)
+{
+	static std::mutex lock;
+	static std::map<std::string, std::vector<EditorSlider>> cache;
+	if (editorLimits.empty())
+		return {};
+	const std::string path = editorFile(dataDir, editorLimits);
+	const std::string key = path + (female ? "|F" : "|M");
+	const std::lock_guard<std::mutex> guard(lock);
+	const auto found = cache.find(key);
+	if (found != cache.end())
+		return found->second;
+	return cache.emplace(key, readRanges(path, female)).first->second;
+}
+
+float editorMid(const std::vector<EditorSlider>& sliders, std::string_view name)
+{
+	for (const EditorSlider& s : sliders)
+		if (s.name == name)
+			return s.mid;
+	return 100.0f;
+}
 
 SkinPalette skinPalette(std::string_view dataDir, const std::string& editorLimits, bool female)
 {

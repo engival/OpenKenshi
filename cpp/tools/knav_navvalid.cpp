@@ -53,7 +53,7 @@
 namespace
 {
 constexpr double kBody = 4.0, kReach = 6.0, kReachY = 6.0, kSnap = 12.0, kGateStep = 10.0;
-constexpr double kWallLo = 10.0, kWallHi = 70.0, kWallStep = 8.0, kWallReach = 240.0, kWallLevel = 12.0, kWallAcross = 14.0, kWingNear = 30.0, kWalkDetour = 1.6, kWalkSlack = 40.0;
+constexpr double kWallLo = 10.0, kWallTopSpan = 400.0, kWallStep = 8.0, kWallReach = 240.0, kWallLevel = 12.0, kWallAcross = 14.0, kWingNear = 30.0, kWalkDetour = 1.6, kWalkSlack = 40.0;
 // a wall top's farthest sample can sit at the tip of a top narrower than the body: the route ends where the 4 u body fits, up to kBody short of it,
 // on top of kReach's own slack (kenshi-k16.7.527: 9 ours-only sides ended 6.1 - 8.8 u short; the shipped navtiles end 6.2 - 6.3 u short at such tips)
 constexpr double kTipReach = kReach + kBody;
@@ -429,7 +429,7 @@ int main(int argc, char** argv)
 					if (!town.gateNoDoor[gi]) expect(1, "gate_out_reaches_door", town.gateOut[gi], d, "open", true);
 			// Level 1, from the ground up: the wall walk reaches a gate's wings and runs on (kenshi-k16.7.474, the Defensive Gate III at Dust King Tower: its wing
 			// tops had no faces and the walk stopped 90 - 170 u short of the gate). Along the door slab, either side of the door polygons' centre, the mesh points
-			// between kWallLo and kWallHi above the door floor (each side, every kWallStep u out to kWallReach) are that side's wall top. A side with a wall top
+			// that are top faces (kTopFlag) at least kWallLo above the door floor (each side, every kWallStep u out to kWallReach) are that side's wall top. A side with a wall top
 			// within reach must have one within kWingNear of the slab's end (the wing), and the first must join the farthest one at its level over a route no
 			// longer than kWalkDetour times the straight way plus kWalkSlack. A side with no wall top within reach has no wall walk: no case.
 			for (std::size_t i = 0; i < town.gateKeys.size(); ++i)
@@ -442,9 +442,17 @@ int main(int argc, char** argv)
 					for (double d = kWallStep; d <= kWallReach; d += kWallStep)
 					{
 						const double sign = side == 0 ? -1.0 : 1.0;
-						const knav::Point at{ static_cast<float>(c[0] + fp.axisX * d * sign), static_cast<float>(c[1] + (kWallLo + kWallHi) * 0.5), static_cast<float>(c[2] + fp.axisZ * d * sign) };
+						const knav::Point at{ static_cast<float>(c[0] + fp.axisX * d * sign), c[1] + static_cast<float>(kWallLo), static_cast<float>(c[2] + fp.axisZ * d * sign) };
+						// the wall's own top: a polygon the bake tagged kTopFlag (not interior), at least kWallLo above the door floor, no upper bound on the height
 						knav::PolyLoc hit;
-						if (!m.query->locate(at, { static_cast<float>(kWallAcross), static_cast<float>((kWallHi - kWallLo) * 0.5), static_cast<float>(kWallAcross) }, hit)) continue;
+						const bool found = m.query->locateWhere(at, { static_cast<float>(kWallAcross), static_cast<float>(kWallTopSpan), static_cast<float>(kWallAcross) }, [&](knav::PolyLoc& loc)
+						{
+							const dtMeshTile* tile = dt.getTileAt(loc.tileX, loc.tileZ, 0);
+							if (!tile || loc.point[1] < c[1] + kWallLo) return false;
+							const unsigned short flags = tile->polys[loc.poly].flags;
+							return (flags & knav::kTopFlag) != 0 && (flags & knav::kInteriorFlag) == 0;
+						}, hit);
+						if (!found) continue;
 						Walk& w = walk[side];
 						if (!w.any) { w.first = hit; w.firstAt = d; w.any = true; }
 						else if (std::fabs(hit.point[1] - w.first.point[1]) <= kWallLevel) w.last = hit;
@@ -471,8 +479,14 @@ int main(int argc, char** argv)
 						for (std::size_t k = 1; k < plan.points.size(); ++k)
 							length += std::hypot(plan.points[k][0] - plan.points[k - 1][0], plan.points[k][2] - plan.points[k - 1][2]);
 						reached = plan.found && !plan.points.empty() && std::hypot(plan.points.back()[0] - last.point[0], plan.points.back()[2] - last.point[2]) < kTipReach;
+						if (std::getenv("KNAV_ROUTE_POINTS") != nullptr)
+							for (const knav::Point& q : plan.points)
+								std::fprintf(stderr, "wallpoint %s %s %.1f %.1f %.1f\n", town.gateNames[i].c_str(), sideName, q[0], q[1], q[2]);
 					}
 					const bool bad = !near || !reached || length > kWalkDetour * straight + kWalkSlack;
+					if (std::getenv("KNAV_ROUTE_POINTS") != nullptr) // dev aid: what the wall walk measured
+						std::fprintf(stderr, "wallwalk %s %s centre %.1f %.1f %.1f axis %.3f %.3f half %.1f first %.1f %.1f %.1f at %.0f last %.1f %.1f %.1f reached %d length %.0f\n", town.gateNames[i].c_str(), sideName,
+							c[0], c[1], c[2], fp.axisX, fp.axisZ, fp.halfLong, first.point[0], first.point[1], first.point[2], firstAt, last.point[0], last.point[1], last.point[2], reached ? 1 : 0, length);
 					count(1, "gate_wall_walk", bad);
 					if (bad)
 					{

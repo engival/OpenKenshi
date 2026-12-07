@@ -67,6 +67,36 @@ bool Simulation::scenarioTownToPlayer(const std::string& townName, double x, dou
 	return true;
 }
 
+std::vector<std::string> Simulation::scenarioResearch(const std::vector<std::string>& sids)
+{
+	// The faction completedResearch() reads: the lowest Id among the player factions.
+	flecs::entity first;
+	std::uint64_t lowest = 0;
+	ecsMutable().each([&](flecs::entity entity, const state::Id& id, const state::PlayerFaction&)
+	{
+		if (lowest == 0 || id.value < lowest)
+		{
+			lowest = id.value;
+			first = entity;
+		}
+	});
+	if (!first || gameData_ == nullptr)
+		return sids;
+	state::PlayerFaction faction = *first.get<state::PlayerFaction>();
+	const std::int32_t researchType = kworld::itemTypeByName("RESEARCH");
+	std::vector<std::string> bad;
+	for (const std::string& sid : sids)
+	{
+		const kdata::Record* record = gameData_->find(sid);
+		if (record == nullptr || record->type != researchType || record->boolOr("REMOVED", false))
+			bad.push_back(sid);
+		else if (std::find(faction.research.begin(), faction.research.end(), sid) == faction.research.end())
+			faction.research.push_back(sid);
+	}
+	first.set<state::PlayerFaction>(std::move(faction));
+	return bad;
+}
+
 bool Simulation::scenarioRaid(const std::string& factionSid, const std::string& campaignSid, const std::string& townName, double x, double z,
 	const std::vector<flecs::entity>& squads, std::uint64_t stayTicks, std::uint64_t retreatTicks)
 {

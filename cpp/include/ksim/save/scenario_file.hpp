@@ -173,6 +173,13 @@ struct Raid
 	double retreat = 5.0;
 };
 
+// `research` (KSCEN 2): one RESEARCH record the player faction has completed at start, on top of its start set (Simulation::scenarioResearch), so the
+// BUILDING records it enables pass the build-order unlock check. One line per record, repeatable.
+struct Research
+{
+	std::string sid;
+};
+
 struct File
 {
 	std::string path;
@@ -196,6 +203,7 @@ struct File
 	std::vector<Town> towns;
 	std::vector<Container> containers;
 	std::vector<Raid> raids;
+	std::vector<Research> research;
 	// The playtest header (record `scenario`, task CE, docs/reference/PLAYTEST.md 1): the line the client's Scenarios window shows and the
 	// metrics the run reports. Absent in a fixture file. A playtest scenario is `scenarios/<name>.kscen`; the name is the file's stem.
 	std::string title;
@@ -211,7 +219,8 @@ struct File
 // Applies one saved character onto `f`, a Fighter built from its template: name, sex, stats, the equipment on the body, limbs, blood and modes (the
 // mapping of SCENARIO_IMPORT.md; the save importer uses it for every member). What the character carries in its pack goes to `carried`; modes the sim
 // has no counterpart for are noted in `unmapped`. Position, team and squad are the caller's. Throws on a limb the race does not have.
-void applyChar(const kdata::GameData& gd, const CombatData& data, const Char& c, state::Fighter& f, std::vector<Item>& carried, std::set<std::string>& unmapped);
+void applyChar(const kdata::GameData& gd, const CombatData& data, const Char& c, state::Fighter& f, std::vector<Item>& carried, std::set<std::string>& unmapped,
+	std::uint64_t entryState = 0);
 // Adds the carried items (applyChar's `carried`) to `pack` as unplaced entries; the caller settles the grid.
 void addCarried(state::Inventory& pack, const kdata::GameData& gd, const std::vector<Item>& carried);
 

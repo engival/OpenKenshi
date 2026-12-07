@@ -565,7 +565,7 @@ void Characters::hull(const std::string& race, float out[3]) const
 	for (int k = 0; k < 3; k++) { out[k] = h[k]; }
 }
 
-float Characters::hullHeightFactor(const std::string& race, bool female, float wireHeight, float wireLeg) const
+std::pair<float, float> Characters::sliderMids(const std::string& race, bool female) const
 {
 	const std::string key = folded(race) + (female ? "|f" : "|m");
 	auto it = sliderMidCache_.find(key);
@@ -586,7 +586,13 @@ float Characters::hullHeightFactor(const std::string& race, bool female, float w
 		}
 		it = sliderMidCache_.emplace(key, mid).first;
 	}
-	const float h = wireHeight >= 0 ? wireHeight : it->second.first, l = wireLeg >= 0 ? wireLeg : it->second.second;
+	return it->second;
+}
+
+float Characters::hullHeightFactor(const std::string& race, bool female, float wireHeight, float wireLeg) const
+{
+	const std::pair<float, float> mid = sliderMids(race, female);
+	const float h = wireHeight >= 0 ? wireHeight : mid.first, l = wireLeg >= 0 ? wireLeg : mid.second;
 	return h * 0.01f + l * 0.01f - 1.0f;
 }
 

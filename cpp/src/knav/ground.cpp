@@ -388,6 +388,18 @@ public:
 					out.push_back({ P_[t.v[0]], P_[t.v[1]], P_[t.v[2]] });
 		}
 		prm_.onStage(stage, out);
+		if (prm_.stageTops && std::string(stage) != "tops" && !topPolys_.empty())
+		{
+			out.clear();
+			for (const std::vector<int>& p : topPolys_)
+			{
+				Params::Poly q;
+				for (const int v : p)
+					q.push_back(P_[v]);
+				out.push_back(std::move(q));
+			}
+			prm_.onStage("+tops", out);
+		}
 	}
 	std::vector<Params::Poly> gridAll_, slopeDropped_;	// debug (onStage): build's every grid triangle and the ones the slope test dropped
 
@@ -5279,6 +5291,67 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 						c.paired = false;
 					}
 	}
+	// The open edges of the tops and door faces (kenshi-ffmi.55): a ground edge that lies on one is unpaired until the weld, and the weld pairs the two
+	// only when their corners agree in height. Where such a ground edge crosses a tile line its corner takes that edge's height, not the ground's
+	// (a gate's door face beside the ground the gate no longer carves: the two were 0.125 u apart on the tile line and stayed walls).
+	struct OtherEdge
+	{
+		std::array<double, 3> a, b;
+	};
+	std::vector<OtherEdge> others;
+	std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> otherCells;
+	constexpr double kOtherCell = 8;
+	if (groundY)
+		for (const native::Face& f : m.faces)
+		{
+			if (!f.top && f.data != 4 && f.data != 5)
+				continue;
+			for (std::uint32_t k = 0; k < f.numEdges; ++k)
+			{
+				const native::Edge& e = m.edges[f.startEdge + k];
+				if (e.linked || e.oppositeFace >= 0)
+					continue;
+				const std::array<double, 3>& A = m.vertices[e.a], & B = m.vertices[e.b];
+				for (std::int64_t cx = (std::int64_t)std::floor(std::min(A[0], B[0]) / kOtherCell); cx <= (std::int64_t)std::floor(std::max(A[0], B[0]) / kOtherCell); ++cx)
+					for (std::int64_t cz = (std::int64_t)std::floor(std::min(A[2], B[2]) / kOtherCell); cz <= (std::int64_t)std::floor(std::max(A[2], B[2]) / kOtherCell); ++cz)
+						otherCells[cellKeyOf(cx, cz)].push_back((std::uint32_t)others.size());
+				others.push_back({ A, B });
+			}
+		}
+	// The corners of the ground's own faces (no top; a door painted on the ground is the ground's), and the rule for a ground face's edge with one in
+	// its way (kenshi-ffmi.55): the edge is led through that corner itself up to `layer` off its own height, not `meet`. Both are the one ground sheet, and the simplifier leaves a long
+	// ground edge that far off the corners beside it; a second corner on the point at the edge's height left the faces round it unpaired (a gate's
+	// door face corner on a 30 u ground edge, 0.106 u over it: three faces met there on two corners).
+	std::vector<std::uint8_t> groundCorner(m.vertices.size(), 0);
+	if (groundY)
+		for (std::uint32_t fi = 0; fi < m.faces.size(); ++fi)
+			if (!m.faces[fi].top)
+				for (std::uint32_t k = 0; k < m.faces[fi].numEdges; ++k)
+					groundCorner[m.edges[m.faces[fi].startEdge + k].a] = 1;
+	const auto meetOf = [&](std::uint32_t face, std::uint32_t corner) { return corner < groundCorner.size() && groundCorner[corner] && !m.faces[face].top ? layer : meet; };
+	// the height of such an edge at a point on it (within a lattice step of its line, between its ends, within `layer` of `near`)
+	const auto otherAt = [&](double x, double z, double near, double& y)
+	{
+		const auto here = otherCells.find(cellKeyOf((std::int64_t)std::floor(x / kOtherCell), (std::int64_t)std::floor(z / kOtherCell)));
+		if (here == otherCells.end())
+			return false;
+		for (const std::uint32_t i : here->second)
+		{
+			const OtherEdge& o = others[i];
+			const double dx = o.b[0] - o.a[0], dz = o.b[2] - o.a[2], len2 = dx * dx + dz * dz;
+			if (len2 <= 0)
+				continue;
+			const double t = ((x - o.a[0]) * dx + (z - o.a[2]) * dz) / len2;
+			if (t < 0 || t > 1 || std::fabs((x - o.a[0]) * dz - (z - o.a[2]) * dx) > cell * std::sqrt(len2))
+				continue;
+			const double at = o.a[1] + t * (o.b[1] - o.a[1]);
+			if (std::fabs(at - near) > layer)
+				continue;
+			y = at;
+			return true;
+		}
+		return false;
+	};
 	// corners in an edge's way, until none is
 	std::map<std::array<std::int64_t, 3>, std::uint32_t> over;	// (x, z, height in 1e-3 u) -> a corner made over another, at an edge's own height
 	for (int round = 0; round < 16; ++round)
@@ -5585,7 +5658,11 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 						const double t = (double)(at.x - q[a].x) * (double)dx + (double)(at.z - q[a].z) * (double)dz;
 						if (t <= 0 || t >= len2)
 							continue;
-						const double y = onGround ? groundY((double)at.x * cell, (double)at.z * cell) : m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t / len2;
+						double y = m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t / len2;
+						if (double onOther = 0; onGround && !otherAt((double)at.x * cell, (double)at.z * cell, y, onOther))
+							y = groundY((double)at.x * cell, (double)at.z * cell);
+						else if (onGround)
+							y = onOther;
 						// (a corner the edge is already led through on this line is its crossing: the other mesh's, on a doorway edge)
 						bool have = false;
 						for (const auto& [ft, fv] : found)
@@ -5607,7 +5684,7 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 					std::uint32_t v = v0;
 					// (a corner made here on a ground edge is the ground's own height: not moved back onto the edge's plane)
 					const double y = onGround && v0 >= nv ? m.vertices[v0][1] : m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t / len2;
-					if (std::fabs(m.vertices[v0][1] - y) > meet)
+					if (std::fabs(m.vertices[v0][1] - y) > meetOf(r.face, v0))
 					{
 						const auto [it, fresh] = over.try_emplace({ q[v0].x, q[v0].z, std::llround(y * 1e3) }, (std::uint32_t)m.vertices.size());
 						if (fresh)
@@ -5700,7 +5777,7 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 				const double t = std::clamp(((double)(q[v0].x - q[a].x) * dx + (double)(q[v0].z - q[a].z) * dz) / (dx * dx + dz * dz), 0.0, 1.0);
 				const double y = m.vertices[a][1] + (m.vertices[b][1] - m.vertices[a][1]) * t;
 				std::uint32_t v = v0;
-				if (std::fabs(m.vertices[v0][1] - y) > meet)
+				if (std::fabs(m.vertices[v0][1] - y) > meetOf(r.face, v0))
 				{
 					const auto [at, fresh] = over.try_emplace({ q[v0].x, q[v0].z, std::llround(y * 1e3) }, (std::uint32_t)m.vertices.size());
 					if (fresh)
@@ -6358,7 +6435,11 @@ std::vector<Cutter> cuttersOfArea(const kworld::AreaGeometry& area, const kworld
 			for (const kworld::WorldShape& s : *b.shapes)
 				if (!s.boundary)	// a ruin's destroyed boundary cuts the interior job's floor only (rwh.350), not the ground or the ramp up to its door
 					add(s, n.buildingShapes, b.mask ? Cutter::Top::None : Cutter::Top::Zone, b.id);	// a masked building's tops are surfgen's (sections 0-6)
-		if (b.mask && !b.mask->empty())
+		// A wall gate (GatewayBuilding) gets no Interior job (rwh.402, rwh.404 Q3), so nothing gives back what a carver takes inside its mask's hull: its
+		// floor is the zone side's, a top the terrain rule trims where the ground lies over it, and the carved ground left that stretch with neither
+		// (Berserker Village's gate, sunk 1 to 2 u: the gateway bare for 16 to 28 u; kenshi-ffmi.55). No carver for it: its solids cut by the span rule
+		// and the ground stays where the floor is under it.
+		if (b.mask && !b.mask->empty() && !b.nav.wallGate)
 		{
 			// the mask is no cutter: the original's carver drops the ground whose piece centre lies in the mask's hull (rwh381)
 			Cutter c;

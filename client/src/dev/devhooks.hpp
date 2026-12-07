@@ -54,7 +54,7 @@ namespace dev
 			std::string verdict, chars;
 		};
 		struct Flat { std::string sid; size_t parts = 0; double L = 0, U = 0, tol = 0, scale = 1; std::vector<std::string> list; };
-		struct Rec { std::string sid, name, category, group; int materials = 0; };
+		struct Rec { std::string sid, name, category, group; int materials = 0; bool inside = false, outside = false, createsTown = true, unlocked = false; };
 		std::function<void()> open, confirm, undo, cancel;
 		std::function<std::vector<Rec>()> records;
 		std::function<void(const std::string& category, const std::string& group, int step)> pick;	// the window's pick and variant, placement started

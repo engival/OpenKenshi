@@ -168,21 +168,12 @@ void Simulation::dropPieces(std::uint64_t who, std::vector<state::Inventory::Ent
 
 namespace {
 
-// The victim's Forearm (slots 0, 1) or Calf (2, 3) bone size, BODY_SHAPE.md (FUN_14052e6c0): the editor sliders /100 (an unset one is the default
-// 100), R = 1 (humanoid), tW = lerp(skinny, 1, 0.7) from hunger, M1 = lerp(m, 1, 1.27) from the stat-driven muscle m (as CHAR_APPEARANCE sends it).
+// The victim's Forearm (slots 0, 1) or Calf (2, 3) bone size, BODY_SHAPE.md (FUN_14052e6c0): the editor sliders /100 (an unset one is the race editor mid, lookSlider), R = 1 (humanoid), tW = lerp(skinny, 1, 0.7) from hunger, M1 = lerp(m, 1, 1.27) from the stat-driven muscle m (as CHAR_APPEARANCE sends it).
 // Arm: Ab = Arm bulk * tW * M1, size (Ab * Fs, Hs, Ab * Fs). Leg: Lb = Legs bulk * tW * M1, g = (2 - Legs shape) * Lb * Fs, size (g, Y, g), Y = Hs + Leg length - 1.
 // UNSURE: the calf's +0x190 asymmetry = no change (no writer exists).
-std::array<double, 3> limbBoneSize(const Simulation& sim, const state::Fighter& f, std::uint64_t id, int slot)
+std::array<double, 3> limbBoneSize(const Simulation& sim, const RaceCombat* raceData, const state::Fighter& f, std::uint64_t id, int slot)
 {
-	const auto slider = [&](const char* name)
-	{
-		for (const state::LookSlider& s : f.look.sliders)
-		{
-			if (s.name == name)
-				return s.value * 0.01;
-		}
-		return 1.0;
-	};
+	const auto slider = [&](const char* name) { return lookSlider(raceData, f.look, name) * 0.01; };
 	const double tW = 1.0 - 0.3 * Simulation::bodySkinny(f.hunger);
 	const double m1 = 1.0 + (f.look.female != 0 ? 0.24 : 0.27) * sim.bodyMuscle(id); // lerp(m, 1, 1.27), female 1.24
 	const double height = slider("Height");
@@ -236,7 +227,7 @@ void Simulation::onLimbSevered(std::uint64_t who, const std::string& part, bool 
 					ground.tint.bloodR = static_cast<double>((blood >> 16) & 0xff) / 255.0;
 					ground.tint.bloodG = static_cast<double>((blood >> 8) & 0xff) / 255.0;
 					ground.tint.bloodB = static_cast<double>(blood & 0xff) / 255.0;
-					const std::array<double, 3> size = limbBoneSize(*this, f, who, slot);
+					const std::array<double, 3> size = limbBoneSize(*this, raceData, f, who, slot);
 					ground.tint.scaleX = size[1];
 					ground.tint.scaleY = size[0];
 					ground.tint.scaleZ = size[2];

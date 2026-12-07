@@ -640,7 +640,12 @@ void Simulation::runNewGame(const Command& command)
 			const bool editable = member.editable && !specs.empty();
 			state::Fighter fighter = combatData_->makeFighter(*gameData_, member.character, editable ? std::string_view(specs[i].race) : std::string_view(),
 				fighterRng, member.squadTemplate);
-			fighter.look.female = member.female;
+			if (fighter.look.female != member.female)
+			{
+				fighter.look.female = member.female;
+				if (!fighter.look.sliders.empty()) // a rolled look follows the final sex (k16.6.891); same entry state as the first roll
+					CombatData::rollSliders(fighter, *combatData_->race(fighter.raceSid), member.rng == 0 ? 1 : member.rng);
+			}
 			if (editable)
 				applySpec(fighter, specs[i], *creatorCatalog());
 			else if (!specs.empty())

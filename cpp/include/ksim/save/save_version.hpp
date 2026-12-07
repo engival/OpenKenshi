@@ -50,4 +50,7 @@ inline constexpr std::uint32_t kWalkWindowVersion = 149;
 // 150: RunStates::buildOrders (kenshi-00zbd.8; coded as 150, the lead renumbers at the merge): Simulation::buildOrders_, the running construction order of a player's 97 BUILD (task, building, start tick, warm-up progress), so a load mid-build continues. An older file loads none (the builder stands idle).
 inline constexpr std::uint32_t kBuildOrdersVersion = 150;
 
+// 151: Fighter::look.sliders of every human (kenshi-k16.6.885; coded as 151, the lead renumbers at the merge): a non-custom character holds the editor sliders rolled once at creation (as the original's Randomise). No layout change: an older file has none held and reads the race mids.
+inline constexpr std::uint32_t kLookSlidersVersion = 151;
+
 } // namespace ksim

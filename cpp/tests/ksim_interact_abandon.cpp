@@ -30,6 +30,8 @@ using namespace ksim;
 constexpr double kX = -50978.8; // open ground outside the Hub's buildings
 constexpr double kZ = 2932.48;
 constexpr double kY = 1647.0;
+// Beyond the player door order's stopped reach (rwh.217: 90 u gate, 50 u house door), so an abandoned walk is no arrival (kenshi-k16.6.794).
+constexpr double kFar = 120.0;
 
 std::string bodySid(const kdata::GameData& gd)
 {
@@ -39,7 +41,7 @@ std::string bodySid(const kdata::GameData& gd)
 	throw std::runtime_error("no CHARACTER Escaped Servant");
 }
 
-// Walks `action` towards a door 40 u away, on a world with no navmesh; returns the first event 13 result, if one came within `limit` ticks.
+// Walks `action` towards a door kFar u away, on a world with no navmesh; returns the first event 13 result, if one came within `limit` ticks.
 std::optional<std::uint8_t> run(std::uint8_t action, std::uint8_t flags, int limit, int& ticks)
 {
 	const auto gd = std::make_shared<const kdata::GameData>(kworld::loadMergedGameData(KENSHI_DATA));
@@ -57,7 +59,7 @@ std::optional<std::uint8_t> run(std::uint8_t action, std::uint8_t flags, int lim
 	f.playerControlled = true;
 	const std::uint64_t who = sim.spawnFighter(std::move(f)).get<state::Id>()->value;
 	state::Door door;
-	door.x = kX + 40.0;
+	door.x = kX + kFar;
 	door.y = kY;
 	door.z = kZ;
 	door.state = 1;
@@ -70,7 +72,7 @@ std::optional<std::uint8_t> run(std::uint8_t action, std::uint8_t flags, int lim
 	});
 	// What beginInteract does: the walk to the use point, and the task that owns it.
 	state::Fighter& walker = *fighterOf(sim, who);
-	walker.route = {{kX, kY, kZ}, {kX + 40.0, kY, kZ}};
+	walker.route = {{kX, kY, kZ}, {kX + kFar, kY, kZ}};
 	walker.routeNext = 1;
 	walker.routeSeq = 1;
 	++walker.routeVersion;

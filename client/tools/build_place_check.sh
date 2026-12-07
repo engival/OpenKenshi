@@ -136,6 +136,65 @@ cat > "$OUT/script_flat.txt" <<EOS
 EOS
 HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_flat.txt" > "$OUT/run_flat.log" 2>&1 || true
 grep -E '^build: (dump: open|chars)' "$OUT/run_flat.log" | paste - - > "$OUT/flat.txt" || true
+# fourth run (kenshi-5awtn.8): Confirm's BUILD end to end on open ground (build_site: the player alone, 3 Building Materials in the pack, no town in range): a Small
+# Shack ghost ~137 u from the character, placed, Confirm -> the character walks over, feeds its materials in and builds: the site's progress and hp rise over the run
+{
+	echo "402 set pos 81780,47150"; echo "403 set alt 200"; echo "404 set yaw 0"; echo "405 set pitch -70"
+	echo "420 build open"; echo "422 build pick Small Shack"; echo "500 mouse pos 640 360"; echo "540 build dump"
+	echo "541 mouse down left"; echo "542 mouse up left"; echo "550 build dump"; echo "560 build confirm"
+	echo "600 dump inv 51520"
+	for f in $(seq 800 400 6400); do echo "$f dump playerbuildings"; done
+	echo "6500 dump inv 51520"
+	echo "7100 set pos 81780,47170"; echo "7101 set alt 150"; echo "7102 set pitch -50"	# north of the site: heading N looks toward -z, onto it
+	echo "7110 screenshot $OUT/11_site_part_built.png"; echo "7200 quit"
+} > "$OUT/script_site.txt"
+HEADLESS_TIMEOUT=900 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/build_site.kscen" -- --debug --play build_site --script "$OUT/script_site.txt" > "$OUT/run_site.log" 2>&1 || true
+grep -E '^(build:|inv |pbuilding .*TwoStorey)' "$OUT/run_site.log" > "$OUT/site.txt" || true
+# fifth run (kenshi-5awtn.16): furniture as the original's location rule, the sim judging. The records are the data's classes (BUILDING `is interior furniture` /
+# `is exterior furniture` / `is node`, as `build list` prints them), never a list here: the first unlocked piece that is inside only, the first unlocked one that is
+# either and creates no player town. Open ground away from towns, a Hub ruin (the Hub's ruined Storm House, -51192 3192), an intact foreign Hub building (its Storm House,
+# -51181 2639). The camera stands 75 u south of the spot (alt 200 pitch -70 looks toward -z).
+printf '421 build open\n430 build list\n440 quit\n' > "$OUT/script_list.txt"
+HEADLESS_TIMEOUT=300 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_list.txt" > "$OUT/run_list.log" 2>&1 || true
+grep '^build: list:' "$OUT/run_list.log" > "$OUT/list.txt" || true
+pickclass() { python3 -I - "$OUT/list.txt" "$1" <<'EOP'
+import re, sys
+for l in open(sys.argv[1]):
+    m = re.match(r'build: list: (.*?) \| (\S+) \| .* \| inside (\d) outside (\d) creates_town (\d) unlocked (\d)', l)
+    if not m or m.group(6) != '1': continue
+    n, sid, i, o, t = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+    if sys.argv[2] == 'inonly' and i == '1' and o == '0': print(n + '|' + sid); break
+    if sys.argv[2] == 'either' and i == '1' and o == '1' and t == '0': print(n + '|' + sid); break
+EOP
+}
+INONLY=$(pickclass inonly); EITHER=$(pickclass either)
+IN_NAME=${INONLY%%|*}; IN_SID=${INONLY##*|}; EI_NAME=${EITHER%%|*}; EI_SID=${EITHER##*|}
+echo "build_place_check: furniture classes: inside only '$IN_NAME' $IN_SID, either '$EI_NAME' $EI_SID"
+{
+	echo "402 set yaw 0"; echo "403 set pitch -70"; echo "404 set alt 200"; echo "421 build open"
+	f=500
+	at() { echo "$f set pos $1"; f=$((f+40)); }
+	pickdump() { echo "$f build pick $1"; f=$((f+30)); echo "$f mouse pos 640 361"; echo "$((f+1)) mouse pos 640 360"; f=$((f+70)); echo "$f build dump"; echo "$((f+2)) screenshot $OUT/$2.png"; f=$((f+20)); }
+	at -60000,-3925; pickdump "$IN_NAME" 12_open_inside_only; pickdump "$EI_NAME" 13_open_either
+	echo "$f mouse down left"; echo "$((f+1)) mouse up left"; f=$((f+10)); echo "$f build dump"; f=$((f+10))
+	at -51192,3267; pickdump "$EI_NAME" 14_ruin_either; pickdump "$IN_NAME" 15_ruin_inside_only
+	at -51181,2714; pickdump "$IN_NAME" 16_house_inside_only; pickdump "$EI_NAME" 17_house_either
+	echo "$f quit"
+} > "$OUT/script_furn.txt"
+HEADLESS_TIMEOUT=900 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_furn.txt" > "$OUT/run_furn.log" 2>&1 || true
+grep -E '^build: (dump: open|placed|place refused|check refused)' "$OUT/run_furn.log" > "$OUT/furn.txt" || true
+# sixth run: furniture in a player construction site (build_site: open ground, no town): a Small Shack placed and confirmed, the window opened again, an inside-only piece's ghost
+# over the unfinished site is incomplete_building (the sim's: the host is not complete)
+{
+	echo "402 set pos 81780,47150"; echo "403 set alt 200"; echo "404 set yaw 0"; echo "405 set pitch -70"
+	echo "420 build open"; echo "422 build pick Small Shack"; echo "500 mouse pos 640 360"; echo "540 build dump"
+	echo "541 mouse down left"; echo "542 mouse up left"; echo "550 build dump"; echo "560 build confirm"
+	echo "900 build open"; echo "905 build pick $IN_NAME"; echo "940 mouse pos 640 361"; echo "941 mouse pos 640 360"; echo "1200 build dump"; echo "1202 screenshot $OUT/18_site_inside_only.png"
+	echo "1230 build pick $EI_NAME"; echo "1400 build dump"; echo "1402 screenshot $OUT/19_site_either.png"
+	echo "1450 quit"
+} > "$OUT/script_sitefurn.txt"
+HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/build_site.kscen" -- --debug --play build_site --script "$OUT/script_sitefurn.txt" > "$OUT/run_sitefurn.log" 2>&1 || true
+grep -E '^build: (dump: open|placed|place refused|check refused|confirm)' "$OUT/run_sitefurn.log" > "$OUT/sitefurn.txt" || true
 cat "$OUT/build.txt"
 fail=0
 chk() { grep -q -E "$2" "$OUT/build.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
@@ -173,6 +232,24 @@ chk "the Storm House's window on a flat plane is 45 wide (note: W = 0 - (-45))" 
 chk "the Storm House's slope numbers print" 'limits: .*theta [0-9.]+ clamp 10\.00 '
 chk "closed" 'window closed'
 chk "pause restored" 'dump: open 0 .* sim-paused 0'
+# the fourth run: the sim applies Confirm's build_work (kenshi-00zbd.19): the builder feeds its pack materials into the site, the site's progress and hp rise
+schk() { grep -q -E "$2" "$OUT/site.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
+schk "site run: Confirm sends the place and the build_work" 'confirm: 1 build_place sent of 1 placed, build_work sent \(mode 0, building 0\)'
+schk "site run: the progress rises over the run (pbuilding progress > 0 with hp > 0)" 'pbuilding .*TwoStorey.* progress (0\.[0-9]*[1-9][0-9]*|1\.0+) .* hp [1-9][0-9]*/'
+schk "site run: the builder's materials were consumed" 'inv 51520: held total 0:'
+# the fifth and sixth runs (kenshi-5awtn.16): the sim judges furniture by the data's classes; states: blue 1 for rows 5 / 7 (and 2, 6), green 0
+[ -n "$IN_SID" ] && [ -n "$EI_SID" ] || { echo "build_place_check: FAIL: no unlocked inside-only / either-class furniture record in the build list"; fail=1; }
+uchk() { grep -q -E "$2" "$OUT/furn.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
+uchk "an inside-only piece on open ground away from towns: must_be_inside (blue)" "cursor $IN_SID state 1 reason 'must_be_inside' pos -600[0-9][0-9]"
+uchk "an either piece on open ground: green" "cursor $EI_SID state 0 reason '' pos -600[0-9][0-9]"
+uchk "the either piece is placed there" "placed $EI_SID at -600[0-9][0-9]"
+uchk "a creates-no-town either piece in a Hub ruin: green, on that floor" "cursor $EI_SID state 0 reason '' pos -511[0-9][0-9]\\.[0-9] [0-9.]+ 31[0-9][0-9]"
+uchk "an inside-only piece in the Hub ruin (founds a town): not_your_building (blue)" "cursor $IN_SID state 1 reason 'not_your_building' pos -511[0-9][0-9]\\.[0-9] [0-9.]+ 31[0-9][0-9]"
+uchk "an inside-only piece in an intact foreign Hub building: not_your_building" "cursor $IN_SID state 1 reason 'not_your_building' pos -511[0-9][0-9]\\.[0-9] [0-9.]+ 26[0-9][0-9]"
+uchk "an either piece in an intact foreign Hub building: not_your_building" "cursor $EI_SID state 1 reason 'not_your_building' pos -511[0-9][0-9]\\.[0-9] [0-9.]+ 26[0-9][0-9]"
+vchk() { grep -q -E "$2" "$OUT/sitefurn.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
+vchk "an inside-only piece over a player construction site: incomplete_building (blue), the ghost on the site's floor" "cursor $IN_SID state 1 reason 'incomplete_building' pos 8178[0-9]\\.[0-9] 10[0-9][0-9]"
+vchk "an either piece over the same site: incomplete_building" "cursor $EI_SID state 1 reason 'incomplete_building'"
 grep -q "REJECTED" "$OUT/run.log" && { echo "build_place_check: FAIL: an order was rejected"; fail=1; }
 grep -q '\[sg\]\[error\]' "$OUT/run.log" && { echo "build_place_check: FAIL: [sg][error]"; fail=1; }
 [ "$fail" = 0 ] && echo "build_place_check: PASS (shots in $OUT)" || exit 1

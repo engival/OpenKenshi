@@ -13,6 +13,7 @@
 #include "ksim/combat/combat_data.hpp"
 #include "ksim/core/command.hpp"
 #include "ksim/world/factions.hpp"
+#include "ksim/net/simlink.hpp"
 #include "ksim/net/simlink_scenario.hpp"
 #include "ksim/ai/blackboard.hpp"
 #include "ksim/core/simulation.hpp"
@@ -357,6 +358,79 @@ void patrol(const std::string& bake)
 	test::require(false, "a wilderness squad took PATROL 22 outside every town");
 }
 
+// kenshi-k16.6.757 (rwh.255): a follower (141) behind a walking leader shows the walk on the wire (run flag clear, speed mode 0) while it
+// straggles and catches up at its own speed. Runs every wilderness template that has a follower and reports which.
+void patrolFollowers(const std::string& bake)
+{
+	std::cout << "== 141 follower of a walking leader: walks on the wire while it catches up\n";
+	const char* const candidates[] = {"18014-rebirth.mod", "18009-rebirth.mod", "56094-rebirth.mod", "66297-Boneyard Wolf.mod",
+		"96078-__Southern hive.mod", "56604-Dialogue.mod", "49767-rebirth.mod"};
+	int closed = 0;
+	for (const char* templateSid : candidates)
+	{
+		Game game(bake);
+		game.newGame(wildZones());
+		game.teleportPlayer(kWildX + 300.0, kWildZ + 200.0);
+		game.sim->run(2);
+		std::vector<flecs::entity> members;
+		try
+		{
+			placeBuilt(game, templateSid, kWildX + 300.0, kWildZ + 200.0, members);
+		}
+		catch (const std::exception&)
+		{
+			continue;
+		}
+		Simulation& sim = *game.sim;
+		sim.run(20 * 5);
+		const auto fighterOf = [&](std::uint64_t id) { return const_cast<state::Fighter*>(sim.combat()->find(id)); };
+		std::uint64_t leaderId = 0, followerId = 0;
+		for (flecs::entity member : members)
+		{
+			const std::uint64_t id = member.get<state::Id>()->value;
+			if (fighterOf(id)->followTarget != 0)
+			{
+				leaderId = fighterOf(id)->followTarget;
+				followerId = id;
+				break;
+			}
+		}
+		if (leaderId == 0)
+		{
+			std::cout << "  " << templateSid << ": no follower\n";
+			continue;
+		}
+		fighterOf(leaderId)->moveMode = 0; // the leader's patrol order does the same (rwh.255: setSpeedMode(0))
+		sim.run(20);
+		const auto wireWalks = [&](std::uint64_t id)
+		{
+			const std::uint32_t flags = simlink::speedModeFlags(*fighterOf(id));
+			return (flags & simlink::kFlagRun) == 0 && ((flags >> simlink::kFlagSpeedModeShift) & 3u) == 0;
+		};
+		test::require(wireWalks(followerId), "a follower of a walking leader sends Walk");
+		// A straggler 90 u behind closes on the leader without the wire sending Run.
+		{
+			state::Fighter* follower = fighterOf(followerId);
+			follower->x -= 90.0;
+			follower->y = sim.groundHeight(follower->x, follower->z).value_or(follower->y);
+		}
+		const auto gap = [&] { return std::hypot(fighterOf(followerId)->x - fighterOf(leaderId)->x, fighterOf(followerId)->z - fighterOf(leaderId)->z); };
+		const double before = gap();
+		bool walked = true;
+		for (int k = 0; k < 20 * 6; ++k)
+		{
+			sim.run(1);
+			walked = walked && wireWalks(followerId);
+		}
+		const double after = gap();
+		std::cout << "  " << templateSid << ": follower " << followerId << " gap " << before << " -> " << after << " u\n";
+		test::require(walked, "the straggling follower never sends Run on the wire");
+		if (after < before)
+			++closed; // other templates' followers are busy with something else (a threat, a hostile): the gap grows there
+	}
+	test::require(closed > 0, "a wilderness squad whose 141 follower closes on its walking leader");
+}
+
 // ---- 216: the town search ----
 
 void searchTown(const std::string& bake)
@@ -477,6 +551,7 @@ int main(int argc, char** argv)
 		}
 		patrolTown(bake);
 		patrol(bake);
+		patrolFollowers(bake);
 		searchTown(bake);
 	}
 	catch (const std::exception& e)

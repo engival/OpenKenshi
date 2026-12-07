@@ -623,6 +623,9 @@ bool init_characters()
 					b.sid = r->stringID;
 					b.maxSlope = r->floatOr("max slope", 45.0f);	// the schema default (GAMEDATA_SCHEMA.md; build_place_tests_static.md section 3: "45.0 (schema default)")
 					b.matchSlope = r->boolOr("match slope", false);
+					b.outsideClass = r->boolOr("is exterior furniture", false) || r->boolOr("is node", false);
+					b.createsTown = r->boolOr("creates player town", true);
+					b.insideClass = r->boolOr("is interior furniture", false) || r->boolOr("is node", false);
 					b.tolerance = r->floatOr("vertical position tolerance", 20.0f);
 					b.scale = r->floatOr("scale", 1.0f);
 					b.category = r->stringOr("building category", "misc");

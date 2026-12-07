@@ -323,6 +323,9 @@ struct App
 		// `max slope` degrees, `match slope`, `vertical position tolerance` (signed), `scale`. The defaults are the schema's (GAMEDATA_SCHEMA.md: 45.0 / false / 20.0 / 1.0).
 		float maxSlope = 45;
 		bool matchSlope = false;
+		bool insideClass = false;	// `is interior furniture` or `is node`: the ghost constructor (rwh416 section 1) forces `match slope` 1 and zeroes the altitude offset. Inside / outside itself is the sim's verdict
+		bool outsideClass = false;	// `is exterior furniture` or `is node` (the dev `build list` prints the class; the sim judges)
+		bool createsTown = true;	// `creates player town` (the schema default true)
 		float tolerance = 20, scale = 1;
 		std::string selectSound;	// the record's `select sound` as the Buildings_Click switch value (ui::BuildEntry::selectSound); empty = none
 	};

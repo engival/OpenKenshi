@@ -44,7 +44,15 @@ std::vector<Tint> peel(const std::string& characterSid, double skin, bool saveAn
 	f.y = rig.sim.groundHeight(f.x, f.z).value_or(f.y);
 	f.look.skin = skin;
 	f.look.female = female ? 1 : 0; // the human palette is the same for both sexes
-	f.look.sliders = sliders;
+	// The hand-worked scales assume every slider the bone size reads is 100; an unset one is the race editor mid (rwh.415, lookSlider), so the test holds 100 and overrides what it names.
+	f.look.sliders.clear();
+	for (const char* name : {"Arm bulk", "Frame", "Height", "Leg length", "Legs bulk", "Legs shape"})
+		f.look.sliders.push_back({name, 100.0});
+	for (const state::LookSlider& s : sliders)
+	{
+		for (state::LookSlider& held : f.look.sliders)
+			if (held.name == s.name) held.value = s.value;
+	}
 	f.hunger = 3.0; // fed: skinny 0, tW 1
 	f.skills.strength = strength;
 	*stat = rig.sim.bodyBulkStat(id);

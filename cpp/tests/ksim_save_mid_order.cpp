@@ -13,6 +13,7 @@
 #include "ksim/world/factions.hpp"
 #include "ksim/ai/goap.hpp"
 #include "ksim/ai/routines.hpp"
+#include "ksim/save/scenario_file.hpp"
 
 #include <functional>
 #include <memory>
@@ -475,6 +476,46 @@ void alarmWait(Load how)
 
 } // namespace
 
+// kenshi-k16.6.885: the editor sliders rolled for a template human at creation are saved with the look: a load restores them, never re-rolls.
+void lookSliders(Load how)
+{
+	Rig rig({{routines::task::WorkTheSlaves}}, 0);
+	const std::vector<state::LookSlider> rolled = rig.sim.combat()->find(rig.member)->look.sliders;
+	test::require(!rolled.empty() && !rig.sim.combat()->find(rig.member)->look.custom, "lookSliders: a template human holds rolled sliders");
+	saveAndLoad(rig, how);
+	const std::vector<state::LookSlider>& loaded = rig.sim.combat()->find(rig.member)->look.sliders;
+	bool same = loaded.size() == rolled.size();
+	for (std::size_t i = 0; same && i < rolled.size(); ++i)
+		same = loaded[i].name == rolled[i].name && loaded[i].value == rolled[i].value;
+	test::require(same, "lookSliders: the load restores the rolled sliders unchanged");
+	say("lookSliders", how, "rolled sliders restored");
+}
+
+// kenshi-k16.6.891: a scenario char whose file sex differs from the template roll holds only that sex's editor sliders.
+void lookSlidersSex()
+{
+	Rig rig({{routines::task::WorkTheSlaves}}, 0);
+	const std::string sid = recordSid(*rig.gd, "CHARACTER", "Escaped Servant");
+	for (const int female : {0, 1})
+	{
+		std::uint64_t rng = 777;
+		state::Fighter f = rig.data->makeFighter(*rig.gd, sid, "", rng);
+		const RaceCombat* race = rig.data->race(f.raceSid);
+		test::require(race != nullptr && !f.look.sliders.empty(), "lookSlidersSex: a rolled template");
+		scenario::Char c;
+		c.female = female != 0;
+		std::vector<scenario::Item> carried;
+		std::set<std::string> unmapped;
+		scenario::applyChar(*rig.gd, *rig.data, c, f, carried, unmapped, 777);
+		test::require(f.look.female == female, "lookSlidersSex: the file's sex");
+		test::require(f.look.sliders.size() == race->editor[female].size(), "lookSlidersSex: one slider per name of the final sex's list");
+		for (const state::LookSlider& slider : f.look.sliders)
+			test::require(std::any_of(race->editor[female].begin(), race->editor[female].end(), [&](const EditorSlider& e) { return e.name == slider.name; }),
+				"lookSlidersSex: " + slider.name + " belongs to the final sex");
+	}
+	std::cout << "lookSlidersSex: ok\n";
+}
+
 int main(int argc, char** argv)
 {
 	try
@@ -495,7 +536,9 @@ int main(int argc, char** argv)
 					standing(how, goal);
 			if (test::wantPart(argc, argv, 1, "limbPlay")) limbPlay(how);
 			if (test::wantPart(argc, argv, 1, "alarmWait")) alarmWait(how);
+			if (test::wantPart(argc, argv, 1, "lookSliders")) lookSliders(how);
 		}
+		if (test::wantPart(argc, argv, 1, "lookSlidersSex")) lookSlidersSex();
 		std::cout << "ksim_save_mid_order: ok\n";
 		return 0;
 	} catch (const std::exception& e) {

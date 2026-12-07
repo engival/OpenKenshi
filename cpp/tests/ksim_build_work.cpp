@@ -249,6 +249,58 @@ int main(int argc, char** argv)
 			worked = r.building(made)->hp > 0.0;
 		}
 		test::require(worked, "the character did not build the new site after the resume");
+
+		// kenshi-00zbd.19: the site holds nothing; the builder carries the cost in its pack. 91 + 97 building 0 in one go: it adds the
+		// materials from the pack (consumed), hp rises and the site completes.
+		{
+			const std::optional<BuildOrder> pk = nearSite(260.0, 8);
+			test::require(pk.has_value(), "a pack site");
+			const std::set<std::uint64_t> knownBefore = r.buildingIds();
+			test::require(r.place(*pk).empty(), "the pack site's 91 was refused");
+			r.tick(3);
+			const std::uint64_t builder = squad[0];
+			flecs::entity actor;
+			r.sim.world().ecs().each([&](flecs::entity e, const state::Id& i, const state::Inventory&) { if (i.value == builder) actor = e; });
+			test::require(actor.is_valid(), "the builder has an inventory");
+			state::Inventory pack = *actor.get<state::Inventory>();
+			for (const state::BuildMaterial& row : buildings::buildingCost(*shack))
+			{
+				for (std::uint32_t n = 0; n < 3; ++n) // the pack's grid holds three of the shack's bulky material; the site is stocked with the rest
+				{
+					state::Inventory::Entry entry;
+					entry.itemSid = row.itemSid;
+					entry.count = 1;
+					entry.slot = state::Inventory::kCarried;
+					pack.items.push_back(std::move(entry));
+				}
+			}
+			++pack.version;
+			actor.set<state::Inventory>(std::move(pack));
+			r.fighter(builder).x = pk->x + 30.0;
+			r.fighter(builder).z = pk->z;
+			r.fighter(builder).y = pk->y;
+			test::require(r.send(97, workBody({builder}, 0, 0, 0)).empty(), "the pack site's 97 building 0 was refused");
+			r.tick(3);
+			std::uint64_t packSite = 0;
+			for (const std::uint64_t id : r.buildingIds())
+				if (knownBefore.count(id) == 0)
+					packSite = id;
+			test::require(packSite != 0, "the pack site was not made");
+			for (const state::BuildMaterial& row : buildings::buildingCost(*shack))
+				r.sim.addMaterials(packSite, row.itemSid, row.need - 3);
+			bool packRose = false;
+			for (int i = 0; i < 4000 && !r.building(packSite)->built; ++i)
+			{
+				r.tick(1);
+				packRose = packRose || r.building(packSite)->hp > 0.0;
+			}
+			test::require(packRose && r.building(packSite)->built, "the builder did not add its pack's materials and build the site");
+			std::uint32_t left = 0;
+			for (const state::Inventory::Entry& entry : actor.get<state::Inventory>()->items)
+				for (const state::BuildMaterial& row : buildings::buildingCost(*shack))
+					left += entry.slot == state::Inventory::kCarried && entry.itemSid == row.itemSid ? entry.count : 0;
+			test::require(left == 0, "the pack's materials were not consumed");
+		}
 		std::cout << "ksim_build_work: ok\n";
 		return 0;
 	} catch (const std::exception& e) {

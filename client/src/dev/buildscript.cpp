@@ -34,7 +34,7 @@ bool buildOp(const BuildHooks& h, const std::vector<std::string>& a)
 	}
 	if (a[0] == "list")	// every record the window lists: name, sid, category / group, materials (stdout)
 	{
-		for (const auto& b : h.records()) { printf("build: list: %s | %s | %s / %s | materials %d\n", b.name.c_str(), b.sid.c_str(), b.category.c_str(), b.group.c_str(), b.materials); }
+		for (const auto& b : h.records()) { printf("build: list: %s | %s | %s / %s | materials %d | inside %d outside %d creates_town %d unlocked %d\n", b.name.c_str(), b.sid.c_str(), b.category.c_str(), b.group.c_str(), b.materials, b.inside ? 1 : 0, b.outside ? 1 : 0, b.createsTown ? 1 : 0, b.unlocked ? 1 : 0); }
 		return true;
 	}
 	if (a[0] == "dump")

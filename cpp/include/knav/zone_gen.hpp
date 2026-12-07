@@ -38,6 +38,14 @@ struct GeneratedBuilding
 
 struct ZoneGenReport
 {
+	// debug input (the helper's viewer, kenshi-ffmi.57): called in the bake's own order, once per step, with the step's name and its polygons in world
+	// coordinates. Only the zone's own bake calls it (a window built earlier for another zone's rim has no ground steps). Empty: nothing is copied.
+	struct StepPoly
+	{
+		std::vector<std::array<double, 3>> ring;
+		int cls = 0;	// 0 ground, 1 top, 2 door, 3 interior, 4 zone side, 5 dropped by this step
+	};
+	std::function<void(const char* step, const std::vector<StepPoly>& polys)> onStep;
 	std::size_t buildings = 0; // generated
 	std::size_t doorSeeded = 0, gatewaySkipped = 0; // seeded from the door's inside point / GatewayBuilding class, no interior job
 	std::size_t nodeSeeded = 0, raySeeded = 0, fallbackSeeded = 0; // generated buildings seeded from a location node / the origin ray / the lowest piece (no node, no landing) (ruins, seeded by their ray, are in neither)

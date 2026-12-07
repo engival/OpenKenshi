@@ -1982,6 +1982,18 @@ void Simulation::stepCombat(std::uint64_t now)
 					|| routine->goal == routines::task::Patrol);
 			}
 			state::Fighter* mutableFighter = combat_->find(members[i].id);
+			// A squad follower (141, or the squad's own follow) on a walking leader shows the walk (rwh.255: the squad's gait is its leader's; the
+			// follower only raises its own cap to catch up, which the follow step's lag-scaled speed already does). strolling stays "moves at walk
+			// speed", so the catch-up keeps its speed; only the wire mode reads animWalk (kenshi-k16.6.757). The leader walks when it strolls, or is
+			// out of combat in speed mode 0.
+			bool animWalk = strolls;
+			if (!strolls && !mutableFighter->playerControlled && mutableFighter->followTarget != 0 && !perception::inCombat(members[i].fighter))
+			{
+				const state::Fighter* leader = combat_->find(mutableFighter->followTarget);
+				animWalk = leader != nullptr && leader->team == mutableFighter->team && !leader->dead && !perception::inCombat(*leader)
+					&& (leader->strolling || leader->moveMode == 0);
+			}
+			mutableFighter->animWalk = animWalk;
 			mutableFighter->strolling = strolls;
 			// A goal-43 floor-sitter stays pushable (as when it stood); only a chair holds its place.
 			const bool floorSit = routine != nullptr && routine->goal == routines::task::StayInHome && !routines::isHomeSlot(static_cast<routines::SiteKind>(routine->target.kind));

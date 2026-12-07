@@ -176,6 +176,14 @@ enum Flag : std::uint32_t
 	// In a machine (26, k16.6.730, approved by the client 2026-11-23 with amendments C1-C5): the machine tail follows the mounted tail.
 	kFlagInMachine = 1u << 26,
 };
+/// The CHAR_DYNAMIC speed-mode bits of a fighter: kFlagRun (mode not Walk) and the mode in bits 17-18. animWalk (a stroller, or a follower of a
+/// walking leader, kenshi-k16.6.757) sends Walk; the movement speed is the fighter's own (strolling / the follow step).
+inline std::uint32_t speedModeFlags(const state::Fighter& fighter)
+{
+	const std::uint32_t mode = fighter.animWalk ? 0u : static_cast<std::uint32_t>(fighter.moveMode) & 3u;
+	return (mode != 0 ? static_cast<std::uint32_t>(kFlagRun) : 0u) | (mode << kFlagSpeedModeShift);
+}
+
 
 // Limits on what a client may send (SIMLINK.md section 11).
 inline constexpr std::size_t kMaxClientFrame = 64u << 10; // bytes after the length field

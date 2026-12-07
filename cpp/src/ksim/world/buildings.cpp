@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 #include <sstream>
 
 namespace ksim::buildings {
@@ -99,10 +100,13 @@ const char* siteSupport(const kdata::Record& building, const kdata::Record* func
 	if (hasRefs(building, "snaps to") || hasRefs(building, "wall subsections") || building.boolOr("links together", false)
 		|| building.boolOr("is wall gate", false) || building.boolOr("is gateway", false) || building.boolOr("is door", false))
 		return "unsupported_site"; // walls, gates, snapping pieces: needs_node
-	if (building.boolOr("is interior furniture", false) || building.boolOr("is exterior furniture", false) || building.boolOr("ceiling placement", false))
-		return "unsupported_site"; // furniture: must_be_inside / must_be_outside / incomplete_building / bad_floor
-	if (building.boolOr("is node", false) || building.boolOr("is feature", false) || building.boolOr("is foliage", false))
-		return "unsupported_site"; // world objects, not buildable pieces
+	if (building.boolOr("ceiling placement", false))
+		return "unsupported_site"; // a ceiling piece: its own placement test is not built
+	if (building.boolOr("is node", false))
+		return "unsupported_site"; // a node piece: needs_node, its own item
+	const bool furniture = building.boolOr("is interior furniture", false) || building.boolOr("is exterior furniture", false);
+	if (!furniture && (building.boolOr("is feature", false) || building.boolOr("is foliage", false)))
+		return "unsupported_site"; // world objects, not buildable pieces (`is feature` is also set on furniture such as the Camp Bed)
 	return "";
 }
 
@@ -618,6 +622,11 @@ struct BuildJudge
 	const kdata::Record* record = nullptr;
 	Box box;
 	std::uint64_t faction = 0;
+	// The host judgeLocation found for an inside piece (one building under every footprint point): the overlap test skips it, the floor test reads it.
+	bool hasHost = false;
+	std::uint64_t hostSite = 0; // the BuildingSite key, 0 = none
+	std::uint64_t hostPlayer = 0; // the PlayerBuilding Id, 0 = none
+	int hostFloor = 0; // the floor the order's y is on in the host
 };
 
 std::shared_ptr<BuildingGeometry> Simulation::buildingGeometry() const
@@ -684,6 +693,215 @@ std::string Simulation::townBlocker(double x, double z, bool createsPlayerTown, 
 	return found && blocks ? blocker : std::string();
 }
 
+namespace {
+
+constexpr double kHostHeightSlack = 3.0; // as Simulation::buildingAt's height tolerance
+constexpr int kRainCollectorFunction = 0x1a; // BUILDING `function` BF_RAIN_COLLECTOR: the rule's "+0x7c" (rwh.416 section 3)
+
+// A building under a footprint point: a player's own (state::PlayerBuilding) or a world placement (BuildingSite).
+struct HostRef
+{
+	std::uint64_t site = 0; // BuildingSite key
+	std::uint64_t player = 0; // PlayerBuilding Id
+	bool operator==(const HostRef& other) const noexcept { return site == other.site && player == other.player; }
+};
+
+} // namespace
+
+std::string Simulation::judgeLocation(const kdata::Record& record, const BuildOrder& order, BuildJudge& judge) const
+{
+	// The original's location rule (FUN_1404d69c0, kenshi-rwh.416 port summary), from the BUILDING record's own flags.
+	const bool createsTown = record.boolOr("creates player town", true);
+	const bool node = record.boolOr("is node", false);
+	const bool active = record.boolOr("is interior furniture", false) || node;
+	const bool outdoor = record.boolOr("is exterior furniture", false) || node;
+	std::string town = townBlocker(order.x, order.z, createsTown, judge.faction);
+	if (!active)
+		return town.empty() ? std::string() : std::string("too_close_town"); // a piece with no inside flag is never location-tested
+	const std::shared_ptr<BuildingGeometry> geometry = buildingGeometry();
+	const Box box = placeBox(geometry != nullptr ? geometry->of(record) : Footprint{}, order.x, order.y, order.z, order.qw, order.qx, order.qy, order.qz);
+	const flecs::world& ecs = world_.ecs();
+	std::set<std::uint64_t> playerSiteKeys; // the sites of the player's own stood buildings are judged as the PlayerBuilding, never as a world placement
+	ecs.each([&](const state::PlayerBuilding& other)
+	{
+		if (!other.placement.empty())
+		{
+			kworld::PlacedInstance placed;
+			placed.instanceID = other.placement;
+			placed.cell = kworld::zoneCellOf(other.x, other.z);
+			playerSiteKeys.insert(kworld::doorKey(kworld::placementId(placed)));
+		}
+	});
+	const auto hostAt = [&](double x, double z, HostRef& found) -> bool
+	{
+		double smallest = 1.0e30;
+		bool any = false;
+		ecs.each([&](const state::Id& id, const state::PlayerBuilding& other)
+		{
+			const kdata::Record* otherRecord = geometry != nullptr ? gameData_->find(other.recordSid) : nullptr;
+			if (otherRecord == nullptr)
+				return;
+			Box over = placeBox(geometry->of(*otherRecord), other.x, other.y, other.z, other.qw, other.qx, other.qy, other.qz);
+			over.minY -= kHostHeightSlack;
+			over.maxY += kHostHeightSlack;
+			if (pointInBox(over, x, order.y, z) && over.halfA * over.halfB < smallest)
+			{
+				smallest = over.halfA * over.halfB;
+				found = HostRef{0, id.value};
+				any = true;
+			}
+		});
+		for (const BuildingSite& site : world_.buildingSites())
+		{
+			const double halfA = site.hull ? site.hullHalfA : site.halfA;
+			const double halfB = site.hull ? site.hullHalfB : site.halfB;
+			if (halfA * halfB >= smallest || playerSiteKeys.count(site.key) != 0)
+				continue;
+			const double dx = x - (site.hull ? site.hullCx : site.cx);
+			const double dz = z - (site.hull ? site.hullCz : site.cz);
+			const double minY = site.hull ? site.hullMinY : site.minY;
+			const double maxY = site.hull ? site.hullMaxY : site.maxY;
+			if (std::fabs(dx * site.axisX + dz * site.axisZ) > halfA || std::fabs(-dx * site.axisZ + dz * site.axisX) > halfB
+				|| order.y < minY - kHostHeightSlack || order.y > maxY + kHostHeightSlack)
+				continue;
+			smallest = halfA * halfB;
+			found = HostRef{site.key, 0};
+			any = true;
+		}
+		return any;
+	};
+	// Each footprint corner resolves to a building: the same one everywhere is the host; a null corner or two buildings is no host (rwh.416 section 2).
+	const double cu[4] = {-1.0, 1.0, 1.0, -1.0};
+	const double cv[4] = {-1.0, -1.0, 1.0, 1.0};
+	HostRef host;
+	bool allIn = true;
+	bool haveHost = false;
+	for (int i = 0; i < 4 && allIn; ++i)
+	{
+		HostRef at;
+		const double px = box.cx + cu[i] * box.halfA * box.ax - cv[i] * box.halfB * box.az;
+		const double pz = box.cz + cu[i] * box.halfA * box.az + cv[i] * box.halfB * box.ax;
+		if (!hostAt(px, pz, at))
+		{
+			allIn = false;
+			continue;
+		}
+		if (!haveHost)
+		{
+			host = at;
+			haveHost = true;
+		} else if (!(host == at)) {
+			haveHost = false;
+			allIn = false;
+			host = HostRef{};
+			break;
+		}
+	}
+	allIn = allIn && haveHost;
+	// What the host is: complete, a ruin, whose, and its floor at the site.
+	bool complete = true;
+	bool ruin = false;
+	bool owned = false;
+	bool notReal = false;
+	int floor = 0;
+	std::uint64_t hostSite = host.site;
+	if (haveHost)
+	{
+		std::string ownerSid;
+		const BuildingSite* site = nullptr;
+		if (host.player != 0)
+		{
+			const flecs::entity entity = findBuilding(ecs, host.player);
+			const state::PlayerBuilding* b = entity.is_valid() ? entity.get<state::PlayerBuilding>() : nullptr;
+			if (b != nullptr)
+			{
+				complete = b->built || b->ruin;
+				ruin = b->ruin;
+				owned = true; // a PlayerBuilding is the player faction's own
+				if (!b->placement.empty())
+				{
+					kworld::PlacedInstance placed;
+					placed.instanceID = b->placement;
+					placed.cell = kworld::zoneCellOf(b->x, b->z);
+					hostSite = kworld::doorKey(kworld::placementId(placed));
+					site = world_.buildingSite(hostSite);
+				}
+			}
+		} else {
+			site = world_.buildingSite(host.site);
+			ruin = site != nullptr && site->ruined;
+			ownerSid = site != nullptr ? site->ownerFaction : std::string();
+			if (ownerSid.empty() && site != nullptr)
+			{
+				// No owner of its own: the nearest town's faction (the exe's Building owner, else nofac).
+				double best = 1.0e30;
+				ecs.each([&](const state::TownState& t)
+				{
+					const double d = std::hypot(t.x - site->cx, t.z - site->cz);
+					if (d < best && t.owner.id != 0 && gameData_->find(t.activeSid) != nullptr && gameData_->find(t.activeSid)->intOr("type", 2) != kTownTypeMarker)
+					{
+						best = d;
+						const state::FactionState* f = ecs.entity(t.owner.id).get<state::FactionState>();
+						ownerSid = f != nullptr ? f->templateSid : std::string();
+					}
+				});
+			}
+			const kdata::Record* owner = ownerSid.empty() ? nullptr : gameData_->find(ownerSid);
+			owned = !ownerSid.empty() && ownerSid == playerFactionSid();
+			notReal = owner == nullptr || owner->boolOr("not real", false);
+		}
+		floor = site != nullptr ? site->floorAt(order.y) : 0;
+	}
+	// Branch A (every corner in one building) or B (open ground, straddling): rwh.416 section 2.
+	bool ok;
+	if (allIn)
+		ok = owned || (!createsTown && (ruin || notReal));
+	else if (town.empty())
+		ok = outdoor;
+	else
+	{
+		// A foreign town holds the site: free outside only when that town's faction is not a real one and the piece does not found a town.
+		bool townNotReal = false;
+		if (town.rfind("player:", 0) != 0)
+		{
+			ecs.each([&](const state::TownState& t)
+			{
+				const state::FactionState* f = t.activeSid == town && t.owner.id != 0 ? ecs.entity(t.owner.id).get<state::FactionState>() : nullptr;
+				const kdata::Record* r = f != nullptr ? gameData_->find(f->templateSid) : nullptr;
+				townNotReal = townNotReal || (f != nullptr && (r == nullptr || r->boolOr("not real", false)));
+			});
+		}
+		ok = townNotReal && !createsTown && outdoor;
+	}
+	const bool incomplete = haveHost && !complete;
+	if (incomplete)
+	{
+		ok = false;
+		town.clear(); // the original clears the town for an unfinished host, then says so (row 7)
+	}
+	// A rain collector inside an intact building: refused as "outside or on a roof" (M: the exe's up-ray is taken as the roof of the host above the site).
+	bool rain = false;
+	if (ok && haveHost && !ruin && record.intOr("function", 0) == kRainCollectorFunction)
+	{
+		const BuildingSite* site = host.player != 0 ? nullptr : world_.buildingSite(host.site);
+		rain = site != nullptr && site->maxY > order.y + kHostHeightSlack;
+		ok = !rain;
+	}
+	if (ok)
+	{
+		judge.hasHost = haveHost;
+		judge.hostSite = hostSite;
+		judge.hostPlayer = host.player;
+		judge.hostFloor = floor;
+		return std::string(); // the town is dropped for a valid inside piece
+	}
+	if (!town.empty())
+		return haveHost ? "not_your_building" : "too_close_town";
+	if (incomplete)
+		return "incomplete_building";
+	return rain ? "must_be_outside" : "must_be_inside";
+}
+
 std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) const
 {
 	if (gameData_ == nullptr)
@@ -704,14 +922,20 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 	const kdata::Record& record = *judge.record;
 	if (!(order.scenario && order.stand) && *siteSupport(record, functionalityOf(*gameData_, record)) != '\0') // a `stand=1` scenario line stands a furniture piece (a pole) whose placement test is unbuilt
 		return "unsupported_site";
-	// The town test (Q2, Q3): the nearest town, unless it is the faction's own.
-	if (!order.scenario && !townBlocker(order.x, order.z, record.boolOr("creates player town", true), judge.faction).empty())
-		return "too_close_town";
+	// The town test (Q2, Q3) and the location rule (rwh.416): the nearest town, unless it is the faction's own; an inside piece in a valid spot skips it.
+	if (!order.scenario)
+	{
+		const std::string location = judgeLocation(record, order, judge);
+		if (!location.empty())
+			return location;
+	}
 	const std::optional<double> ground = groundHeight(order.x, order.z);
 	const std::shared_ptr<BuildingGeometry> geometry = buildingGeometry();
 	if (!ground || geometry == nullptr)
 		return "unsupported"; // no heightmap
-	if (std::fabs(order.y - *ground) > kHeightTolerance)
+	// build20 Q6: the terrain-height test is for a piece on the ground; a piece on a host's floor is judged by that floor (bad_floor below),
+	// and a ruin's raised floor lies far above the terrain under it (kenshi-00zbd.30).
+	if (!judge.hasHost && std::fabs(order.y - *ground) > kHeightTolerance)
 		return "bad_value";
 	judge.box = placeBox(geometry->of(record), order.x, order.y, order.z, order.qw, order.qx, order.qy, order.qz);
 	const Box& box = judge.box;
@@ -742,6 +966,8 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 	}
 	if (groundBlocked(groundTypes, order.y))
 		return "invalid_ground";
+	if (judge.hasHost && order.floor != judge.hostFloor)
+		return "bad_floor"; // row 14: the order's floor is not the host's floor at the site
 	// not_level (Q5): the terrain normal from the footprint's four corner heights; the slope factor is the exe's default 1.0.
 	double corners[4];
 	const double cu[4] = {-1.0, 1.0, 1.0, -1.0};
@@ -760,9 +986,9 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 	// overlap: the footprint boxes of other player buildings and of the placed buildings that have doors. UNSURE: the world's other
 	// static shapes (foliage, doorless buildings) are not kept by the sim, so a site on them passes.
 	bool overlaps = false;
-	world_.ecs().each([&](const state::PlayerBuilding& other)
+	world_.ecs().each([&](const state::Id& otherId, const state::PlayerBuilding& other)
 	{
-		if (overlaps)
+		if (overlaps || otherId.value == judge.hostPlayer)
 			return;
 		const kdata::Record* otherRecord = gameData_->find(other.recordSid);
 		if (otherRecord == nullptr)
@@ -771,7 +997,7 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 	});
 	for (const BuildingSite& site : world_.buildingSites())
 	{
-		if (!overlaps)
+		if (!overlaps && site.key != judge.hostSite)
 			overlaps = boxesOverlap(box, Box{site.cx, site.cz, site.axisX, site.axisZ, site.halfA, site.halfB, site.minY, site.maxY});
 	}
 	if (overlaps && !order.scenario)
@@ -1356,6 +1582,17 @@ Simulation::ConstructionStep Simulation::stepConstructionTask(std::uint64_t id, 
 	const kdata::Record* record = gameData_ != nullptr ? gameData_->find(b->recordSid) : nullptr;
 	const double mult = record != nullptr ? record->floatOr("build speed mult", 1.0f) : 1.0;
 	ConstructionStep result = ConstructionStep::Working;
+	// A player's BUILD on a site with no deliverable work left (kenshi-00zbd.19): the builder first adds what its pack holds of the missing
+	// materials (the AddMaterials step, Q7: inventory first), then builds. UNSURE: the original's BUILD order may run the add as its own task.
+	bool feeding = false;
+	if (task == routines::task::Build && !b->ruin && !buildable(*b))
+	{
+		const state::Inventory* pack = fighterEntity(id).get<state::Inventory>();
+		if (pack != nullptr)
+			for (const std::size_t row : missingRows(*b))
+				for (const state::Inventory::Entry& entry : pack->items)
+					feeding = feeding || (entry.slot == state::Inventory::kCarried && entry.count > 0 && entry.itemSid == b->mats[row].itemSid);
+	}
 	const auto revive = [&]()
 	{
 		std::uint64_t salt = 0;
@@ -1377,7 +1614,7 @@ Simulation::ConstructionStep Simulation::stepConstructionTask(std::uint64_t id, 
 		if (cap > 0.0 && f->skills.attack >= cap)
 			return ConstructionStep::Done;
 		combat_->rules().addXp(f->skills.attack, kTrainingXpPerSecond * kTickSeconds);
-	} else if (task == routines::task::AddMaterials) {
+	} else if (task == routines::task::AddMaterials || feeding) {
 		order.elapsed += kTickSeconds * kAddMaterialsWarmup;
 		if (order.elapsed < 1.0)
 			return ConstructionStep::Working;
@@ -1414,7 +1651,9 @@ Simulation::ConstructionStep Simulation::stepConstructionTask(std::uint64_t id, 
 		if (b->ruin)
 			revive();
 		logLine("added " + std::to_string(put) + " units");
-		if (missingRows(*b).empty())
+		if (feeding)
+			order.elapsed = 0.0; // the next delivery warms up again; the Build step works once something is delivered
+		else if (missingRows(*b).empty())
 			result = ConstructionStep::Done;
 	} else if (task == routines::task::Dismantle) {
 		// Task_Dismantle (Q18): HP falls by dt x lerp(stat / 100, 0.05, 4.0) x 4.0 x rate, no Ka / Kb.

@@ -860,7 +860,8 @@ nothing.
 **Placing.** Picking a building, or stepping its variants, puts a ghost of it on the cursor. The ghost sits on the exact
 point under the cursor, the ground or a building's surface.
 - Green: it can be placed.
-- Blue: a soft refusal, such as too close to a town or not inside your building.
+- Blue: a soft refusal: too close to a town, a piece that must go inside (or outside), a building that isn't yours, or
+  your building isn't finished yet.
 - Red: it can't go there, for example characters in the way or too close to another ghost.
 
 A refused click shows the reason.
@@ -873,13 +874,18 @@ The `COMMANDS` box lists the keys (rebindable in Options, group Build):
 | Right-click | clear the placed ghost under the cursor |
 | `,` / `.` (hold) | rotate, continuously; the angle is kept for the next ghost |
 | `=` / `-` (hold) | raise / lower; hold Shift for fine steps |
-| `[` / `]` (hold) | less / more tilt to the ground's slope (fully aligned when the window opens) |
+| `[` / `]` (hold) | less / more tilt to the ground's slope (fully aligned when the window opens); no effect on a piece that can go inside, which always lies on the floor's slope |
 | Backspace, `UNDO` | remove the last placed ghost |
 | Esc | cancel all ghosts and close |
 | `CONFIRM`, Space, `B` | send every placed ghost as a building site, order the selected characters to build the last one, and close (`B` with nothing placed just closes; `CONFIRM` and `UNDO` are greyed out until something is placed) |
 
+**Furniture.** Furniture is in the window with the buildings. The game data decides where each piece may go: inside only
+(a research bench), outside only, or either (a campfire). Inside means a building of yours that is finished, or a ruin
+when the piece doesn't found a town. A ghost of a piece that can go inside starts at floor height (raise / lower still
+move it) and lies on the floor's slope.
+
 **Not built yet:**
-- Walls and interior pieces come in a later slice (kenshi-5awtn).
+- Walls, gates, ceilings and the interior edit mode come in a later slice (kenshi-5awtn).
 
 ### 4.8 A production building's window
 

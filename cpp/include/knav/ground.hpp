@@ -162,6 +162,7 @@ struct Params
 	// (the live ground after each), "tops" (the walkable top polygons), "pruned" (the faces the prune dropped). Empty: no snapshots.
 	using Poly = std::vector<std::array<double, 3>>;
 	std::function<void(const char* stage, const std::vector<Poly>& polys)> onStage;
+	bool stageTops = false;	// debug (kenshi-ffmi.57): a snapshot of the live ground is followed by onStage("+tops", the top polygons as they are then)
 };
 
 struct Stats

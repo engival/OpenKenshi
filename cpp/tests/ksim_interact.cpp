@@ -992,8 +992,8 @@ int main(int argc, char** argv)
 			rig.tick();
 		rig.run(2);
 		test::require(rig.inters.count(target) == 1 && rig.inters[target].state == 0 && rig.inters[target].version == 2, "the open door was not sent");
-		test::require(std::hypot(rig.player().x - rig.door(target)->x, rig.player().z - rig.door(target)->z) <= kInteractReach + 0.5,
-			"the door opened from too far");
+		test::require(std::hypot(rig.player().x - rig.door(target)->x, rig.player().z - rig.door(target)->z) <= 2.0 * (rig.door(target)->gate ? 45.0 : 25.0) + 0.5,
+			"the door opened from too far"); // rwh.217 reach (kenshi-k16.6.794): the walk ends at 45 / 25 u of the door, 90 / 50 stopped
 		const auto opened = rig.doneFor(target);
 		test::require(opened && opened->action == 1 && opened->result == 0, "event 13 for the open");
 		std::cout << "opened door " << target << " after " << ticks << " ticks\n";

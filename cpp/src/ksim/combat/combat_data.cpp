@@ -288,6 +288,8 @@ std::shared_ptr<const CombatData> CombatData::build(const kdata::GameData& gameD
 		race.bodyWidth = numberOr(*record, "hull size X", 5.0) / 2.0 + 1.5;
 		const kdata::RefCategory* femaleHeads = record->findRefs("heads female");
 		race.hasFemale = femaleHeads != nullptr && !femaleHeads->entries.empty();
+		for (int sex = 0; sex < 2; ++sex)
+			race.editor[sex] = editorSliders(dataDir, record->fileOr("editor limits"), sex != 0);
 		race.carriable = record->boolOr("carriable", true);
 		race.isRobot = record->boolOr("is robot", false);
 		race.noHats = record->boolOr("no hats", false);
@@ -733,6 +735,35 @@ std::uint8_t CombatData::rollFemale(const kdata::Record& character, const RaceCo
 	return static_cast<std::uint8_t>(static_cast<std::int64_t>(z % 100) < chance ? 1 : 0);
 }
 
+// The editor's Randomise for the fighter's current sex (see makeFighter); replaces whatever sliders it holds.
+void CombatData::rollSliders(state::Fighter& f, const RaceCombat& raceData, std::uint64_t entryState)
+{
+	f.look.sliders.clear();
+	std::uint64_t z = entryState ^ 0x736c696465ull;
+	const auto draw = [&z]()
+	{
+		z += 0x9e3779b97f4a7c15ull;
+		std::uint64_t y = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+		y = (y ^ (y >> 27)) * 0x94d049bb133111ebull;
+		y ^= y >> 31;
+		return static_cast<double>(y >> 11) * (1.0 / 9007199254740992.0);
+	};
+	std::map<std::pair<std::string, int>, double> groups;
+	for (const EditorSlider& slider : raceData.editor[f.look.female])
+	{
+		double u;
+		if (slider.group < 0) { u = draw(); }
+		else
+		{
+			const auto key = std::make_pair(slider.category, slider.group);
+			const auto found = groups.find(key);
+			u = found != groups.end() ? found->second : (groups[key] = draw());
+		}
+		const double value = std::round(slider.mid + slider.variation * (2.0 * u - 1.0));
+		f.look.sliders.push_back({slider.name, std::clamp(value, static_cast<double>(slider.min), static_cast<double>(slider.max))});
+	}
+}
+
 state::Fighter CombatData::makeFighter(const kdata::GameData& gameData,
 	std::string_view characterSid, std::string_view raceSid, std::uint64_t& rngState,
 	std::string_view squadTemplateSid) const
@@ -789,6 +820,11 @@ state::Fighter CombatData::makeFighter(const kdata::GameData& gameData,
 		throw std::runtime_error("combat data: unknown race " + race);
 	f.raceSid = raceData->sid;
 	f.look.female = rollFemale(*character, *raceData, entryState);
+	// kenshi-k16.6.885 (rwh.415 / rwh.219): the spawner runs the editor's Randomise once for a template human with no stored look (a `body`
+	// record keeps its own). Each slider round(mid + V*(2u-1)), one u per random_group per category, held inside min..max. The draw is a hash
+	// of the entry state (like `named`), not the fighter's stream, so the rest of the roll is unchanged.
+	if (!f.animal && character->findRefs("body") == nullptr)
+		rollSliders(f, *raceData, entryState);
 	// `named`: a uniform draw from the sex's list (kenshi-rwh.247; no de-duplication). It uses a hash of the entry state, not
 	// the fighter's stream (the original's global rand() is not ours to scroll), so the rest of the roll is unchanged. An empty
 	// list gives an empty name, as the original.

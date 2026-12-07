@@ -1271,6 +1271,12 @@ int main(int argc, char** argv)
 				c.sendTick();
 				const std::uint64_t savedTick = sim.clockTick();
 				const std::uint64_t savedHash = sim.stateHash();
+				// kenshi-k16.6.885: the sliders rolled at creation come back as saved (no re-roll on a load)
+				std::map<std::uint64_t, std::vector<state::LookSlider>> rolledSliders;
+				for (const auto& member : sim.combat()->members())
+				{
+					rolledSliders[member.id] = member.fighter.look.sliders;
+				}
 				requireReason(c.order(80, Buf{}.str("cc")), "", "save cc");
 				sim.run(100);
 				const std::uint64_t laterTick = sim.clockTick();
@@ -1280,6 +1286,35 @@ int main(int argc, char** argv)
 				requireReason(loaded, "", "load cc");
 				test::require(sim.clockTick() == savedTick && sim.stateHash() == savedHash, "the load restored the made world's hash");
 				checkLook("after the load");
+				for (const auto& member : sim.combat()->members())
+				{
+					const std::vector<state::LookSlider>& before = rolledSliders[member.id];
+					bool same = before.size() == member.fighter.look.sliders.size();
+					for (std::size_t i = 0; same && i < before.size(); ++i)
+						same = before[i].name == member.fighter.look.sliders[i].name && before[i].value == member.fighter.look.sliders[i].value;
+					test::require(same, "the load restores the rolled sliders unchanged (no re-roll)");
+				}
+				{
+					// the mid fallback: an unset slider is the race editor mid of the sex, not 100 (bone_people Height 115, stick_people 95)
+					const state::FighterLook none;
+					std::set<double> mids;
+					for (const RaceCombat& race : sim.combat()->data().races)
+					{
+						for (int sex = 0; sex < 2; ++sex)
+						{
+							for (const EditorSlider& slider : race.editor[sex])
+							{
+								state::FighterLook look;
+								look.female = static_cast<std::uint8_t>(sex);
+								test::require(lookSlider(&race, look, slider.name) == slider.mid, "an unset slider reads the race editor mid of the sex");
+								if (slider.name == "Height")
+									mids.insert(slider.mid);
+							}
+						}
+					}
+					test::require(mids.count(115.0) == 1 && mids.count(95.0) == 1, "the races include a Height mid of 115 (bone people) and 95 (stick people)");
+					test::require(lookSlider(nullptr, none, "Height") == 100.0, "no race: 100");
+				}
 				sim.run(laterTick - sim.clockTick());
 				test::require(sim.stateHash() == laterHash, "save, load and continue after character creation gives the same hash");
 			}

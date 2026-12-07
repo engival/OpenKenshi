@@ -38,8 +38,16 @@ struct EditorSlider
 	std::string category; // "Face", "Body" (the XML's <Category>)
 	float min = 0.0f;
 	float max = 0.0f;
-	float mid = 0.0f; // the default: round(min + (max - min) / 2) unless the XML gives one
+	float mid = 0.0f; // the default: round(min + (max - min) / 2) unless the XML gives one (a given one is clamped into min..max, as the exe parses it)
+	int group = -1; // `random_group`, -1 = none: the members of a group (per category) share one draw in Randomise
+	float variation = 0.0f; // Randomise's V = round((max - min) * f), f = `random_variation` / 100, 0.2 when absent (rwh.219)
 };
+
+// The race's editor sliders for one sex (the <Config gender> of its `editor limits` file; a game-relative path), cached per file and sex.
+// Empty when the race has no editor file or no such sex.
+std::vector<EditorSlider> editorSliders(std::string_view dataDir, const std::string& editorLimits, bool female);
+// The sim's value of a slider the look does not hold (BODY_SHAPE.md): the race editor mid for that sex, else 100.
+float editorMid(const std::vector<EditorSlider>& sliders, std::string_view name);
 
 // The race's editor "Skin Tone" ColourRange for one sex (each <Colour> r g b / 255), from its `editor limits` record field (a game-relative
 // path). Empty when the race has no editor file or no such range. Read once per file and sex (rwh47 section 1.2).

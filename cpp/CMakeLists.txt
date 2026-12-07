@@ -1174,6 +1174,16 @@ target_compile_definitions(ksim_kscen_radius PRIVATE
 kdata_warnings(ksim_kscen_radius)
 add_test(NAME ksim_kscen_radius COMMAND ksim_kscen_radius ${KSIM_NAVWORLD})
 set_tests_properties(ksim_kscen_radius PROPERTIES SKIP_RETURN_CODE 77)
+# kenshi-00zbd.29: the `research` line unlocks an inside-only build record.
+add_executable(ksim_kscen_research tests/ksim_kscen_research.cpp)
+target_link_libraries(ksim_kscen_research PRIVATE ksim)
+target_compile_definitions(ksim_kscen_research PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+	KSIM_KSCEN_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/flat1.kscen"
+)
+kdata_warnings(ksim_kscen_research)
+add_test(NAME ksim_kscen_research COMMAND ksim_kscen_research ${KSIM_NAVWORLD})
+set_tests_properties(ksim_kscen_research PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(ksim_medical tests/ksim_medical.cpp)
 target_link_libraries(ksim_medical PRIVATE ksim)
@@ -1506,6 +1516,13 @@ target_compile_definitions(ksim_buildings_place PRIVATE KENSHI_DATA="${KENSHI_DA
 kdata_warnings(ksim_buildings_place)
 add_test(NAME ksim_buildings_place COMMAND ksim_buildings_place ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 set_tests_properties(ksim_buildings_place PROPERTIES FIXTURES_REQUIRED knav_cache)
+add_executable(ksim_build_interior tests/ksim_build_interior.cpp ../client/src/net/simlink.cpp)
+target_include_directories(ksim_build_interior PRIVATE ../client/src tests)
+target_link_libraries(ksim_build_interior PRIVATE ksim)
+target_compile_definitions(ksim_build_interior PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_build_interior)
+add_test(NAME ksim_build_interior COMMAND ksim_build_interior ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
+set_tests_properties(ksim_build_interior PROPERTIES FIXTURES_REQUIRED knav_cache)
 add_executable(ksim_build_work tests/ksim_build_work.cpp ../client/src/net/simlink.cpp)
 target_include_directories(ksim_build_work PRIVATE ../client/src tests)
 target_link_libraries(ksim_build_work PRIVATE ksim)
@@ -1543,7 +1560,7 @@ set_tests_properties(ksim_jobs PROPERTIES FIXTURES_REQUIRED knav_cache)
 
 # Task dt25: the three finder-less goals - 45 BODYGUARD (the protected hand and the picker's +10), 42 DON'T BE UNARMED (the
 # rearm loop, the animal exemption) and 169 PUT_DOWN_CARRIED_DUDE (the can-walk gate). Bare worlds: no navmesh needed.
-foreach(dt25_test ksim_bodyguard ksim_rearm ksim_putdown_carried ksim_interact_abandon)
+foreach(dt25_test ksim_bodyguard ksim_rearm ksim_putdown_carried ksim_interact_abandon ksim_door_order_reach)
 	add_executable(${dt25_test} tests/${dt25_test}.cpp)
 	target_link_libraries(${dt25_test} PRIVATE ksim)
 	target_compile_definitions(${dt25_test} PRIVATE
@@ -1613,7 +1630,7 @@ kdata_warnings(ksim_save_mid_order)
 # Parts (kenshi-k16.5.21): argv[1..] name the cases (each runs reloaded and fresh).
 add_test(NAME ksim_save_mid_order_a COMMAND ksim_save_mid_order arrest arrestWaits huntBounties snatchSaved smash)
 add_test(NAME ksim_save_mid_order_b COMMAND ksim_save_mid_order build lock crops)
-add_test(NAME ksim_save_mid_order_c COMMAND ksim_save_mid_order standing limbPlay alarmWait)
+add_test(NAME ksim_save_mid_order_c COMMAND ksim_save_mid_order standing limbPlay alarmWait lookSliders lookSlidersSex)
 foreach(c a b c)
 	set_tests_properties(ksim_save_mid_order_${c} PROPERTIES SKIP_RETURN_CODE 77)
 endforeach()
@@ -4446,6 +4463,8 @@ add_test(NAME ksim_town_repopulate COMMAND ksim_town_repopulate)
 # long tests"). Workers run `ctest -LE slow` plus the slow tests their change touches; the sim lead runs the full suite on each ksim head
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
+	ksim_chase_scen # 60 s+ on dev (CI final 41378f04, kenshi-czpg2)
+	ksim_gate_heft_hole # same
 	ksim_town_repopulate
 	ksim_nav_town_variants
 	ksim_wilderness_gates

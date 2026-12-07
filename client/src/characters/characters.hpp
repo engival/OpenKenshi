@@ -256,6 +256,7 @@ public:
 	void hull(const std::string& race, float out[3]) const;
 	// The body's height factor k = Height + Leg length - 1 (sliders / 100; AppearanceBase+0x184, rwh214_melee_box_axes_static.md 4) that scales the hull's Y: a slider the wire
 	// sends (a negative value: not sent) else the race xml's mid for that sex, 1 when the race has no editor file (animals) or no such slider.
+	std::pair<float, float> sliderMids(const std::string& race, bool female) const;	// the race + sex editor mids: Height, Leg length (an absent wire key reads these, never 100)
 	float hullHeightFactor(const std::string& race, bool female, float wireHeight, float wireLeg) const;
 	// The routing body of a race as ksim's CombatData::body has it (the route preview, kenshi-k16.2.331.2): clearance radius and water cost scale; false: the race is not in the data
 	// (out stays the default radius 2.6, no water scale)

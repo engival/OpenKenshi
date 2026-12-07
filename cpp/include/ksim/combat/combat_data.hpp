@@ -12,6 +12,7 @@
 #include "kdata/gamedata.hpp"
 #include "ksim/combat/body.hpp"
 #include "ksim/combat/fighter_state.hpp"
+#include "ksim/save/creator.hpp"
 
 #include <algorithm>
 #include <array>
@@ -210,6 +211,7 @@ struct RaceCombat
 	// an animal's size-by-age scale are not decoded.
 	bool carriable = true; // RACE `carriable` (+0x7a; false only on Big-Bones and Leviathan): the lift gate 14034f990 refuses a false one
 	double bodyWidth = 4.0;
+	std::vector<EditorSlider> editor[2]; // the race editor's sliders per sex (male, female); empty = no editor file (no roll, reads fall back to 100)
 	bool hasFemale = false; // RACE lists `heads female`: a female body exists (the creator's sex(true)); else a spawn stays male
 	bool isRobot = false; // RACE `is robot` = +0x7c: an inedible victim (dt39 Q8)
 	bool noHats = false; // RACE `no hats` / `no shirts` / `no shoes` = +0x7e/+0x7f/+0x80: the gear roll skips that clothing slot (rwh.193 s1.1)
@@ -223,6 +225,15 @@ struct RaceCombat
 	std::uint32_t weatherImmunity = 0;
 	std::vector<RaceAnatomyEntry> anatomy;
 };
+
+// A slider of a look as the sim reads it (BODY_SHAPE.md): the held value, else the race editor mid for the look's sex, else 100.
+inline double lookSlider(const RaceCombat* race, const state::FighterLook& look, std::string_view name)
+{
+	for (const state::LookSlider& s : look.sliders)
+		if (s.name == name)
+			return s.value;
+	return race != nullptr ? editorMid(race->editor[look.female != 0 ? 1 : 0], name) : 100.0;
+}
 
 // Combat options where we may differ from the original (docs/COMBAT_OPTIONS.md) and the
 // exe's hidden settings globals (RESOLUTION.md 0.2). Configuration, not state.
@@ -454,6 +465,10 @@ public:
 	// from the character's own dice state at spawn (a pure hash, no draw: a re-run gives the same sex and no other roll moves). 0 for an
 	// animal, a race with no female body, or a chance of 0. makeFighter sets Fighter::look.female with it; newgame reads it back.
 	static std::uint8_t rollFemale(const kdata::Record& character, const RaceCombat& race, std::uint64_t diceState);
+
+	// Rolls f.look.sliders from the race editor list of f.look.female (same hash of `entryState` makeFighter uses). Callers that
+	// override the sex after makeFighter call it again with the same entry state (kenshi-k16.6.891).
+	static void rollSliders(state::Fighter& f, const RaceCombat& race, std::uint64_t entryState);
 
 	// Body parts for a race at full health.
 	void initParts(state::Fighter& fighter, const RaceCombat& race) const;

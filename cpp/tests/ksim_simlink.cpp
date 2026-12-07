@@ -2848,7 +2848,8 @@ int main()
 				std::uint32_t version = 0;
 				int muscleKeys = 0;
 				float lastKey = -1.0f; // the last body key's value
-				float skinny = -1.0f; // the second body key; -1 = absent
+				float skinny = -1.0f; // the last body key of a human; -1 = absent
+				std::vector<float> values; // every body key's value in wire order (sliders, [Idle stance,] muscle, skinny)
 			};
 			const auto send = [&]()
 			{
@@ -2873,10 +2874,16 @@ int main()
 						for (std::uint8_t i = 0; i < count; ++i, o += 8)
 						{
 							// a non-custom human's body list is "muscle" then "skinny", an animal's "muscle" alone (key = a strid, value = f32)
-							if (got.muscleKeys < 2)
-								std::memcpy(got.muscleKeys == 0 ? &got.muscle : &got.skinny, p + o + 4, 4); // the second key: skinny (human) or age (animal)
 							std::memcpy(&got.lastKey, p + o + 4, 4);
+							got.values.push_back(got.lastKey);
 							++got.muscleKeys;
+						}
+						// the sliders come first (kenshi-k16.6.885), then muscle and skinny (a human)
+						const std::size_t held = npc.animal ? 0 : npc.look.sliders.size() + (npc.look.custom ? 1 : 0);
+						if (got.values.size() >= held + 2)
+						{
+							got.muscle = got.values[held];
+							got.skinny = got.values[held + 1]; // the second key: skinny (human) or age (animal)
 						}
 						const std::uint8_t items = p[o++];
 						o += 13u * items + 3;
@@ -2888,7 +2895,28 @@ int main()
 			};
 			npc.skills.strength = 1.0;
 			Wire first = send();
-			test::require(first.seen && first.muscleKeys == 2, "muscle: a non-custom human NPC carries the muscle and skinny keys");
+			test::require(first.seen && first.muscleKeys == 2 + static_cast<int>(npc.look.sliders.size()), "muscle: a non-custom human NPC carries its sliders, then the muscle and skinny keys");
+			// kenshi-k16.6.885: a template human holds the sliders rolled at creation (Height / Leg length off the race mid), sent in order by value
+			{
+				test::require(!npc.look.custom && !npc.look.sliders.empty(), "sliders: a template human holds the rolled editor sliders");
+				bool off = false;
+				for (const ksim::state::LookSlider& sl : npc.look.sliders)
+					off = off || ((sl.name == "Height" || sl.name == "Leg length") && sl.value != 100.0);
+				test::require(off, "sliders: Height / Leg length are off the mid after the roll");
+				for (std::size_t i = 0; i < npc.look.sliders.size(); ++i)
+					test::require(first.values[i] == static_cast<float>(npc.look.sliders[i].value), "sliders: the wire carries the held value in order");
+				// a custom character keeps its creator values (and Idle stance): the rolled list is swapped for one, then restored
+				const ksim::state::FighterLook rolled = npc.look;
+				npc.look.custom = true;
+				npc.look.sliders = {{"Height", 120.0}};
+				npc.look.stance = 3;
+				npc.hunger = 1.0; // a skinny step forces a resend
+				const Wire custom = send();
+				test::require(custom.seen && (custom.muscleKeys == 4 && custom.values[0] == 120.0f && custom.values[1] == 3.0f), "sliders: a custom character sends its creator values and Idle stance unchanged");
+				npc.look = rolled;
+				npc.hunger = 3.0;
+				send(); // flush the restore
+			}
 			test::require(first.skinny == 0.0f, "skinny: a fed human (hunger 3) sends 0");
 			// rwh.249 section 2.1: skinny = clamp01(1.5 * (1 - clamp01(hunger - 1))), 1/20 steps; the version bumps per step only.
 			npc.hunger = 1.7;

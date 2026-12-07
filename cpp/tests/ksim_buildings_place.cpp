@@ -70,8 +70,8 @@ int main(int argc, char** argv)
 			o = site;
 			o.x = 400000.0;
 			test::require(r.check(o) == "bad_value", "outside the world");
-			// A record whose placement tests are not built is refused, never accepted: a mine, a well, a farm, a piece that snaps.
-			for (const char* name : {"Stone Mine", "Well", "Vegetable Farm S", "Small Research Bench"})
+			// A record whose placement tests are not built is refused, never accepted: a mine, a well, a farm (furniture places since kenshi-00zbd.17: ksim_build_interior).
+			for (const char* name : {"Stone Mine", "Well", "Vegetable Farm S"})
 			{
 				const kdata::Record* rec = r.byName(name);
 				test::require(rec != nullptr, std::string("the ") + name + " record");

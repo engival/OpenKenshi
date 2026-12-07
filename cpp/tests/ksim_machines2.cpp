@@ -190,7 +190,7 @@ void lootsStorable()
 	state::Fighter& looter = rig.fighterOf(rig.member);
 	looter.x = rig.fighterOf(corpse).x + 1.0;
 	looter.z = rig.fighterOf(corpse).z;
-	looter.y = rig.sim.groundHeight(looter.x, looter.z).value_or(looter.y);
+	looter.y = rig.fighterOf(corpse).y; // on the body's floor: the bare world spawns it above the terrain, and a character reach holds |dy| < 35 (rwh.317, kenshi-ve8qb)
 	looter.clearRoute();
 	test::require(rig.until(15.0, [&] { return rig.logged("loot 241 member"); }), "241: nothing was looted");
 	test::require(carriedBy(rig, storable) == 4, "241: the whole storable stack did not move");

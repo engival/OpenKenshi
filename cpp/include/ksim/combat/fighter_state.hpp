@@ -838,6 +838,7 @@ struct Fighter
 	double cachedReach = -1.0;
 	std::uint64_t target = 0; // state::Id; 0 = none
 	bool strolling = false; // on a non-urgent routine goal (Simulation::step sets it every tick from the Routine): the gait walks, whatever the speed mode; transient, never saved
+	bool animWalk = false; // display only: the wire says Walk (strolling, or a squad follower of a walking leader catching up at its own speed); only simlink reads it; transient, never saved
 	std::uint16_t rangedTask = 0; // the ranged task (262 / 263 / 266) the last combat step ran, 0 = melee; transient, never saved
 	double targetAge = 0.0; // +0x2f0
 	// The AI_TASK goal that started the current fight (task AT, save v74; the Goal row shows it): 5 a player's attack order, 32 self

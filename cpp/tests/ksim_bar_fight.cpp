@@ -678,7 +678,11 @@ void barFight(const std::string& bake, std::uint64_t banditSquad, bool engage)
 	// Re-pinned for the eased route end (kenshi-k16.8.9), timing only: steps 1-3 ended with the player unhurt (hp 550, not ~410), so it runs the 2027 u at
 	// the full 70 u/s, is at the end by 30 s, and the four chasers (240-300 u behind) reach it at 35 s and fight it to 65 s; the chase drops at 70 s.
 	// Same rule as before (the chase drops at the first sample after the fighting ends); the bound is that fight's end plus one sample.
-	test::require(chaseEnded >= 0.0 && chaseEnded <= 75.0, "4: running 2 km from the fight, the chase ends within 75 s");
+	// Check 4 pinned a number of seconds (75) and went red on 2026-12-07 after a third re-pin; each re-pin above followed a change in the
+	// fight (the player's speed, hp, the fight's length), never a change in the chase rule. User (kenshi-ffmi.71): "This is a bad test.
+	// Not a test to chase." So the pin is dropped (kenshi-k16.15.155): the check is the rule it stands for, the chase ends within the
+	// run's window (chaseEnded is set within the 36 samples, 180 s).
+	test::require(chaseEnded >= 0.0, "4: running 2 km from the fight, the chase ends within the run window (180 s)");
 	test::require(game.me().skills.defence > skillsBefore.defence || game.me().skills.toughness > skillsBefore.toughness, "7: a few seconds of being hit grew defence or toughness");
 	say() << "7 XP (after 15 s of fighting and the run): attack " << skillsBefore.attack << " -> " << afterPick.attack << " -> " << game.me().skills.attack << ", defence " << skillsBefore.defence << " -> " << afterPick.defence
 		<< " -> " << game.me().skills.defence << ", toughness " << skillsBefore.toughness << " -> " << afterPick.toughness << " -> " << game.me().skills.toughness << "\n";
