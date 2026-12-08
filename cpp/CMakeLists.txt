@@ -1925,6 +1925,7 @@ add_library(knav
 	src/knav/ground.cpp
 	src/knav/ground_surrounded.cpp
 	src/knav/zone_gen.cpp
+	src/knav/zone_doors.cpp
 	src/knav/seeds.cpp
 	src/knav/route.cpp
 )

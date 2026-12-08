@@ -1,4 +1,5 @@
 #!/bin/bash
+# Runs on the runtime mesh (the server's shipped navtiles + patch cache, no world bake; kenshi-w0082).
 # Trails + trade window check (kenshi-k16.19.6.1, the k16.19.6 second case): with the debug trails drawing, open the trade window at the Hub
 # (scenarios/journey_sell.kscen), sell the Copper, buy it back, close, re-open and hover. Before the fix the trails shared the default sgl
 # context, so once they passed ~65,536 vertices the trade window's grid lost its items and slots (the later commands of the frame dropped
@@ -64,8 +65,7 @@ cat > "$SCRIPT" <<EOF
 3520 screenshot $OUT/trade_reopened.png
 3600 quit
 EOF
-START_PORT=$WANT start_server_on_free_port "$OUT/server.log" env -C "$TREE" "$SERVER" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen "127.0.0.1:@PORT@" --scenario-file "$SCENARIO" \
-	--navworld "${KENSHI_NAVWORLD:?set KENSHI_NAVWORLD to a navworld bake dir}" --bake "$KENSHI_NAVWORLD"
+START_PORT=$WANT start_server_on_free_port "$OUT/server.log" env -C "$TREE" "$SERVER" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen "127.0.0.1:@PORT@" --scenario-file "$SCENARIO"
 pid=$SERVER_PID; PORT=$SERVER_PORT
 trap 'kill $pid 2>/dev/null || true' EXIT
 nice -n 10 "$HERE/headless.sh" -- "$KCLIENT" --debug --simlink "127.0.0.1:$PORT" --script "$SCRIPT" > "$OUT/client.log" 2>&1 || true

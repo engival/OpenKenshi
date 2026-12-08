@@ -53,6 +53,7 @@ constexpr double kRatioMargin = 0.15; // on top of the original's largest ratio:
 constexpr double kDoorPlaneX = -50619.11; // the Hub bar door's plane and leaf span (rwh198)
 constexpr double kLeafZLo = -1170.981, kLeafZHi = -1141.101;
 constexpr double kLeafSlack = 3.0;
+constexpr double kDoorwayWest = 2.9; // the original's i4 legs run through the doorway's z span 0.5..2.9 u west of the plane without crossing it (rwh198 s2 reading)
 constexpr double kMaxSnap = 12.5; // the original's goal snap stopped its walker 0.1-12.3 u short of these clicks
 
 struct Leg
@@ -173,8 +174,10 @@ bool check(const MeshNavigator& nav, const knav::NavQuery& query, const Leg& leg
 	}
 	if (leg.door)
 	{
-		// The route passes the door plane inside the leaf span: some point of it within 0.5 u of the plane lies in the span (+-kLeafSlack:
-		// the original's outside walkway re-crosses the plane up to 2.5 u beyond the leaf end, and a waypoint may sit on the plane).
+		// The route passes through the doorway: some point of it within 0.5 u of the door plane, or up to kDoorwayWest on its outside (west) side, lies in
+		// the leaf span (+-kLeafSlack: the original's outside walkway re-crosses the plane up to 2.5 u beyond the leaf end, and a waypoint may sit on the
+		// plane). The west band is the original's own: its i4 legs start 0.9 u west of the plane and run north through the span at x -50619.6..-50622
+		// without crossing it; on the slab door (recipe 161) ours run the same way at x -50620.05 (kenshi-vus78).
 		bool through = false;
 		double ax = leg.from.x, az = leg.from.z;
 		for (std::size_t i = 0; i < body.points.size() && !through; ++i)
@@ -184,7 +187,7 @@ bool check(const MeshNavigator& nav, const knav::NavQuery& query, const Leg& leg
 			for (int k = 0; k <= steps && !through; ++k)
 			{
 				const double x = ax + (bx - ax) * k / steps, z = az + (bz - az) * k / steps;
-				through = std::fabs(x - kDoorPlaneX) <= 0.5 && z >= kLeafZLo - kLeafSlack && z <= kLeafZHi + kLeafSlack;
+				through = x <= kDoorPlaneX + 0.5 && x >= kDoorPlaneX - kDoorwayWest && z >= kLeafZLo - kLeafSlack && z <= kLeafZHi + kLeafSlack;
 			}
 			ax = bx;
 			az = bz;

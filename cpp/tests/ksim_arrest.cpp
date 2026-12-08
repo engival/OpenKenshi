@@ -692,6 +692,24 @@ void testRouteDrop(Game& game, bool matesFree = false)
 			held->koTimer = 1.0e6;
 		}
 	const std::uint64_t third = spawnBody(sim, guard, sim.combat()->find(guard)->x + 40.0, sim.combat()->find(guard)->z);
+	// kenshi-k16.7.581: a standing resident of the town (its own lift package) near the body lifts it before the guard's walk is done and ends the order
+	// (resident 955 at 329 ticks, once the passive-neighbour push of k16.7.578 moved the guard). The claim here is that a dropped route still ends in the cage,
+	// not who wins the race to the body: the bystanders within 200 u (they walk in from the home, 70 u off) are held down like the squad-mates.
+	if (!matesFree)
+	{
+		const state::Fighter* body = sim.combat()->find(third);
+		std::vector<std::uint64_t> bystanders;
+		for (const CombatArena::Member& member : sim.combat()->members())
+			if (member.id != guard && member.id != third && !member.fighter.unconscious && !member.fighter.dead
+				&& std::hypot(member.fighter.x - body->x, member.fighter.z - body->z) < 200.0)
+				bystanders.push_back(member.id);
+		for (const std::uint64_t id : bystanders)
+		{
+			state::Fighter* held = fighterOf(sim, id);
+			held->unconscious = true;
+			held->koTimer = 1.0e6;
+		}
+	}
 	sim.addBounty(third, legal, 1000);
 	test::require(sim.orderArrest(guard, third, goap::kLiftPersonSnatchingInTown), "k16.6.15: orderArrest refused");
 	bool caged3 = false;

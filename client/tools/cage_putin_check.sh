@@ -1,4 +1,5 @@
 #!/bin/bash
+# Runs on the runtime mesh (the server's shipped navtiles + patch cache, no world bake; kenshi-w0082).
 # The cage carry layer (kenshi-ogqkv; kb881 defects b and c). A selected character carries a KO'd body; a REAL right click on the cage (the free camera aims the
 # screen centre at it, no `groundclick`, no `interact`) is the sim's put-in:
 #   A. the outdoor Prisoner Cage (scenarios/cage_outdoor.kscen): `hints at` the centre lists "Put in <name>" (cursor use); one right click sends order 60 action 9
@@ -22,7 +23,7 @@ CASES=${CASES:-"A B C D"}
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 fail() { echo "cage_putin_check: FAIL ($*)"; exit 1; }
 run_case() {	# name scenario script
-	HEADLESS_TIMEOUT=300 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$HOME/git/kenshi/navworld" \
+	HEADLESS_TIMEOUT=300 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} \
 		--scenario-file "$2" -- --size 1280x720 --script "$3" > "$OUT/$1.log" 2>&1 || true
 	grep -q 'simlink: server: HELLO timeout' "$OUT/$1.log" && fail "case $1: HELLO timeout: rerun when the machine is quiet"
 	return 0

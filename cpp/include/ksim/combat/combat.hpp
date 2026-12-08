@@ -666,6 +666,9 @@ public:
 	void setPushExempt(std::unordered_set<std::uint64_t> ids) { pushExempt_ = std::move(ids); }
 	// The set kept between ticks: the pre-pass edits it for the due members only (kenshi-k16.6.639).
 	std::unordered_set<std::uint64_t>& pushExemptMutable() { return pushExempt_; }
+	// The part of the exempt set that is only a town resident standing about (our stand-in, not the exe's bed / cage / operator skip): it pushes nobody and
+	// is pushed by nobody, but an active character still steps off it (kenshi-k16.7.578). Kept like the exempt set.
+	std::unordered_set<std::uint64_t>& pushStandingMutable() { return pushStanding_; }
 	// The characters the players' cameras follow (client state, kenshi-k16.6.597): no overlap push or settle ever moves one, the others yield. The union
 	// over the sessions (order 52); an id that is not in the arena protects nothing until it is.
 	// Two followed characters pushing each other get the plain NPC rule between them.
@@ -816,6 +819,7 @@ private:
 	mutable std::map<std::array<std::uint64_t, 3>, std::vector<std::pair<double, double>>> formationCache_; // formationOffset's random layouts
 	std::shared_ptr<RelationMemo> relationMemo_ = std::make_shared<RelationMemo>();
 	std::unordered_set<std::uint64_t> pushExempt_;
+	std::unordered_set<std::uint64_t> pushStanding_;
 	std::unordered_set<std::uint64_t> cameraFollow_;
 	std::shared_ptr<const MeshNavigator> navigation_;
 	std::map<std::pair<std::uint64_t, std::uint64_t>, PathSample> pathCache_;

@@ -147,7 +147,13 @@ int main(int argc, char** argv)
 			Seg flat, stairs, room;
 			double plateau = 0.0; // the best speed outside
 			double stairMin = 1.0e9;
+			double yLow = 1.0e9, yHigh = -1.0e9; // the height range covered on the stairs
 			std::array<double, 2> last{0.0, 0.0};
+			double lastFwd = 0.0; // the sim's own speed state of the last tick
+			double worstDrop = 0.0; // the largest one-tick fall of that state while on the player (u/s)
+			int worstTick = -1;
+			bool wasApproach = false;
+			bool caught = false;
 			bool seen = false;
 			int lastStart = -1000; // the last tick it began a new chase walk (the route came up) from a standstill
 			bool hadRoute = false;
@@ -171,7 +177,27 @@ int main(int argc, char** argv)
 				const double v = c.seen ? std::hypot(f.x - c.last[0], f.z - c.last[1]) * 20.0 : 0.0;
 				c.last = {f.x, f.z};
 				c.seen = true;
+				const double fwd = std::fabs(f.forwardSpeed);
+				const double drop = c.lastFwd - fwd;
+				c.lastFwd = fwd;
 				if (f.target != playerId || f.dead || f.unconscious)
+					continue;
+				// rwh.323: a chaser's speed state falls by the race's acceleration step at most in a tick, on a push (position only) and on a replan. The state
+				// it leaves the chase to (a fight's frame, a hold) is another rule, so the check is on ticks that stay in the approach.
+				const bool approach = f.state == state::CombatState::Approach;
+				if (c.wasApproach && approach && drop > c.worstDrop)
+				{
+					c.worstDrop = drop;
+					c.worstTick = tick;
+				}
+				c.wasApproach = approach;
+				// A raider that caught the player (the circle) and chases again is a real restart from a standstill (the ramp at the race's acceleration), not a
+				// run on the stairs: its ticks from the catch until its speed is back at the run are skipped.
+				if (f.state == state::CombatState::Circle)
+					c.caught = true;
+				else if (c.caught && approach && fwd >= run - 1.0)
+					c.caught = false;
+				if (c.caught)
 					continue;
 				// A new walk is a route that comes up on a body standing nearly still. A combat stumble or a recoil stop on a live route is not one: the
 				// test asks whether the stairs can be climbed, and a raider that is hit, recovers and climbs proves that (kenshi-e9s9.18).
@@ -184,6 +210,8 @@ int main(int argc, char** argv)
 					c.flat.sum += v;
 					c.plateau = std::max(c.plateau, v);
 				} else if (f.y > 1086.0 && f.y < 1139.0 && f.z < -1255.0) {
+					if (!approach)
+						continue; // arrived at the top landing and fighting the player: the stair speed is a chase's, read on the approach ticks
 					if (f.state == state::CombatState::Stumble || tick - c.lastStumble < kRecoverTicks)
 					{
 						c.lastStumble = f.state == state::CombatState::Stumble ? tick : c.lastStumble;
@@ -192,14 +220,23 @@ int main(int argc, char** argv)
 					if (c.stairs.ticks == 0 && tick - c.lastStart < kRestartTicks)
 						c.restarted = true;
 					++c.stairs.ticks;
-					c.stairs.sum += v;
-					c.stairMin = std::min(c.stairMin, v);
+					// The stair claim is on the speed state, not the displacement (rwh323 line 13: the original's displacement speed dips, even negative, on a push
+					// tick; only its velocity does not). A body that is pushed or blocked in the pack still has to gain height.
+					c.stairs.sum += fwd;
+					c.stairMin = std::min(c.stairMin, fwd);
+					c.yLow = std::min(c.yLow, f.y);
+					c.yHigh = std::max(c.yHigh, f.y);
 				} else if (f.y >= 1139.0 && f.routeNext < f.route.size()) {
 					++c.room.ticks;
 					c.room.sum += v;
 				}
 			}
 		}
+		// The Human's pathfind acceleration (20, Havok units x10) is 200 u/s^2: 10 u/s per 20 Hz tick (the finding's ~3.3 u/s per 60 fps tick).
+		constexpr double kSpeedStep = 200.0 / 20.0;
+		for (const auto& [id, c] : chasers)
+			test::require(c.worstDrop <= kSpeedStep + 1.0e-6, "raider " + std::to_string(id) + " lost " + std::to_string(c.worstDrop) + " u/s of speed in one approach tick (t"
+				+ std::to_string(c.worstTick) + "), more than the acceleration step " + std::to_string(kSpeedStep));
 		std::size_t measured = 0;
 		for (const auto& [id, c] : chasers)
 		{
@@ -211,8 +248,9 @@ int main(int argc, char** argv)
 			++measured;
 			std::printf("raider %llu: flat plateau %.1f (%d ticks), stairs mean %.1f min %.1f (%d ticks), upper-floor approach mean %.1f (%d ticks); run speed %.1f\n",
 				static_cast<unsigned long long>(id), c.plateau, c.flat.ticks, c.stairs.mean(), c.stairMin, c.stairs.ticks, c.room.mean(), c.room.ticks, run);
-			test::require(std::fabs(c.stairs.mean() - run) <= 0.15 * run, "raider " + std::to_string(id) + " runs the stairs at " + std::to_string(c.stairs.mean())
+			test::require(c.stairs.mean() >= 0.85 * run, "raider " + std::to_string(id) + " runs the stairs at a speed state of " + std::to_string(c.stairs.mean())
 				+ " u/s against its run speed " + std::to_string(run));
+			test::require(c.yHigh - c.yLow >= 5.0, "raider " + std::to_string(id) + " gains no height on the stairs");
 		}
 		test::require(measured >= 3, "at least three raiders climbed the stairs behind the player (got " + std::to_string(measured) + ")");
 		std::cout << "ksim_stair_chase: ok\n";

@@ -26,8 +26,16 @@ namespace knav
 struct GeneratedBuilding
 {
 	const kworld::AreaBuilding* building = nullptr;
+	std::string id; // the building's id (the pointer can dangle in a cached copy)
 	native::Mesh interior; // info set: a generated interior
 	native::Mesh zoneSide;
+	// debug (ZoneGenReport::surfStages): what each surfgen stage left, in the order they ran: (stage, rings of the interior call, of the zone side call)
+	struct Stage
+	{
+		std::string name;
+		std::array<std::vector<std::vector<std::array<double, 3>>>, 2> rings;
+	};
+	std::vector<Stage> stages;
 	double min[2]{}, max[2]{}; // xz box of the building's shapes
 	bool rayLanded = false; // the origin ray landed on a floor and seeded the prune (a ruin's, or any building with no node)
 	int doorSeedKind = 0; // with doorSeeded: 0 the door shape's inside point with a ray hit, 1 the same with no hit (pivot height), 2 the door has no shape: its construction position
@@ -46,6 +54,7 @@ struct ZoneGenReport
 		int cls = 0;	// 0 ground, 1 top, 2 door, 3 interior, 4 zone side, 5 dropped by this step
 	};
 	std::function<void(const char* step, const std::vector<StepPoly>& polys)> onStep;
+	bool surfStages = false; // in: generateBuildings keeps each building's surfgen stages (GeneratedBuilding::stages); bakeZone sets it with onStep
 	std::size_t buildings = 0; // generated
 	std::size_t doorSeeded = 0, gatewaySkipped = 0; // seeded from the door's inside point / GatewayBuilding class, no interior job
 	std::size_t nodeSeeded = 0, raySeeded = 0, fallbackSeeded = 0; // generated buildings seeded from a location node / the origin ray / the lowest piece (no node, no landing) (ruins, seeded by their ray, are in neither)
@@ -62,9 +71,9 @@ struct ZoneGenReport
 	ground::SurroundedStats surrounded; // ground::removeSurroundedVertices after the doors are painted (kenshi-ffmi.31)
 	ground::LatticeStats surroundedLattice; // the lattice pass after it (the new edges' tile-line corners)
 	std::size_t stitched = 0; // rim vertices inserted by stitchRims over the four neighbour windows
-	std::size_t doorFaces = 0, doorFacesPainted = 0; // zone-side door faces (data 4 / 5) and ground faces painted from them
-	std::size_t doorsFromShapes = 0; // doors with no zone-side face (volume misses the building's floor) keyed by cutting their shape's hull out of the ground
-	std::size_t doorsUnkeyed = 0; // doors that keyed no face at all (no centre inside, none within 3 u, no strip cut)
+	std::size_t doorFaces = 0; // door keys that got their face (cutSlabDoors; the doorways with no door, key 0, count as one)
+	std::size_t doorFacesPainted = 0, doorsFromShapes = 0; // always 0: the painted doors and the strips are gone (cpp/deprecated/knav/door_strips.cpp)
+	std::size_t doorsUnkeyed = 0; // doors that got no face: the slab found no four points on the mesh
 	std::size_t tiles = 0, overfullTiles = 0; // tiles built / left out over the polygon cap
 	int maxPolys = 0; // most polygons in one tile
 	std::size_t openLinks = 0, openShared = 0, stepsAcrossLine = 0; // NativeTileStats: streaming-link / shared edges that found no partner polygon

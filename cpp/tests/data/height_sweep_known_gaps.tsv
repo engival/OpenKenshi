@@ -684,8 +684,6 @@ deck	69664 -70800	Heft: face 1105.360, nearest hit 1103.300, terrain 1103.330; n
 deck	70000 -71296	Heft: face 1103.630, nearest hit 1096.240, terrain 1096.300; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
 deck	70000 -71312	Heft: face 1107.350, nearest hit 1103.260, terrain 1103.370; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
 deck	70016 -71312	Heft: face 1106.110, nearest hit 1103.680, terrain 1103.740; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
-deck	70048 -71232	Heft: face 1107.249, nearest hit 1107.251, terrain 1076.885; wire y differs from the face y
-deck	70064 -71232	Heft: face 1107.320, nearest hit 1107.304, terrain 1075.650; wire y differs from the face y
 deck	70192 -71776	Heft: face 1249.990, nearest hit 1247.520, terrain 1247.560; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
 deck	70208 -71760	Heft: face 1246.950, nearest hit 1244.180, terrain 1244.270; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
 deck	70208 -71776	Heft: face 1248.470, nearest hit 1246.090, terrain 1246.160; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
@@ -698,7 +696,6 @@ flat	-50592 -1136	The Hub: face 1073.164, nearest hit 1072.426, terrain 1072.505
 flat	-50608 -1088	The Hub: face 1077.880, nearest hit none, terrain 1086.940; no walkable collision or terrain in the 60 u column under the face
 flat	-50608 -1120	The Hub: face 1076.300, nearest hit 1078.830, terrain 1078.840; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 flat	-50624 -1120	The Hub: face 1077.990, nearest hit 1081.000, terrain 1081.100; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
-flat	-50640 -1136	The Hub: face 1078.030, nearest hit 1080.650, terrain 1080.700; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 flat	-50656 -1328	The Hub: face 1075.840, nearest hit 1077.850, terrain 1077.910; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 flat	-50672 -1296	The Hub: face 1077.020, nearest hit 1077.095, terrain 1077.080; wire y differs from the face y
 flat	-50720 3184	The Hub: face 1536.897, nearest hit 1538.189, terrain 1538.214; wire y differs from the face y
@@ -791,7 +788,6 @@ floor0	70000 -71488	Heft: face 1181.358, nearest hit 1181.368, terrain 1169.679;
 floor0	70000 -71680	Heft: face 1245.822, nearest hit 1245.830, terrain 1230.008; wire y differs from the face y
 floor0	70000 -71696	Heft: face 1247.405, nearest hit 1247.455, terrain 1235.001; wire y differs from the face y
 floor0	70016 -71712	Heft: face 1249.150, nearest hit 1249.120, terrain 1240.140; wire y differs from the face y
-slope	-50576 -1120	The Hub: face 1072.910, nearest hit 1076.380, terrain 1076.420; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 slope	-50592 -1104	The Hub: face 1074.870, nearest hit 1080.660, terrain 1080.700; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 slope	-50592 -1120	The Hub: face 1073.990, nearest hit 1076.330, terrain 1076.400; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 slope	-50608 -1104	The Hub: face 1077.000, nearest hit 1082.790, terrain 1082.820; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
@@ -806,7 +802,6 @@ slope	68480 -70592	Heft: face 1453.990, nearest hit 1456.840, terrain 1456.860; 
 slope	68640 -70304	Heft: face 1518.440, nearest hit 1520.770, terrain 1520.830; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 slope	69472 -70240	Heft: face 1398.250, nearest hit none, terrain 1406.610; no walkable collision or terrain in the 60 u column under the face
 slope	69776 -71856	Heft: face 1246.990, nearest hit 1250.780, terrain 1250.850; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
-slope	70240 -71440	Heft: face 1164.940, nearest hit 1167.040, terrain 1167.140; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 slope	70352 -71152	Heft: face 1105.001, nearest hit 1105.058, terrain 1105.157; wire y differs from the face y
 slope	70416 -71296	Heft: face 1161.470, nearest hit 1163.480, terrain 1163.540; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 slope	70432 -71280	Heft: face 1161.240, nearest hit 1163.480, terrain 1163.490; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
@@ -883,7 +878,6 @@ stair	67520 -71360	Heft: face 1322.960, nearest hit 1320.420, terrain 1320.430; 
 stair	67536 -72480	Heft: face 1295.210, nearest hit 1297.260, terrain 1297.350; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 stair	67552 -72480	Heft: face 1294.270, nearest hit 1296.350, terrain 1296.440; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 stair	67552 -72496	Heft: face 1296.910, nearest hit 1299.520, terrain 1299.560; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
-stair	67600 -71680	Heft: face 1197.084, nearest hit 1197.000, terrain 1177.487; wire y differs from the face y
 stair	67648 -71344	Heft: face 1248.680, nearest hit 1245.360, terrain 1245.410; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
 stair	67648 -71360	Heft: face 1249.090, nearest hit 1246.530, terrain 1246.530; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
 stair	67664 -71344	Heft: face 1249.640, nearest hit 1246.370, terrain 1246.440; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
@@ -916,7 +910,6 @@ stair	69456 -71072	Heft: face 1108.880, nearest hit 1108.880, terrain 1060.200; 
 stair	69456 -71088	Heft: face 1108.880, nearest hit 1108.880, terrain 1059.250; wire y differs from the face y
 stair	69472 -70240	Heft: face 1400.390, nearest hit none, terrain 1410.530; no walkable collision or terrain in the 60 u column under the face
 stair	69488 -72192	Heft: face 1622.245, nearest hit 1622.267, terrain 1286.383; wire y differs from the face y
-stair	69760 -70784	Heft: face 1135.456, nearest hit 1135.440, terrain 1112.254; wire y differs from the face y
 stair	69760 -71872	Heft: face 1248.480, nearest hit 1253.250, terrain 1253.260; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 stair	69776 -71872	Heft: face 1249.510, nearest hit 1253.630, terrain 1253.720; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 stair	69792 -71840	Heft: face 1246.480, nearest hit 1249.460, terrain 1249.550; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
@@ -930,16 +923,13 @@ stair	69856 -70224	Heft: face 1278.410, nearest hit 1281.870, terrain 1281.910; 
 stair	69872 -70320	Heft: face 1277.782, nearest hit 1277.755, terrain 1248.547; wire y differs from the face y
 stair	69952 -70160	Heft: face 1281.162, nearest hit 1283.101, terrain 1283.124; wire y differs from the face y
 stair	69984 -71296	Heft: face 1106.430, nearest hit 1098.320, terrain 1098.340; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
-stair	69984 -71312	Heft: face 1108.990, nearest hit 1101.640, terrain 1101.720; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
 stair	70016 -71456	Heft: face 1179.247, nearest hit 1179.203, terrain 1162.016; wire y differs from the face y
 stair	70032 -71312	Heft: face 1105.530, nearest hit 1102.680, terrain 1102.740; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
 stair	70032 -71328	Heft: face 1108.620, nearest hit 1106.180, terrain 1106.230; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
 stair	70048 -71312	Heft: face 1105.870, nearest hit 1103.180, terrain 1103.280; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
 stair	70048 -71328	Heft: face 1108.980, nearest hit 1106.250, terrain 1106.350; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
 stair	70208 -71440	Heft: face 1164.050, nearest hit 1161.690, terrain 1161.780; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
-stair	70208 -71456	Heft: face 1166.860, nearest hit 1164.530, terrain 1164.620; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
 stair	70224 -71440	Heft: face 1165.940, nearest hit 1163.040, terrain 1163.080; no walkable collision under the face, the terrain only (bake has no walkable shape there, k16.8.29 class)
-stair	70320 -71328	Heft: face 1166.091, nearest hit 1166.120, terrain 1151.631; wire y differs from the face y
 sunk	67280 -70688	Heft: face 1577.834, nearest hit 1577.788, terrain 1633.343; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 sunk	67328 -70688	Heft: face 1577.885, nearest hit 1577.913, terrain 1606.341; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 sunk	67328 -70704	Heft: face 1577.665, nearest hit 1577.705, terrain 1601.884; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
@@ -1059,7 +1049,6 @@ upper	67584 -71392	Heft: face 1250.318, nearest hit 1249.792, terrain 1249.860; 
 upper	67616 -71376	Heft: face 1249.208, nearest hit 1247.859, terrain 1247.946; wire y differs from the face y
 upper	67632 -71360	Heft: face 1245.571, nearest hit 1244.814, terrain 1244.848; wire y differs from the face y
 upper	67632 -71376	Heft: face 1247.995, nearest hit 1247.544, terrain 1247.585; wire y differs from the face y
-upper	67760 -71456	Heft: face 1247.452, nearest hit 1247.494, terrain 1190.828; wire y differs from the face y
 upper	67952 -70960	Heft: face 1419.120, nearest hit 1419.015, terrain 1349.537; wire y differs from the face y
 upper	68160 -70768	Heft: face 1456.725, nearest hit 1456.693, terrain 1393.982; wire y differs from the face y
 upper	68160 -70784	Heft: face 1456.078, nearest hit 1456.048, terrain 1387.104; wire y differs from the face y
@@ -1072,29 +1061,43 @@ upper	69520 -72256	Heft: face 1471.043, nearest hit 1471.054, terrain 1319.227; 
 upper	69520 -72288	Heft: face 1474.907, nearest hit 1474.927, terrain 1323.786; wire y differs from the face y
 upper	69536 -72208	Heft: face 1619.730, nearest hit none, terrain 1303.910; no walkable collision or terrain in the 60 u column under the face
 upper	70176 -70752	Heft: face 1186.880, nearest hit 1140.700, terrain 1104.370; nearest walkable collision hit is another surface
-upper	70208 -71424	Heft: face 1161.014, nearest hit 1161.013, terrain 1155.622; wire y differs from the face y
 upper	70224 -71424	Heft: face 1161.482, nearest hit 1161.476, terrain 1156.158; wire y differs from the face y
 upper	70240 -70608	Heft: face 1186.512, nearest hit 1186.551, terrain 1108.052; wire y differs from the face y
 upper	70240 -71280	Heft: face 1161.485, nearest hit 1161.433, terrain 1112.760; wire y differs from the face y
 upper	70240 -71296	Heft: face 1161.504, nearest hit 1161.468, terrain 1120.873; wire y differs from the face y
 upper	70240 -71312	Heft: face 1161.454, nearest hit 1161.489, terrain 1124.445; wire y differs from the face y
-upper	70240 -71344	Heft: face 1162.384, nearest hit 1162.317, terrain 1142.598; wire y differs from the face y
 upper	70240 -71392	Heft: face 1162.276, nearest hit 1162.264, terrain 1152.171; wire y differs from the face y
 upper	70240 -71424	Heft: face 1162.820, nearest hit 1163.451, terrain 1163.486; wire y differs from the face y
-upper	70256 -71232	Heft: face 1161.938, nearest hit 1161.885, terrain 1107.276; wire y differs from the face y
 upper	70256 -71280	Heft: face 1161.977, nearest hit 1161.938, terrain 1116.521; wire y differs from the face y
-upper	70256 -71296	Heft: face 1161.949, nearest hit 1161.960, terrain 1119.956; wire y differs from the face y
 upper	70256 -71344	Heft: face 1162.854, nearest hit 1162.802, terrain 1141.362; wire y differs from the face y
-upper	70256 -71408	Heft: face 1163.770, nearest hit 1166.980, terrain 1167.030; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 upper	70256 -71424	Heft: face 1163.770, nearest hit 1169.310, terrain 1169.350; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
-upper	70272 -71248	Heft: face 1163.283, nearest hit 1163.284, terrain 1119.448; wire y differs from the face y
-upper	70272 -71408	Heft: face 1164.700, nearest hit 1171.190, terrain 1171.240; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 upper	70288 -71264	Heft: face 1163.798, nearest hit 1163.721, terrain 1125.786; wire y differs from the face y
-upper	70288 -71408	Heft: face 1165.170, nearest hit 1169.920, terrain 1169.920; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
-upper	70304 -71232	Heft: face 1166.216, nearest hit 1166.230, terrain 1122.185; wire y differs from the face y
-upper	70304 -71344	Heft: face 1166.731, nearest hit 1166.746, terrain 1147.981; wire y differs from the face y
 upper	70304 -71408	Heft: face 1165.630, nearest hit 1167.850, terrain 1167.850; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
 upper	70352 -71360	Heft: face 1166.763, nearest hit 1168.741, terrain 1168.782; face under the terrain: the ray meets the terrain above it (sunk floor or bake face under the heightfield)
-deck	67472 -71264	Heft: wire 1410.000, nearest hit 1394.337, face 1410.000, terrain 1371.641; door rectangle over a gap, by design (kenshi-ffmi.68)
 stair	68752 -70704	Heft: wire 1368.801, nearest hit 1368.767, face 1368.802, terrain 1343.439; door rectangle over a gap, by design (kenshi-ffmi.68)
-stair	69888 -70736	Heft: wire 1126.855, nearest hit 1127.606, face 1126.853, terrain 1105.392; door rectangle over a gap, by design (kenshi-ffmi.68)
+flat	-50624 -1088	The Hub: wire 1078.038, nearest hit 1024.666 (2 hits), terrain 1088.275; a cell the slab door's faces moved here (kenshi-k16.7.578); the ray meets a collision hit 53 u below
+flat	-50624 -1104	The Hub: wire 1078.032, nearest hit 1084.507 (1 hit), terrain 1084.549; face under the terrain: the ray meets the terrain above it; a cell the slab door's faces moved here (kenshi-k16.7.578)
+stair	-51248 3568	The Hub: wire 1585.746, nearest hit 1585.805, terrain 1568.590; wire y differs from the face y; a cell the slab door's faces moved here (kenshi-k16.7.578)
+deck	70048 -71248	Heft: wire 1107.375, nearest hit 1107.289 (2 hits), face 1107.375, terrain 1078.593; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+deck	70048 -71264	Heft: wire 1107.375, nearest hit 1107.288 (2 hits), face 1107.375, terrain 1083.509; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+deck	70048 -71280	Heft: wire 1107.375, nearest hit 1107.288 (2 hits), face 1107.375, terrain 1089.889; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+deck	70208 -71440	Heft: wire 1163.884, nearest hit 1161.768 (1 hits), face 1163.884, terrain 1161.776; the made deck lies 2.1 u over the only hit, the terrain (the plate itself is not hit there); a cell of the bravo tech tower special case (kenshi-ffmi.77)
+deck	70224 -71440	Heft: wire 1165.682, nearest hit 1162.971 (1 hits), face 1165.682, terrain 1163.085; the made deck lies 2.7 u over the only hit, the terrain (the plate itself is not hit there); a cell of the bravo tech tower special case (kenshi-ffmi.77)
+floor0	67456 -71280	Heft: wire 1412.734, nearest hit 1412.706 (2 hits), face 1412.735, terrain 1374.382; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+stair	67632 -71680	Heft: wire 1199.648, nearest hit 1201.697 (2 hits), face 1199.648, terrain 1166.986; the made ramp (one flat polygon from the knee to the deck) lies 2.0 u under the collision ramp; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+stair	67696 -71696	Heft: wire 1199.011, nearest hit 1200.845 (2 hits), face 1199.012, terrain 1156.570; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+stair	70048 -71200	Heft: wire 1103.649, nearest hit 1105.869 (2 hits), face 1103.649, terrain 1073.453; the made ramp (one flat polygon from the knee to the deck) lies 2.2 u under the collision ramp; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+stair	70064 -71184	Heft: wire 1104.934, nearest hit 1107.225 (2 hits), face 1104.934, terrain 1074.617; the made ramp (one flat polygon from the knee to the deck) lies 2.3 u under the collision ramp; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+stair	70064 -71200	Heft: wire 1105.259, nearest hit 1107.710 (2 hits), face 1105.259, terrain 1074.154; the made ramp (one flat polygon from the knee to the deck) lies 2.5 u under the collision ramp; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+stair	70080 -71168	Heft: wire 1104.608, nearest hit 1106.742 (4 hits), face 1104.608, terrain 1073.568; the made ramp (one flat polygon from the knee to the deck) lies 2.1 u under the collision ramp; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+stair	70096 -71152	Heft: wire 1105.868, nearest hit 1108.096 (2 hits), face 1105.868, terrain 1072.602; the made ramp (one flat polygon from the knee to the deck) lies 2.2 u under the collision ramp; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+stair	70096 -71168	Heft: wire 1106.189, nearest hit 1108.584 (3 hits), face 1106.189, terrain 1073.495; the made ramp (one flat polygon from the knee to the deck) lies 2.4 u under the collision ramp; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+stair	70112 -71136	Heft: wire 1107.473, nearest hit 1109.940 (2 hits), face 1107.473, terrain 1072.740; the made ramp (one flat polygon from the knee to the deck) lies 2.5 u under the collision ramp; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+upper	67568 -71424	Heft: wire 1248.596, nearest hit 1248.517 (1 hits), face 1248.596, terrain 1248.555; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+upper	70224 -71296	Heft: wire 1161.027, nearest hit 1160.958 (3 hits), face 1161.027, terrain 1119.178; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+upper	70224 -71392	Heft: wire 1161.497, nearest hit 1161.495 (4 hits), face 1161.497, terrain 1146.767; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+upper	70272 -71376	Heft: wire 1164.398, nearest hit 1164.275 (3 hits), face 1164.398, terrain 1158.283; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+upper	70288 -71168	Heft: wire 1163.292, nearest hit 1163.315 (3 hits), face 1163.292, terrain 1097.047; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+upper	70288 -71216	Heft: wire 1163.831, nearest hit 1163.823 (4 hits), face 1163.831, terrain 1110.564; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+upper	70288 -71376	Heft: wire 1164.776, nearest hit 1164.738 (3 hits), face 1164.776, terrain 1154.315; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)
+upper	70320 -71280	Heft: wire 1166.120, nearest hit 1166.179 (3 hits), face 1166.120, terrain 1138.772; wire y differs from the face y; a cell of the bravo tech tower special case (kenshi-ffmi.77)

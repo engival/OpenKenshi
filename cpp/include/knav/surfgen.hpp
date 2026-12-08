@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <atomic>
 
 // Geometric navmesh generator for the surfaces of collision shapes: the original's interior job (docs/formats/NAVMESH_GENERATOR.md,
@@ -64,6 +65,11 @@ struct Settings
 	bool keepZoneIslands = false; // the Zone side keeps the components the seed's flood does not reach: a wall walk's wing that meets the ground over another building's top (the world cull decides)
 	bool* rayLanded = nullptr; // out: the origin ray found a floor and seeded the prune (else the node seed, or the lowest-piece fallback)
 	std::size_t* weldEmptied = nullptr; // out: surfaces the weld emptied in this call (kenshi-k16.7.484)
+	// debug: called after a stage with what it leaves, as rings (x, y, z) in the caller's frame: "pieces" (the walkable pieces), "cut", "merge+weld",
+	// "narrow" (the surfaces' regions, both sides; a hole is a ring of its own), "sides", "partition" (the asked side's parts), "faces" (its convex
+	// faces before the prune). The mesh returned is the last stage.
+	std::function<void(const char* stage, const std::vector<std::vector<std::array<double, 3>>>& rings)> onStage;
+	std::optional<std::array<double, 3>> cutTrace; // debug: set from KSIM_SURFGEN_CUT_AT (a world point) by generate(), in the call's frame
 	bool keepIslands = false; // debug: every component stays on both sides (no pruning to the seed), so a viewer can show what would go
 };
 
@@ -112,6 +118,17 @@ struct Input
 	// Door painting (both sides): a piece inside the door's volume (the hull of its shape's points, 0 u margin) is cut out of its surroundings and carries
 	// the door's key: face data 5 closed / 4 open, `Face::door` = WorldShape::door. The Door shapes of `shapes` are used for this.
 	bool paintDoors = true;
+	// A named building's special-case cut (zone_doors.cpp specialRingWall, kenshi-ffmi.77), in the shapes' frame (`pose` set): on every surface whose
+	// height at its own middle lies in yLo .. yHi the area of `solid` less `open` goes, with the solids' footprints. With `inside` set the same surfaces
+	// take their sides from it and not from the mask hull: what lies in `inside` is the interior's, the rest the zone's. `sideLo` under yLo: the
+	// sides rule (not the cut) also holds for the surfaces down to it (a ramp up to the floor).
+	struct ExtraCut
+	{
+		std::vector<std::vector<std::array<double, 2>>> solid, open, inside;
+		std::array<double, 2> at{};
+		double yLo = 0, yHi = 0, sideLo = 1e300;
+	};
+	std::vector<ExtraCut> extraCut;
 };
 
 struct Report

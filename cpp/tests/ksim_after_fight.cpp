@@ -268,6 +268,10 @@ int main(int argc, char** argv)
 		test::require(provoked >= 10, "the patrol targets the player outside the Bar (>= 10 of 15)");
 
 		// The player walks in through the door and stands out of it; the crew joins by its own rules.
+		// The player holds position (the sim's own stance: no chase beyond close range): it stays out of the fight, which is the crew's. Without it the player
+		// auto-engages a bandit 230 u up the street and the crew's join hung on a 1-2 tick race (retarget to the near bandit at t106, or keep the far one
+		// and run north out of the crew's sight, as under e9s9.47 D8; kenshi-e9s9.50).
+		sim.enqueue(Command::fighterHoldPosition(state::Id{game.player}, true));
 		if (!game.walkTo(kDoorX, kDoorZ - 45.0))
 			game.teleport(kDoorX, kDoorZ - 45.0);
 		std::size_t crewTargeting = 0;

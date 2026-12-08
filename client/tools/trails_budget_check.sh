@@ -1,4 +1,5 @@
 #!/bin/bash
+# Runs on the runtime mesh (the server's shipped navtiles + patch cache, no world bake; kenshi-w0082).
 # Trails budget check (kenshi-k16.19.6.1): the k16.19.6 bug was the debug trails' unbounded draw filling the default sgl context, after which
 # sokol-gl dropped every later command of the frame without a word: the HUD, the minimap, the name labels and the windows (the trade grid) vanished.
 # This runs a 64-character fight (scenarios/trails_mob.kscen) with the trails on at simspeed 5 until every track is full, and checks the fix:
@@ -9,7 +10,7 @@
 #   OUT_DIR gets server.log, client.log, check.txt (the generated client script), fight_early/fight_mid/fight_full (.png + a `dump trails` line
 #   before each) and data/kclient/trails/ (debug.trails_dump's segment files: the points that dropped out of memory, ~28 MB a minute at 64
 #   characters). SCENARIO defaults to scenarios/trails_mob.kscen (64 fighters); spectate_fight.kscen works too (8). PORT must be 47830-47839.
-#   The server needs no navworld bake (it builds its runtime navmesh from the shipped navtiles); KENSHI_NAVWORLD=DIR, if set, is passed as --navworld.
+#   The server builds its runtime navmesh from the shipped navtiles (no world bake).
 #   Exit: 0 the trails stayed inside their context and nothing dropped out of the default one; 1 an sgl context filled (see the log line);
 #   2/3/4 setup, server or shot failure.
 . "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
@@ -57,8 +58,7 @@ cat > "$SCRIPT" <<EOF
 5264 screenshot $OUT/fight_full.png
 5340 quit
 EOF
-START_PORT=$WANT start_server_on_free_port "$OUT/server.log" env -C "$TREE" "$SERVER" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen "127.0.0.1:@PORT@" --scenario-file "$SCENARIO" \
-	${KENSHI_NAVWORLD:+--navworld "$KENSHI_NAVWORLD"}
+START_PORT=$WANT start_server_on_free_port "$OUT/server.log" env -C "$TREE" "$SERVER" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen "127.0.0.1:@PORT@" --scenario-file "$SCENARIO"
 pid=$SERVER_PID; PORT=$SERVER_PORT
 trap 'kill $pid 2>/dev/null || true' EXIT
 nice -n 10 "$HERE/headless.sh" -- "$KCLIENT" --debug --simlink "127.0.0.1:$PORT" --script "$SCRIPT" > "$OUT/client.log" 2>&1 || true

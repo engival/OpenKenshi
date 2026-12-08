@@ -168,9 +168,7 @@ int main(int argc, char** argv)
 			// A start inside the wall's clearance steps out to where the body fits (the original's r + 0.1, design call kenshi-k16.7.550): out and back
 			// is 2 r on top of the route, not a multiple of it.
 			test::require(left < 12.5, what + "ended " + std::to_string(left) + " u from the goal");
-			// +30, was +18: the door is one face 16.33 x 4.90 u (recipe 159, kenshi-ffmi.66) and the walker overshoots inside it; worst seen +21.3 u.
-			// kenshi-e9s9.47 takes it back to +18.
-			test::require(walked <= length + 2.0 * 4.0 + 22.0, what + "walked " + std::to_string(walked) + " u on a " + std::to_string(length) + " u route (backing off and retrying)");
+			test::require(walked <= length + 2.0 * 4.0 + 10.0, what + "walked " + std::to_string(walked) + " u on a " + std::to_string(length) + " u route (backing off and retrying)");
 			++walks;
 		}
 		std::cout << "ksim_storm_door: " << walks << " walks through the Hub bar's door ok\n";

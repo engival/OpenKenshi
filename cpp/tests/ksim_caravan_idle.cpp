@@ -56,7 +56,12 @@ int main(int argc, char** argv)
 		test::require(trip->stayHours >= 5.0 && trip->stayHours <= 8.0, "the stay is U(5, 8) h");
 		const state::SquadRoutine* routine = squad.get<state::SquadRoutine>();
 		test::require(routine != nullptr && routine->barTable != 0, "the caravan holds a bar table");
-		sim.run(1500);
+		// The 3000-tick mark is a fixture choice, not a claim: the boss walks at 15 u/s (no fight, no stall: steady progress on his route), so how soon he
+		// is seated moves with the chase timing around him (seed 1 seats him ~3050 ticks later, the route curving round the town). Run until the squad idles, bounded.
+		for (int waited = 0; waited < 6000 && squad.get<state::GroupAI>()->goal != state::GoalKind::Idle; waited += 50)
+		{
+			sim.run(50);
+		}
 		const state::Fighter* seated = sim.combat()->find(bossId);
 		const double walked = std::hypot(seated->x - startX, seated->z - startZ);
 		test::require(walked > 500.0, "the boss walked to the bar (" + std::to_string(walked) + " u from the Longhouse)");

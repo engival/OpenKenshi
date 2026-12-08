@@ -1,4 +1,5 @@
 #!/bin/bash
+# Runs on the runtime mesh (the server's shipped navtiles + patch cache, no world bake; kenshi-w0082).
 # Build mode placement, the first slice (kenshi-oatsn; docs/CLIENT.md "Build mode"). bar_lure: the build window opens (the game pauses), a building is
 # picked, its ghost follows the cursor on open ground away from every town (green), rotates, rises, is placed, a second is placed and undone, a ghost on a
 # character is red, a ghost on a slope tilts; Confirm sends one build_place per placed ghost, the window closes (the pause comes back off) and the sim's
@@ -13,7 +14,6 @@ TREE=$(cd "$HERE/../.." && pwd)
 OUT=${1:?usage: build_place_check.sh OUT_DIR [PORT]}
 PORTARG=(); [ -n "${2:-}" ] && PORTARG=(--port "$2")
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
-NAVWORLD=${NAVWORLD:-$HOME/git/kenshi/navworld}	# demo.sh on ds needs a bake (a live zone bake crushes the cgroup)
 BANDIT=51525	# a Dust Bandit standing at -50612 1103 -957 in bar_lure; seen from the camera below (-50612,-957 alt 200 pitch -70) its feet are at pixel 615 222 of 1280x720
 	# (mouse char= aims at the body: its ground ray lands ~90 u behind the feet, outside the footprint)
 cat > "$OUT/script.txt" <<EOS
@@ -105,7 +105,7 @@ cat > "$OUT/script.txt" <<EOS
 2130 build cancel
 2160 quit
 EOS
-HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script.txt" > "$OUT/run.log" 2>&1 || true
+HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script.txt" > "$OUT/run.log" 2>&1 || true
 grep -E '^(build:|pbuilding |ptask |click hint|sim click|REJECTED)' "$OUT/run.log" > "$OUT/build.txt" || true
 # second run (same scenario, no Confirm): a ghost swept in pixel steps along a row through a standing world character (6646, on the Hub bar's first floor,
 # -50588 -1174) and out past it, a dump at each step: the part boxes meet its body box, then clear it by less than the old 2.5 u margin
@@ -116,7 +116,7 @@ grep -E '^(build:|pbuilding |ptask |click hint|sim click|REJECTED)' "$OUT/run.lo
 	for x in $(seq 560 8 700) $(seq 740 3 830); do echo "$f mouse pos $x 222"; echo "$((f+6)) build dump"; f=$((f+9)); done
 	echo "$f quit"
 } > "$OUT/script_chars.txt"
-HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_chars.txt" > "$OUT/run_chars.log" 2>&1 || true
+HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_chars.txt" > "$OUT/run_chars.log" 2>&1 || true
 grep -E '^build: (dump: open|chars)' "$OUT/run_chars.log" | paste - - > "$OUT/chars.txt" || true
 # third run (kenshi-5awtn.7, kenshi-rwh.413): the ghost upright (build slope 0) at its lowest altitude over a standing Greenlander (51521, ground, 17 u hull) 12 u under its
 # parts: the part boxes sit at the mesh box centres above the ghost origin (+41.40 / +36.55 on an untilted ghost), half-extents unscaled, the standing body is not blocked
@@ -134,7 +134,7 @@ cat > "$OUT/script_flat.txt" <<EOS
 740 build dump
 745 quit
 EOS
-HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_flat.txt" > "$OUT/run_flat.log" 2>&1 || true
+HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_flat.txt" > "$OUT/run_flat.log" 2>&1 || true
 grep -E '^build: (dump: open|chars)' "$OUT/run_flat.log" | paste - - > "$OUT/flat.txt" || true
 # fourth run (kenshi-5awtn.8): Confirm's BUILD end to end on open ground (build_site: the player alone, 3 Building Materials in the pack, no town in range): a Small
 # Shack ghost ~137 u from the character, placed, Confirm -> the character walks over, feeds its materials in and builds: the site's progress and hp rise over the run
@@ -148,14 +148,14 @@ grep -E '^build: (dump: open|chars)' "$OUT/run_flat.log" | paste - - > "$OUT/fla
 	echo "7100 set pos 81780,47170"; echo "7101 set alt 150"; echo "7102 set pitch -50"	# north of the site: heading N looks toward -z, onto it
 	echo "7110 screenshot $OUT/11_site_part_built.png"; echo "7200 quit"
 } > "$OUT/script_site.txt"
-HEADLESS_TIMEOUT=900 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/build_site.kscen" -- --debug --play build_site --script "$OUT/script_site.txt" > "$OUT/run_site.log" 2>&1 || true
+HEADLESS_TIMEOUT=900 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/build_site.kscen" -- --debug --play build_site --script "$OUT/script_site.txt" > "$OUT/run_site.log" 2>&1 || true
 grep -E '^(build:|inv |pbuilding .*TwoStorey)' "$OUT/run_site.log" > "$OUT/site.txt" || true
 # fifth run (kenshi-5awtn.16): furniture as the original's location rule, the sim judging. The records are the data's classes (BUILDING `is interior furniture` /
 # `is exterior furniture` / `is node`, as `build list` prints them), never a list here: the first unlocked piece that is inside only, the first unlocked one that is
 # either and creates no player town. Open ground away from towns, a Hub ruin (the Hub's ruined Storm House, -51192 3192), an intact foreign Hub building (its Storm House,
 # -51181 2639). The camera stands 75 u south of the spot (alt 200 pitch -70 looks toward -z).
 printf '421 build open\n430 build list\n440 quit\n' > "$OUT/script_list.txt"
-HEADLESS_TIMEOUT=300 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_list.txt" > "$OUT/run_list.log" 2>&1 || true
+HEADLESS_TIMEOUT=300 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_list.txt" > "$OUT/run_list.log" 2>&1 || true
 grep '^build: list:' "$OUT/run_list.log" > "$OUT/list.txt" || true
 pickclass() { python3 -I - "$OUT/list.txt" "$1" <<'EOP'
 import re, sys
@@ -181,7 +181,7 @@ echo "build_place_check: furniture classes: inside only '$IN_NAME' $IN_SID, eith
 	at -51181,2714; pickdump "$IN_NAME" 16_house_inside_only; pickdump "$EI_NAME" 17_house_either
 	echo "$f quit"
 } > "$OUT/script_furn.txt"
-HEADLESS_TIMEOUT=900 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_furn.txt" > "$OUT/run_furn.log" 2>&1 || true
+HEADLESS_TIMEOUT=900 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_furn.txt" > "$OUT/run_furn.log" 2>&1 || true
 grep -E '^build: (dump: open|placed|place refused|check refused)' "$OUT/run_furn.log" > "$OUT/furn.txt" || true
 # sixth run: furniture in a player construction site (build_site: open ground, no town): a Small Shack placed and confirmed, the window opened again, an inside-only piece's ghost
 # over the unfinished site is incomplete_building (the sim's: the host is not complete)
@@ -193,8 +193,27 @@ grep -E '^build: (dump: open|placed|place refused|check refused)' "$OUT/run_furn
 	echo "1230 build pick $EI_NAME"; echo "1400 build dump"; echo "1402 screenshot $OUT/19_site_either.png"
 	echo "1450 quit"
 } > "$OUT/script_sitefurn.txt"
-HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$NAVWORLD" --scenario-file "$TREE/scenarios/build_site.kscen" -- --debug --play build_site --script "$OUT/script_sitefurn.txt" > "$OUT/run_sitefurn.log" 2>&1 || true
+HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/build_site.kscen" -- --debug --play build_site --script "$OUT/script_sitefurn.txt" > "$OUT/run_sitefurn.log" 2>&1 || true
 grep -E '^build: (dump: open|placed|place refused|check refused|confirm)' "$OUT/run_sitefurn.log" > "$OUT/sitefurn.txt" || true
+# seventh run (kenshi-5awtn.18, kenshi-00zbd.29): an inside-only piece that founds no town (INTERIOR Bench 3461-otto.mod, Table 3472-otto.mod: `is interior furniture` true, exterior false, `creates player town`
+# false) is unlocked by the RESEARCH record "Basic Furniture" (62165-rebirth.mod, `enable buildings` Bench / Small Table / Table). The scenario is bar_lure plus a `research sid=` line (KSCEN 2; a copy in
+# OUT, the tree's file stays as it is; no --play: SCENARIO_LOAD would swap in the server's scenarios/bar_lure.kscen, without the research line). `build list` must print the pieces unlocked; ghosts on open ground (must_be_inside, blue) and on the Hub ruin floor (green, a placement). Camp Bed (16845-nodes_otto1.mod,
+# inside and outside, no town) on the ruin floors at -51515,3409 and -51609,4068 (kenshi-00zbd.30: no bad_value any more): the same verdict as the Campfire in the Hub ruin.
+BENCH=3461-otto.mod; TABLE=3472-otto.mod; CAMPBED=16845-nodes_otto1.mod
+cp "$TREE/scenarios/bar_lure.kscen" "$OUT/bar_lure_research.kscen"; printf 'research sid=62165-rebirth.mod\n' >> "$OUT/bar_lure_research.kscen"
+{
+	echo "402 set yaw 0"; echo "403 set pitch -70"; echo "404 set alt 200"; echo "421 build open"; echo "430 build list"
+	f=500
+	at() { echo "$f set pos $1"; f=$((f+40)); }
+	pickdump() { echo "$f build pick $1"; f=$((f+30)); echo "$f mouse pos 640 361"; echo "$((f+1)) mouse pos 640 360"; f=$((f+70)); echo "$f build dump"; echo "$((f+2)) screenshot $OUT/$2.png"; f=$((f+20)); }
+	at -60000,-3925; pickdump $BENCH 20_research_bench_open; pickdump $TABLE 21_research_table_open
+	at -51192,3267; pickdump $BENCH 22_research_bench_ruin; pickdump $TABLE 23_research_table_ruin
+	at -51515,3484; pickdump $CAMPBED 24_campbed_ruin_a
+	at -51609,4143; pickdump $CAMPBED 25_campbed_ruin_b
+	echo "$f quit"
+} > "$OUT/script_research.txt"
+HEADLESS_TIMEOUT=900 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$OUT/bar_lure_research.kscen" -- --debug --script "$OUT/script_research.txt" > "$OUT/run_research.log" 2>&1 || true
+grep -E '^build: (dump: open|placed|place refused|check refused|list: (Bench|Table|Small Table|Camp Bed) )' "$OUT/run_research.log" > "$OUT/research.txt" || true
 cat "$OUT/build.txt"
 fail=0
 chk() { grep -q -E "$2" "$OUT/build.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
@@ -250,6 +269,16 @@ uchk "an either piece in an intact foreign Hub building: not_your_building" "cur
 vchk() { grep -q -E "$2" "$OUT/sitefurn.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
 vchk "an inside-only piece over a player construction site: incomplete_building (blue), the ghost on the site's floor" "cursor $IN_SID state 1 reason 'incomplete_building' pos 8178[0-9]\\.[0-9] 10[0-9][0-9]"
 vchk "an either piece over the same site: incomplete_building" "cursor $EI_SID state 1 reason 'incomplete_building'"
+rchk() { grep -q -E "$2" "$OUT/research.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
+rchk "research run: Bench (inside only, no town) listed unlocked" "list: Bench \\| $BENCH \\| .*inside 1 outside 0 creates_town 0 unlocked 1"
+rchk "research run: Table listed unlocked" "list: Table \\| $TABLE \\| .*inside 1 outside 0 creates_town 0 unlocked 1"
+rchk "research run: Bench on open ground: must_be_inside (blue)" "cursor $BENCH state 1 reason 'must_be_inside' pos -600[0-9][0-9]"
+rchk "research run: Table on open ground: must_be_inside (blue)" "cursor $TABLE state 1 reason 'must_be_inside' pos -600[0-9][0-9]"
+rchk "research run: Bench on the Hub ruin floor: green" "cursor $BENCH state 0 reason '' pos -511[0-9][0-9]\\.[0-9] [0-9.]+ 31[0-9][0-9]"
+rchk "research run: Table on the Hub ruin floor: green" "cursor $TABLE state 0 reason '' pos -511[0-9][0-9]\\.[0-9] [0-9.]+ 31[0-9][0-9]"
+rchk "research run: Camp Bed on the ruin floor at -51515,3409 is not bad_value" "cursor $CAMPBED state [0-9] reason '[a-z_]*' pos -515[0-9][0-9]\\.[0-9] [0-9.]+ 34[0-9][0-9]"
+rchk "research run: Camp Bed on the ruin floor at -51609,4068 is not bad_value" "cursor $CAMPBED state [0-9] reason '[a-z_]*' pos -516[0-9][0-9]\\.[0-9] [0-9.]+ 40[0-9][0-9]"
+! grep -q "bad_value" "$OUT/research.txt" || { echo "build_place_check: FAIL: bad_value in the research run"; fail=1; }
 grep -q "REJECTED" "$OUT/run.log" && { echo "build_place_check: FAIL: an order was rejected"; fail=1; }
 grep -q '\[sg\]\[error\]' "$OUT/run.log" && { echo "build_place_check: FAIL: [sg][error]"; fail=1; }
 [ "$fail" = 0 ] && echo "build_place_check: PASS (shots in $OUT)" || exit 1

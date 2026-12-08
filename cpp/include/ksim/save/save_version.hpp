@@ -53,4 +53,7 @@ inline constexpr std::uint32_t kBuildOrdersVersion = 150;
 // 151: Fighter::look.sliders of every human (kenshi-k16.6.885; coded as 151, the lead renumbers at the merge): a non-custom character holds the editor sliders rolled once at creation (as the original's Randomise). No layout change: an older file has none held and reads the race mids.
 inline constexpr std::uint32_t kLookSlidersVersion = 151;
 
+// 152: Fighter::levelHold (kenshi-16bm5; coded as 152, the lead renumbers at the merge): the seconds the portal level gate has held a walker at its next portal, so a load mid-hold lets it through on the straight run's tick. An older save loads 0.
+inline constexpr std::uint32_t kLevelHoldVersion = 152;
+
 } // namespace ksim

@@ -2003,10 +2003,15 @@ void Simulation::stepCombat(std::uint64_t now)
 			// a routine, no target or engagement, no running task, no speed. A bare arena's idle bodies and the player's own still push (the crowd pins).
 			const state::Fighter& fighter = members[i].fighter;
 			const bool standing = routine != nullptr && !perception::inCombat(fighter) && !fighter.taskRunning() && !perception::isMoving(fighter);
-			if (standing || (seatedAt(i) && !floorSit) || operateAction(members[i].id).has_value() || fighter.cageBuilding != 0)
+			const bool held = (seatedAt(i) && !floorSit) || operateAction(members[i].id).has_value() || fighter.cageBuilding != 0;
+			if (standing || held)
 				exempt.insert(members[i].id);
 			else
 				exempt.erase(members[i].id);
+			if (standing && !held)
+				combat_->pushStandingMutable().insert(members[i].id);
+			else
+				combat_->pushStandingMutable().erase(members[i].id);
 		}
 	}
 	// Task BP: each shackled slave's captor as a faction id, for combat's enemy test (a captor's squad and its allies leave its captive

@@ -1,5 +1,7 @@
 #include "knav/zone_gen.hpp"
 
+#include "zone_doors.hpp"
+
 #include "knav/ground.hpp"
 #include "knav/native_tiles.hpp"
 #include "knav/surfgen.hpp"
@@ -147,16 +149,70 @@ std::vector<GeneratedBuilding> generateBuildings(const kworld::AreaGeometry& are
 			if (logBuildings)
 				std::fprintf(stderr, "knav: surface generator building %s: %zu shapes\n", building.id.c_str(), building.shapes->size());
 			surfgen::Input in;
+			in.paintDoors = false;	// no door is painted on a building's own faces: the doors are made once, last, from their collision slabs (cutSlabDoors)
 			// in the building's own frame (surfgen.hpp Input::pose); a caller that set no local copies: world axes
 			const bool local = building.localShapes && building.localMask;
 			if (local)
 				in.pose = surfgen::Input::poseOf(building.placed);
-			for (const kworld::WorldShape& shape : local ? *building.localShapes : *building.shapes)
+			// a named building's special case (zone_doors.hpp specialShapes): some of its shapes replaced by made ones
+			const std::vector<kworld::WorldShape> replaced = local ? specialShapes(building) : std::vector<kworld::WorldShape>{};
+			for (const kworld::WorldShape& shape : !replaced.empty() ? replaced : local ? *building.localShapes : *building.shapes)
 				in.shapes.push_back(&shape);
 			for (const kworld::WorldShape& shape : local ? *building.localMask : *building.mask)
 				in.mask.push_back(&shape);
+			// a named building's special case (zone_doors.hpp): its wall as a ring of its own, open where the door crosses it
+			if (local)
+				if (const std::optional<RingWall> wall = specialRingWall(building))
+				{
+					surfgen::Input::ExtraCut extra;
+					extra.solid.push_back(wall->outer);
+					extra.open.push_back(wall->inner);
+					extra.open.push_back({ wall->door.begin(), wall->door.end() });
+					// the ring decides the sides too, for the floor and what leads up to it (the ramp): inside the wall and in its doorway is the interior's
+					extra.inside.push_back(wall->inner);
+					extra.inside.push_back({ wall->door.begin(), wall->door.end() });
+					extra.sideLo = -1e300;
+					extra.at = wall->at;
+					extra.yLo = wall->yLo;
+					extra.yHi = wall->yHi;
+					// a ruin of it: of the circle inside the wall only the destroyed boundary's floor outline stays, less its debris loops (cuts of
+					// their own: the ring's `open` would take them back)
+					RuinOutlines outlines = specialRuinOutlines(building);
+					surfgen::Input::ExtraCut floor, debris;
+					floor.at = debris.at = extra.at;
+					floor.yLo = debris.yLo = extra.yLo;
+					floor.yHi = debris.yHi = extra.yHi;
+					if (!outlines.floor.empty())
+					{
+						floor.solid.push_back(wall->inner);
+						floor.open.push_back(std::move(outlines.floor));
+					}
+					debris.solid = std::move(outlines.debris);
+					in.extraCut.push_back(std::move(extra));
+					if (!floor.solid.empty())
+						in.extraCut.push_back(std::move(floor));
+					if (!debris.solid.empty())
+						in.extraCut.push_back(std::move(debris));
+				}
+			if (local)
+				for (const UpperRing& ring : specialUpperRings(building))
+				{
+					surfgen::Input::ExtraCut extra;
+					extra.solid.push_back(ring.outer);
+					extra.open.push_back(ring.inner);
+					extra.inside.push_back(ring.inner);
+					for (const auto& opening : ring.opening)
+					{
+						extra.open.push_back(opening);
+						extra.inside.push_back(opening);
+					}
+					extra.yLo = ring.yLo;
+					extra.yHi = ring.yHi;
+					in.extraCut.push_back(std::move(extra));
+				}
 			GeneratedBuilding& one = made[i];
 			one.building = &building;
+			one.id = building.id;
 			// A GatewayBuilding-class building (the factory's class for `is wall gate`; vf+0x3d8) gets no Interior job, intact or ruined: the zone gather,
 			// the zone build and setDestroyed all skip it (rwh.402, rwh.360, rwh.404 Q3). No interior side, no prune: the floor inside the hull goes to the zone side.
 			const bool noInterior = building.nav.wallGate;
@@ -187,6 +243,8 @@ std::vector<GeneratedBuilding> generateBuildings(const kworld::AreaGeometry& are
 				surfgen::Settings intCfg;
 				std::size_t emptied = 0;
 				intCfg.weldEmptied = &emptied;
+				if (report != nullptr && report->surfStages)
+					intCfg.onStage = [&one](const char* name, const std::vector<std::vector<std::array<double, 3>>>& rings) { one.stages.push_back({ name, { rings, {} } }); };
 				one.interior = surfgen::generate(in, intCfg);
 				if (emptied > 0)
 					std::fprintf(stderr, "knav: weld-empty building %s: %zu surface(s) emptied (interior side)\n", building.id.c_str(), emptied);
@@ -201,6 +259,17 @@ std::vector<GeneratedBuilding> generateBuildings(const kworld::AreaGeometry& are
 			std::size_t zoneEmptied = 0;
 			zoneCfg.weldEmptied = &zoneEmptied;
 			zoneCfg.rayLanded = &one.rayLanded;
+			if (report != nullptr && report->surfStages)
+				zoneCfg.onStage = [&one](const char* name, const std::vector<std::vector<std::array<double, 3>>>& rings)
+				{
+					for (GeneratedBuilding::Stage& stage : one.stages)
+						if (stage.name == name)
+						{
+							stage.rings[1] = rings;
+							return;
+						}
+					one.stages.push_back({ name, { std::vector<std::vector<std::array<double, 3>>>{}, rings } });
+				};
 			one.zoneSide = surfgen::generate(in, zoneCfg);
 			if (zoneEmptied > 0)
 				std::fprintf(stderr, "knav: weld-empty building %s: %zu surface(s) emptied (zone side)\n", building.id.c_str(), zoneEmptied);
@@ -316,1194 +385,6 @@ double unlinkedTops(const native::Mesh& m)
 	return sum;
 }
 
-// A zone-side door face (data 4 / 5): its ring, height band and winding sign.
-struct DoorRing
-{
-	std::int32_t data = 4;
-	std::uint64_t key = 0;
-	std::vector<std::array<double, 3>> ring;
-	double lo = 1e30, hi = -1e30, sign = 1.0, mx = 0, mz = 0;
-	bool merged = false; // the ring is the hull of several faces' rings (cutUnkeyedDoors)
-};
-
-// The convex hull in plan of a point set (counter-clockwise: Andrew's monotone chain), heights kept from the points.
-std::vector<std::array<double, 3>> hullXZ(std::vector<std::array<double, 3>> pts)
-{
-	std::sort(pts.begin(), pts.end(), [](const auto& a, const auto& b) { return a[0] != b[0] ? a[0] < b[0] : a[2] < b[2]; });
-	const auto cross = [](const auto& o, const auto& a, const auto& b) { return (a[0] - o[0]) * (b[2] - o[2]) - (a[2] - o[2]) * (b[0] - o[0]); };
-	std::vector<std::array<double, 3>> hull(2 * pts.size());
-	std::size_t k = 0;
-	for (std::size_t i = 0; i < pts.size(); ++i)
-	{
-		while (k >= 2 && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0)
-			--k;
-		hull[k++] = pts[i];
-	}
-	for (std::size_t i = pts.size() - 1, t = k + 1; i > 0; --i)
-	{
-		while (k >= t && cross(hull[k - 2], hull[k - 1], pts[i - 1]) <= 0)
-			--k;
-		hull[k++] = pts[i - 1];
-	}
-	hull.resize(k > 1 ? k - 1 : k);
-	return hull;
-}
-
-DoorRing doorRing(const native::Mesh& side, const native::Face& door)
-{
-	DoorRing out;
-	out.data = door.data;
-	out.key = door.door;
-	for (std::uint32_t k = 0; k < door.numEdges; ++k)
-		out.ring.push_back(side.vertices[side.edges[door.startEdge + k].a]);
-	double area2 = 0;
-	for (std::size_t k = 0; k < out.ring.size(); ++k)
-	{
-		const auto& a = out.ring[k];
-		const auto& b = out.ring[(k + 1) % out.ring.size()];
-		area2 += a[0] * b[2] - b[0] * a[2];
-		out.lo = std::min(out.lo, a[1]);
-		out.hi = std::max(out.hi, a[1]);
-		out.mx += a[0] / out.ring.size();
-		out.mz += a[2] / out.ring.size();
-	}
-	out.sign = area2 < 0 ? -1.0 : 1.0;
-	return out;
-}
-
-std::array<double, 3> faceCentre(const native::Mesh& mesh, const native::Face& face)
-{
-	std::array<double, 3> c{};
-	for (std::uint32_t k = 0; k < face.numEdges; ++k)
-		for (int i = 0; i < 3; ++i)
-			c[i] += mesh.vertices[mesh.edges[face.startEdge + k].a][i] / face.numEdges;
-	return c;
-}
-
-bool centreInside(const DoorRing& d, double cx, double cz)
-{
-	for (std::size_t k = 0; k < d.ring.size(); ++k)
-	{
-		const auto& a = d.ring[k];
-		const auto& b = d.ring[(k + 1) % d.ring.size()];
-		if (d.sign * ((b[0] - a[0]) * (cz - a[2]) - (b[2] - a[2]) * (cx - a[0])) < -1e-3)
-			return false;
-	}
-	return true;
-}
-
-// The walkable face nearest the door's middle within 3 u, in its height band (nullptr: none).
-native::Face* nearestFace(native::Mesh& world, const DoorRing& d)
-{
-	native::Face* best = nullptr;
-	double bestD = 3.0 * 3.0;
-	for (native::Face& face : world.faces)
-	{
-		if (face.data == 4 || face.data == 5)
-			continue;
-		const auto c = faceCentre(world, face);
-		const double dist = (c[0] - d.mx) * (c[0] - d.mx) + (c[2] - d.mz) * (c[2] - d.mz);
-		if (c[1] < d.lo - 2.0 || c[1] > d.hi + 2.0 || dist >= bestD)
-			continue;
-		bestD = dist;
-		best = &face;
-	}
-	return best;
-}
-
-// Cuts the door's own strip out of every floor face its ring crosses (in the door's height band) and keys the strip; the rest of the face stays as
-// hole-free pieces. A cut that would leave a slot hole splits the face across the strip first; one that still leaves a hole is left alone. Runs BEFORE weldMesh, so the weld shares the new vertices, splits the
-// T-junctions and links the pieces; pieces keep the source face's winding, and an edge lying on one of its edges keeps that edge's flags and linked
-// bit. Heights come from the face's plane. Returns strips keyed (kenshi-k16.7.218).
-std::size_t cutDoorStrip(native::Mesh& world, const DoorRing& d, double widen = 0.3, bool hairs = false)
-{
-	using namespace Clipper2Lib;
-	constexpr double S = 1024.0;
-	const auto toPath = [&](const std::vector<std::array<double, 3>>& pts)
-	{
-		Path64 path;
-		for (const auto& v : pts)
-			path.push_back(Point64(std::llround(v[0] * S), std::llround(v[2] * S)));
-		if (Clipper2Lib::Area(path) < 0)
-			std::reverse(path.begin(), path.end());
-		return path;
-	};
-	// a door ring can be a sliver (0.2 u wide, ~0.005 u2): widen it by 0.3 u so the cut has an area
-	const Paths64 clip = widen > 0 ? InflatePaths({ toPath(d.ring) }, widen * S, JoinType::Miter, EndType::Polygon) : Paths64{ toPath(d.ring) };
-	const Rect64 clipBox = GetBounds(clip);
-	std::size_t keyed = 0;
-	const std::size_t count = world.faces.size();
-	// the points the cut makes, by lattice point: (height, vertex). One vertex for every piece that has the point, of this face or the next
-	std::map<std::pair<long long, long long>, std::vector<std::pair<double, std::uint32_t>>> cutPoints;
-	for (std::size_t f = 0; f < count; ++f)
-	{
-		const native::Face face = world.faces[f];
-		if (face.data == 4 || face.data == 5 || face.numEdges < 3)
-			continue;
-		std::vector<std::array<double, 3>> pts;
-		double ylo = 1e30, yhi = -1e30, twice = 0;
-		for (std::uint32_t k = 0; k < face.numEdges; ++k)
-		{
-			pts.push_back(world.vertices[world.edges[face.startEdge + k].a]);
-			ylo = std::min(ylo, pts.back()[1]);
-			yhi = std::max(yhi, pts.back()[1]);
-		}
-		if (yhi < d.lo - 2.0 || ylo > d.hi + 2.0)
-			continue;
-		const Paths64 subject{ toPath(pts) };
-		const Rect64 faceBox = GetBounds(subject);
-		if (faceBox.right < clipBox.left || faceBox.left > clipBox.right || faceBox.bottom < clipBox.top || faceBox.top > clipBox.bottom)
-			continue; // xz boxes apart: no overlap, skip the clipper call
-		for (std::size_t k = 0; k < pts.size(); ++k)
-			twice += pts[k][0] * pts[(k + 1) % pts.size()][2] - pts[(k + 1) % pts.size()][0] * pts[k][2];
-		const Paths64 strip = Intersect(subject, clip, FillRule::NonZero);
-		if (strip.empty())
-			continue;
-		// A face whose edge lies within a hair of the widened strip's edge (a ground face 0.28 u beside the door's painted top, the clip's 0.3 u
-		// widening ending 0.02 u inside it) would leave a zero-width keyed sliver that holds the face's link to the door; the weld drops the sliver as
-		// thin and the floor loses its link to the strip (Small Shack doors 55,31/9 and 52,31/231, kenshi-k16.7.472). Such a face stays as it is.
-		bool thick = false;
-		double overlap = 0, longest = 0;
-		for (const Path64& piece : strip)
-		{
-			overlap += std::fabs(Clipper2Lib::Area(piece));
-			double perimeter = 0;
-			for (std::size_t k = 0; k < piece.size(); ++k)
-				perimeter += std::hypot(static_cast<double>(piece[(k + 1) % piece.size()].x - piece[k].x), static_cast<double>(piece[(k + 1) % piece.size()].y - piece[k].y));
-			longest = std::max(longest, perimeter);
-			thick = thick || (perimeter > 0 && 2.0 * std::fabs(Clipper2Lib::Area(piece)) / perimeter > 0.1 * S);
-		}
-		// A hair-wide overlap stays uncut only on a face that is mostly outside the clip; a sliver face the clip covers a quarter of or more is cut
-		// and keyed: left whole it bridged the interior's doorway edge to the ground past the shut door (zones 40,50 / 15,19 / 2,46 at recipe 142,
-		// kenshi-k16.7.487).
-		// A hair that only pokes a corner into the clip (perimeter under 2 u) is cut as well: the keyed sliver is what parts its neighbours.
-		if (!thick && (overlap > 0.25 * std::fabs(twice) / 2 * S * S || longest < 2.0 * S))
-			thick = true;
-		// `hairs` (cutDoorRect): a hair is cut too; there the strips all go into one face, so no keyed sliver is left
-		if (!thick && !hairs)
-			continue;
-		Paths64 rest = Difference(subject, clip, FillRule::NonZero);
-		const auto hasHole = [](const Paths64& pieces)
-		{
-			for (const Path64& piece : pieces)
-				if (Clipper2Lib::Area(piece) < 0)
-					return true;
-			return false;
-		};
-		if (hasHole(rest))
-		{
-			// The strip lies inside the face (a long gate slab between two post holes): the rest has a slot for a hole. Split the face in two across the
-			// strip's middle, so each half's slot is a notch open to the cut line, and cut each half alone; the strip stays one piece (kenshi-k16.7.467).
-			const bool alongX = clipBox.right - clipBox.left >= clipBox.bottom - clipBox.top;
-			const std::int64_t mid = alongX ? (clipBox.left + clipBox.right) / 2 : (clipBox.top + clipBox.bottom) / 2;
-			const std::int64_t far = 1LL << 40;
-			Paths64 halves;
-			for (const bool upper : { false, true })
-			{
-				const std::int64_t lo = upper ? mid : -far, hi = upper ? far : mid;
-				halves.push_back(alongX ? Path64{ Point64(lo, -far), Point64(hi, -far), Point64(hi, far), Point64(lo, far) }
-					: Path64{ Point64(-far, lo), Point64(far, lo), Point64(far, hi), Point64(-far, hi) });
-			}
-			rest.clear();
-			for (const Path64& half : halves)
-				for (const Path64& piece : Difference(Intersect(subject, { half }, FillRule::NonZero), clip, FillRule::NonZero))
-					rest.push_back(piece);
-			if (hasHole(rest))
-				continue;
-		}
-		// the face's plane: y = y0 + gx * (x - x0) + gz * (z - z0) from the corner triple with the largest area
-		const auto& p0 = pts[0];
-		double gx = 0, gz = 0, best = 0;
-		for (std::size_t i = 1; i + 1 < pts.size(); ++i)
-		{
-			const double ax = pts[i][0] - p0[0], az = pts[i][2] - p0[2], bx = pts[i + 1][0] - p0[0], bz = pts[i + 1][2] - p0[2];
-			const double det = ax * bz - az * bx;
-			if (std::fabs(det) > best)
-			{
-				best = std::fabs(det);
-				gx = ((pts[i][1] - p0[1]) * bz - (pts[i + 1][1] - p0[1]) * az) / det;
-				gz = ((pts[i + 1][1] - p0[1]) * ax - (pts[i][1] - p0[1]) * bx) / det;
-			}
-		}
-		// The door's band is tested on the strip itself, at the heights the cut gives its corners (a source corner's own, else the plane's), not on the
-		// whole face: a sloped ground face whose far corner reaches the band keyed a strip at the plane's height far below it (Crab Town 62,43/20,
-		// kenshi-k16.7.534).
-		{
-			double sylo = 1e30, syhi = -1e30;
-			for (const Path64& piece : strip)
-				for (const Point64& q : piece)
-				{
-					const double x = q.x / S, z = q.y / S;
-					double y = p0[1] + gx * (x - p0[0]) + gz * (z - p0[2]);
-					for (const auto& c : pts)
-						if (std::hypot(x - c[0], z - c[2]) < 2.0 / S)
-							y = c[1];
-					sylo = std::min(sylo, y);
-					syhi = std::max(syhi, y);
-				}
-			if (syhi < d.lo - 2.0 || sylo > d.hi + 2.0)
-				continue;
-		}
-		const std::vector<native::Edge> source(world.edges.begin() + face.startEdge, world.edges.begin() + face.startEdge + face.numEdges);
-		const std::vector<std::array<double, 3>> sourceCorners = pts;
-		// the source edge a piece edge lies on (both ends within 2 / S of the segment), if any
-		const auto onSource = [&](const std::array<double, 3>& p, const std::array<double, 3>& q) -> int
-		{
-			const auto near = [&](const std::array<double, 3>& r, const std::array<double, 3>& a, const std::array<double, 3>& b)
-			{
-				const double ex = b[0] - a[0], ez = b[2] - a[2], len2 = ex * ex + ez * ez;
-				const double t = len2 > 0 ? std::clamp(((r[0] - a[0]) * ex + (r[2] - a[2]) * ez) / len2, 0.0, 1.0) : 0.0;
-				return std::hypot(r[0] - (a[0] + t * ex), r[2] - (a[2] + t * ez)) < 3.0 / S;
-			};
-			for (std::size_t k = 0; k < sourceCorners.size(); ++k)
-			{
-				const auto& a = sourceCorners[k];
-				const auto& b = sourceCorners[(k + 1) % sourceCorners.size()];
-				if (near(p, a, b) && near(q, a, b))
-					return static_cast<int>(k);
-			}
-			return -1;
-		};
-		std::vector<char> relinked(source.size(), 0);
-		const std::size_t firstNew = world.edges.size();
-		bool first = true;
-		const auto emit = [&](Path64 path, std::int32_t data, std::uint64_t key)
-		{
-			// `hairs` (cutDoorRect): a zero-width spike goes first. A face's edge lying on the rectangle's end to within the lattice leaves a hair of
-			// the face along it; its two base points are one source corner, and with them joined the spike's tip made the piece a triangle over the
-			// door (46,16, door 3: a 9 u2 piece of ramp top left inside the rectangle, the face's outer side a wall, 28 routes lost).
-			for (std::size_t i = 0; hairs && path.size() > 3 && i < path.size();)
-			{
-				const Point64& before = path[(i + path.size() - 1) % path.size()];
-				const Point64& after = path[(i + 1) % path.size()];
-				// two points within the lattice of each other are one first (a spike's tip can come out as two: 18,52 door 3)
-				if (std::llabs(before.x - path[i].x) <= 2 && std::llabs(before.y - path[i].y) <= 2)
-				{
-					path.erase(path.begin() + static_cast<std::ptrdiff_t>(i));
-					i = 0;
-					continue;
-				}
-				if (std::llabs(before.x - after.x) > 2 || std::llabs(before.y - after.y) > 2) { ++i; continue; }
-				const std::size_t next = (i + 1) % path.size();
-				path.erase(path.begin() + static_cast<std::ptrdiff_t>(std::max(i, next)));
-				path.erase(path.begin() + static_cast<std::ptrdiff_t>(std::min(i, next)));
-				i = 0;
-			}
-			if (path.size() < 3)
-				return;
-			if (twice < 0)
-				std::reverse(path.begin(), path.end()); // the face's own winding (clipper's is positive)
-			// A corner of the source face keeps its own vertex (the lattice is the cut's, not the mesh's: a corner written back from it sat up to
-			// 1 / 2S off its neighbours' and waited for a weld, kenshi-k16.7.291); a point the cut made is one vertex wherever it comes up again.
-			std::vector<std::uint32_t> ids;
-			for (const Point64& q : path)
-			{
-				const double x = q.x / S, z = q.y / S;
-				std::uint32_t id = UINT32_MAX;
-				for (std::size_t k = 0; k < sourceCorners.size() && id == UINT32_MAX; ++k)
-					if (std::hypot(x - sourceCorners[k][0], z - sourceCorners[k][2]) < 2.0 / S)
-						id = source[k].a;
-				if (id == UINT32_MAX)
-				{
-					double y = p0[1] + gx * (x - p0[0]) + gz * (z - p0[2]);
-					// the same crossing can come out one lattice step apart from the two booleans (the strip and the rest): one point
-					for (long long dx = -1; dx <= 1 && id == UINT32_MAX; ++dx)
-						for (long long dz = -1; dz <= 1 && id == UINT32_MAX; ++dz)
-						{
-							const auto known = cutPoints.find({ q.x + dx, q.y + dz });
-							if (known == cutPoints.end())
-								continue;
-							for (const auto& [height, vertex] : known->second)
-								if (std::fabs(height - y) < 1e-3)
-									id = vertex;
-						}
-					if (id == UINT32_MAX)
-					{
-						id = static_cast<std::uint32_t>(world.vertices.size());
-						world.vertices.push_back({ x, y, z });
-						cutPoints[{ q.x, q.y }].push_back({ y, id });
-					}
-				}
-				if (ids.empty() || (ids.back() != id && ids.front() != id))
-					ids.push_back(id);
-			}
-			if (ids.size() < 3)
-				return;
-			native::Face made = face;
-			made.startEdge = static_cast<std::uint32_t>(world.edges.size());
-			made.numEdges = static_cast<std::uint16_t>(ids.size());
-			made.data = data;
-			made.door = key;
-			std::vector<std::array<double, 3>> corners;
-			for (const std::uint32_t id : ids)
-				corners.push_back(world.vertices[id]);
-			for (std::size_t k = 0; k < ids.size(); ++k)
-			{
-				native::Edge edge;
-				edge.a = ids[k];
-				edge.b = ids[(k + 1) % ids.size()];
-				if (const int sk = onSource(corners[k], corners[(k + 1) % ids.size()]); sk >= 0)
-				{
-					const auto at = static_cast<std::size_t>(sk);
-					edge.flags = source[at].flags;
-					edge.linked = source[at].linked;
-					// the whole source edge survives: it takes over the neighbour's link
-					const auto& c0 = sourceCorners[at];
-					const auto& c1 = sourceCorners[(at + 1) % sourceCorners.size()];
-					if (source[at].oppositeEdge >= 0 && relinked[at] == 0 && std::hypot(corners[k][0] - c0[0], corners[k][2] - c0[2]) < 2.0 / S
-						&& std::hypot(corners[(k + 1) % ids.size()][0] - c1[0], corners[(k + 1) % ids.size()][2] - c1[2]) < 2.0 / S)
-					{
-						relinked[at] = 1;
-						edge.oppositeEdge = source[at].oppositeEdge;
-						edge.oppositeFace = source[at].oppositeFace;
-						native::Edge& neighbour = world.edges[static_cast<std::size_t>(source[at].oppositeEdge)];
-						neighbour.oppositeEdge = static_cast<std::int32_t>(world.edges.size());
-						neighbour.oppositeFace = first ? static_cast<std::int32_t>(f) : static_cast<std::int32_t>(world.faces.size());
-					}
-				}
-				world.edges.push_back(edge);
-			}
-			if (first) { world.faces[f] = made; first = false; }
-			else world.faces.push_back(made);
-		};
-		for (const Path64& path : strip)
-			emit(path, d.data, d.key);
-		for (const Path64& path : rest)
-			emit(path, face.data, face.door);
-		if (first)
-			continue;	// no piece came out with an area: the face stays as it was
-		// a neighbour whose edge met only part of a source edge now has an open edge there (the weld splits and links it)
-		for (std::size_t k = 0; k < source.size(); ++k)
-			if (source[k].oppositeEdge >= 0 && relinked[k] == 0)
-			{
-				// A source edge the cut broke into several (a door strip across a long top edge: the whole top has no terrain line cutting it first) is
-				// no longer one edge for the neighbour's, which the lattice cannot pair with its parts. The longest part of it takes the link, so the
-				// seam stays walkable (10,41 stair 520a4b reach, kenshi-k16.7.345).
-				std::size_t longest = world.edges.size();
-				double reach = 0;
-				for (std::size_t e = firstNew; e < world.edges.size(); ++e)
-				{
-					const native::Edge& piece = world.edges[e];
-					if (piece.oppositeEdge >= 0 || piece.linked || onSource(world.vertices[piece.a], world.vertices[piece.b]) != static_cast<int>(k))
-						continue;
-					const double len = std::hypot(world.vertices[piece.a][0] - world.vertices[piece.b][0], world.vertices[piece.a][2] - world.vertices[piece.b][2]);
-					if (len > reach)
-					{
-						reach = len;
-						longest = e;
-					}
-				}
-				if (longest < world.edges.size())
-				{
-					native::Edge& neighbour = world.edges[static_cast<std::size_t>(source[k].oppositeEdge)];
-					world.edges[longest].oppositeEdge = source[k].oppositeEdge;
-					world.edges[longest].oppositeFace = source[k].oppositeFace;
-					neighbour.oppositeEdge = static_cast<std::int32_t>(longest);
-					for (std::size_t g = f; g < world.faces.size(); ++g)
-						if (g == f || g >= count)
-							if (longest >= world.faces[g].startEdge && longest < world.faces[g].startEdge + world.faces[g].numEdges)
-								neighbour.oppositeFace = static_cast<std::int32_t>(g);
-					continue;
-				}
-				native::Edge& neighbour = world.edges[static_cast<std::size_t>(source[k].oppositeEdge)];
-				neighbour.oppositeEdge = -1;
-				neighbour.oppositeFace = -1;
-			}
-		// the face's old edges belong to no face now; a neighbour that was linked to one points at its new edge, so the old edge must not point back (an
-		// opposite that is not mutual, kenshi-k16.7.228)
-		for (std::uint32_t k = face.startEdge; k < face.startEdge + face.numEdges; ++k)
-		{
-			world.edges[k].oppositeEdge = -1;
-			world.edges[k].oppositeFace = -1;
-		}
-		++keyed;
-	}
-	return keyed;
-}
-
-// KSIM_NAV_DOOR_RECT: unset or 1, a door is one rectangle (cutDoorRect); 0, the strips before it; 2 prints each door, 3 its face's edges too.
-int doorRectMode()
-{
-	static const int mode = std::getenv("KSIM_NAV_DOOR_RECT") ? std::atoi(std::getenv("KSIM_NAV_DOOR_RECT")) : 1;
-	return mode;
-}
-
-// The smallest rectangle in plan around a point set (one side along an edge of the set's hull), drawn out by `pad` on every side and put on the cut's
-// 1 / 1024 u lattice; counter-clockwise, every corner at height y. Empty: the points are one point.
-std::vector<std::array<double, 3>> rectXZ(std::vector<std::array<double, 3>> pts, double pad, double y)
-{
-	const std::vector<std::array<double, 3>> hull = hullXZ(std::move(pts));
-	std::vector<std::array<double, 3>> out;
-	double best = 1e300;
-	for (std::size_t k = 0; k < hull.size(); ++k)
-	{
-		const auto& a = hull[k];
-		const auto& b = hull[(k + 1) % hull.size()];
-		const double len = std::hypot(b[0] - a[0], b[2] - a[2]);
-		if (len < 1e-6)
-			continue;
-		const double ux = (b[0] - a[0]) / len, uz = (b[2] - a[2]) / len;
-		double s0 = 1e300, s1 = -1e300, t0 = 1e300, t1 = -1e300;
-		for (const auto& p : hull)
-		{
-			const double s = p[0] * ux + p[2] * uz, t = -p[0] * uz + p[2] * ux;
-			s0 = std::min(s0, s);
-			s1 = std::max(s1, s);
-			t0 = std::min(t0, t);
-			t1 = std::max(t1, t);
-		}
-		if ((s1 - s0) * (t1 - t0) >= best)
-			continue;
-		best = (s1 - s0) * (t1 - t0);
-		out.clear();
-		for (const auto& [s, t] : { std::pair{ s0 - pad, t0 - pad }, std::pair{ s1 + pad, t0 - pad }, std::pair{ s1 + pad, t1 + pad }, std::pair{ s0 - pad, t1 + pad } })
-			out.push_back({ std::round((s * ux - t * uz) * 1024.0) / 1024.0, y, std::round((s * uz + t * ux) * 1024.0) / 1024.0 });
-	}
-	return out;
-}
-
-// The mesh without the faces marked in `gone`; edges of no face go too, and a link to an edge that went is cleared.
-void dropFaces(native::Mesh& world, const std::vector<char>& gone)
-{
-	std::vector<native::Face> faces;
-	std::vector<native::Edge> edges;
-	std::vector<std::int32_t> newEdge(world.edges.size(), -1), newFace(world.faces.size(), -1);
-	for (std::size_t f = 0; f < world.faces.size(); ++f)
-	{
-		if (gone[f])
-			continue;
-		native::Face face = world.faces[f];
-		newFace[f] = static_cast<std::int32_t>(faces.size());
-		for (std::uint32_t k = 0; k < face.numEdges; ++k)
-		{
-			newEdge[face.startEdge + k] = static_cast<std::int32_t>(edges.size());
-			edges.push_back(world.edges[face.startEdge + k]);
-		}
-		face.startEdge = static_cast<std::uint32_t>(edges.size() - face.numEdges);
-		faces.push_back(face);
-	}
-	for (native::Edge& e : edges)
-	{
-		const std::int32_t to = e.oppositeEdge >= 0 ? newEdge[static_cast<std::size_t>(e.oppositeEdge)] : -1;
-		e.oppositeFace = to >= 0 && e.oppositeFace >= 0 ? newFace[static_cast<std::size_t>(e.oppositeFace)] : -1;
-		e.oppositeEdge = e.oppositeFace >= 0 ? to : -1;
-	}
-	world.faces = std::move(faces);
-	world.edges = std::move(edges);
-}
-
-// The door rectangle's two short ends fitted to the mesh: an end moves out to the farthest corner the floor has within `reach` beyond it (the strip
-// stopped 0.3 to 0.9 u short of the jamb and left a stub of floor past the door: 45,33, 40,50), or back to the last one when the floor ends inside
-// the rectangle's 0.3 u margin, so the end lies on the floor's own edge and adds no corner of its own. The two long sides are fitted the same way
-// first, by `side`: a sliver of floor up to that wide beside the door (its edge 0.8 to 1.1 u from the strip's at 45,33) becomes door.
-void fitDoorEnds(const native::Mesh& world, DoorRing& d, double reach, double side)
-{
-	if (d.ring.size() != 4)
-		return;
-	const bool firstLong = std::hypot(d.ring[1][0] - d.ring[0][0], d.ring[1][2] - d.ring[0][2]) >= std::hypot(d.ring[2][0] - d.ring[1][0], d.ring[2][2] - d.ring[1][2]);
-	for (const int s : { firstLong ? 0 : 1, firstLong ? 2 : 3, firstLong ? 1 : 0, firstLong ? 3 : 2 })
-	{
-		const double limit = (s % 2 == 0) == firstLong ? side : reach;
-		if (limit <= 0)
-			continue;
-		// the end runs a -> b; the long side arriving at a gives the way out
-		auto& a = d.ring[static_cast<std::size_t>(s)];
-		auto& b = d.ring[static_cast<std::size_t>(s + 1) % 4];
-		const auto& before = d.ring[static_cast<std::size_t>(s + 3) % 4];
-		const double length = std::hypot(a[0] - before[0], a[2] - before[2]), width = std::hypot(b[0] - a[0], b[2] - a[2]);
-		if (length <= 0 || width <= 0)
-			continue;
-		const double nx = (a[0] - before[0]) / length, nz = (a[2] - before[2]) / length, wx = (b[0] - a[0]) / width, wz = (b[2] - a[2]) / width;
-		double far = -1e300;
-		for (const native::Face& face : world.faces)
-		{
-			if (face.numEdges < 3 || face.data == 4 || face.data == 5)
-				continue;
-			for (std::uint32_t k = 0; k < face.numEdges; ++k)
-			{
-				const auto& p = world.vertices[world.edges[face.startEdge + k].a];
-				const double out = (p[0] - a[0]) * nx + (p[2] - a[2]) * nz, across = (p[0] - a[0]) * wx + (p[2] - a[2]) * wz;
-				if (p[1] >= d.lo - 2.0 && p[1] <= d.hi + 2.0 && across > -0.05 && across < width + 0.05 && out > -0.35 && out <= limit)
-					far = std::max(far, out);
-			}
-		}
-		if (far == -1e300)
-			continue;
-		for (auto* corner : { &a, &b })
-		{
-			(*corner)[0] = std::round(((*corner)[0] + nx * far) * 1024.0) / 1024.0;
-			(*corner)[2] = std::round(((*corner)[2] + nz * far) * 1024.0) / 1024.0;
-		}
-	}
-}
-
-// One face per door (kenshi-ffmi.56; user 2026-12-06: "This is clearly a 4 point rectangle, even with the gap. I'd delete it all and turn it
-// into a single 4 point"): the door is one face. d.ring is the door's rectangle (rectXZ). The rectangle is cut out of the mesh as a strip is, then
-// every piece inside it goes and one face takes their place: the rectangle's corners, and between them the corners the faces left outside have on
-// its sides (the lowest where two layers meet it at one point), so the weld links it to them. A new corner takes the height of the nearest piece
-// that went, so the face slopes from the floor on one side to the ground on the other. Returns 1 when the door was cut, 0 when it met no face.
-//
-// `interior`: the building's interior mesh (a separate mesh, joined to the zone's per tile on `linked` edges, corner for corner). The rectangle is
-// cut out of it too and what it covers there goes (its own door faces as well), so the one face spans both meshes (user 2026-12-06: "whatever that
-// door cutter hits, it merges everything into a single rectangle. No matter the height differences. No matter if it fills in gaps"). The edges the
-// interior is left with along the rectangle and the face's edges over them are marked `linked`, with the interior's corners.
-std::size_t cutDoorRect(native::Mesh& world, DoorRing d, std::array<std::size_t, 4>& made, native::Mesh* interior = nullptr)
-{
-	constexpr double reach = 1.0;
-	constexpr double side = 1.5;
-	fitDoorEnds(world, d, reach, side);
-	if (d.ring.size() != 4)
-		return 0;
-	const double sizeA = std::hypot(d.ring[1][0] - d.ring[0][0], d.ring[1][2] - d.ring[0][2]), sizeB = std::hypot(d.ring[2][0] - d.ring[1][0], d.ring[2][2] - d.ring[1][2]);
-	const double midX = (d.ring[0][0] + d.ring[2][0]) / 2, midZ = (d.ring[0][2] + d.ring[2][2]) / 2;
-	// The band grows to the heights of the pieces it keys, until it stops growing: the door's painted faces need not span the ground under the
-	// rectangle (34,13, an 86 u gateway along a slope: faces 725.4 .. 731.7, the ground under it up to 735.2), and a piece over the band is cut
-	// but not keyed, stays under the new face and folds with it (2.5 u2 there; kenshi-ffmi.67). Found on a copy, so the mesh is cut once.
-	for (int round = 0; round < 8; ++round)
-	{
-		native::Mesh trial = world;
-		if (cutDoorStrip(trial, d, 0.0, true) == 0)
-			break;
-		double lo = d.lo, hi = d.hi;
-		for (const native::Face& face : trial.faces)
-		{
-			if (face.numEdges < 3 || face.door != d.key || face.data != d.data)
-				continue;
-			const auto c = faceCentre(trial, face);
-			if (!centreInside(d, c[0], c[2]))
-				continue;
-			double ylo = 1e30, yhi = -1e30;
-			for (std::uint32_t k = 0; k < face.numEdges; ++k)
-			{
-				ylo = std::min(ylo, trial.vertices[trial.edges[face.startEdge + k].a][1]);
-				yhi = std::max(yhi, trial.vertices[trial.edges[face.startEdge + k].a][1]);
-			}
-			if (yhi < d.lo - 2.0 || ylo > d.hi + 2.0)
-				continue;
-			lo = std::min(lo, ylo);
-			hi = std::max(hi, yhi);
-		}
-		if (lo >= d.lo - 1e-6 && hi <= d.hi + 1e-6)
-			break;
-		d.lo = lo;
-		d.hi = hi;
-	}
-	// a corner within 0.06 u of an interior outline corner at the door's height takes its place, so the cut leaves no hair of the interior beside it
-	if (interior != nullptr)
-		for (auto& p : d.ring)
-			for (const native::Edge& e : interior->edges)
-				if (const auto& end = interior->vertices[e.a]; e.oppositeFace < 0 && end[1] > d.lo - 2.5 && end[1] < d.hi + 2.5 && std::hypot(p[0] - end[0], p[2] - end[2]) < 0.06)
-				{
-					p[0] = std::round(end[0] * 1024.0) / 1024.0;
-					p[2] = std::round(end[2] * 1024.0) / 1024.0;
-				}
-	// A crumb: what the cut left of a face outside the rectangle, under 0.5 u2 in plan. It goes: no later step drops a
-	// face for its size (45,33, user 2026-12-06: a 0.11 u2 triangle of a floor's corner past a door's end, "why this tile wasn't just culled").
-	// The cut leaves one piece in the cut face's own slot, so a crumb is a new face or an old one that shrank (Heft: a 0.38 u2 piece of a floor
-	// with a 0.15 u edge stayed in slot 0, and the tile converter's short edge collapse took 0.057 u2 off it: knav_cutover's area in = out).
-	constexpr double crumb = 0.5;
-	const auto planArea = [](const native::Mesh& mesh, const native::Face& face)
-	{
-		double twice = 0;
-		for (std::uint32_t k = 0; k < face.numEdges; ++k)
-		{
-			const auto& a = mesh.vertices[mesh.edges[face.startEdge + k].a];
-			const auto& b = mesh.vertices[mesh.edges[face.startEdge + k].b];
-			twice += a[0] * b[2] - b[0] * a[2];
-		}
-		return std::fabs(twice) / 2;
-	};
-	const std::size_t facesBefore = world.faces.size();
-	std::vector<double> worldBefore(facesBefore);
-	for (std::size_t f = 0; f < facesBefore; ++f)
-		worldBefore[f] = planArea(world, world.faces[f]);
-	if (cutDoorStrip(world, d, 0.0, true) == 0)
-		return 0;
-	const auto& R = d.ring;
-	const int sides = static_cast<int>(R.size());
-	// where a point lies on the rectangle's outline: side + fraction along it (a corner: the corner's index), -1 when off it
-	const auto along = [&](const std::array<double, 3>& p, double tol = 3.0 / 1024.0)
-	{
-		// the corner itself first; a point merely near one is placed on its side, and takes the corner's place only when it is on neither side
-		// (18,8: two interior corners 0.028 u apart at a rectangle corner both sat at the corner, the ring took them in the wrong order and the
-		// interior's long doorway edge had no twin on the face: the tile converter moved a corner 0.5 u, a 4.9 u2 fold; kenshi-ffmi.67)
-		for (int s = 0; s < sides; ++s)
-			if (std::hypot(p[0] - R[s][0], p[2] - R[s][2]) < 2 * std::min(tol, 3.0 / 1024.0))
-				return static_cast<double>(s);
-		for (int s = 0; s < sides && tol > 3.0 / 1024.0; ++s)
-		{
-			const auto& a = R[s];
-			const auto& b = R[(s + 1) % sides];
-			const double ex = b[0] - a[0], ez = b[2] - a[2], len = std::hypot(ex, ez);
-			if (len <= 0)
-				continue;
-			const double t = ((p[0] - a[0]) * ex + (p[2] - a[2]) * ez) / (len * len);
-			if (t > 0 && t < 1 && std::fabs((p[0] - a[0]) * ez - (p[2] - a[2]) * ex) / len < 3.0 / 1024.0)
-				return s + t;
-		}
-		for (int s = 0; s < sides; ++s)
-			if (std::hypot(p[0] - R[s][0], p[2] - R[s][2]) < 2 * tol)
-				return static_cast<double>(s);
-		for (int s = 0; s < sides; ++s)
-		{
-			const auto& a = R[s];
-			const auto& b = R[(s + 1) % sides];
-			const double ex = b[0] - a[0], ez = b[2] - a[2], len = std::hypot(ex, ez);
-			if (len <= 0)
-				continue;
-			const double t = ((p[0] - a[0]) * ex + (p[2] - a[2]) * ez) / (len * len);
-			if (t > 0 && t < 1 && std::fabs((p[0] - a[0]) * ez - (p[2] - a[2]) * ex) / len < tol)
-				return s + t;
-		}
-		return -1.0;
-	};
-	std::vector<char> gone(world.faces.size(), 0);
-	std::vector<std::size_t> strips;
-	for (std::size_t f = 0; f < world.faces.size(); ++f)
-	{
-		const native::Face& face = world.faces[f];
-		if (face.numEdges < 3 || face.door != d.key || face.data != d.data)
-			continue;
-		const auto c = faceCentre(world, face);
-		// in the band by its centre, or by its own corner heights as cutDoorStrip keys a piece (34,13, an 86 u gateway on a slope: a piece keyed by
-		// its low corner had its centre 0.02 u over the band, stayed under the new face and folded with it, 28 u2; kenshi-ffmi.67)
-		double ylo = 1e30, yhi = -1e30;
-		for (std::uint32_t k = 0; k < face.numEdges; ++k)
-		{
-			ylo = std::min(ylo, world.vertices[world.edges[face.startEdge + k].a][1]);
-			yhi = std::max(yhi, world.vertices[world.edges[face.startEdge + k].a][1]);
-		}
-		if (((c[1] < d.lo - 2.5 || c[1] > d.hi + 2.5) && (yhi < d.lo - 2.0 || ylo > d.hi + 2.0)) || !centreInside(d, c[0], c[2]))
-			continue;
-		gone[f] = 1;
-		strips.push_back(f);
-	}
-	if (strips.empty())
-		return 1;
-	// the interior: cut by the same rectangle, and what lies inside it goes (the cut's strips and the interior's own faces of this door)
-	std::vector<char> goneIn;
-	bool cutIn = false;
-	if (interior != nullptr)
-	{
-		const std::size_t before = interior->faces.size();
-		std::vector<double> areaBefore(before);
-		for (std::size_t f = 0; f < before; ++f)
-			areaBefore[f] = planArea(*interior, interior->faces[f]);
-		cutDoorStrip(*interior, d, 0.0, true);
-		goneIn.assign(interior->faces.size(), 0);
-		bool any = false;
-		for (std::size_t f = 0; f < interior->faces.size(); ++f)
-		{
-			const native::Face& face = interior->faces[f];
-			if (face.numEdges < 3)
-				continue;
-			const double area = planArea(*interior, face);
-			const auto c = faceCentre(*interior, face);
-			const bool inBand = c[1] >= d.lo - 2.5 && c[1] <= d.hi + 2.5;
-			if ((face.door == d.key && (face.data == 4 || face.data == 5) && inBand && centreInside(d, c[0], c[2])) || (area < crumb && (f >= before || area < areaBefore[f] - 1e-9)))
-			{
-				goneIn[f] = 1;
-				any = true;
-			}
-		}
-		// nothing of it cut: it may still lie along the rectangle's side (a ruin's floor ending at its doorway, 32,12: the edge went unlinked and
-		// the floor was an island, kenshi-ffmi.67), so its outline edges are looked for below all the same; only the drop and weld are skipped
-		cutIn = any || interior->faces.size() != before;
-	}
-	for (std::size_t f = 0; f < world.faces.size(); ++f)
-	{
-		const native::Face& face = world.faces[f];
-		if (gone[f] || face.numEdges < 3)
-			continue;
-		const double area = planArea(world, face);
-		// ... unless it holds a link: it is a doorway's other side, and without it the building's edge there has no partner (zone 35,42: a
-		// 0.4 u2 triangle past a door's end went, and the tile converter moved the building's corner 1 u along its edge, 11.6 u2)
-		bool link = false;
-		for (std::uint32_t k = 0; k < face.numEdges; ++k)
-			link = link || world.edges[face.startEdge + k].linked;
-		if (!link && area < crumb && (f >= facesBefore || area < worldBefore[f] - 1e-9))
-		{
-			gone[f] = 1;
-			++made[3];
-		}
-	}
-	// the outline's vertices by plan point: (position along the outline, vertex), the lowest of several
-	std::map<std::pair<long long, long long>, std::pair<double, std::uint32_t>> on;
-	const auto offer = [&](std::uint32_t v, double within = 3.0 / 1024.0)
-	{
-		const auto& p = world.vertices[v];
-		const double at = along(p, within);
-		if (at < 0 || p[1] < d.lo - 2.5 || p[1] > d.hi + 2.5)
-			return;
-		const auto [it, fresh] = on.try_emplace({ std::llround(p[0] * 1024.0), std::llround(p[2] * 1024.0) }, at, v);
-		if (!fresh && p[1] < world.vertices[it->second.second][1])
-			it->second.second = v;
-	};
-	// The face keeps an outline point only where something left has an edge along the outline ending there (or at the rectangle's own corners):
-	// a point a neighbour merely touches, or one no edge runs to, is a bend the face does not need (45,25: a fifth point 0.3 u from a corner).
-	std::set<std::pair<long long, long long>> needed;
-	const auto planKey = [](const std::array<double, 3>& p) { return std::pair<long long, long long>{ std::llround(p[0] * 1024.0), std::llround(p[2] * 1024.0) }; };
-	const auto inBand = [&](const std::array<double, 3>& p) { return p[1] >= d.lo - 2.5 && p[1] <= d.hi + 2.5; };
-	for (std::size_t f = 0; f < world.faces.size(); ++f)
-		for (std::uint32_t k = 0; k < world.faces[f].numEdges && !gone[f] && world.faces[f].numEdges >= 3; ++k)
-		{
-			const native::Edge& e = world.edges[world.faces[f].startEdge + k];
-			offer(e.a);
-			const auto& a = world.vertices[e.a];
-			const auto& b = world.vertices[e.b];
-			if (inBand(a) && inBand(b) && along(a) >= 0 && along(b) >= 0 && along({ (a[0] + b[0]) / 2, 0.0, (a[2] + b[2]) / 2 }) >= 0)
-			{
-				needed.insert(planKey(a));
-				needed.insert(planKey(b));
-			}
-		}
-	// the interior's edges along the outline: boundary edges of what is left of it. They become its link to the face, and their corners the face's.
-	// Its corners are on the 1/64 u lattice already and the rectangle is not, so an edge of it along a side lies up to a lattice step off the line
-	// (Heft: a floor piece's edge 0.003 u off the rectangle's end was no edge of the face, and the tile converter's doorway snap moved its far corner
-	// 0.78 u onto the rectangle's: 0.057 u2 of knav_cutover's area in = out).
-	constexpr double lattice = 1.0 / 64.0;
-	std::vector<std::array<std::uint32_t, 2>> inner;
-	if (interior != nullptr)
-		for (std::size_t f = 0; f < interior->faces.size(); ++f)
-			for (std::uint32_t k = 0; k < interior->faces[f].numEdges && !goneIn[f] && interior->faces[f].numEdges >= 3; ++k)
-			{
-				native::Edge& e = interior->edges[interior->faces[f].startEdge + k];
-				const auto& a = interior->vertices[e.a];
-				const auto& b = interior->vertices[e.b];
-				if ((e.oppositeFace >= 0 && !goneIn[static_cast<std::size_t>(e.oppositeFace)]) || std::min(a[1], b[1]) < d.lo - 2.5 || std::max(a[1], b[1]) > d.hi + 2.5
-					|| along(a, lattice) < 0 || along(b, lattice) < 0 || along({ (a[0] + b[0]) / 2, 0.0, (a[2] + b[2]) / 2 }, lattice) < 0)
-					continue;
-				e.linked = true;
-				e.oppositeFace = -1;
-				e.oppositeEdge = -1;
-				inner.push_back({ e.a, e.b });
-				needed.insert(planKey(a));
-				needed.insert(planKey(b));
-				for (const auto& p : { a, b })
-				{
-					world.vertices.push_back(p);
-					offer(static_cast<std::uint32_t>(world.vertices.size() - 1), lattice);
-				}
-			}
-	// One vertex per outline point, whatever the heights (user 2026-12-06: "No matter the height differences ... It just creates area and a new
-	// slope"): every face left that has a corner on the outline in the door's band takes the face's vertex there, and the interior's corners its
-	// height. A second layer a quarter unit over the first met the face at a wall (24,27 door 13480: the top outside the door, 16 routes lost).
-	const auto chosen = [&](const std::array<double, 3>& p) -> const std::uint32_t*
-	{
-		const auto it = on.find({ std::llround(p[0] * 1024.0), std::llround(p[2] * 1024.0) });
-		return it == on.end() || p[1] < d.lo - 2.5 || p[1] > d.hi + 2.5 ? nullptr : &it->second.second;
-	};
-	for (std::size_t f = 0; f < world.faces.size(); ++f)
-		for (std::uint32_t k = 0; k < world.faces[f].numEdges && !gone[f] && world.faces[f].numEdges >= 3; ++k)
-		{
-			native::Edge& e = world.edges[world.faces[f].startEdge + k];
-			if (const std::uint32_t* v = chosen(world.vertices[e.a]))
-				e.a = *v;
-			if (const std::uint32_t* v = chosen(world.vertices[e.b]))
-				e.b = *v;
-		}
-	if (interior != nullptr)
-		for (std::array<double, 3>& p : interior->vertices)
-			if (const std::uint32_t* v = chosen(p))
-				p[1] = world.vertices[*v][1];
-	std::vector<std::pair<double, std::uint32_t>> ring;
-	for (const auto& [point, entry] : on)
-		if (needed.count(point) != 0 || entry.first == std::floor(entry.first))
-			ring.push_back(entry);
-	for (int s = 0; s < sides; ++s)
-	{
-		bool have = false;
-		for (const auto& entry : ring)
-			have = have || entry.first == s;
-		if (have)
-			continue;
-		double y = d.lo, best = 1e300;
-		for (const std::size_t f : strips)
-			for (std::uint32_t k = 0; k < world.faces[f].numEdges; ++k)
-			{
-				const auto& p = world.vertices[world.edges[world.faces[f].startEdge + k].a];
-				const double dist = std::hypot(p[0] - R[s][0], p[2] - R[s][2]);
-				if (dist < best - 0.05 || (dist < best + 0.05 && p[1] < y))
-				{
-					best = std::min(best, dist);
-					y = p[1];
-				}
-			}
-		ring.push_back({ static_cast<double>(s), static_cast<std::uint32_t>(world.vertices.size()) });
-		world.vertices.push_back({ R[s][0], y, R[s][2] });
-	}
-	std::sort(ring.begin(), ring.end());
-	double twice = 0;
-	// all the pieces together: the first alone can be a hair with no area to take a sign from (52,31 door 231: the face came out wound the other
-	// way, its edges no twin of its neighbours')
-	for (const std::size_t f : strips)
-	{
-		const native::Face& piece = world.faces[f];
-		for (std::uint32_t k = 0; k < piece.numEdges; ++k)
-		{
-			const auto& a = world.vertices[world.edges[piece.startEdge + k].a];
-			const auto& b = world.vertices[world.edges[piece.startEdge + k].b];
-			twice += a[0] * b[2] - b[0] * a[2];
-		}
-	}
-	if (twice < 0)
-		std::reverse(ring.begin(), ring.end()); // the pieces' own winding (the rectangle's is positive)
-	const auto onSegment = [&](const std::array<double, 3>& p, const std::array<double, 3>& a, const std::array<double, 3>& b, double tol = 3.0 / 1024.0)
-	{
-		const double ex = b[0] - a[0], ez = b[2] - a[2], len2 = ex * ex + ez * ez;
-		const double t = len2 > 0 ? std::clamp(((p[0] - a[0]) * ex + (p[2] - a[2]) * ez) / len2, 0.0, 1.0) : 0.0;
-		return std::hypot(p[0] - (a[0] + t * ex), p[2] - (a[2] + t * ez)) < tol && std::fabs(p[1] - (a[1] + t * (b[1] - a[1]))) < 0.05;
-	};
-	std::size_t linkedIn = 0;
-	native::Face face = world.faces[strips.front()];
-	face.startEdge = static_cast<std::uint32_t>(world.edges.size());
-	face.numEdges = static_cast<std::uint16_t>(ring.size());
-	std::vector<native::Edge> edges;
-	for (std::size_t k = 0; k < ring.size(); ++k)
-	{
-		native::Edge edge;
-		edge.a = ring[k].second;
-		edge.b = ring[(k + 1) % ring.size()].second;
-		// The pieces' linked or flagged edges this edge runs over: its ends each on one, and its middle on the one it takes after. They need not
-		// be one edge: the cut splits a piece's edge where another piece ends (Hub east: 0.004 u from the end, and the face's edge over both was
-		// left a wall beside a building's linked edge).
-		const auto& ea = world.vertices[edge.a];
-		const auto& eb = world.vertices[edge.b];
-		const std::array<double, 3> middle{ (ea[0] + eb[0]) / 2, (ea[1] + eb[1]) / 2, (ea[2] + eb[2]) / 2 };
-		bool endA = false, endB = false;
-		const native::Edge* over = nullptr;
-		for (const std::size_t f : strips)
-			for (std::uint32_t j = 0; j < world.faces[f].numEdges; ++j)
-			{
-				const native::Edge& e = world.edges[world.faces[f].startEdge + j];
-				if (!e.linked && e.flags == 0)
-					continue;
-				endA = endA || onSegment(ea, world.vertices[e.a], world.vertices[e.b]);
-				endB = endB || onSegment(eb, world.vertices[e.a], world.vertices[e.b]);
-				if (onSegment(middle, world.vertices[e.a], world.vertices[e.b]))
-					over = &e;
-			}
-		if (endA && endB && over != nullptr)
-		{
-			edge.flags = over->flags;
-			edge.linked = over->linked;
-		}
-		// within a lattice step: the rectangle's own corner and the interior's corner there can both be on the outline, a few thousandths apart, and
-		// the edge from the one to the interior's next corner is still the interior's edge (Hub east: left a wall, with the interior's side linked,
-		// the tile converter took the interior's next corner for a doorway corner without a twin and moved it 0.28 u)
-		for (const auto& in : inner)
-			if (onSegment(world.vertices[edge.a], interior->vertices[in[0]], interior->vertices[in[1]], lattice)
-				&& onSegment(world.vertices[edge.b], interior->vertices[in[0]], interior->vertices[in[1]], lattice))
-			{
-				edge.linked = true;
-				++linkedIn;
-			}
-		edges.push_back(edge);
-	}
-	if (doorRectMode() >= 3)
-		for (const native::Edge& e : edges)
-			std::fprintf(stderr, "door rect %llu edge %.3f %.3f %.3f -> %.3f %.3f %.3f flags %u linked %d\n", static_cast<unsigned long long>(d.key), world.vertices[e.a][0],
-				world.vertices[e.a][1], world.vertices[e.a][2], world.vertices[e.b][0], world.vertices[e.b][1], world.vertices[e.b][2], static_cast<unsigned>(e.flags), e.linked ? 1 : 0);
-	world.edges.insert(world.edges.end(), edges.begin(), edges.end());
-	world.faces.push_back(face);
-	gone.push_back(0);
-	made[0] += 1;
-	made[1] += strips.size();
-	made[2] += ring.size();
-	if (doorRectMode() >= 2)
-		std::fprintf(stderr, "door rect %llu: %.2f x %.2f u at %.1f %.1f %.1f, %zu pieces -> %zu corners, outline %d, interior edges %zu (face's %zu)\n", static_cast<unsigned long long>(d.key),
-			sizeA, sizeB, midX, d.lo, midZ, strips.size(), ring.size(), sides, inner.size(), linkedIn);
-	dropFaces(world, gone);
-	if (interior != nullptr && cutIn)
-	{
-		dropFaces(*interior, goneIn);
-		ground::weldMesh(*interior); // the cut's pieces pair up with each other and their neighbours
-	}
-	return 1;
-}
-
-// The convex hull (xz) of a door shape's vertices, with its height band, as a DoorRing keyed by the shape's door key (data 4: open).
-bool shapeDoorRing(const kworld::WorldShape& shape, DoorRing& out)
-{
-	std::vector<std::array<double, 2>> points;
-	for (std::size_t v = 0; v + 2 < shape.vertices.size(); v += 3)
-		points.push_back({ shape.vertices[v], shape.vertices[v + 2] });
-	std::sort(points.begin(), points.end());
-	points.erase(std::unique(points.begin(), points.end()), points.end());
-	if (points.size() < 3)
-		return false;
-	const auto turn = [](const auto& o, const auto& a, const auto& b) { return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]); };
-	std::vector<std::array<double, 2>> hull(2 * points.size());
-	std::size_t k = 0;
-	for (std::size_t p = 0; p < points.size(); ++p)
-	{
-		while (k >= 2 && turn(hull[k - 2], hull[k - 1], points[p]) <= 0.0)
-			--k;
-		hull[k++] = points[p];
-	}
-	for (std::size_t p = points.size() - 1, lower = k + 1; p-- > 0;)
-	{
-		while (k >= lower && turn(hull[k - 2], hull[k - 1], points[p]) <= 0.0)
-			--k;
-		hull[k++] = points[p];
-	}
-	hull.resize(k > 1 ? k - 1 : k);
-	if (hull.size() < 3)
-		return false;
-	out = DoorRing{};
-	out.data = 4;
-	out.key = shape.door;
-	out.lo = shape.min[1];
-	for (const auto& h : hull)
-		out.ring.push_back({ h[0], shape.min[1], h[1] });
-	out.sign = 1.0;
-	return true;
-}
-
-// Before the weld: every door's ring is cut out of the floor faces it crosses and keyed, so a locked door covers its whole opening (a face keyed by
-// centre alone leaves the rest of the opening walkable). A door the generator painted no face for (its volume misses the building's own floor: a
-// wall gate over open ground) has no zone-side face; its shape's hull is cut (from `area`: a cached `generated` can outlive its building pointers). Returns the keys cut, and in `fromShapes` how many were shape-only.
-std::set<std::uint64_t> cutUnkeyedDoors(native::Mesh& world, std::vector<GeneratedBuilding>& generated, const kworld::AreaGeometry& area,
-	std::size_t& fromShapes)
-{
-	std::set<std::uint64_t> cut, faced;
-	// every door is one rectangle, one face (cutDoorRect; kenshi-ffmi.56). KSIM_NAV_DOOR_RECT=0 brings back the strips below.
-	static const bool rect = doorRectMode() >= 1;
-	std::array<std::size_t, 4> made{};
-	for (GeneratedBuilding& one : generated)
-	{
-		for (const native::Mesh* side : { &one.zoneSide, &one.interior })
-			for (const native::Face& door : side->faces)
-				if (door.data == 4 || door.data == 5)
-					faced.insert(door.door);
-		if (rect)
-		{
-			// One rectangle per door key, around its painted faces. A face that lies over lower faces of the same door for more than half its
-			// area is another layer inside the door's volume (a ledge, a roof edge) and is left out: the door is cut on the lowest surface only
-			// (user 2026-12-06: "Door cuts should always operate on the lowest mesh of the cutout. It should never try cutting something high up").
-			std::map<std::uint64_t, std::vector<DoorRing>> byKey;
-			// a doorway with no door (key 0, a ruin's) shares its key with the building's other doorways: its faces group by reach (1 u in plan)
-			std::vector<std::vector<DoorRing>> groups;
-			// the door's faces of both meshes: the rectangle covers the interior's half of the doorway too
-			for (const native::Mesh* side : { static_cast<const native::Mesh*>(&one.zoneSide), static_cast<const native::Mesh*>(&one.interior) })
-			for (const native::Face& door : side->faces)
-			{
-				if (door.data != 4 && door.data != 5)
-					continue;
-				DoorRing r = doorRing(*side, door);
-				if (door.door != 0)
-				{
-					byKey[door.door].push_back(std::move(r));
-					continue;
-				}
-				std::vector<DoorRing> joined{ r };
-				for (std::size_t g = 0; g < groups.size();)
-				{
-					bool close = false;
-					for (const DoorRing& other : groups[g])
-						for (const auto& p : other.ring)
-							for (const auto& q : r.ring)
-								close = close || std::hypot(p[0] - q[0], p[2] - q[2]) < 1.0;
-					if (!close) { ++g; continue; }
-					joined.insert(joined.end(), groups[g].begin(), groups[g].end());
-					groups.erase(groups.begin() + static_cast<std::ptrdiff_t>(g));
-				}
-				groups.push_back(std::move(joined));
-			}
-			for (auto& [key, rings] : byKey)
-				groups.push_back(std::move(rings));
-			for (auto& rings : groups)
-			{
-				const std::uint64_t key = rings.front().key;
-				using namespace Clipper2Lib;
-				const auto path = [](const DoorRing& r)
-				{
-					Path64 out;
-					for (const auto& v : r.ring)
-						out.push_back(Point64(std::llround(v[0] * 1024.0), std::llround(v[2] * 1024.0)));
-					return out;
-				};
-				DoorRing d;
-				d.data = rings.front().data;
-				d.key = key;
-				std::vector<std::array<double, 3>> points;
-				// The lowest level only, also where the higher faces lie beside the lower ones, not over them: from the lowest face up, a face joins
-				// while it starts within 2.5 u of the top reached so far (18,25 gate 50: door faces on the wall top 75 u over the ground's, one
-				// rectangle over both, ten doors of the town with no route from the gate).
-				std::sort(rings.begin(), rings.end(), [](const DoorRing& a, const DoorRing& b) { return a.lo < b.lo; });
-				double reached = rings.front().hi;
-				for (const DoorRing& r : rings)
-				{
-					if (r.lo > reached + 2.5)
-						break;
-					reached = std::max(reached, r.hi);
-				}
-				for (const DoorRing& r : rings)
-				{
-					if (r.lo > reached)
-						continue;
-					Paths64 under;
-					for (const DoorRing& other : rings)
-						if (other.hi < r.lo - 0.25)
-							under.push_back(path(other));
-					const double own = std::fabs(Clipper2Lib::Area(path(r)));
-					if (!under.empty() && own > 0 && std::fabs(Clipper2Lib::Area(Intersect({ path(r) }, under, FillRule::NonZero))) > 0.5 * own)
-						continue;
-					points.insert(points.end(), r.ring.begin(), r.ring.end());
-					d.lo = std::min(d.lo, r.lo);
-					d.hi = std::max(d.hi, r.hi);
-				}
-				d.ring = rectXZ(std::move(points), 0.3, d.lo);
-				if (cutDoorRect(world, d, made, one.interior.faces.empty() ? nullptr : &one.interior) > 0)
-					cut.insert(key);
-				else if (doorRectMode() >= 2)
-					std::fprintf(stderr, "door rect %llu: NOT CUT, %zu faces, ring %zu, band %.1f .. %.1f, first face at %.1f %.1f\n", static_cast<unsigned long long>(key),
-						rings.size(), d.ring.size(), d.lo, d.hi, rings.front().mx, rings.front().mz);
-			}
-			continue;
-		}
-		// A door's painted part is one face per convex piece of the surface (and per surface); its volume is convex, so the faces of one door within 2 u
-		// of each other in height are cut as one strip, the convex hull of their rings: the 0.3 u widenings of neighbouring rings never leave a cluster
-		// of slivers where they overlap (kenshi-k16.7.479).
-		std::vector<DoorRing> strips;
-		for (const native::Face& door : one.zoneSide.faces)
-		{
-			if (door.data != 4 && door.data != 5)
-				continue;
-			DoorRing d = doorRing(one.zoneSide, door);
-			DoorRing* into = nullptr;
-			for (DoorRing& other : strips)
-				if (other.key == d.key && other.data == d.data && d.lo <= other.hi + 2.0 && other.lo <= d.hi + 2.0)
-					into = &other;
-			if (into == nullptr)
-				strips.push_back(std::move(d));
-			else
-			{
-				into->ring.insert(into->ring.end(), d.ring.begin(), d.ring.end());
-				into->lo = std::min(into->lo, d.lo);
-				into->hi = std::max(into->hi, d.hi);
-				into->merged = true;
-			}
-		}
-		for (DoorRing& d : strips)
-		{
-			if (d.merged)
-				d.ring = hullXZ(std::move(d.ring));
-			if (cutDoorStrip(world, d) > 0)
-				cut.insert(d.key);
-		}
-	}
-	for (const kworld::AreaBuilding& building : area.buildings)
-		for (std::size_t i = 0; building.shapes && i < building.shapes->size(); ++i)
-		{
-			const kworld::WorldShape& shape = (*building.shapes)[i];
-			DoorRing d;
-			if (shape.use != kworld::NavUse::Door || shape.door == 0 || faced.count(shape.door) != 0 || !shapeDoorRing(shape, d))
-				continue;
-			d.hi = shape.max[1];
-			if (rect)
-			{
-				// the door's volume is its shape moved 5 u down (surfgen.cpp, kenshi-rwh.401): the faces from 5 u under its foot to 2 u over it
-				d.lo = shape.min[1] - 3.0;
-				d.hi = shape.min[1];
-				d.ring = rectXZ(std::move(d.ring), 0.3, shape.min[1]);
-				// Ground that rises through the volume (62,25 door 8: a door volume lying along a ramp, the ground 2 to 11 u over its foot, no
-				// polygon keyed): the band is the lowest level of the faces under the rectangle inside the volume's heights, chained up as the
-				// faces of a painted door are.
-				{
-					std::vector<std::array<double, 2>> spans;
-					for (const native::Face& face : world.faces)
-					{
-						if (face.numEdges < 3 || face.data == 4 || face.data == 5)
-							continue;
-						const auto c = faceCentre(world, face);
-						bool in = centreInside(d, c[0], c[2]);
-						double lo = 1e30, hi = -1e30;
-						for (std::uint32_t k = 0; k < face.numEdges; ++k)
-						{
-							const auto& v = world.vertices[world.edges[face.startEdge + k].a];
-							in = in || centreInside(d, v[0], v[2]);
-							lo = std::min(lo, v[1]);
-							hi = std::max(hi, v[1]);
-						}
-						if (in && hi >= shape.min[1] - 5.0 && lo <= shape.max[1])
-							spans.push_back({ lo, hi });
-					}
-					std::sort(spans.begin(), spans.end());
-					if (!spans.empty())
-					{
-						d.lo = spans.front()[0];
-						d.hi = spans.front()[1];
-						for (const auto& span : spans)
-						{
-							if (span[0] > d.hi + 2.5)
-								break;
-							d.hi = std::max(d.hi, span[1]);
-						}
-					}
-				}
-				const DoorRing asked = d;
-				if (const std::size_t did = cutDoorRect(world, d, made); did > 0 && cut.insert(shape.door).second)
-					++fromShapes;
-				else if (did == 0 && doorRectMode() >= 2)
-					std::fprintf(stderr, "door rect %llu (shape): NOT CUT, ring %zu, band %.1f .. %.1f, shape %.1f .. %.1f at %.1f %.1f\n", static_cast<unsigned long long>(shape.door),
-						asked.ring.size(), asked.lo, asked.hi, shape.min[1], shape.max[1], asked.ring.empty() ? 0.0 : asked.ring[0][0], asked.ring.empty() ? 0.0 : asked.ring[0][2]);
-				continue;
-			}
-			if (cutDoorStrip(world, d) > 0 && cut.insert(shape.door).second)
-				++fromShapes;
-		}
-	if (doorRectMode() >= 2)
-		std::fprintf(stderr, "door rect: %zu doors, %zu pieces replaced, %zu corners, %zu crumbs dropped\n", made[0], made[1], made[2], made[3]);
-	return cut;
-}
-
-// Door faces of the zone sides (data 4 / 5), painted on the ground mesh's faces whose centre lies inside them (the zone side's tops come out of
-// knav::ground as plain faces: kenshi-k16.7.188 D2); a door with none keys the face nearest its middle within 3 u. Returns {door faces, faces
-// painted, doors that keyed nothing}; a door in `cut` was keyed by its strip before the weld.
-std::array<std::size_t, 3> paintDoors(native::Mesh& world, const std::vector<GeneratedBuilding>& generated, const std::set<std::uint64_t>& cut)
-{
-	std::size_t doors = 0, painted = 0, unkeyed = 0;
-	for (const GeneratedBuilding& one : generated)
-	{
-		for (const native::Face& door : one.zoneSide.faces)
-		{
-			if (door.data != 4 && door.data != 5)
-				continue;
-			++doors;
-			if (cut.count(door.door) != 0)
-			{
-				++painted;
-				continue;
-			}
-			const DoorRing d = doorRing(one.zoneSide, door);
-			const std::size_t before = painted;
-			for (native::Face& face : world.faces)
-			{
-				if (face.data == 4 || face.data == 5)
-					continue;
-				const auto c = faceCentre(world, face);
-				if (c[1] < d.lo - 2.0 || c[1] > d.hi + 2.0 || !centreInside(d, c[0], c[2]))
-					continue;
-				face.data = door.data;
-				face.door = door.door;
-				++painted;
-			}
-			if (painted != before)
-				continue;
-			if (native::Face* best = nearestFace(world, d))
-			{
-				best->data = door.data;
-				best->door = door.door;
-				++painted;
-			} else {
-				++unkeyed;
-			}
-		}
-	}
-	return { doors, painted, unkeyed };
-}
-
 } // namespace
 
 std::vector<std::array<double, 2>> zoneBakeSeeds(const kworld::Heightmap& terrain, const kworld::AreaGeometry& area,
@@ -1575,11 +456,26 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		local = own->gen;
 	} else {
 		const auto surfStart = std::chrono::steady_clock::now();
+		local.surfStages = static_cast<bool>(onStep);
 		generated = generateBuildings(area, &local, threads, &config);
 		local.msSurf = msSince(surfStart);
 	}
 	if (onStep)
 	{
+		// surfgen's own stages first, every building's together (classes 3 interior call, 4 zone side call; before "sides" a call holds both sides)
+		for (const char* name : { "pieces", "cut", "merge+weld", "narrow", "sides", "partition", "faces" })
+		{
+			std::vector<StepPoly> stagePolys;
+			for (const GeneratedBuilding& one : generated)
+				for (const GeneratedBuilding::Stage& stage : one.stages)
+					for (int side = 0; side < 2 && stage.name == name; ++side)
+						for (const auto& ring : stage.rings[static_cast<std::size_t>(side)])
+							stagePolys.push_back({ ring, 3 + side });
+			if (!stagePolys.empty())
+				onStep((std::string("surfgen ") + name).c_str(), stagePolys);
+		}
+		for (GeneratedBuilding& one : generated)
+			one.stages = {};
 		std::vector<StepPoly> polys;
 		for (const GeneratedBuilding& one : generated)
 		{
@@ -1837,8 +733,6 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	// a row-order scan: the window north-west of this one has served every zone that reads it (the cull of the next zone still reads the one north)
 	if (windows != nullptr)
 		windows->entries.erase({ zone.x - 1, zone.z - 1 });
-	const std::set<std::uint64_t> cutDoors = cutUnkeyedDoors(world, generated, area, local.doorsFromShapes);
-	stepMesh("door cut: door strips cut out of the mesh", world);
 	if (wantWelded)
 		local.preWeldWorld = world;
 	// the generator's lattice (kenshi-k16.7.300): the corners on the tile grid before the pairing pass, so the tile converter rounds nothing
@@ -1856,17 +750,23 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 			doorways.edges.push_back(edge);
 	}
 	// where this pass puts the zone's seam corners: an interior made with a corner on the same point takes the same place (one corner set, decided here)
-	std::vector<std::pair<std::uint32_t, std::array<double, 3>>> seamBefore;
-	for (const native::Edge& e : world.edges)
-		if (e.linked && e.oppositeFace < 0)
-			for (const std::uint32_t v : { e.a, e.b })
-				seamBefore.push_back({ v, world.vertices[v] });
-	local.lattice = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04, &doorways, groundY);
-	doorways.corners = ground::linkCorners(world, tileLines);
-	doorways.edges = ground::linkEdges(world, tileLines);
-	for (const auto& [v, from] : seamBefore)
-		doorways.moved.push_back({ from, world.vertices[v] });
-	doorways.snap = 1.0;
+	const auto latticeWorld = [&]()
+	{
+		std::vector<std::pair<std::uint32_t, std::array<double, 3>>> seamBefore;
+		for (const native::Edge& e : world.edges)
+			if (e.linked && e.oppositeFace < 0)
+				for (const std::uint32_t v : { e.a, e.b })
+					seamBefore.push_back({ v, world.vertices[v] });
+		const ground::LatticeStats stats = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04, &doorways, groundY);
+		doorways = {};
+		doorways.corners = ground::linkCorners(world, tileLines);
+		doorways.edges = ground::linkEdges(world, tileLines);
+		for (const auto& [v, from] : seamBefore)
+			doorways.moved.push_back({ from, world.vertices[v] });
+		doorways.snap = 1.0;
+		return stats;
+	};
+	local.lattice = latticeWorld();
 	stepMesh("lattice: corners on the 1/64 u grid and on tile lines", world);
 	const ground::WeldStats weld = ground::weldMesh(world);
 	local.collinearDropped = ground::dropCollinearWallVertices(world, 0.01, 0.05, tileLines);
@@ -1913,12 +813,7 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		local.groundStats = stats;
 	local.topKept = stats.topKept;
 	local.msGround = msSince(groundStart);
-	const auto painted = paintDoors(world, generated, cutDoors);
-	local.doorFaces = painted[0];
-	local.doorFacesPainted = painted[1];
-	local.doorsUnkeyed = painted[2];
-	stepMesh("doors painted: the faces inside each door strip take the door's key", world);
-	// the vertices that walkable faces surround on every side (kenshi-ffmi.31): after the doors are painted, so a door face is a class of its own.
+	// the vertices that walkable faces surround on every side (kenshi-ffmi.31)
 	// The faces it makes have new inner edges; where one crosses a tile line the lattice pass gives it its corner, and the weld pairs the parts.
 	ground::SurroundedParams surroundedParams;
 	surroundedParams.tiles = tileLines;
@@ -1933,7 +828,36 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		local.surrounded.facesAfter = world.faces.size();
 		local.groundFaces = world.faces.size();
 	}
-	stepMesh("surrounded vertices removed, then lattice and weld again", world);
+	// a step's mesh with the interiors beside it (class 3), so the door step shows what it cuts on both
+	const auto stepWithInteriors = [&](const char* name)
+	{
+		if (!onStep)
+			return;
+		std::vector<StepPoly> polys;
+		stepFaces(polys, world, -1);
+		for (const GeneratedBuilding& one : generated)
+			stepFaces(polys, one.interior, 3);
+		onStep(name, polys);
+	};
+	stepWithInteriors("before the doors: the finished zone mesh and the interiors, no door yet");
+	{
+		// The doors, last and once (user 2026-12-07: "the door cutter should be one of the final stages, after ground, inside, outside all have merged
+		// together"): each from its collision slab, on the finished zone mesh and its building's interior; then the lattice and the weld for the
+		// corners the cut made, with the interiors' doorway corners as they are after it.
+		local.doorFaces = cutSlabDoors(world, generated, area, local.doorsUnkeyed).size();
+		doorways = {};
+		for (const GeneratedBuilding& one : generated)
+		{
+			for (const std::array<double, 3>& corner : ground::linkCorners(one.interior, tileLines))
+				doorways.corners.push_back(corner);
+			for (const auto& edge : ground::linkEdges(one.interior, tileLines))
+				doorways.edges.push_back(edge);
+		}
+		latticeWorld();
+		ground::weldMesh(world);
+		local.groundFaces = world.faces.size();
+		stepWithInteriors("doors: one face per door from its collision slab, on the finished mesh and the interior; lattice and weld");
+	}
 	// one nativeTiles call over the world mesh and the interiors
 	const auto tileStart = std::chrono::steady_clock::now();
 	local.topsUnlinkedFinal = unlinkedTops(world);

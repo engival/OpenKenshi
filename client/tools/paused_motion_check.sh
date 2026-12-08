@@ -1,4 +1,5 @@
 #!/bin/bash
+# Runs on the runtime mesh (the server's shipped navtiles + patch cache, no world bake; kenshi-w0082).
 # Paused motion check (kenshi-h2v.23.1; user 2026-11-11, bar_lure v2 playtest: "The game is paused. Those bandits are shimmering in
 # place. The client keeps correcting their location. Does the trails log that?"): run a fight, pause it with SPACE, and show whether
 # the drawn characters move. The render clock must hold while the sim is paused, and the debug trails must record the drawn centres so
@@ -58,8 +59,7 @@ cat > "$SCRIPT" <<EOF
 2600 screenshot $OUT/resumed.png
 2660 quit
 EOF
-START_PORT=$WANT start_server_on_free_port "$OUT/server.log" env -C "$TREE" "$SERVER" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen "127.0.0.1:@PORT@" --scenario-file "$SCENARIO" \
-	--navworld "${KENSHI_NAVWORLD:?set KENSHI_NAVWORLD to a navworld bake dir}" --bake "$KENSHI_NAVWORLD"
+START_PORT=$WANT start_server_on_free_port "$OUT/server.log" env -C "$TREE" "$SERVER" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen "127.0.0.1:@PORT@" --scenario-file "$SCENARIO"
 pid=$SERVER_PID; PORT=$SERVER_PORT
 trap 'kill $pid 2>/dev/null || true' EXIT
 nice -n 10 "$HERE/headless.sh" -- "$KCLIENT" --debug --simlink "127.0.0.1:$PORT" --script "$SCRIPT" > "$OUT/client.log" 2>&1 || true

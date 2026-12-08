@@ -668,6 +668,8 @@ std::vector<Link> matchEdges(const std::vector<Seg>& segs, const std::vector<Sol
 					for (std::size_t si = 0; si < solids.size(); ++si)
 					{
 						const Solid& s = solids[si];
+						if (s.shape->debris) // a ruin's debris box: the cut stage took the floor under it where it counts (outside the boundary's ring)
+							continue;
 						if (owners != nullptr && std::max(gapAt(s0), gapAt(s1)) <= kCrack && (std::binary_search((*owners)[A.surface].begin(), (*owners)[A.surface].end(), si) || std::binary_search((*owners)[B.surface].begin(), (*owners)[B.surface].end(), si)))
 							continue;
 						footprints(s, path, cfg.cutBase, cfg.characterHeight, lo, hi, cfg.barrierHalfWidth, cut);
@@ -1262,8 +1264,20 @@ void resetStepTotals()
 		*c = 0;
 }
 
-native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
+native::Mesh generate(const Input& input, const Settings& cfgIn, Report* report)
 {
+	Settings cfgTraced;
+	if (!cfgIn.cutTrace)
+		if (const char* at = std::getenv("KSIM_SURFGEN_CUT_AT"))
+		{
+			P3 p{};
+			if (std::sscanf(at, "%lf,%lf,%lf", &p[0], &p[1], &p[2]) == 3)
+			{
+				cfgTraced = cfgIn;
+				cfgTraced.cutTrace = p;
+			}
+		}
+	const Settings& cfg = cfgTraced.cutTrace ? cfgTraced : cfgIn;
 	if (input.pose)
 	{
 		// shapes in the building's frame: generate there, the mesh (and the narrow cut's triangles) out into the world; the seed comes in
@@ -1278,6 +1292,7 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			// shapes there, no pose (the lattice is off the walls' axes, as for any world-frame bake).
 			Input world = input;
 			world.pose.reset();
+			world.extraCut.clear(); // in the building's frame: not carried into a world-frame bake
 			std::vector<kworld::WorldShape> placed;
 			placed.reserve(input.shapes.size() + input.mask.size());
 			const auto make = [&](const kworld::WorldShape* w) -> const kworld::WorldShape*
@@ -1317,7 +1332,37 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 		};
 		Input in = input;
 		in.pose.reset();
+		// the special-case cut is laid out in the building's frame at one floor's height: sheared with that height, as the floor it cuts is
+		if (tilted)
+			for (Input::ExtraCut& extra : in.extraCut)
+			{
+				const double y = 0.5 * (extra.yLo + extra.yHi);
+				for (auto* rings : { &extra.solid, &extra.open, &extra.inside })
+					for (auto& ring : *rings)
+						for (std::array<double, 2>& p : ring)
+							p = { p[0] - sx * y, p[1] - sz * y };
+				extra.at = { extra.at[0] - sx * y, extra.at[1] - sz * y };
+				extra.yLo /= up[1];
+				extra.yHi /= up[1];
+				if (std::abs(extra.sideLo) < 1e200)
+					extra.sideLo /= up[1];
+			}
 		Settings sheared = cfg;
+		if (cfg.cutTrace)
+		{
+			sheared.cutTrace = rotate(pose.rotation, { (*cfg.cutTrace)[0] - pose.origin[0], (*cfg.cutTrace)[1] - pose.origin[1], (*cfg.cutTrace)[2] - pose.origin[2] }, true);
+			if (tilted)
+				sheared.cutTrace = shear(*sheared.cutTrace);
+		}
+		if (cfg.onStage)
+			sheared.onStage = [&](const char* name, const std::vector<std::vector<P3>>& rings)
+			{
+				std::vector<std::vector<P3>> placed = rings;
+				for (std::vector<P3>& ring : placed)
+					for (P3& v : ring)
+						v = toWorld(v);
+				cfg.onStage(name, placed);
+			};
 		std::vector<kworld::WorldShape> copies;
 		if (tilted)
 		{
@@ -1380,7 +1425,21 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 		rep.stages.push_back({ name, std::chrono::duration<double, std::milli>(now - stageStart).count() });
 		stageStart = now;
 	};
+	// debug (Settings::onStage): the geometry a stage leaves, as rings in this call's frame
+	const auto lift = [&](const c2::Path64& path, const Plane& plane)
+	{
+		std::vector<P3> ring;
+		for (const c2::Point64& q : path)
+		{
+			const P2 v = grid.from(q);
+			ring.push_back({ v[0], plane.at(v[0], v[1]), v[1] });
+		}
+		return ring;
+	};
 
+	// A ruin's destroyed boundary still cuts as a solid here, as on master. Leaving it out (the exe gives it to the interior job only, as vertical
+	// cut-only sheets that cut no floor: kinspect findings/rwh421_ruin_destroyed_boundary_mesh_static.md; it fixed the porch slab of 35,10/6) broke
+	// the Hub route hub_850815 (zone 20,32) in the world check of 2026-12-08, so it waits for the ruin generator (kenshi-ffmi.79, kenshi-ffmi.74).
 	std::vector<Solid> solids;
 	for (const kworld::WorldShape* s : input.shapes)
 		if (s != nullptr && s->use != kworld::NavUse::Door && s->indices.size() >= 3)
@@ -1426,7 +1485,63 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			}
 	}
 	stage("pieces");
+	if (cfg.onStage)
+	{
+		std::vector<std::vector<P3>> rings;
+		for (const Piece& piece : pieces)
+		{
+			std::vector<P3>& ring = rings.emplace_back();
+			for (const P2& v : piece.poly)
+				ring.push_back({ v[0], piece.plane.at(v[0], v[1]), v[1] });
+		}
+		cfg.onStage("pieces", rings);
+	}
+	const auto regionsOut = [&](const char* name)
+	{
+		if (!cfg.onStage)
+			return;
+		std::vector<std::vector<P3>> rings;
+		for (const Surface& s : surfaces)
+			for (const c2::Path64& path : s.region)
+				rings.push_back(lift(path, s.plane));
+		cfg.onStage(name, rings);
+	};
 
+	// A ruin's destroyed boundary: its walls' plan bands, unioned, close a ring; the interior is the floor inside it (the exe's interior job floods
+	// from a seed inside the outline; the floor beyond the walls is the zone's). No closed ring holding the seed (a fence with a gap): no clip, an ordinary building.
+	c2::Paths64 boundaryRing;
+	{
+		c2::Paths64 bands;
+		for (const kworld::WorldShape* b : input.shapes)
+			if (b != nullptr && b->boundary)
+				for (std::size_t t = 0; t + 2 < b->indices.size(); t += 3)
+				{
+					Poly tri;
+					for (std::size_t k = 0; k < 3; ++k)
+					{
+						const std::size_t v = static_cast<std::size_t>(b->indices[t + k]) * 3;
+						tri.push_back({ b->vertices[v], b->vertices[v + 2] });
+					}
+					if (area(tri) < 0.0)
+						std::reverse(tri.begin(), tri.end());
+					bands.push_back(grid.path(tri));
+				}
+		if (!bands.empty())
+		{
+			c2::PolyTree64 tree;
+			c2::Clipper64 clipper;
+			clipper.AddSubject(bands);
+			clipper.Execute(c2::ClipType::Union, c2::FillRule::NonZero, tree);
+			// the ring that clips is the closed ring that holds the interior's seed, the origin ray's xz (helper rule kenshi-ffmi.50 (1), k16.7.499); a closed
+			// ring that does not hold it never clips, and none holding it is no clip
+			const c2::Point64 seedPoint = grid.path({ { 0.0, 0.0 } })[0];
+			for (const auto& outer : tree)
+			{
+				if (outer->Count() > 0 && c2::PointInPolygon(seedPoint, outer->Polygon()) != c2::PointInPolygonResult::IsOutside)
+					boundaryRing.push_back(outer->Polygon());
+			}
+		}
+	}
 	// 2. regions: the surface's pieces minus every solid's footprint on its plane (a convex solid never cuts its own top, a triangle of an open
 	// shape never cuts the surface it is part of). A piece up to ownerTolerance off the surface's plane is cut against its OWN plane when it
 	// strays more than cutBase: against the surface's, two near-coplanar layers (a bridge deck's overlapping triangles, 0.03 - 0.08 u apart) each
@@ -1467,7 +1582,7 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			}
 			for (auto& [shape, tris] : ownTriangles)
 				std::sort(tris.begin(), tris.end());
-			std::vector<Poly> cutters;
+			std::vector<Poly> cutters, debrisCutters;
 			for (std::size_t sj = 0; sj < solids.size(); ++sj)
 			{
 				if (std::find(ownSolids.begin(), ownSolids.end(), sj) != ownSolids.end())
@@ -1481,12 +1596,67 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 					if (real.empty())
 						continue;
 				}
+				const std::size_t cuttersBefore = cutters.size();
+				if (solids[sj].shape->debris)
+				{
+					footprints(solids[sj], plane, cfg.cutBase, cfg.characterHeight, gmin, gmax, cfg.barrierHalfWidth, debrisCutters, skipTriangles);
+					continue;
+				}
 				footprints(solids[sj], plane, cfg.cutBase, cfg.characterHeight, gmin, gmax, cfg.barrierHalfWidth, cutters, skipTriangles);
+				// debug: KSIM_SURFGEN_CUT_AT="x,y,z" (world) names the solids whose footprint on a surface within 3 u of that point holds it
+				if (cfg.cutTrace)
+				{
+					const char* at = std::getenv("KSIM_SURFGEN_CUT_AT");
+					const double px = (*cfg.cutTrace)[0], pz = (*cfg.cutTrace)[2];
+					if (std::fabs(plane.at(px, pz) - (*cfg.cutTrace)[1]) < 3.0)
+						for (std::size_t c = cuttersBefore; c < cutters.size(); ++c)
+						{
+							bool inside = cutters[c].size() >= 3;
+							for (std::size_t k = 0; k < cutters[c].size() && inside; ++k)
+							{
+								const P2& a = cutters[c][k];
+								const P2& b = cutters[c][(k + 1) % cutters[c].size()];
+								inside = (b[0] - a[0]) * (pz - a[1]) - (b[1] - a[1]) * (px - a[0]) >= -1e-9;
+							}
+							if (inside)
+								std::fprintf(stderr, "surfgen cut at %s: solid %zu boundary %d use %d closed %d solid %d, %zu vertices, box %.2f %.2f %.2f .. %.2f %.2f %.2f, surface plane y %.2f there, footprint %zu of %zu\n", at, sj, solids[sj].shape->boundary ? 1 : 0,
+									static_cast<int>(solids[sj].shape->use), solids[sj].shape->closed ? 1 : 0, solids[sj].shape->solid ? 1 : 0, solids[sj].v.size(), solids[sj].min[0], solids[sj].min[1], solids[sj].min[2],
+									solids[sj].max[0], solids[sj].max[1], solids[sj].max[2], plane.at(px, pz), c - cuttersBefore, cutters.size() - cuttersBefore);
+						}
+				}
 			}
 			c2::Paths64 cut;
 			for (const Poly& c : cutters)
 				cut.push_back(grid.path(c));
-			return c2::Difference(c2::Union(own, c2::FillRule::NonZero), c2::Union(cut, c2::FillRule::NonZero), c2::FillRule::NonZero);
+			// A ruin's debris boxes (kworld debrisBoxes, trial KSIM_NAV_RUIN_DEBRIS, kenshi-ffmi.76) cut only outside the boundary's ring: the ring
+			// is the floor the game's authors left clear, and the drawn debris lies across it (Storm Shack: 1,218 of its 2,704 u2). No ring: they
+			// cut like any solid.
+			if (!debrisCutters.empty())
+			{
+				c2::Paths64 debris;
+				for (const Poly& c : debrisCutters)
+					debris.push_back(grid.path(c));
+				debris = c2::Union(debris, c2::FillRule::NonZero);
+				if (!boundaryRing.empty())
+					debris = c2::Difference(debris, boundaryRing, c2::FillRule::NonZero);
+				cut.insert(cut.end(), debris.begin(), debris.end());
+			}
+			cut = c2::Union(cut, c2::FillRule::NonZero);
+			// a named building's special-case cut (Input::ExtraCut)
+			for (const Input::ExtraCut& extra : input.extraCut)
+			{
+				// the surface's height where it lies (a small piece's own plane is not to be read far from it)
+				const double y = plane.at(0.5 * (gmin[0] + gmax[0]), 0.5 * (gmin[1] + gmax[1]));
+				if (y < extra.yLo || y > extra.yHi)
+					continue;
+				c2::Paths64 solid, open;
+				for (const auto& ring : extra.solid)
+					solid.push_back(grid.path(Poly(ring.begin(), ring.end())));
+				for (const auto& ring : extra.open)
+					open.push_back(grid.path(Poly(ring.begin(), ring.end())));
+				cut = c2::Union(cut, c2::Difference(c2::Union(solid, c2::FillRule::NonZero), c2::Union(open, c2::FillRule::NonZero), c2::FillRule::NonZero), c2::FillRule::NonZero);
+			}
+			return c2::Difference(c2::Union(own, c2::FillRule::NonZero), cut, c2::FillRule::NonZero);
 		};
 		s.region = near.empty() ? c2::Paths64{} : regionOf(near, s.plane);
 		for (const std::size_t pi : strays)
@@ -1511,6 +1681,7 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 	stepTotals().surfaces += surfaces.size();
 	countRegions(stepTotals().cutPaths, stepTotals().cutCorners);
 	stage("cut");
+	regionsOut("cut");
 
 	// 3. merge where two surfaces still overlap in plan within mergeHeight of each other (kenshi-k16.7.282): per connected piece of that overlap,
 	// the higher surface there (its mean height over the piece; tie: the lower index) keeps all of it and the other loses all of it, so the loser's
@@ -1601,6 +1772,7 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 	}
 	countRegions(stepTotals().mergePaths, stepTotals().mergeCorners);
 	stage("merge+weld");
+	regionsOut("merge+weld");
 
 	// 4. links between the regions (whole building, before the hull): what is not linked is a wall
 	std::vector<std::vector<std::size_t>> owners(surfaces.size()); // per surface: the solids that supplied its pieces
@@ -1822,6 +1994,7 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 	}
 	countRegions(stepTotals().narrowPaths, stepTotals().narrowCorners);
 	stage("narrow");
+	regionsOut("narrow");
 
 	// 6. sides and doors: the hull's section splits each region exactly (zone = region minus interior); a door's volume paints its part
 	std::vector<std::array<float, 4>> hullPlanes;
@@ -1846,41 +2019,7 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 				if (!volume.empty())
 					doors.push_back({ d, std::move(volume) });
 			}
-	// A ruin's destroyed boundary: its walls' plan bands, unioned, close a ring; the interior is the floor inside it (the exe's interior job floods
-	// from a seed inside the outline; the floor beyond the walls is the zone's). No closed ring holding the seed (a fence with a gap): no clip, an ordinary building.
-	c2::Paths64 boundaryArea;
-	{
-		c2::Paths64 bands;
-		for (const kworld::WorldShape* b : input.shapes)
-			if (b != nullptr && b->boundary)
-				for (std::size_t t = 0; t + 2 < b->indices.size(); t += 3)
-				{
-					Poly tri;
-					for (std::size_t k = 0; k < 3; ++k)
-					{
-						const std::size_t v = static_cast<std::size_t>(b->indices[t + k]) * 3;
-						tri.push_back({ b->vertices[v], b->vertices[v + 2] });
-					}
-					if (area(tri) < 0.0)
-						std::reverse(tri.begin(), tri.end());
-					bands.push_back(grid.path(tri));
-				}
-		if (!bands.empty())
-		{
-			c2::PolyTree64 tree;
-			c2::Clipper64 clipper;
-			clipper.AddSubject(bands);
-			clipper.Execute(c2::ClipType::Union, c2::FillRule::NonZero, tree);
-			// the ring that clips is the closed ring that holds the interior's seed, the origin ray's xz (helper rule kenshi-ffmi.50 (1), k16.7.499); a closed
-			// ring that does not hold it never clips, and none holding it is no clip
-			const c2::Point64 seedPoint = grid.path({ { 0.0, 0.0 } })[0];
-			for (const auto& outer : tree)
-			{
-				if (outer->Count() > 0 && c2::PointInPolygon(seedPoint, outer->Polygon()) != c2::PointInPolygonResult::IsOutside)
-					boundaryArea.push_back(outer->Polygon());
-			}
-		}
-	}
+	c2::Paths64 boundaryArea = boundaryRing; // the ring, found before the cut stage
 	if (hullPlanes.empty())
 		boundaryArea.clear();
 	const bool ruin = !boundaryArea.empty();
@@ -1893,7 +2032,23 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 			continue;
 		const Poly area0 = box({ S.bmin[0] - 10.0, S.bmin[1] - 10.0 }, { S.bmax[0] + 10.0, S.bmax[1] + 10.0 });
 		c2::Paths64 inside = S.region, outside;
-		if (!hullPlanes.empty())
+		// a named building's special case decides this surface's sides (Input::ExtraCut::inside)
+		const Input::ExtraCut* special = nullptr;
+		for (const Input::ExtraCut& extra : input.extraCut)
+		{
+			const double y = S.plane.at(0.5 * (S.bmin[0] + S.bmax[0]), 0.5 * (S.bmin[1] + S.bmax[1]));
+			if (!extra.inside.empty() && y >= std::min(extra.yLo, extra.sideLo) && y <= extra.yHi)
+				special = &extra;
+		}
+		if (special != nullptr && !hullPlanes.empty() && !input.noInterior)
+		{
+			c2::Paths64 in;
+			for (const auto& ring : special->inside)
+				in.push_back(grid.path(Poly(ring.begin(), ring.end())));
+			inside = tidy(c2::Intersect(S.region, c2::Union(in, c2::FillRule::NonZero), c2::FillRule::NonZero));
+			outside = c2::Difference(S.region, inside, c2::FillRule::NonZero);
+		}
+		else if (!hullPlanes.empty())
 		{
 			const Poly h = section(area0, S.plane, hullPlanes);
 			inside = h.size() >= 3 ? tidy(c2::Intersect(S.region, { grid.path(h) }, c2::FillRule::NonZero)) : c2::Paths64{};
@@ -1987,11 +2142,24 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 		}
 	}
 	stage("sides");
+	const auto partsOut = [&](const char* name)
+	{
+		if (!cfg.onStage)
+			return;
+		std::vector<std::vector<P3>> rings;
+		for (const Part& part : parts)
+			for (const c2::Path64& path : part.paths)
+				if (part.side == input.side)
+					rings.push_back(lift(path, surfaces[part.surface].plane));
+		cfg.onStage(name, rings);
+	};
+	partsOut("sides");
 
 	// 7. convex faces per part; straight corners no other face of the surface uses are dropped; a corner of one face lying exactly on another's
 	// edge (same surface) becomes a corner there too
 	rep.unsharedCorners = conformParts(parts, surfaces, grid, cfg.mergeHeight, rep.joinedCorners, rep.edgeCorners);
 	stage("partition");
+	partsOut("partition");
 	std::vector<IFace> iFaces;
 	for (std::size_t p = 0; p < parts.size(); ++p)
 		if (!decompose(parts[p].paths, p, iFaces))
@@ -2073,6 +2241,14 @@ native::Mesh generate(const Input& input, const Settings& cfg, Report* report)
 	for (const IFace& f : iFaces)
 		stepTotals().faceCorners7 += f.ring.size();
 	stage("faces");
+	if (cfg.onStage)
+	{
+		std::vector<std::vector<P3>> rings;
+		for (const IFace& f : iFaces)
+			if (parts[f.part].side == input.side)
+				rings.push_back(lift(f.ring, surfaces[parts[f.part].surface].plane));
+		cfg.onStage("faces", rings);
+	}
 
 	// 8. face links: within a surface the exact shared edges; across surfaces (and across a crack in one) the matcher, only on stretches the regions
 	// linked, so nothing links across floor the narrow cut removed

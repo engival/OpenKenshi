@@ -1,6 +1,7 @@
 #include "knav/ground.hpp"
 
 #include "knav/surfgen.hpp"
+#include "zone_doors.hpp"
 
 #include "kworld/collision_area.hpp"
 #include "kworld/coords.hpp"
@@ -6431,9 +6432,10 @@ std::vector<Cutter> cuttersOfArea(const kworld::AreaGeometry& area, const kworld
 	};
 	for (const kworld::AreaBuilding& b : area.buildings)
 	{
+		const std::vector<kworld::WorldShape> special = b.shapes ? specialGroundShapes(b) : std::vector<kworld::WorldShape>{};	// a named building's made ramp (zone_doors.hpp, kenshi-ffmi.77)
 		if (b.shapes)
-			for (const kworld::WorldShape& s : *b.shapes)
-				if (!s.boundary)	// a ruin's destroyed boundary cuts the interior job's floor only (rwh.350), not the ground or the ramp up to its door
+			for (const kworld::WorldShape& s : !special.empty() ? special : *b.shapes)
+				if (!s.boundary && !s.debris)	// debris boxes (trial, kenshi-ffmi.76) are surfgen's too; a ruin's destroyed boundary cuts the interior job's floor only (rwh.350), not the ground or the ramp up to its door
 					add(s, n.buildingShapes, b.mask ? Cutter::Top::None : Cutter::Top::Zone, b.id);	// a masked building's tops are surfgen's (sections 0-6)
 		// A wall gate (GatewayBuilding) gets no Interior job (rwh.402, rwh.404 Q3), so nothing gives back what a carver takes inside its mask's hull: its
 		// floor is the zone side's, a top the terrain rule trims where the ground lies over it, and the carved ground left that stretch with neither

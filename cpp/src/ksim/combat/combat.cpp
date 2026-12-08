@@ -3825,13 +3825,16 @@ struct CombatArena::Ctx
 			// A point portal is the planner's own bend, a taut path round a wall's vertex: the exe's corner there is a portal end whose clearance is the vertex's own (0 at a wall's
 			// vertex, rwh.308), so the aim is pushed r + 5 - clearance off the vertex, to the outside of the turn (the wall is on its inside). Ours: only where the route turns by more than
 			// ~15 degrees (a straight-through point would jink 9 u sideways), and a point with no route point after it (the goal) gets none.
+			// D8 (ours, kenshi-e9s9.47): no push where the leg out is under 12 u. Route points that close in a face walled over part of its edge (the Hub storm
+			// door's rectangle) are kinks of one passage, not a vertex rounded: the push there swung the walker 4 u wide and back (+21 u on a 146 u route).
+			constexpr double kPointPushMinLeg = 12.0;
 			double pointSide = 0.0;
 			if (end != nullptr && end->isPoint() && sight > 1.0e-6 && end->point + 1 < f.route.size())
 			{
 				const double outX = f.route[end->point + 1].x - c.x, outZ = f.route[end->point + 1].z - c.z;
 				const double outLen = std::hypot(outX, outZ);
 				const double turnCross = brakeToX * outZ - brakeToZ * outX;
-				if (outLen > 1.0e-6 && std::fabs(turnCross) / (sight * outLen) > std::sin(15.0 * 3.14159265358979323846 / 180.0) && brakeToX * outX + brakeToZ * outZ > -0.99 * sight * outLen)
+				if (outLen >= kPointPushMinLeg && std::fabs(turnCross) / (sight * outLen) > std::sin(15.0 * 3.14159265358979323846 / 180.0) && brakeToX * outX + brakeToZ * outZ > -0.99 * sight * outLen)
 					pointSide = turnCross > 0.0 ? -1.0 : 1.0;
 			}
 			if (end != nullptr && (!end->isPoint() || pointSide != 0.0) && sight > 1.0e-6)
@@ -3980,7 +3983,7 @@ struct CombatArena::Ctx
 			const double uz = toZ / toGo;
 			const double side = m.pushX * uz - m.pushZ * ux < 0.0 ? -0.5 : 0.5;
 			const double step = speed * dt;
-			r = n->walker().step({f.x, f.y, f.z}, (ux + side * uz) * step, (uz - side * ux) * step, bodyRoom(f), {}, corridor);
+			r = n->walker().step({f.x, f.y, f.z}, (ux + side * uz) * step, (uz - side * ux) * step, bodyRoom(f), {}, corridor, true);
 		} else {
 			r = n->walker().step({f.x, f.y, f.z}, v.x * dt, v.z * dt, 0.0, {}, corridor);
 		}
@@ -4281,6 +4284,16 @@ struct CombatArena::Ctx
 		return true;
 	}
 
+	// A chase with no route this tick (cooling down, exhausted, shut): the body keeps its heading and loses speed at the race's pathfind acceleration, never
+	// all of it in one tick (rwh.323: nothing in the exe's mover zeroes the velocity; a lost destination leaves it to the acceleration-limited step).
+	void coast(Fighter& f)
+	{
+		f.forwardSpeed = knav::rampSpeed(f.forwardSpeed, 0.0, dt, gaitOf(f).acceleration);
+		const double heading = f.yaw == f.walkFacing ? f.walkHeading : f.yaw;
+		if (f.forwardSpeed > 0.0)
+			shift(f, std::sin(heading) * f.forwardSpeed * dt, std::cos(heading) * f.forwardSpeed * dt);
+	}
+
 	// The chase of an attack target farther than the ring, by route (see kChaseDirectBelow). Called from
 	// integrate when `dist` (the straight distance to the target) calls for a route. Follows the
 	// chase route at `speed` (ramped to it, or at it at once), re-planning when the target (tx, tz) has moved
@@ -4310,7 +4323,7 @@ struct CombatArena::Ctx
 		if (f.chaseCooldown > 0.0)
 		{
 			f.chaseCooldown -= dt;
-			f.forwardSpeed = 0.0;
+			coast(f);
 			return true;
 		}
 		const bool stale = !f.routeChase || f.routeNext >= f.route.size()
@@ -4328,14 +4341,14 @@ struct CombatArena::Ctx
 				if (f.routeChase && f.routeNext < f.route.size())
 					return true;
 				f.clearRoute(Fighter::kClearGiveUp);
-				f.forwardSpeed = 0.0;
+				coast(f);
 				f.chaseCooldown = kChaseCooldown; // nothing usable: wait, then ask again
 				return !target;
 			}
 		}
 		if (f.routeNext >= f.route.size())
 		{
-			f.forwardSpeed = 0.0;
+			coast(f);
 			return true;
 		}
 		knav::StepResult r;
@@ -4414,13 +4427,32 @@ struct CombatArena::Ctx
 				f.chasePlanAge = 0.0;
 				f.chaseTx = tx;
 				f.chaseTz = tz;
+				// The walker never stands still on a replan (rwh.323: path follow goes on until the new path lands): this tick's step goes along it, the body turning toward the step like any chase step.
+				if (!f.route.empty() && f.routeNext < f.route.size())
+				{
+					std::size_t again = f.routeNext;
+					const knav::StepResult s = n->walker().follow({f.x, f.y, f.z}, f.route, again, f.forwardSpeed * dt, 0.0, f.routeDoors);
+					if (s.onMesh && !s.blocked)
+					{
+						if (const double mx = s.at.x - f.x, mz = s.at.z - f.z; std::hypot(mx, mz) > 1.0e-6)
+						{
+							f.yaw = knav::turnToward(f.yaw, std::atan2(mx, mz), knav::kTurnRate, dt);
+							f.walkHeading = f.yaw;
+							f.walkFacing = f.yaw;
+						}
+						f.x = s.at.x;
+						f.y = s.at.y;
+						f.z = s.at.z;
+						f.routeNext = static_cast<std::uint32_t>(again);
+					}
+				}
 				return true;
 			}
 		}
 		++arena.routesBlocked_;
 		f.clearRoute(Fighter::kClearWayShut);
 		f.routeTries = 0;
-		f.forwardSpeed = 0.0;
+		coast(f);
 		f.chaseCooldown = kChaseCooldown;
 		return true;
 	}
@@ -5511,8 +5543,13 @@ struct CombatArena::Ctx
 		// fitted 15 u/s^2 ramp (k16.6.172 deviation: the captures' circling / crawling / back-off speeds are fitted to it; ENGAGEMENT 16).
 		if (leading)
 			desired = std::min(desired, m.steerSpeed);
+		// One acceleration-limited step moves the speed toward the desired one, whatever changed it (the band clamp, a facing slow-down, a route hand-off, a push):
+		// never all of it in one tick (rwh.323). Speeding up keeps the fitted 15 u/s^2 for a steer on the body; slowing down in Approach / Hub is the race's pathfind acceleration. Circle / Wait keep the fitted
+		// instant slow-down: ramping them broke ksim_siv_residents (a seated resident ended off its chair) in the full CI.
 		if (std::fabs(desired) > std::fabs(f.forwardSpeed))
 			f.forwardSpeed = knav::rampSpeed(f.forwardSpeed, desired, dt, leading ? gaitOf(f).acceleration : kFootworkAcceleration);
+		else if (f.state == CombatState::Approach || f.state == CombatState::Hub)
+			f.forwardSpeed = knav::rampSpeed(f.forwardSpeed, desired, dt, gaitOf(f).acceleration);
 		else
 			f.forwardSpeed = desired;
 		f.lateralSpeed = 0.0;
@@ -5599,6 +5636,7 @@ struct CombatArena::Ctx
 		{
 			double x;
 			Member* m;
+			bool passive; // a standing resident: no pusher, but a neighbour the others step off
 		};
 		for (Member& m : arena.members_)
 			m.pushX = m.pushZ = 0.0;
@@ -5607,9 +5645,12 @@ struct CombatArena::Ctx
 		double widest = 0.0;
 		for (Member& m : arena.members_)
 		{
-			if (pushes(m))
+			// OURS (kenshi-k16.7.578): the standing exemption is our stand-in, not the exe's skip (a seated patron, a caged body, an operator stay out both
+			// ways). Without it an idle character that walked up to a standing one stays on top of it for ever (ksim_spectate_fight: 0.55 u apart for 82 ticks).
+			const bool passive = usable(m.fighter) && !m.fighter.asleep && arena.pushStanding_.count(m.id) != 0 && arena.pushExempt_.count(m.id) != 0;
+			if (pushes(m) || passive)
 			{
-				bodies.push_back({m.fighter.x, &m});
+				bodies.push_back({m.fighter.x, &m, passive});
 				widest = std::max(widest, footprintOf(m.fighter));
 			}
 		}
@@ -5623,7 +5664,7 @@ struct CombatArena::Ctx
 		{
 			Member& self = *body.m;
 			Fighter& a = self.fighter;
-			if (moveWalking(self))
+			if (body.passive || moveWalking(self))
 				continue;
 			const double ra = footprintOf(a);
 			const bool selfFollowed = arena.followed(self.id);

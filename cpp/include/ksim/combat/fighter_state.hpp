@@ -909,7 +909,7 @@ struct Fighter
 	void restartWalkWindow() noexcept { walkWindowAsked = walkWindowTime = 0.0; } // the origin is taken at the walker's next step
 	// Seconds the walk has been off its route (the exe's timeOffPath); 5 s re-requests the path. Saved from v131 (older saves load 0).
 	double offPath = 0.0;
-	// Seconds the portal level gate has held this walker at its next portal (combat.cpp, kenshi-e9s9.44). Derived, never saved: a load restarts the count.
+	// Seconds the portal level gate has held this walker at its next portal (combat.cpp, kenshi-e9s9.44). Saved from v152 (older saves load 0).
 	double levelHold = 0.0;
 	std::uint64_t orderTarget = 0; // attack order: pickTarget keeps this enemy until it is down
 	// Task dt25 (45 BODYGUARD): the protected hand, the original's AITaskSystem+0x10 - the character a bodyguard order (a
@@ -1331,6 +1331,8 @@ struct Fighter
 			ar(self.walkWindowAsked);
 			ar(self.walkWindowTime);
 		}
+		if (ar.version >= kLevelHoldVersion)
+			ar(self.levelHold);
 		ar(self.orderTarget);
 		ar(self.hold);
 		ar(self.orderStop);

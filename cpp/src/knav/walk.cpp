@@ -38,7 +38,7 @@ Walker::Walker(const NavMesh& mesh, TravelFilter travel)
 {
 }
 
-StepResult Walker::step(const Position& from, double dx, double dz, double radius, const std::vector<DoorKey>& crossing, const std::vector<std::uint64_t>& corridor) const
+StepResult Walker::step(const Position& from, double dx, double dz, double radius, const std::vector<DoorKey>& crossing, const std::vector<std::uint64_t>& corridor, bool slideAlong) const
 {
 	StepResult result;
 	result.at = from;
@@ -116,29 +116,53 @@ StepResult Walker::step(const Position& from, double dx, double dz, double radiu
 		if (room >= 0.0f && query_.clearanceAt(out, kStand, static_cast<float>(radius)) < room)
 		{
 			// Cut the hop back to the largest fraction that keeps the room (the slide is re-run to each trial end, so it stays on the mesh).
-			Point best = toPoint(result.at);
-			float lo = 0.0f;
-			float hi = 1.0f;
-			for (int k = 0; k < 6; ++k)
+			const auto cutBack = [&](const Point& best, const Point& goal, Point& reached)
 			{
-				const float mid = 0.5f * (lo + hi);
-				const Point trial{ best[0] + (out[0] - best[0]) * mid, best[1], best[2] + (out[2] - best[2]) * mid };
-				Point at;
-				bool hit = false;
-				if (query_.slide(best, trial, kStand, at, hit, travel_, crossing, corridor) && query_.clearanceAt(at, kStand, static_cast<float>(radius)) >= room)
-					lo = mid;
-				else
-					hi = mid;
-			}
-			if (lo > 0.0f)
-			{
-				const Point trial{ best[0] + (out[0] - best[0]) * lo, best[1], best[2] + (out[2] - best[2]) * lo };
-				Point at;
-				bool hit = false;
-				if (query_.slide(best, trial, kStand, at, hit, travel_, crossing, corridor))
+				float lo = 0.0f;
+				float hi = 1.0f;
+				for (int k = 0; k < 6; ++k)
 				{
-					result.moved += std::hypot(at[0] - result.at.x, at[2] - result.at.z);
-					result.at = { at[0], at[1], at[2] };
+					const float mid = 0.5f * (lo + hi);
+					const Point trial{ best[0] + (goal[0] - best[0]) * mid, best[1], best[2] + (goal[2] - best[2]) * mid };
+					Point at;
+					bool hit = false;
+					if (query_.slide(best, trial, kStand, at, hit, travel_, crossing, corridor) && query_.clearanceAt(at, kStand, static_cast<float>(radius)) >= room)
+						lo = mid;
+					else
+						hi = mid;
+				}
+				if (lo <= 0.0f)
+					return false;
+				const Point trial{ best[0] + (goal[0] - best[0]) * lo, best[1], best[2] + (goal[2] - best[2]) * lo };
+				bool hit = false;
+				return query_.slide(best, trial, kStand, reached, hit, travel_, crossing, corridor);
+			};
+			const auto advance = [&](const Point& at)
+			{
+				result.moved += std::hypot(at[0] - result.at.x, at[2] - result.at.z);
+				result.at = { at[0], at[1], at[2] };
+			};
+			Point reached;
+			if (cutBack(toPoint(result.at), out, reached))
+				advance(reached);
+			// The room wall stops the part of the hop that runs into it; the rest slides along it, so a walker pinned against a wall (or a zone border,
+			// where the neighbour's wall sits within the body's radius) keeps moving instead of standing until its route is dropped (kenshi-e9s9.51).
+			const Point p = toPoint(result.at);
+			constexpr float kProbe = 0.05f;
+			const auto clear = [&](float x, float z) { return query_.clearanceAt({ x, p[1], z }, kStand, static_cast<float>(radius)); };
+			const float gx = clear(p[0] + kProbe, p[2]) - clear(p[0] - kProbe, p[2]);
+			const float gz = clear(p[0], p[2] + kProbe) - clear(p[0], p[2] - kProbe);
+			const float gl = std::hypot(gx, gz);
+			if (slideAlong && gl > 1.0e-6f)
+			{
+				const float rx = out[0] - p[0];
+				const float rz = out[2] - p[2];
+				const float into = (rx * gx + rz * gz) / gl; // < 0 runs toward the wall
+				if (into < 0.0f)
+				{
+					const Point along{ p[0] + rx - into * gx / gl, p[1], p[2] + rz - into * gz / gl };
+					if (cutBack(p, along, reached))
+						advance(reached);
 				}
 			}
 			result.blocked = true;

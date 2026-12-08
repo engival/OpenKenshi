@@ -123,7 +123,7 @@ namespace ksim {
 // 144: Fighter::fistsDrawn (task ds/k16.6.654): see save_version.hpp.
 // 145: LockStates::cages (task ds/k16.6.12.10); 146: state::GateDuty removed from the component list (task ds/k16.6.497): see save_version.hpp.
 // 147: RunStates::arriveUntil (task ds/k16.6.870): see save_version.hpp.
-inline constexpr std::uint32_t kSaveVersion = kLookSlidersVersion; // the newest gate: a later bump adds its own constant there and points this at it
+inline constexpr std::uint32_t kSaveVersion = kLevelHoldVersion; // the newest gate: a later bump adds its own constant there and points this at it
 
 class SaveError : public std::runtime_error
 {

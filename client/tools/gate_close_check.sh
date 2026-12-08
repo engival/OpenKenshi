@@ -3,13 +3,13 @@
 # and an Occupant (both player, United Cities, so either may Close the gate). The Occupant walks to the gate door's centre (the gateway) and
 # stays; the Wanderer is ordered `interact <door> 2` (Close). The check logs the Occupant's and Wanderer's position and the door
 # state every 30 frames for ~45 s and takes a frame sequence of the close (free camera over the gateway). The sim under test is KSIM_SERVER.
-# usage: KSIM_SERVER=<server> gate_close_check.sh OUT_DIR [PORT]     (Wanderer 40842 / Occupant 40843 / door 1099511627900 are this save's ids)
+# usage: KSIM_SERVER=<server> gate_close_check.sh OUT_DIR [PORT]     (WAN / OCC / DOOR below: the ids master's sim gives this scenario)
 . "$(dirname "${BASH_SOURCE[0]}")/help.sh"; help_flag "$@"
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); TREE=$(cd "$HERE/../.." && pwd)
 OUT=${1:?usage: gate_close_check.sh OUT_DIR [PORT]}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 PORTARG=(); [ -n "${2:-}" ] && PORTARG=(--port "$2")
-WAN=${WAN:-40842}; OCC=${OCC:-40843}; DOOR=${DOOR:-1099511627900};	# env overrides: master's sim numbers them 40844 / 40845 / 1099511627902
+WAN=${WAN:-51520}; OCC=${OCC:-51521}; DOOR=${DOOR:-1099511628264};	# master ccde3cb38's numbering (2026-12-08); when the sim renumbers, a run with '200 dump chars' / '200 dump doors' gives the Wanderer, the Occupant and the door ~13 u from the gateway
  GX=67187; GY=1279; GZ=-72193
 {
 	echo "300 select id=$OCC"; echo "301 move $GX $GY $GZ"

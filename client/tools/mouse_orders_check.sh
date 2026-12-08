@@ -1,4 +1,5 @@
 #!/bin/bash
+# Runs on the runtime mesh (the server's shipped navtiles + patch cache, no world bake; kenshi-w0082).
 # Right-drag is non-stop move orders, middle-drag the camera, every mouse camera move eases (kenshi-mth05; user 2026-11-30: "Original kenshi lets you
 # drag right click to issue non-stop movement orders. You have to hold middle mouse to pan."; "the camera violently jumps after the snap position").
 # order_sounds' first player character is selected; then, at the RTS camera:
@@ -52,7 +53,7 @@ cat <<EOS
 820 quit
 EOS
 } > "$OUT/script.txt"
-HEADLESS_TIMEOUT=300 KCLIENT_CAMTRACE=1 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --navworld "$HOME/git/kenshi/navworld" \
+HEADLESS_TIMEOUT=300 KCLIENT_CAMTRACE=1 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} \
 	--scenario-file "$TREE/scenarios/order_sounds.kscen" -- --size 1280x720 --script "$OUT/script.txt" $CAP > "$OUT/run.log" 2>&1 || true
 grep -E '^(camtrace|sim click|click record)' "$OUT/run.log" > "$OUT/trace.txt" || true
 fail() { echo "mouse_orders_check ($MODE): FAIL ($*)"; exit 1; }

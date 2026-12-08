@@ -147,6 +147,9 @@ struct WorldShape
 	// A ruin's `destroyed boundary` mesh (kenshi-k16.7.294): an outline of walls through the floor. A cutter of the interior job only (surfgen; the ground skips it, kenshi-k16.7.373), and the surface
 	// generator keeps a ruin's interior floor inside the outline it closes.
 	bool boundary = false;
+	// A box of a ruin's drawn debris (collision.cpp debrisBoxes, trial KSIM_NAV_RUIN_DEBRIS, kenshi-ffmi.76): an obstacle for surfgen's headroom
+	// cut outside the boundary's ring; the ground skips it.
+	bool debris = false;
 };
 
 // The BUILDING fields that decide how a placement affects the navmesh.

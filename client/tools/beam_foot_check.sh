@@ -1,4 +1,5 @@
 #!/bin/bash
+# Runs on the runtime mesh (the server's shipped navtiles + patch cache, no world bake; kenshi-w0082).
 # Venge beams' ground fire (kenshi-h2v.14.9.1; kenshi-rwh.175 2.6): in the original the Flame1 patch is the same burst's technique,
 # emitted at the handler point for its 9 s and dead ~2 s later, so it rides the beam's foot (parented) and never outlives the beam's
 # ~12 s burst (the strip's last particle). This runs the pinned midday scenario against the sim's BEAMS frame, frames one beam and
@@ -52,8 +53,7 @@ SCRIPT=$OUT/check.txt
 	done
 	echo "3660 quit"
 } > "$SCRIPT"
-START_PORT=$WANT start_server_on_free_port "$OUT/server.log" env -C "$TREE" "$SERVER" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen "127.0.0.1:@PORT@" --scenario-file "$SCENARIO" \
-	${KENSHI_NAVWORLD:+--navworld "$KENSHI_NAVWORLD"}
+START_PORT=$WANT start_server_on_free_port "$OUT/server.log" env -C "$TREE" "$SERVER" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen "127.0.0.1:@PORT@" --scenario-file "$SCENARIO"
 pid=$SERVER_PID; PORT=$SERVER_PORT
 trap 'kill $pid 2>/dev/null || true' EXIT
 nice -n 10 "$HERE/headless.sh" -- "$KCLIENT" --debug --simlink "127.0.0.1:$PORT" --script "$SCRIPT" > "$OUT/client.log" 2>&1 || true

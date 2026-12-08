@@ -465,7 +465,7 @@ Outcome kite(Game& game, const std::vector<Person>& bandits, const std::vector<s
 			for (const Person& p : bandits)
 			{
 				const state::Fighter* f = sim.combat()->find(p.id);
-				if (f != nullptr && !f->dead && f->target == cid && f->state == state::CombatState::Attack && f->swingProgress > 0.0
+				if (f != nullptr && !f->dead && f->target == cid && f->state == state::CombatState::Attack && f->swingProgress > 0.0 && f->swingProgress < 1.0
 					&& std::find(c->engaged.begin(), c->engaged.end(), p.id) == c->engaged.end())
 					++out.unlistedSwings;
 			}

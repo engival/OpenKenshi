@@ -194,8 +194,9 @@ public:
 	// `crossing`: the doors the route was planned through (NavQuery::slide).
 	// `corridor`: the Detour refs of the polygons the route runs through; a start on one of them walks from it, so a walker on a stair stays on the
 	// stair where a floor lies under it (NavQuery::slide).
+	// `slideAlong`: a hop the body-room check cuts short continues along the wall that stopped it (a walker pinned at a zone border, kenshi-e9s9.51).
 	StepResult step(const Position& from, double dx, double dz, double radius = 0.0, const std::vector<DoorKey>& crossing = {},
-		const std::vector<std::uint64_t>& corridor = {}) const;
+		const std::vector<std::uint64_t>& corridor = {}, bool slideAlong = false) const;
 
 	// Direct drive for dt seconds at `speed` units/s along `heading` (radians, 0 = +z, increasing
 	// towards +x, as the sim's yaw). Backward moves against the heading at kBackpedalFactor of the

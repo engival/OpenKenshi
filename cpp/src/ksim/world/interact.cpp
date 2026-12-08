@@ -2389,8 +2389,10 @@ void Simulation::stepDoorSteps()
 			if (task != nullptr && task->target == ref.id)
 				continue;
 			const state::Door* door = ref.entity.get<state::Door>();
+			// The stop reach counts from the pivot or the slab, whichever is nearer: a wide slab shuts the walker out 18.8 u from its pivot (Hub gate, recipe 161).
 			if (door == nullptr || (door->state != 1 && door->state != 2)
-				|| std::hypot(fighter.x - door->x, fighter.z - door->z) > kDoorStopReach + 2.0 * std::fabs(fighter.forwardSpeed) * kTickSeconds
+				|| std::min(std::hypot(fighter.x - door->x, fighter.z - door->z), segmentSlabDistance(*door, fighter.x, fighter.z, fighter.x, fighter.z))
+					> kDoorStopReach + 2.0 * std::fabs(fighter.forwardSpeed) * kTickSeconds
 				|| std::fabs(fighter.y - door->y) > kInteractReachY)
 				continue;
 			if (door->state == 2 && fighter.playerControlled)
