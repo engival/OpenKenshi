@@ -372,6 +372,7 @@ set(KC_SRC_WORLD
 	src/world/squads.cpp
 	src/world/towns.cpp
 	src/world/wbdraw.cpp
+	src/world/meshclip.cpp
 	src/world/wbfloors.cpp
 	src/world/wbload.cpp
 	src/world/wbpopin.cpp

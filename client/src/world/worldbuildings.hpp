@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "world/buildings.hpp"
+#include "world/meshclip.hpp"
 #include "assets/dds.hpp"
 #include "world/floorfollow.hpp"
 #include "render/drawstats.hpp"
@@ -671,7 +672,10 @@ private:
 	};
 	struct MeshEntry
 	{
-		std::string path;
+		std::string path;	// the unique key (pickTris_, the logs); `file` is what is read from disk when it differs (a clipped copy's)
+		std::string file;
+		std::shared_ptr<const MeshClip> clip;	// kenshi-k16.2.565: cut at the interior-mask hulls of other buildings, in this mesh's frame
+
 		State state = Unloaded;
 		bool holdPending = false;	// a state move held back from holdGen_ (the background precache's, kenshi-g3e5): the next real need of this mesh bumps it
 		rq::Handle<MeshGpu> gpu;	// a fresh one per load; the create's job publishes it, an evict's destroy job holds the old one
@@ -767,6 +771,7 @@ private:
 		int id;
 		std::string path;
 		float prio = 0;	// lower = sooner: the worker takes the best of the queue (rerank() rewrites it as the camera moves; kenshi-k16.2.258.3)
+		std::shared_ptr<const MeshClip> clip;	// a clipped mesh's hulls (MeshEntry::clip)
 	};
 	struct Result
 	{
@@ -824,6 +829,8 @@ private:
 	void resolveOpenWindows(uint32_t pid);	// render.open_windows: classify a part's islands and build its patched index buffer
 	sg_buffer ibufFor(uint32_t pid) const;	// the index buffer a part draws with: its open_windows patch when the switch is on, else the mesh's
 	int meshFor(const std::string& file);
+	int clippedMeshFor(const std::string& file, uint32_t pid, std::shared_ptr<const MeshClip> clip);	// a mesh of its own (never shared by file) for one instance's part, cut at the hulls (kenshi-k16.2.565)
+	std::shared_ptr<const MeshClip> clipOf(uint32_t pid) const;	// the part's hulls in its mesh frame
 	int textureFor(const std::string& file);
 	// The texture rule, in one place. scriptTexture (out, optional): the submesh's own Ogre material supplied the file. missingAsBlack: a BUILDING_PART's
 	// record path the install lacks resolves to the engine's default black.dds (rwh.160), not ""; the window survey and a feature record keep the
@@ -831,7 +838,7 @@ private:
 	std::string textureFile(const BuildingPartDef& def, const std::string& submeshMaterial, bool* scriptTexture = nullptr, bool missingAsBlack = true) const;
 	std::string recordTexture(const std::string& recordPath, bool missingAsBlack) const;	// a MATERIAL_SPEC texture path -> the file to bind
 	void ensurePart(uint32_t part);
-	void queue(bool isMesh, int id, const std::string& path, float prio);
+	void queue(bool isMesh, int id, const std::string& path, float prio, std::shared_ptr<const MeshClip> clip = nullptr);
 	void worker();
 	void drain(bool wait, int maxItems);
 	void uploadMesh(MeshEntry& m, MeshCpu& cpu, bool blocking);	// blocking: drain(wait), a blocking update's; the creates go to the frame lane
@@ -853,7 +860,7 @@ private:
 	bool cutAbove(uint32_t building, int floor, const double p[3], double bottom, const DrawnPart* part);	// part of this building: partCutHidden; else aboveSlab
 	void findOccluders(const double cam[3], std::string* report = nullptr);	// report: a line per building the segment crosses, and why it is not one
 	int floorOfInstance(const BuildingInstance& b);
-	static bool decodeMesh(const std::string& path, MeshCpu& out);
+	static bool decodeMesh(const std::string& path, MeshCpu& out, const MeshClip* clip = nullptr);
 
 	const ResourceIndex* res_ = nullptr;
 	const MaterialLib* mats_ = nullptr;

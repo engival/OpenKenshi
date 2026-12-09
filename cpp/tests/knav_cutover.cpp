@@ -1163,6 +1163,8 @@ void zone(const std::string& dataDir, const kworld::Heightmap& terrain, const ch
 		{
 			// The Heft stair (review k16.7.286 F2, shipped per review k16.7.278): one walkable layer at each point, the stair's under the stair (also where it
 			// hovers 11 u over the roof and touches nothing), the roof's beside it. The roof is at y 1413.4 there.
+			// With the made wall (docs/MADE_WALL.md) the roof here is the wall's strip, and where the stair's top is within 2 u of it the two are
+			// one walkway and the strip's height is the layer (1413.85 at the first spot, the stair's own top was over 1414.4): still one layer.
 			struct Spot
 			{
 				double x, z;
@@ -1175,7 +1177,7 @@ void zone(const std::string& dataDir, const kworld::Heightmap& terrain, const ch
 				for (const double y : ys)
 					std::cout << " " << y;
 				std::cout << "\n";
-				gate(ys.size() == 1 && (spot.stair ? ys[0] > 1414.4 : std::fabs(ys[0] - 1413.4) < 1.0),
+				gate(ys.size() == 1 && (spot.stair ? ys[0] > 1413.4 && ys[0] < 1420 : std::fabs(ys[0] - 1413.4) < 1.0),
 					"Heft stair: one layer, the " + std::string(spot.stair ? "stair" : "roof") + ", at " + std::to_string(spot.x) + "," + std::to_string(spot.z));
 			}
 		}

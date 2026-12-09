@@ -175,24 +175,7 @@ std::vector<GeneratedBuilding> generateBuildings(const kworld::AreaGeometry& are
 					extra.at = wall->at;
 					extra.yLo = wall->yLo;
 					extra.yHi = wall->yHi;
-					// a ruin of it: of the circle inside the wall only the destroyed boundary's floor outline stays, less its debris loops (cuts of
-					// their own: the ring's `open` would take them back)
-					RuinOutlines outlines = specialRuinOutlines(building);
-					surfgen::Input::ExtraCut floor, debris;
-					floor.at = debris.at = extra.at;
-					floor.yLo = debris.yLo = extra.yLo;
-					floor.yHi = debris.yHi = extra.yHi;
-					if (!outlines.floor.empty())
-					{
-						floor.solid.push_back(wall->inner);
-						floor.open.push_back(std::move(outlines.floor));
-					}
-					debris.solid = std::move(outlines.debris);
 					in.extraCut.push_back(std::move(extra));
-					if (!floor.solid.empty())
-						in.extraCut.push_back(std::move(floor));
-					if (!debris.solid.empty())
-						in.extraCut.push_back(std::move(debris));
 				}
 			if (local)
 				for (const UpperRing& ring : specialUpperRings(building))
@@ -486,7 +469,6 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	}
 	ground::Params params;
 	params.topOverlapCensus = wantWelded;
-	params.slopeRefine = std::getenv("KSIM_NAV_SLOPE_REFINE_OFF") == nullptr;	// a trial switch
 	const bool logWindows = std::getenv("KSIM_NAV_GEN_LOG") != nullptr;
 	const double wx0 = config.originX + config.window.x0 * config.tileSize, wx1 = config.originX + (config.window.x1 + 1) * config.tileSize;
 	const double wz0 = config.originZ + config.window.z0 * config.tileSize, wz1 = config.originZ + (config.window.z1 + 1) * config.tileSize;
@@ -496,10 +478,12 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		double x0, double z0, double x1, double z1, ground::Stats* stats, const ground::Params& params) -> native::Mesh
 	{
 		const ground::Grid grid = ground::makeGrid(terrain, x0, z0, x1, z1, params.stride);
-		std::vector<ground::Cutter> cutters = ground::cuttersOfArea(source, terrain, grid.x0, grid.z0, grid.x0 + (grid.nx - 1) * grid.step, grid.z0 + (grid.nz - 1) * grid.step);
+		ground::CutterCounts counts;
+		std::vector<ground::Cutter> cutters = ground::cuttersOfArea(source, terrain, grid.x0, grid.z0, grid.x0 + (grid.nx - 1) * grid.step, grid.z0 + (grid.nz - 1) * grid.step, &counts);
 		for (const GeneratedBuilding& one : generated)
 			if (!one.zoneSide.faces.empty() && one.max[0] >= x0 - 16.0 && one.min[0] <= x1 + 16.0 && one.max[1] >= z0 - 16.0 && one.min[1] <= z1 + 16.0)
 				cutters.push_back(ground::zoneSideCutter(one.zoneSide, one.building->id));
+		ground::wallStripsGiveWay(cutters);
 		for (const GeneratedBuilding& one : generated)
 			if (!one.interior.faces.empty() && one.max[0] >= x0 - 16.0 && one.min[0] <= x1 + 16.0 && one.max[1] >= z0 - 16.0 && one.min[1] <= z1 + 16.0)
 			{
@@ -510,6 +494,8 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 			}
 		if (!logWindows)
 			return ground::generate(grid, seeds, cutters, params, stats);
+		for (const auto& [solid, owner, cut] : counts.culled)
+			std::fprintf(stderr, "interior cull: %s cut inside %s, %zu triangles\n", solid.c_str(), owner.c_str(), cut);
 		// one stderr line per window: what it was given and where its time went (kenshi-k16.7.212: finds the slow window and its phase)
 		std::size_t tris = 0, biggest = 0;
 		for (std::size_t i = 0; i < cutters.size(); ++i)
@@ -817,10 +803,7 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	// The faces it makes have new inner edges; where one crosses a tile line the lattice pass gives it its corner, and the weld pairs the parts.
 	ground::SurroundedParams surroundedParams;
 	surroundedParams.tiles = tileLines;
-	if (const char* nudge = std::getenv("KSIM_NAV_NUDGE"))
-		surroundedParams.nudge = std::atof(nudge);	// a trial switch: 0 is off
-	if (!std::getenv("KSIM_NAV_SURROUNDED_OFF"))
-		local.surrounded = ground::removeSurroundedVertices(world, surroundedParams);
+	local.surrounded = ground::removeSurroundedVertices(world, surroundedParams);
 	if (local.surrounded.removed > 0 || local.surrounded.merged > 0 || local.surrounded.nudged > 0)
 	{
 		local.surroundedLattice = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04, nullptr, groundY, &local.lattice.lineAt);

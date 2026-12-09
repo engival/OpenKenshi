@@ -16,11 +16,12 @@ namespace knav
 // Returns the keys cut; `noRing` counts the doors whose slab found no four points on the mesh.
 std::set<std::uint64_t> cutSlabDoors(native::Mesh& world, std::vector<GeneratedBuilding>& generated, const kworld::AreaGeometry& area, std::size_t& noRing);
 
+// The actions and the entries: docs/reference/GROUND_NAVGEN.md "Special-case actions for named buildings".
 // A named building's special case (kenshi-ffmi.77, user 2026-12-07: "Maintain a list of "special case actions" for named buildings"): the wall of a
 // round building cut as a ring of its own, with the door across it. In the building's own frame (AreaBuilding::localShapes). The centre is the hub
 // of the floor's fan, the ring lies `inner` u inside and `outer` u outside the door part's centre (the table in zone_doors.cpp), and the door is the
-// door part's width across it. `door`: inner then outer corners, a convex ring in plan. Empty: no entry for the building, the switch
-// is off (KSIM_NAV_SPECIAL=0), or the data it reads is not there.
+// door part's width across it. `door`: inner then outer corners, a convex ring in plan. Empty: no entry for the building, a ruined
+// placement (the plain generator stands, kenshi-ffmi.79), or the data it reads is not there.
 struct RingWall
 {
 	std::vector<std::array<double, 2>> outer, inner; // x, z
@@ -45,13 +46,5 @@ std::vector<UpperRing> specialUpperRings(const kworld::AreaBuilding& building);
 std::vector<kworld::WorldShape> specialShapes(const kworld::AreaBuilding& building, std::size_t* madeRamp = nullptr);
 // The building's placed shapes for the ground's cutters, the ramp replaced by the made one as a solid (`madeRamp`: its index). Empty: no replacement.
 std::vector<kworld::WorldShape> specialGroundShapes(const kworld::AreaBuilding& building);
-// A special-case ruin's destroyed boundary as outlines in plan, in the building's frame: `floor` the outline of the floor that is left (closed
-// across the doorway), `debris` the loops round the debris standing on it. Both empty: not such a ruin, or a boundary the rule does not read.
-struct RuinOutlines
-{
-	std::vector<std::array<double, 2>> floor;
-	std::vector<std::vector<std::array<double, 2>>> debris;
-};
-RuinOutlines specialRuinOutlines(const kworld::AreaBuilding& building);
 
 } // namespace knav

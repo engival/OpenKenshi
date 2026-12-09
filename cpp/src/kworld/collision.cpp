@@ -7,14 +7,12 @@
 #include "kworld/features.hpp"
 #include "kworld/gamedata.hpp"
 
-#include <cstdio>
 #include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <map>
 #include <sstream>
 
 namespace kworld {
@@ -755,202 +753,6 @@ CollisionLibrary::CollisionLibrary(std::string_view dataDir, const kdata::GameDa
 				it->path().string());
 }
 
-namespace {
-
-// A ruin's debris as headroom obstacles (trial, KSIM_NAV_RUIN_DEBRIS; user 2026-12-07: "Take the mesh, break it down into a boxy simplification,
-// and feed it as a collision for headroom calcs", "as long as you treat this as EXPAND ONLY, never cutting volume out of an existing mesh... it
-// should work"; kenshi-ffmi.76). The destroyed walls and rubble are drawn only (`destroyed mesh`, no collision file), so the bake saw nothing
-// where they stand. The cover: a grid of cells (KSIM_NAV_DEBRIS_CELL u, default 4) over the mesh in the part's frame, each triangle clipped to
-// the cells it crosses; the touched cells are merged greedily into boxes (along x, then z, then y) and a box is the bounds of the clipped
-// pieces in its cells. So every point of the drawn mesh is inside a box, and a box reaches no further than the mesh does in its cells. Faces
-// one can stand on are left out (below). The boxes carry `debris`: surfgen cuts with them only outside the ruin's boundary ring. A mesh
-// that gives more than kDebrisMost boxes is covered again with cells twice the size. (A cover by splitting the triangles into groups with one
-// box each was tried first: 48 boxes saved under a tenth of one box's volume, walls and rubble interleave.)
-constexpr std::size_t kDebrisMost = 96;
-constexpr double kDebrisFloorCos = 0.7604; // cos 40.5 degrees
-
-struct DebrisBounds
-{
-	std::array<double, 3> lo{ 1e300, 1e300, 1e300 }, hi{ -1e300, -1e300, -1e300 };
-
-	void add(const DebrisBounds& o)
-	{
-		for (int a = 0; a < 3; ++a)
-		{
-			lo[a] = std::min(lo[a], o.lo[a]);
-			hi[a] = std::max(hi[a], o.hi[a]);
-		}
-	}
-};
-
-// The polygon `poly` kept where sign * (p[axis] - at) <= 0.
-void debrisClip(std::vector<std::array<double, 3>>& poly, int axis, double at, double sign)
-{
-	std::vector<std::array<double, 3>> out;
-	for (std::size_t i = 0; i < poly.size(); ++i)
-	{
-		const std::array<double, 3>& p = poly[i];
-		const std::array<double, 3>& q = poly[(i + 1) % poly.size()];
-		const double dp = sign * (p[axis] - at), dq = sign * (q[axis] - at);
-		if (dp <= 0.0)
-			out.push_back(p);
-		if ((dp < 0.0 && dq > 0.0) || (dp > 0.0 && dq < 0.0))
-		{
-			const double t = dp / (dp - dq);
-			std::array<double, 3> x{ p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), p[2] + t * (q[2] - p[2]) };
-			x[axis] = at;
-			out.push_back(x);
-		}
-	}
-	poly.swap(out);
-}
-
-std::vector<DebrisBounds> debrisCover(const CollisionShape& shape, double cell)
-{
-	DebrisBounds all;
-	for (std::size_t v = 0; v + 2 < shape.vertices.size(); v += 3)
-		all.add({ { shape.vertices[v], shape.vertices[v + 1], shape.vertices[v + 2] }, { shape.vertices[v], shape.vertices[v + 1], shape.vertices[v + 2] } });
-	std::array<int, 3> n{};
-	for (int a = 0; a < 3; ++a)
-		n[a] = std::max(1, static_cast<int>(std::ceil((all.hi[a] - all.lo[a]) / cell)));
-	const auto at = [&](int x, int y, int z) { return (static_cast<std::size_t>(y) * n[2] + z) * n[0] + x; };
-	std::vector<DebrisBounds> cells(static_cast<std::size_t>(n[0]) * n[1] * n[2]);
-	std::vector<char> filled(cells.size(), 0);
-	for (std::size_t t = 0; t + 2 < shape.indices.size(); t += 3)
-	{
-		std::array<std::array<double, 3>, 3> tri;
-		DebrisBounds box;
-		for (int k = 0; k < 3; ++k)
-		{
-			const float* v = &shape.vertices[shape.indices[t + k] * 3];
-			tri[k] = { v[0], v[1], v[2] };
-			box.add({ tri[k], tri[k] });
-		}
-		// A face one can stand on is floor, not an obstacle (the drawn mesh holds the ruin's floor plates and planks too; as boxes they cut
-		// the very floor they draw: zone 35,10's interiors fell from 36,090 to 1,864 u2). The slope limit, in the part's frame.
-		{
-			const std::array<double, 3> e1{ tri[1][0] - tri[0][0], tri[1][1] - tri[0][1], tri[1][2] - tri[0][2] };
-			const std::array<double, 3> e2{ tri[2][0] - tri[0][0], tri[2][1] - tri[0][1], tri[2][2] - tri[0][2] };
-			const std::array<double, 3> normal{ e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
-			const double length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
-			if (length < 1e-12 || normal[1] / length > kDebrisFloorCos)
-				continue;
-		}
-		std::array<int, 3> c0{}, c1{};
-		for (int a = 0; a < 3; ++a)
-		{
-			c0[a] = std::clamp(static_cast<int>(std::floor((box.lo[a] - all.lo[a]) / cell)), 0, n[a] - 1);
-			c1[a] = std::clamp(static_cast<int>(std::floor((box.hi[a] - all.lo[a]) / cell)), 0, n[a] - 1);
-		}
-		for (int y = c0[1]; y <= c1[1]; ++y)
-			for (int z = c0[2]; z <= c1[2]; ++z)
-				for (int x = c0[0]; x <= c1[0]; ++x)
-				{
-					std::vector<std::array<double, 3>> poly(tri.begin(), tri.end());
-					const std::array<int, 3> c{ x, y, z };
-					for (int a = 0; a < 3 && !poly.empty(); ++a)
-					{
-						debrisClip(poly, a, all.lo[a] + cell * c[a], -1.0);
-						if (!poly.empty())
-							debrisClip(poly, a, all.lo[a] + cell * (c[a] + 1), 1.0);
-					}
-					if (poly.empty())
-						continue;
-					for (const std::array<double, 3>& p : poly)
-						cells[at(x, y, z)].add({ p, p });
-					filled[at(x, y, z)] = 1;
-				}
-	}
-	std::vector<DebrisBounds> boxes;
-	for (int y = 0; y < n[1]; ++y)
-		for (int z = 0; z < n[2]; ++z)
-			for (int x = 0; x < n[0]; ++x)
-			{
-				if (filled[at(x, y, z)] == 0)
-					continue;
-				int x1 = x, z1 = z, y1 = y;
-				while (x1 + 1 < n[0] && filled[at(x1 + 1, y, z)] != 0)
-					++x1;
-				const auto rowFilled = [&](int yy, int zz)
-				{
-					for (int i = x; i <= x1; ++i)
-						if (filled[at(i, yy, zz)] == 0)
-							return false;
-					return true;
-				};
-				while (z1 + 1 < n[2] && rowFilled(y, z1 + 1))
-					++z1;
-				const auto slabFilled = [&](int yy)
-				{
-					for (int k = z; k <= z1; ++k)
-						if (!rowFilled(yy, k))
-							return false;
-					return true;
-				};
-				while (y1 + 1 < n[1] && slabFilled(y1 + 1))
-					++y1;
-				DebrisBounds box;
-				for (int j = y; j <= y1; ++j)
-					for (int k = z; k <= z1; ++k)
-						for (int i = x; i <= x1; ++i)
-						{
-							box.add(cells[at(i, j, k)]);
-							filled[at(i, j, k)] = 0;
-						}
-				boxes.push_back(box);
-			}
-	return boxes;
-}
-
-CollisionModel debrisBoxes(const CollisionModel& shell)
-{
-	static const double cell = [] { const char* e = std::getenv("KSIM_NAV_DEBRIS_CELL"); return e != nullptr && std::atof(e) > 0.0 ? std::atof(e) : 4.0; }();
-	CollisionModel model;
-	for (const CollisionShape& shape : shell.shapes)
-	{
-		if (shape.indices.size() < 3)
-			continue;
-		std::vector<DebrisBounds> boxes = debrisCover(shape, cell); // none: a mesh that is all floor
-		static const std::size_t most = [] { const char* e = std::getenv("KSIM_NAV_DEBRIS_MOST"); return e != nullptr && std::atoi(e) > 0 ? static_cast<std::size_t>(std::atoi(e)) : kDebrisMost; }();
-		for (double size = cell * 2.0; boxes.size() > most; size *= 2.0)
-			boxes = debrisCover(shape, size);
-		for (DebrisBounds& b : boxes)
-		{
-			if (std::getenv("KSIM_NAV_DEBRIS_DUMP") != nullptr)
-				std::fprintf(stderr, "debris box\t%zu\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\n", shape.indices.size() / 3, b.lo[0], b.lo[1], b.lo[2], b.hi[0], b.hi[1], b.hi[2]);
-			CollisionShape box;
-			box.closed = true;
-			// A flat plate is still a solid: no side under 0.2 u. Corner v = i + 2j + 4k over x, y, z; faces outward CCW.
-			for (int a = 0; a < 3; ++a)
-				if (b.hi[a] - b.lo[a] < 0.2)
-				{
-					const double mid = 0.5 * (b.lo[a] + b.hi[a]);
-					b.lo[a] = mid - 0.1;
-					b.hi[a] = mid + 0.1;
-				}
-			for (int v = 0; v < 8; ++v)
-			{
-				box.vertices.push_back(static_cast<float>((v & 1) != 0 ? b.hi[0] : b.lo[0]));
-				box.vertices.push_back(static_cast<float>((v & 2) != 0 ? b.hi[1] : b.lo[1]));
-				box.vertices.push_back(static_cast<float>((v & 4) != 0 ? b.hi[2] : b.lo[2]));
-			}
-			static const std::uint32_t quads[6][4] = { { 0, 4, 6, 2 }, { 1, 3, 7, 5 }, { 0, 1, 5, 4 }, { 2, 6, 7, 3 }, { 0, 2, 3, 1 }, { 4, 5, 7, 6 } };
-			for (const auto& q : quads)
-				box.indices.insert(box.indices.end(), { q[0], q[1], q[2], q[0], q[2], q[3] });
-			model.shapes.push_back(std::move(box));
-		}
-	}
-	return model;
-}
-
-bool ruinDebrisTrial()
-{
-	static const bool on = [] { const char* e = std::getenv("KSIM_NAV_RUIN_DEBRIS"); return e != nullptr && e[0] == '1'; }();
-	return on;
-}
-
-} // namespace
-
 const CollisionModel* CollisionLibrary::model(const std::string& recordPath, bool& unreadable)
 {
 	unreadable = false;
@@ -1141,38 +943,6 @@ std::optional<BuildingNav> CollisionLibrary::addBuilding(const PlacedInstance& p
 		} else {
 			coverage.partsFileUnreadable += unreadable;
 			++coverage.partsNoGeometry;
-		}
-		// Trial (debrisBoxes above): a ruined part drawn destroyed with no destroyed collision also stands as boxes round its drawn debris. The
-		// The
-		// part's intact collision above is kept as before (open point, kenshi-ffmi.76: a shack's intact roof collision is still placed).
-		if (ruinDebrisTrial() && nav.ruined && !part->fileOr("destroyed mesh").empty() && part->fileOr("destroyed collision").empty())
-		{
-			static std::mutex debrisMutex;
-			static std::map<std::string, CollisionModel> debris;
-			bool noShell = false;
-			const std::string key = part->fileOr("destroyed mesh");
-			if (const CollisionModel* shell = model(part->fileOr("destroyed mesh"), noShell))
-			{
-				const CollisionModel* boxes = nullptr;
-				{
-					const std::lock_guard<std::mutex> lock(debrisMutex);
-					auto cached = debris.find(key);
-					if (cached == debris.end())
-					{
-						cached = debris.emplace(key, debrisBoxes(*shell)).first;
-						std::size_t tris = 0;
-						for (const CollisionShape& shape : shell->shapes)
-							tris += shape.indices.size() / 3;
-						std::fprintf(stderr, "ruin debris: %s: %zu triangles in %zu boxes\n", part->fileOr("destroyed mesh").c_str(), tris, cached->second.shapes.size());
-					}
-					boxes = &cached->second;
-				}
-				const std::size_t firstBox = placedShapes.size();
-				placeModel(*boxes, { placed.x, placed.y, placed.z }, { placed.qw, placed.qx, placed.qy, placed.qz }, placed.scale,
-					NavUse::Obstacle, true, placedShapes);
-				for (std::size_t i = firstBox; i < placedShapes.size(); ++i)
-					placedShapes[i].debris = true;
-			}
 		}
 	}
 	// A ruin's `destroyed boundary` (the exe's interior gather adds it, mask 0x82600, kinspect findings/navinterior_cut.md and
@@ -1489,6 +1259,86 @@ double CollisionLibrary::featureReach(const FeaturePlacement& placement)
 std::vector<std::array<float, 4>> interiorMaskHull(const std::vector<WorldShape>& mask)
 {
 	return hullPlanes(mask);
+}
+
+InteriorMaskVolumes interiorMaskVolumes(const std::vector<WorldShape>& mask)
+{
+	InteriorMaskVolumes out;
+	for (const WorldShape& shape : mask)
+		if (auto planes = hullPlanes({ shape }); !planes.empty())
+			out.parts.push_back(std::move(planes));
+	return out;
+}
+
+bool insideInteriorMask(const InteriorMaskVolumes& volumes, const std::array<double, 3>& point, double margin)
+{
+	for (const auto& part : volumes.parts)
+	{
+		bool in = true;
+		for (const auto& pl : part)
+			if (pl[0] * point[0] + pl[1] * point[1] + pl[2] * point[2] - pl[3] > -margin)
+			{
+				in = false;
+				break;
+			}
+		if (in)
+			return true;
+	}
+	return false;
+}
+
+bool cutTriangleOutsideInteriorMask(const InteriorMaskVolumes& volumes, const std::array<std::array<double, 3>, 3>& triangle,
+	std::vector<std::array<double, 3>>& outside)
+{
+	// part by part: what lies outside a part's planes goes on to the next part; what is left after the last is outside all
+	std::vector<std::array<double, 3>> remainder(triangle.begin(), triangle.end()), pieces;
+	bool entered = false;
+	for (const auto& part : volumes.parts)
+	{
+		if (remainder.empty())
+			break;
+		// the remainder is a list of triangles: split each by this part's planes
+		std::vector<std::array<double, 3>> next;
+		for (std::size_t t = 0; t + 2 < remainder.size(); t += 3)
+		{
+			std::vector<std::array<double, 3>> rest(remainder.begin() + t, remainder.begin() + t + 3), split;
+			for (const auto& pl : part)
+			{
+				std::vector<std::array<double, 3>> in, out;
+				for (std::size_t k = 0; k < rest.size(); ++k)
+				{
+					const auto& p0 = rest[k];
+					const auto& p1 = rest[(k + 1) % rest.size()];
+					const double d0 = pl[0] * p0[0] + pl[1] * p0[1] + pl[2] * p0[2] - pl[3];
+					const double d1 = pl[0] * p1[0] + pl[1] * p1[1] + pl[2] * p1[2] - pl[3];
+					(d0 > 0 ? out : in).push_back(p0);
+					if ((d0 > 0) != (d1 > 0))
+					{
+						const double u = d0 / (d0 - d1);
+						const std::array<double, 3> m{ p0[0] + (p1[0] - p0[0]) * u, p0[1] + (p1[1] - p0[1]) * u, p0[2] + (p1[2] - p0[2]) * u };
+						out.push_back(m);
+						in.push_back(m);
+					}
+				}
+				for (std::size_t k = 1; k + 1 < out.size(); ++k)
+					split.insert(split.end(), { out[0], out[k], out[k + 1] });
+				rest.swap(in);
+				if (rest.size() < 3)
+					break;
+			}
+			if (rest.size() < 3)	// it passes this part without entering it: whole
+				next.insert(next.end(), remainder.begin() + t, remainder.begin() + t + 3);
+			else {
+				entered = true;
+				next.insert(next.end(), split.begin(), split.end());
+			}
+		}
+		remainder.swap(next);
+	}
+	if (!entered)
+		return false;
+	outside.insert(outside.end(), remainder.begin(), remainder.end());
+	return true;
 }
 
 } // namespace kworld

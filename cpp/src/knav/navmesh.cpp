@@ -257,6 +257,53 @@ void trimResidentTile(BakedTile& tile)
 	resizeLinks(tile.data, std::min(need, h->maxLinkCount));
 }
 
+// A ground polygon with no detail triangle (a sliver the detail builder drops: a tile rebaked at run time had one) leaves Detour's
+// closestPointOnPoly with no edge to answer from, and it dereferences a null point (kenshi-k16.6.898). Such a polygon gets its own corners as
+// the detail: a fan of triangles, polygon edges flagged as boundary, appended to the triangle section (the sections after it move up).
+bool hasEmptyDetail(const std::vector<std::uint8_t>& data)
+{
+	const auto* h = reinterpret_cast<const dtMeshHeader*>(data.data());
+	std::size_t polysAt, links, detail, bv, off;
+	layoutOf(h, polysAt, links, detail, bv, off);
+	const auto* polys = reinterpret_cast<const dtPoly*>(data.data() + polysAt);
+	const auto* details = reinterpret_cast<const dtPolyDetail*>(data.data() + detail);
+	for (int i = 0; i < h->polyCount; ++i)
+		if (polys[i].getType() == DT_POLYTYPE_GROUND && details[i].triCount == 0)
+			return true;
+	return false;
+}
+
+void fillEmptyDetail(std::vector<std::uint8_t>& data)
+{
+	auto* h = reinterpret_cast<dtMeshHeader*>(data.data());
+	std::size_t polysAt, links, detail, bv, off;
+	layoutOf(h, polysAt, links, detail, bv, off);
+	const auto* polys = reinterpret_cast<const dtPoly*>(data.data() + polysAt);
+	auto* details = reinterpret_cast<dtPolyDetail*>(data.data() + detail);
+	std::vector<std::uint8_t> fans;
+	for (int i = 0; i < h->polyCount; ++i)
+	{
+		if (polys[i].getType() != DT_POLYTYPE_GROUND || details[i].triCount != 0)
+			continue;
+		const int corners = polys[i].vertCount;
+		details[i].triBase = static_cast<unsigned int>(h->detailTriCount) + static_cast<unsigned int>(fans.size() / 4);
+		details[i].triCount = static_cast<unsigned char>(corners - 2);
+		for (int k = 1; k + 1 < corners; ++k)
+		{
+			const unsigned int boundary = (k == 1 ? 1u : 0u) | 4u | (k + 2 == corners ? 16u : 0u); // edges 0->k, k->k+1, k+1->0
+			fans.insert(fans.end(), { 0, static_cast<std::uint8_t>(k), static_cast<std::uint8_t>(k + 1), static_cast<std::uint8_t>(boundary) });
+		}
+	}
+	if (fans.empty())
+		return;
+	const std::size_t oldSize = data.size();
+	data.resize(oldSize + fans.size());
+	std::memmove(data.data() + bv + fans.size(), data.data() + bv, oldSize - bv);
+	std::memcpy(data.data() + bv, fans.data(), fans.size());
+	h = reinterpret_cast<dtMeshHeader*>(data.data());
+	h->detailTriCount += static_cast<int>(fans.size() / 4);
+}
+
 // Detour owns the copy (DT_TILE_FREE_DATA), or, with `share`, borrows the tile's own bytes (the tile outlives its Detour entry: replaceTiles removes
 // it from Detour before it drops the BakedTile, and the vector's buffer does not move when the BakedTile does).
 void addToDetour(dtNavMesh& mesh, BakedTile& tile, bool share)
@@ -267,15 +314,23 @@ void addToDetour(dtNavMesh& mesh, BakedTile& tile, bool share)
 	if (share)
 	{
 		trimResidentTile(tile);
+		fillEmptyDetail(tile.data);
 		repairDetailEdges(tile.data.data(), tile.data.size());
 		if (dtStatusFailed(mesh.addTile(tile.data.data(), static_cast<int>(tile.data.size()), 0, 0, nullptr)))
 			throw kworld::Error("dtNavMesh::addTile failed");
 		return;
 	}
-	auto* data = static_cast<unsigned char*>(dtAlloc(tile.data.size(), DT_ALLOC_PERM));
-	std::memcpy(data, tile.data.data(), tile.data.size());
-	repairDetailEdges(data, tile.data.size());
-	if (dtStatusFailed(mesh.addTile(data, static_cast<int>(tile.data.size()), DT_TILE_FREE_DATA, 0, nullptr)))
+	std::vector<std::uint8_t> filled;
+	if (hasEmptyDetail(tile.data))
+	{
+		filled = tile.data;
+		fillEmptyDetail(filled);
+	}
+	const std::vector<std::uint8_t>& bytes = filled.empty() ? tile.data : filled;
+	auto* data = static_cast<unsigned char*>(dtAlloc(bytes.size(), DT_ALLOC_PERM));
+	std::memcpy(data, bytes.data(), bytes.size());
+	repairDetailEdges(data, bytes.size());
+	if (dtStatusFailed(mesh.addTile(data, static_cast<int>(bytes.size()), DT_TILE_FREE_DATA, 0, nullptr)))
 	{
 		dtFree(data);
 		throw kworld::Error("dtNavMesh::addTile failed");
@@ -2888,9 +2943,55 @@ PathResult NavQuery::findPath(const Point& from, const Point& to, const Point& h
 		leave.throughLocks = true;
 		PathResult out = findPathFrom(from, to, halfExtents, leave);
 		if (out.complete && !passesOtherLocked(out.doors, held))
+		{
+			// The leaf is a long thin strip of polygons and its search may run the body along it to an end rather than off its side (Heft's gate,
+			// kenshi-m80i: a diagonal order walked the strip, was stopped at the edge and re-planned the long way round). A step off the side first,
+			// when the way on from there is no longer, keeps the body's walk-off short.
+			PathResult side;
+			if (leaveSideways(from, to, halfExtents, travel, leave, held, side) && side.length < out.length)
+				return side;
 			return out;
+		}
 	}
 	return findPathFrom(from, to, halfExtents, travel);
+}
+
+bool NavQuery::leaveSideways(const Point& from, const Point& to, const Point& halfExtents, const TravelFilter& travel, const TravelFilter& leave,
+	DoorKey held, PathResult& best) const
+{
+	constexpr int kDirections = 8;
+	constexpr float kStep = 4.0f; // past the leaf's half width and the locate box (a unit)
+	constexpr int kTried = 3;
+	struct Exit { Point point; float guess; };
+	std::vector<Exit> exits;
+	const Point extents{ 1.0f, 12.0f, 1.0f };
+	for (int i = 0; i < kDirections; ++i)
+	{
+		const double angle = 2.0 * 3.14159265358979323846 * i / kDirections;
+		Point p{ from[0] + kStep * static_cast<float>(std::sin(angle)), from[1], from[2] + kStep * static_cast<float>(std::cos(angle)) };
+		PolyLoc loc;
+		DoorKey on = 0;
+		if (!locate(p, extents, loc, leave) || std::fabs(loc.point[1] - from[1]) > 12.0f)
+			continue;
+		p = loc.point;
+		if ((standsOnLocked(p, extents, on) && on == held) || !walkLeg(from, p, 0.0f, leave))
+			continue;
+		exits.push_back({ p, kStep + distance(p, to) });
+	}
+	std::sort(exits.begin(), exits.end(), [](const Exit& a, const Exit& b) { return a.guess < b.guess; });
+	bool found = false;
+	for (std::size_t i = 0; i < exits.size() && i < static_cast<std::size_t>(kTried); ++i)
+	{
+		PathResult onward = findPathFrom(exits[i].point, to, halfExtents, travel);
+		if (!onward.complete || onward.points.empty() || (found && kStep + onward.length >= best.length))
+			continue;
+		onward.points.insert(onward.points.begin(), from);
+		onward.length += kStep;
+		onward.cost += kStep;
+		best = std::move(onward);
+		found = true;
+	}
+	return found;
 }
 
 PathResult NavQuery::findPathFrom(const Point& from, const Point& to, const Point& halfExtents,

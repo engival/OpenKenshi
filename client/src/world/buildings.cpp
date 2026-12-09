@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <future>
 #include <map>
@@ -20,8 +22,13 @@
 #include "kworld/features.hpp"
 #include "kworld/gamedata.hpp"
 #include "kworld/heightmap.hpp"
+#include "kworld/loadorder.hpp"
 #include "kworld/zones.hpp"
 #include "world/plants.hpp"
+#include "world/meshclip.hpp"
+#include "app/userdirs.hpp"
+#include "assets/ogremesh.hpp"
+#include "assets/resources.hpp"
 
 namespace
 {
@@ -683,6 +690,560 @@ void addFurniture(BuildingSet& set, Resolver& rs, const kdata::GameData& gd, con
 
 }
 
+namespace
+{
+struct Seen { const kworld::PlacedInstance* p; uint32_t index; bool mask; };
+
+// kenshi-k16.2.565 (user 2026-12-08 via kenshi-ffmi.92: "Any outside building that tries to exist inside 'interrior space', should get chopped up and
+// culled. No navmesh, no art."): the art half. For each building with an interior mask, every OTHER placed building whose DRAWN mesh has a triangle piece
+// inside the mask's hull gets its own copy of its parts (BuildingPartDef::clipSet), whose meshes WorldBuildings cuts at the hull's planes when it decodes
+// them. The hull is built from this placement's own mask (the mask parts are picked per placement, by its x/z), so a record's variants each get their own.
+// Does any triangle (9 floats each) have a piece inside the hull (n . p <= d for every plane)? Each is cut by the planes one after the other.
+bool reaches(const std::vector<std::array<float, 4>>& planes, const std::vector<double>& tris, const float mn[3], const float mx[3])
+{
+	for (size_t t = 0; t + 8 < tris.size(); t += 9)
+	{
+		const double* v = &tris[t];
+		bool out = false;
+		for (int a = 0; a < 3 && !out; a++) { out = (v[a] < mn[a] && v[3 + a] < mn[a] && v[6 + a] < mn[a]) || (v[a] > mx[a] && v[3 + a] > mx[a] && v[6 + a] > mx[a]); }
+		for (size_t i = 0; i < planes.size() && !out; i++)
+		{
+			const std::array<float, 4>& pl = planes[i];
+			out = true;
+			for (int c = 0; c < 3 && out; c++) { out = pl[0] * v[c * 3] + pl[1] * v[c * 3 + 1] + pl[2] * v[c * 3 + 2] > pl[3]; }
+		}
+		if (out) { continue; }
+		std::vector<std::array<double, 3>> poly = { { v[0], v[1], v[2] }, { v[3], v[4], v[5] }, { v[6], v[7], v[8] } };
+		for (const std::array<float, 4>& pl : planes)
+		{
+			std::vector<std::array<double, 3>> next;
+			for (size_t i = 0; i < poly.size(); i++)
+			{
+				const auto& a = poly[i];
+				const auto& b = poly[(i + 1) % poly.size()];
+				const double da = pl[0] * a[0] + pl[1] * a[1] + pl[2] * a[2] - pl[3], db = pl[0] * b[0] + pl[1] * b[1] + pl[2] * b[2] - pl[3];
+				if (da <= 0) { next.push_back(a); }
+				if ((da <= 0) != (db <= 0)) { const double u = da / (da - db); next.push_back({ a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u }); }
+			}
+			poly = std::move(next);
+			if (poly.empty()) { break; }
+		}
+		if (poly.size() >= 3) { return true; }
+	}
+	return false;
+}
+
+// How far a mesh shape departs from convex: the largest, over its triangle planes, of the smaller distance a vertex lies on either side (0 = convex).
+// The hull of a shape beyond kMaxNonConvex would cover air the shape does not, so such a shape is left out of the cut (art stays: never a hole outdoors).
+constexpr double kMaxNonConvex = 0.5;
+double nonConvexity(const kworld::WorldShape& s)
+{
+	double worst = 0;
+	for (size_t t = 0; t + 2 < s.indices.size(); t += 3)
+	{
+		const float* a = &s.vertices[s.indices[t] * 3];
+		const float* b = &s.vertices[s.indices[t + 1] * 3];
+		const float* c = &s.vertices[s.indices[t + 2] * 3];
+		const double u[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, w[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+		const double n[3] = { u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0] };
+		const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+		if (len < 1e-9) { continue; }
+		double lo = 1e30, hi = -1e30;
+		for (size_t i = 0; i + 2 < s.vertices.size(); i += 3) { const double d = (n[0] * (s.vertices[i] - a[0]) + n[1] * (s.vertices[i + 1] - a[1]) + n[2] * (s.vertices[i + 2] - a[2])) / len; lo = std::min(lo, d); hi = std::max(hi, d); }
+		worst = std::max(worst, std::min(-lo, hi));
+	}
+	return worst;
+}
+
+bool inVolumes(const std::vector<std::vector<std::array<float, 4>>>& vols, double x, double y, double z)
+{
+	for (const std::vector<std::array<float, 4>>& vol : vols)
+	{
+		bool in = true;
+		for (const std::array<float, 4>& pl : vol) { in = in && pl[0] * x + pl[1] * y + pl[2] * z <= pl[3]; }
+		if (in) { return true; }
+	}
+	return false;
+}
+
+struct ArtMesh { bool ok = false, trisLoaded = false; float mn[3] = {}, mx[3] = {}; std::string key; std::vector<float> tris; };	// a part mesh's positions as a triangle list, in mesh units
+
+void clipInteriors(BuildingSet& set, const kdata::GameData& gd, const std::string& dataDir, const std::vector<Seen>& seen)
+{
+	if (clipDisabled()) { return; }	// a dev-only comparison switch for before / after shots
+	const auto t0 = std::chrono::steady_clock::now();
+	// The whole result (which victim is cut at which hulls) is cached on disk (kenshi-k16.2.568). Key: the clip code's version, the load order's files (name, path,
+	// size, mtime, in order), and every placed building the pass sees (id, transform, mask flag, each part's mesh path / offset / kind / stretch). A mesh or collision
+	// file changed in place with its mod file untouched is not seen; delete ~/.cache/kclient/clip-pairs-v1.txt then.
+	constexpr int kClipCodeVersion = 1;	// bump when the pass's rules change
+	const std::filesystem::path pairsFile = std::filesystem::path(plat::userCacheDir()) / "kclient" / "clip-pairs-v1.txt";
+	uint64_t keyHash = 1469598103934665603ull;
+	const auto mix = [&](const void* d, size_t n) { for (size_t i = 0; i < n; i++) { keyHash = (keyHash ^ ((const unsigned char*)d)[i]) * 1099511628211ull; } };
+	const auto mixStr = [&](const std::string& t) { mix(t.data(), t.size()); const char z = 0; mix(&z, 1); };
+	mix(&kClipCodeVersion, sizeof kClipCodeVersion);
+	for (const kworld::LoadOrderEntry& e : kworld::vanillaLoadOrder(dataDir).files)
+	{
+		std::error_code ec;
+		const uint64_t size = std::filesystem::file_size(e.path, ec);
+		const int64_t mt = std::filesystem::last_write_time(e.path, ec).time_since_epoch().count();
+		mixStr(e.name); mixStr(e.path); mix(&size, sizeof size); mix(&mt, sizeof mt);
+	}
+	for (const Seen& sn : seen)
+	{
+		const kworld::PlacedInstance& pi = *sn.p;
+		const BuildingInstance& bi = set.instances[sn.index];
+		mixStr(pi.buildingID); mixStr(pi.instanceID); mix(&sn.mask, sizeof sn.mask); mix(&pi.x, sizeof pi.x); mix(&pi.y, sizeof pi.y); mix(&pi.z, sizeof pi.z);
+		mix(&bi.qw, 4 * sizeof(float)); mix(&bi.scale, sizeof bi.scale); mix(bi.stretch, sizeof bi.stretch); mix(&bi.partCount, sizeof bi.partCount);
+		for (uint32_t k = bi.firstPart; k < bi.firstPart + bi.partCount; k++) { const BuildingPartDef& d = set.parts[set.partRefs[k]]; mixStr(d.mesh); mix(d.offset, sizeof d.offset); mix(&d.kind, sizeof d.kind); }
+	}
+	char keyText[64];
+	snprintf(keyText, sizeof keyText, "CLIPPAIRS1 %016llx %zu", (unsigned long long)keyHash, seen.size());
+	std::vector<std::string> pairLines;	// the pair log lines, kept in the cache so a hit prints the same ones
+	std::vector<std::pair<uint32_t, std::vector<uint32_t>>> victims;	// seen index of the victim -> clipHulls indices
+	bool cacheHit = false;
+	const size_t hullBase = set.clipHulls.size();
+	if (!clipRebuild())
+	{
+		// Every line is checked; any parse failure, a wrong key or a missing END line (a partial write) discards the whole file.
+		std::ifstream in(pairsFile);
+		std::string line;
+		bool good = std::getline(in, line) && line == keyText;
+		std::vector<std::vector<std::array<float, 4>>> hulls;
+		std::vector<std::pair<uint32_t, std::vector<uint32_t>>> vs;
+		std::vector<std::string> pl;
+		size_t pairs = 0, lines = 1;
+		bool ended = false;
+		while (good && std::getline(in, line))
+		{
+			lines++;
+			if (line.rfind("H ", 0) == 0)
+			{
+				const char* c = line.c_str() + 2;
+				char* e;
+				const unsigned long n = strtoul(c, &e, 10);
+				std::vector<std::array<float, 4>> vol;
+				for (unsigned long i = 0; i < n && good; i++) { std::array<float, 4> a; for (float& f : a) { c = e; f = strtof(c, &e); good = good && e != c; } vol.push_back(a); }
+				hulls.push_back(std::move(vol));
+			}
+			else if (line.rfind("V ", 0) == 0)
+			{
+				const char* c = line.c_str() + 2;
+				char* e;
+				const unsigned long v = strtoul(c, &e, 10);
+				c = e;
+				const unsigned long n = strtoul(c, &e, 10);
+				std::vector<uint32_t> idx;
+				for (unsigned long i = 0; i < n && good; i++) { c = e; const unsigned long h = strtoul(c, &e, 10); good = good && e != c && h < hulls.size(); idx.push_back((uint32_t)h); }
+				good = good && v < seen.size();
+				vs.emplace_back((uint32_t)v, std::move(idx));
+			}
+			else if (line.rfind("P ", 0) == 0) { pl.push_back(line.substr(2)); }
+			else if (line.rfind("N ", 0) == 0) { good = sscanf(line.c_str() + 2, "%zu", &pairs) == 1; }
+			else if (line.rfind("END ", 0) == 0) { size_t total = 0; good = sscanf(line.c_str() + 4, "%zu", &total) == 1 && total == lines; ended = true; break; }
+			else { good = false; }
+		}
+		if (good && ended)
+		{
+			cacheHit = true;
+			const size_t base = set.clipHulls.size();
+			for (auto& h : hulls) { set.clipHulls.push_back(std::move(h)); }
+			for (auto& [v, idx] : vs) { for (uint32_t& h : idx) { h += (uint32_t)base; } }
+			victims = std::move(vs);
+			pairLines = std::move(pl);
+			set.clipPairs = pairs;
+			if (clipLog()) { for (const std::string& l : pairLines) { fprintf(stderr, "%s\n", l.c_str()); } fprintf(stderr, "interior-clip: cache hit, %zu pair lines\n", pairLines.size()); }
+		}
+	}
+	std::unordered_map<uint32_t, std::vector<uint32_t>> hullsOf;	// seen index of the victim -> clipHulls indices
+	if (!cacheHit)
+	{
+	ResourceIndex res;
+	if (!res.init(std::filesystem::path(dataDir).parent_path().string())) { return; }
+	kworld::CollisionLibrary lib(dataDir, gd);
+	const double msInit = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	const auto lap = [](std::chrono::steady_clock::time_point& t) { const auto n = std::chrono::steady_clock::now(); const double ms = std::chrono::duration<double, std::milli>(n - t).count(); t = n; return ms; };
+	auto tl = std::chrono::steady_clock::now();
+	double msMask = 0, msMesh = 0, msHull = 0, msTest = 0;
+	size_t meshLoads = 0, boxHits = 0, keptInside = 0;
+	std::unordered_map<std::string, ArtMesh> meshes;	// by located file; kept for the pass, freed after
+	std::unordered_map<std::string, std::string> located;	// record path -> file: locate() stats up to three paths, and the pass asks ~100k times
+	// The bounds of every mesh the pass has seen live in a file under the user cache, keyed by the located path, its size and mtime (a changed data tree or mod
+	// misses by itself): a warm load reads no mesh to test a box, and decodes the triangles only of a part whose box reaches a mask.
+	std::unordered_map<std::string, ArtMesh> boundsCache;
+	bool boundsDirty = false;
+	const std::filesystem::path boundsFile = std::filesystem::path(plat::userCacheDir()) / "kclient" / "clip-bounds-v1.txt";
+	const auto fileKey = [](const std::string& file, std::string& key)
+	{
+		std::error_code ec;
+		const auto size = std::filesystem::file_size(file, ec);
+		if (ec) { return false; }
+		const auto mt = std::filesystem::last_write_time(file, ec);
+		if (ec) { return false; }
+		key = file + '\t' + std::to_string(size) + '\t' + std::to_string(mt.time_since_epoch().count());
+		return true;
+	};
+	{
+		std::ifstream in(boundsFile);
+		std::string line;
+		while (std::getline(in, line))
+		{
+			const size_t tab = line.rfind('\t');
+			if (tab == std::string::npos) { continue; }
+			ArtMesh a;
+			int ok = 0;
+			if (sscanf(line.c_str() + tab + 1, "%d %f %f %f %f %f %f", &ok, &a.mn[0], &a.mn[1], &a.mn[2], &a.mx[0], &a.mx[1], &a.mx[2]) == 7) { a.ok = ok != 0; boundsCache.emplace(line.substr(0, tab), std::move(a)); }
+		}
+	}
+	const auto loadArt = [](const std::string& file, ArtMesh& a)
+	{
+		ogre::Mesh m;
+		std::string err;
+		a.tris.clear();
+		a.ok = false;
+		if (!ogre::load(file, m, err) || !m.vertexBounds(a.mn, a.mx)) { return; }
+		for (const ogre::Submesh& sm : m.submeshes)
+		{
+			const ogre::Geometry& g = m.geometry(sm);
+			for (const uint32_t i : sm.triangleList()) { a.tris.insert(a.tris.end(), { g.pos[(size_t)i * 3], g.pos[(size_t)i * 3 + 1], g.pos[(size_t)i * 3 + 2] }); }
+		}
+		a.ok = !a.tris.empty();
+		a.trisLoaded = true;
+	};
+	const auto meshOf = [&](const std::string& recordPath) -> ArtMesh&
+	{
+		auto [lit, lfresh] = located.try_emplace(recordPath);
+		if (lfresh) { lit->second = res.locate(recordPath); }
+		const std::string& file = lit->second;
+		auto [it, fresh] = meshes.emplace(file, ArtMesh{});
+		if (!fresh || file.empty()) { return it->second; }
+		std::string key;
+		if (fileKey(file, key))
+		{
+			it->second.key = key;
+			if (const auto c = boundsCache.find(key); c != boundsCache.end()) { it->second = c->second; it->second.key = key; return it->second; }
+		}
+		meshLoads++;
+		loadArt(file, it->second);
+		if (!it->second.key.empty()) { it->second.key = key; boundsCache[key] = it->second; boundsCache[key].tris.clear(); boundsCache[key].trisLoaded = false; boundsDirty = true; }
+		return it->second;
+	};
+	const auto trisOf = [&](ArtMesh& a, const std::string& recordPath) -> const std::vector<float>&
+	{
+		if (!a.trisLoaded) { meshLoads++; loadArt(located[recordPath], a); }
+		return a.tris;
+	};
+	// A hull is cached by record and chosen mask parts (the picks follow the placement's x/z), in the placement's own frame: world -> local on the first, local -> world after.
+	// The mask volume is the UNION of its shapes' own convex hulls, not one hull of all its points (that hull covers open air beside a house).
+	using Volumes = std::vector<std::vector<std::array<float, 4>>>;
+	struct Hulls { Volumes cut, inner; };	// cut: each mask shape ∩ the shell; inner: the mask shapes alone (a victim placed in the room is judged by these)
+	std::unordered_map<std::string, Hulls> localHulls;
+	const auto hullOf = [&](size_t m, const std::vector<kworld::WorldShape>& mask) -> Hulls
+	{
+		const kworld::PlacedInstance& p = *seen[m].p;
+		const kdata::Record* rec = gd.find(p.buildingID);
+		std::string sig = p.buildingID;
+		if (rec) { for (const std::string& id : kworld::selectBuildingParts(gd, *rec, (float)p.x, (float)p.z, kworld::PartStage::InteriorMask)) { sig += '|' + id; } }
+		const float q[4] = { p.qw, p.qx, p.qy, p.qz }, qc[4] = { p.qw, -p.qx, -p.qy, -p.qz };
+		auto it = localHulls.find(sig);
+		if (it == localHulls.end())
+		{
+			Hulls w, l;
+			// The cut region is (a mask shape) ∩ (the building's own shell): the convex hull of its drawn parts. Art above or beside the shell is seen from outside, so it stays.
+			// The shell's points are the parts' mesh-box corners, cut down to the extreme point in each of 98 fixed directions (an inner approximation of the hull: it cuts less).
+			std::vector<std::array<float, 4>> shell;
+			{
+				const BuildingInstance& bi = set.instances[seen[m].index];
+				std::vector<std::array<double, 3>> pts;
+				for (uint32_t k = bi.firstPart; k < bi.firstPart + bi.partCount; k++)
+				{
+					const BuildingPartDef& def = set.parts[set.partRefs[k]];
+					if (def.kind == 2 || def.mesh.empty()) { continue; }
+					const ArtMesh& am = meshOf(def.mesh);
+					if (!am.ok) { continue; }
+					for (int c = 0; c < 8; c++)
+					{
+						const float corner[3] = { c & 1 ? am.mx[0] : am.mn[0], c & 2 ? am.mx[1] : am.mn[1], c & 4 ? am.mx[2] : am.mn[2] };
+						const double sc[3] = { (double)bi.scale * bi.stretch[0] * (corner[0] + def.offset[0]), (double)bi.scale * bi.stretch[1] * (corner[1] + def.offset[1]), (double)bi.scale * bi.stretch[2] * (corner[2] + def.offset[2]) };
+						const float bq[4] = { bi.qw, bi.qx, bi.qy, bi.qz };
+						double o[3];
+						rotateBy(bq, sc, o);
+						pts.push_back({ o[0] + bi.x, o[1] + bi.y, o[2] + bi.z });
+					}
+				}
+				std::vector<std::array<double, 3>> dirs;
+				for (int x = -1; x <= 1; x++) { for (int y = -1; y <= 1; y++) { for (int z = -1; z <= 1; z++) { if (x || y || z) { dirs.push_back({ (double)x, (double)y, (double)z }); } } } }
+				for (const std::array<double, 3>& d : dirs) { (void)d; }
+				kworld::WorldShape sh;
+				for (const std::array<double, 3>& d : dirs)
+				{
+					double best = -1e300;
+					const std::array<double, 3>* at = nullptr;
+					for (const std::array<double, 3>& pt : pts) { const double v = d[0] * pt[0] + d[1] * pt[1] + d[2] * pt[2]; if (v > best) { best = v; at = &pt; } }
+					if (at) { sh.vertices.insert(sh.vertices.end(), { (float)(*at)[0], (float)(*at)[1], (float)(*at)[2] }); }
+				}
+				shell = kworld::interiorMaskHull({ sh });
+				if (clipLog()) { fprintf(stderr, "interior-clip: shell of %s: %zu corner points, %zu planes\n", p.buildingID.c_str(), pts.size(), shell.size()); }
+			}
+			if (shell.empty()) { localHulls.emplace(sig, Hulls{}); return w; }
+			const auto toLocal = [&](const std::vector<std::array<float, 4>>& vol)
+			{
+				std::vector<std::array<float, 4>> lv;
+				for (const std::array<float, 4>& pl : vol)
+				{
+					const double n[3] = { pl[0], pl[1], pl[2] };
+					double r[3];
+					rotateBy(qc, n, r);
+					lv.push_back({ (float)r[0], (float)r[1], (float)r[2], (float)((pl[3] - (n[0] * p.x + n[1] * p.y + n[2] * p.z)) / p.scale) });
+				}
+				return lv;
+			};
+			for (const kworld::WorldShape& shape : mask)
+			{
+				if (shape.half == std::array<float, 3>{} && nonConvexity(shape) > kMaxNonConvex) { continue; }
+				std::vector<std::array<float, 4>> inner = kworld::interiorMaskHull({ shape });
+				if (inner.empty()) { continue; }
+				std::vector<std::array<float, 4>> vol = inner;
+				vol.insert(vol.end(), shell.begin(), shell.end());
+				l.inner.push_back(toLocal(inner));
+				l.cut.push_back(toLocal(vol));
+				w.inner.push_back(std::move(inner));
+				w.cut.push_back(std::move(vol));
+			}
+			localHulls.emplace(sig, std::move(l));
+			return w;
+		}
+		const auto toWorld = [&](const Volumes& src)
+		{
+			Volumes w;
+			for (const std::vector<std::array<float, 4>>& lv : src)
+			{
+				std::vector<std::array<float, 4>> vol;
+				for (const std::array<float, 4>& pl : lv)
+				{
+					const double n[3] = { pl[0], pl[1], pl[2] };
+					double r[3];
+					rotateBy(q, n, r);
+					vol.push_back({ (float)r[0], (float)r[1], (float)r[2], (float)(pl[3] * p.scale + r[0] * p.x + r[1] * p.y + r[2] * p.z) });
+				}
+				w.push_back(std::move(vol));
+			}
+			return w;
+		};
+		return Hulls{ toWorld(it->second.cut), toWorld(it->second.inner) };
+	};
+	constexpr double kCell = 512, kReach = 700, kSlack = 5;	// the grid cell; how far from a hull a building's origin can be and its art still reach in; box slack
+	std::unordered_map<int64_t, std::vector<uint32_t>> grid;
+	const auto key = [&](double x, double z) { return (int64_t)std::floor(x / kCell) * 100003 + (int64_t)std::floor(z / kCell); };
+	for (size_t k = 0; k < seen.size(); k++) { grid[key(seen[k].p->x, seen[k].p->z)].push_back((uint32_t)k); }
+	for (size_t m = 0; m < seen.size(); m++)
+	{
+		if (!seen[m].mask) { continue; }
+		std::vector<kworld::WorldShape> mask;
+		lap(tl);
+		if (!lib.addInteriorMask(*seen[m].p, mask) || mask.empty()) { continue; }
+		msMask += lap(tl);
+		float mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
+		for (const kworld::WorldShape& s : mask) { for (size_t i = 0; i + 2 < s.vertices.size(); i += 3) { for (size_t a = 0; a < 3; a++) { mn[a] = std::min(mn[a], s.vertices[i + a]); mx[a] = std::max(mx[a], s.vertices[i + a]); } } }
+		if (mn[0] > mx[0]) { continue; }
+		if (clipLog())
+		{
+			for (const kworld::WorldShape& s : mask) { if (s.half == std::array<float, 3>{}) { const double w = nonConvexity(s); fprintf(stderr, "interior-clip: mask shape of %s %s: %s worst %.3f tris %zu\n", seen[m].p->buildingID.c_str(), seen[m].p->instanceID.c_str(), w > kMaxNonConvex ? "NOT convex (skipped)" : "convex", w, s.indices.size() / 3); } }
+		}
+		Volumes planes, inner;	// built when a victim's art first reaches the mask's box (the brute-force hull is the slow part)
+		bool planesDone = false;
+		std::vector<uint32_t> hullIdx;	// clipHulls indices of this mask's volumes, once a pair needs them
+		for (int64_t cx = (int64_t)std::floor((mn[0] - kReach) / kCell); cx <= (int64_t)std::floor((mx[0] + kReach) / kCell); cx++)
+		{
+			for (int64_t cz = (int64_t)std::floor((mn[2] - kReach) / kCell); cz <= (int64_t)std::floor((mx[2] + kReach) / kCell); cz++)
+			{
+				const auto g = grid.find(cx * 100003 + cz);
+				if (g == grid.end()) { continue; }
+				for (const uint32_t v : g->second)
+				{
+					if (v == m) { continue; }
+					const kworld::PlacedInstance& vp = *seen[v].p;
+					if (vp.x < mn[0] - kReach || vp.x > mx[0] + kReach || vp.z < mn[2] - kReach || vp.z > mx[2] + kReach) { continue; }
+					if (vp.buildingID == seen[m].p->buildingID && vp.x == seen[m].p->x && vp.z == seen[m].p->z) { continue; }
+					const BuildingInstance& b = set.instances[seen[v].index];
+					bool hit = false;
+					double hl[3] = {}, hh[3] = {};
+					for (uint32_t k = b.firstPart; k < b.firstPart + b.partCount && !hit; k++)
+					{
+						const BuildingPartDef& def = set.parts[set.partRefs[k]];
+						if (def.kind == 2 || def.mesh.empty()) { continue; }
+						lap(tl);
+						ArtMesh& am = meshOf(def.mesh);
+						msMesh += lap(tl);
+						if (!am.ok) { continue; }
+						// the part's world transform: w = Pos + R (scale * stretch * (m + off)); a placement's mesh frame is the Ogre y-up one the offset is already in
+						double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+						const auto world = [&](const float p[3], double out[3])
+						{
+							const double s[3] = { (double)b.scale * b.stretch[0] * (p[0] + def.offset[0]), (double)b.scale * b.stretch[1] * (p[1] + def.offset[1]), (double)b.scale * b.stretch[2] * (p[2] + def.offset[2]) };
+							const float q[4] = { b.qw, b.qx, b.qy, b.qz };
+							rotateBy(q, s, out);
+							out[0] += b.x; out[1] += b.y; out[2] += b.z;
+						};
+						for (int c = 0; c < 8; c++)
+						{
+							const float corner[3] = { c & 1 ? am.mx[0] : am.mn[0], c & 2 ? am.mx[1] : am.mn[1], c & 4 ? am.mx[2] : am.mn[2] };
+							double w[3];
+							world(corner, w);
+							for (int a = 0; a < 3; a++) { lo[a] = std::min(lo[a], w[a]); hi[a] = std::max(hi[a], w[a]); }
+						}
+						bool apart = false;
+						for (int a = 0; a < 3; a++) { apart = apart || hi[a] < mn[a] - kSlack || lo[a] > mx[a] + kSlack; }
+						if (apart) { continue; }
+						boxHits++;
+						if (!planesDone) { lap(tl); { Hulls h = hullOf(m, mask); planes = std::move(h.cut); inner = std::move(h.inner); } planesDone = true; msHull += lap(tl); }
+						if (planes.empty()) { break; }	// no shape has 4 points: no volume
+						{	// all eight corners of the mesh box beyond one plane of EVERY volume: no triangle can be inside
+							bool beyond = true;
+							for (const std::vector<std::array<float, 4>>& vol : planes)
+							{
+								bool volBeyond = false;
+								for (const std::array<float, 4>& pl : vol)
+								{
+									bool all = true;
+									for (int c = 0; c < 8 && all; c++)
+									{
+										const float corner[3] = { c & 1 ? am.mx[0] : am.mn[0], c & 2 ? am.mx[1] : am.mn[1], c & 4 ? am.mx[2] : am.mn[2] };
+										double w[3];
+										world(corner, w);
+										all = pl[0] * w[0] + pl[1] * w[1] + pl[2] * w[2] > pl[3];
+									}
+									if (all) { volBeyond = true; break; }
+								}
+								if (!volBeyond) { beyond = false; break; }
+							}
+							if (beyond) { continue; }
+						}
+						lap(tl);
+						const std::vector<float>& at = trisOf(am, def.mesh);
+						std::vector<double> wt(at.size());
+						for (size_t i = 0; i + 2 < at.size(); i += 3) { double w[3]; world(&at[i], w); wt[i] = w[0]; wt[i + 1] = w[1]; wt[i + 2] = w[2]; }
+						for (const std::vector<std::array<float, 4>>& vol : planes) { if (reaches(vol, wt, mn, mx)) { hit = true; break; } }
+						if (hit)
+						{	// a victim PLACED inside the hull is part of the interior (a torch, a light): never cut. Its origin inside, or most of this part's vertices inside.
+							size_t in = 0;
+							for (size_t i = 0; i + 2 < wt.size(); i += 3)
+							{
+								in += inVolumes(inner, wt[i], wt[i + 1], wt[i + 2]);
+							}
+							const bool origin = inVolumes(inner, b.x, b.y, b.z);
+							if (origin || in * 2 > wt.size() / 3) { hit = false; keptInside++; }
+							else { for (int a = 0; a < 3; a++) { hl[a] = lo[a]; hh[a] = hi[a]; } }
+						}
+						msTest += lap(tl);
+					}
+					if (!hit) { continue; }
+					const kdata::Record* vrec = gd.find(vp.buildingID);
+					if (hullIdx.empty()) { for (const std::vector<std::array<float, 4>>& vol : planes) { hullIdx.push_back((uint32_t)set.clipHulls.size()); set.clipHulls.push_back(vol); } }
+					hullsOf[v].insert(hullsOf[v].end(), hullIdx.begin(), hullIdx.end());
+					if (clipLog())
+					{
+						for (const kworld::WorldShape& s : mask)
+						{
+							float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+							for (size_t i = 0; i + 2 < s.vertices.size(); i += 3) { for (size_t a = 0; a < 3; a++) { lo[a] = std::min(lo[a], s.vertices[i + a]); hi[a] = std::max(hi[a], s.vertices[i + a]); } }
+							fprintf(stderr, "interior-clip:   volume %s %zu verts box %.0f..%.0f,%.0f..%.0f,%.0f..%.0f\n", s.half == std::array<float, 3>{} ? "mesh" : "box", s.vertices.size() / 3, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]);
+						}
+					}
+					set.clipPairs++;
+					{
+						char lb[1024];
+						snprintf(lb, sizeof lb, "interior-clip: %s %s at %.0f,%.0f mask %.0f..%.0f,%.0f..%.0f,%.0f..%.0f <- %s %s at %.0f,%.0f name=\"%s\" type=%d box %.0f..%.0f,%.0f..%.0f,%.0f..%.0f\n", seen[m].p->buildingID.c_str(), seen[m].p->instanceID.c_str(), seen[m].p->x, seen[m].p->z, mn[0], mx[0], mn[1], mx[1], mn[2], mx[2], vp.buildingID.c_str(), vp.instanceID.c_str(), vp.x, vp.z, vrec ? vrec->name.c_str() : "?", vrec ? (int)vrec->type : -1, hl[0], hh[0], hl[1], hh[1], hl[2], hh[2]);
+						std::string t(lb);
+						while (!t.empty() && t.back() == '\n') { t.pop_back(); }
+						if (clipLog()) { fprintf(stderr, "%s\n", t.c_str()); }
+						pairLines.push_back(std::move(t));
+					}
+				}
+			}
+		}
+	}
+	if (boundsDirty)
+		{
+			std::error_code ec;
+			std::filesystem::create_directories(boundsFile.parent_path(), ec);
+			const std::filesystem::path tmp = boundsFile.string() + ".tmp";
+			{
+				std::ofstream out(tmp, std::ios::trunc);
+				char buf[256];
+				for (const auto& [key, a] : boundsCache) { snprintf(buf, sizeof buf, "\t%d %.9g %.9g %.9g %.9g %.9g %.9g\n", a.ok ? 1 : 0, a.mn[0], a.mn[1], a.mn[2], a.mx[0], a.mx[1], a.mx[2]); out << key << buf; }
+			}
+			std::filesystem::rename(tmp, boundsFile, ec);
+		}
+	if (clipLog()) { fprintf(stderr, "interior-clip: ms init %.0f mask %.0f mesh %.0f (%zu loads) hull %.0f test %.0f, %zu part-box hits, %zu pairs not clipped (victim placed inside the hull)\n", msInit, msMask, msMesh, meshLoads, msHull, msTest, boxHits, keptInside); }
+	for (auto& [v, hulls] : hullsOf) { victims.emplace_back(v, std::move(hulls)); }
+	}
+	std::sort(victims.begin(), victims.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+	if (!cacheHit)
+	{	// write the cache: temp file, END line with the line count, then rename (a partial file never carries END)
+		std::error_code ec;
+		std::filesystem::create_directories(pairsFile.parent_path(), ec);
+		const std::filesystem::path tmp = pairsFile.string() + ".tmp";
+		size_t lines = 1;
+		{
+			std::ofstream out(tmp, std::ios::trunc);
+			out << keyText << '\n';
+			char b[64];
+			for (size_t h = hullBase; h < set.clipHulls.size(); h++)
+			{
+				out << "H " << set.clipHulls[h].size();
+				for (const std::array<float, 4>& pl : set.clipHulls[h]) { for (const float f : pl) { snprintf(b, sizeof b, " %.9g", f); out << b; } }
+				out << '\n'; lines++;
+			}
+			for (const auto& [v, idx] : victims) { out << "V " << v << ' ' << idx.size(); for (const uint32_t h : idx) { out << ' ' << h - hullBase; } out << '\n'; lines++; }
+			for (const std::string& l : pairLines) { out << "P " << l << '\n'; lines++; }
+			out << "N " << set.clipPairs << '\n'; lines++;
+			lines++;
+			out << "END " << lines << '\n';
+		}
+		std::filesystem::rename(tmp, pairsFile, ec);
+	}
+	for (auto& [v, hulls] : victims)
+	{
+		const uint32_t instance = seen[v].index;
+		const int clipSet = (int)set.clipSets.size();
+		set.clipSets.push_back(hulls);
+		set.clipInstances++;
+		const BuildingInstance& b = set.instances[instance];
+		for (uint32_t k = b.firstPart; k < b.firstPart + b.partCount; k++)
+		{
+			const uint32_t id = set.partRefs[k];
+			if (set.parts[id].kind == 2) { continue; }	// the mask itself is never drawn
+			BuildingPartDef copy = set.parts[id];
+			copy.clipSet = clipSet;
+			copy.clipInstance = instance;
+			set.partRefs[k] = (uint32_t)set.parts.size();
+			set.parts.push_back(std::move(copy));
+		}
+	}
+	if (clipLog())	// door leaves of a clipped building whose origin is inside one of its hulls (a leaf is drawn by its own instance, not clipped)
+	{
+		std::unordered_map<uint32_t, const std::vector<uint32_t>*> byInstance;
+		for (auto& [v, hulls] : victims) { byInstance[seen[v].index] = &hulls; }
+		size_t doors = 0, inside = 0;
+		for (const BuildingInstance& d : set.instances)
+		{
+			if (d.door == 0 || d.parent < 0) { continue; }
+			const auto it = byInstance.find((uint32_t)d.parent);
+			if (it == byInstance.end()) { continue; }
+			doors++;
+			for (const uint32_t h : *it->second)
+			{
+				bool in = true;
+				for (const std::array<float, 4>& pl : set.clipHulls[h]) { in = in && pl[0] * d.x + pl[1] * d.y + pl[2] * d.z <= pl[3]; }
+				if (in) { inside++; fprintf(stderr, "interior-clip: door leaf of instance %d inside a hull at %.0f,%.0f,%.0f\n", (int)d.parent, d.x, d.y, d.z); break; }
+			}
+		}
+		fprintf(stderr, "interior-clip: %zu door leaves of clipped buildings, %zu with the origin inside a hull\n", doors, inside);
+	}
+	set.clipMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+}
+
 BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 {
 	BuildingSet set;
@@ -702,6 +1263,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 		std::unordered_map<std::string, uint32_t> nameIds;
 
 		Resolver rs{ gd, set, {}, {}, {} };
+		std::vector<Seen> seen;	// the placed buildings, for the interior-mask clip pass below
 		for (const kworld::PlacedInstance& p : placed)
 		{
 			const kdata::Record* building = gd.find(p.buildingID);
@@ -720,10 +1282,12 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 			b.height = building->floatOr("building height", 100.0f);
 			for (const uint32_t id : chosen) { set.typeCount[set.parts[id].materialType < 5 && set.parts[id].materialType >= 0 ? set.parts[id].materialType : 0]++; }
 			const size_t shellParts = chosen.size();
+			bool hasMask = false;
 			if (!rs.ruined)	// a ruin has no interior: the Hub's ruined Storm Houses have no stairs up in the original (STORM_HOUSE_INTERIOR_LIVE.md "Notes for the bake"); its debris is the shell's `destroyed mesh`
 			{
 				rs.collectAll(*building, kworld::PartStage::Interior, 1, hashString(p.instanceID), (float)p.x, (float)p.z, chosen);
 				rs.collectAll(*building, kworld::PartStage::InteriorMask, 2, hashString(p.instanceID), (float)p.x, (float)p.z, chosen);
+				hasMask = std::any_of(chosen.begin() + (ptrdiff_t)shellParts, chosen.end(), [&](uint32_t id) { return set.parts[id].kind == 2; });
 			}
 			const bool wasRuined = rs.ruined;
 			rs.ruined = false;
@@ -751,6 +1315,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 			const uint64_t cageKey = kworld::doorKey(kworld::placementId(p));
 			if (rs.isCage(*building)) { b.cageKey = cageKey; b.cageName = b.nameId; set.cageSlots[cageKey]++; }
 			const uint32_t index = (uint32_t)set.instances.size();
+			seen.push_back({ &p, index, hasMask });
 			const uint64_t key = kworld::doorKey(kworld::placementId(p));	// the wire's `building` for its doors, characters and layout containers
 			set.cells[kworld::zoneIndexOf(kworld::zoneCellOf(p.x, p.z))].push_back(index);
 			set.byKey[key] = index;
@@ -860,6 +1425,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 			rs.addPart(*platform, *platform, 0, chosen);
 			if (!chosen.empty()) { set.editorPlatformRef = (int)set.partRefs.size(); set.partRefs.push_back(chosen[0]); }
 		}
+		clipInteriors(set, gd, dataDir, seen);
 		const size_t buildingInstances = set.instances.size() + set.meshless.size() - set.furnitureInstances - set.doorInstances;
 		if (features) { addFeatures(set, gd, terrain, dataDir); }
 		for (BuildingInstance& f : set.meshless) { set.instances.push_back(std::move(f)); }
@@ -877,6 +1443,8 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 		set.report = buf;
 		snprintf(buf, sizeof buf, "; interiors: %zu interior/mask part uses, %zu buildings with floors, %zu layout placements (%zu joined, %zu without a collection), %zu exterior layouts (%zu joined), %zu ruined placements, %zu furniture instances (%zu without mesh parts), %zu door leaves, layouts and layout names read in %.0f ms",
 			set.interiorPartUses, set.floorable.size(), set.layoutPlacements, set.layoutJoined, set.layoutMissing, set.exteriorPlacements, set.exteriorJoined, set.ruinedPlacements, set.furnitureInstances, set.furnitureNoGeometry, set.doorInstances, set.interiorLoadMs);
+		set.report += buf;
+		snprintf(buf, sizeof buf, "; interior-mask clip: %zu (mask building, other building) pairs by drawn mesh, %zu buildings get clipped part copies, %.0f ms", set.clipPairs, set.clipInstances, set.clipMs);
 		set.report += buf;
 	}
 	catch (const std::exception& e) { set = BuildingSet(); set.report = std::string("building load failed: ") + e.what(); }

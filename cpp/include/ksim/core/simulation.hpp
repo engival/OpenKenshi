@@ -152,6 +152,9 @@ struct WorldRuntime
 		std::uint64_t blockedUntil = 0;
 		std::uint32_t legs = 0; // legs planned so far (a clamp or a marker each)
 		std::uint32_t clamps = 0; // of them, clamped at a zone exit
+		std::uint32_t shutTries = 0; // re-plans after the walker's route was abandoned as shut, since it last made 300 u of progress
+		double shutX = 0.0; // where the last one was
+		double shutZ = 0.0;
 		double scale = 0.0; // road look-ahead radius in road widths (0 = the exe's marker-by-marker rule); set at the order's start
 		double lookR = 0.0; // look-ahead radius R in u for this order (scale x the route's median road width)
 		double radius = 0.0; // the look-ahead radius R of the leg being walked (xz u); 0 = exe rule

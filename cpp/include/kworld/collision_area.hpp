@@ -5,6 +5,7 @@
 
 #include "kworld/collision.hpp"
 #include "kworld/coords.hpp"
+#include "kworld/made_wall.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -59,7 +60,13 @@ struct AreaGeometry
 	// Map features' collision (kenshi-k16.7.194), Walkable and unfilled. Not in flatShapes() nor areaDigest(): the Recast bake and its
 	// cache key stay as they were; knav::ground reads it.
 	std::shared_ptr<const std::vector<WorldShape>> features;
+	// The made walls with a piece in the gathered cells (docs/MADE_WALL.md), in world coordinates. A building of `buildings` that a wall
+	// replaces (replacedByMadeWall) is still listed: the ground bake leaves it out and takes the wall's strip and boxes.
+	std::vector<std::shared_ptr<const MadeWall>> madeWalls;
 	CollisionCoverage coverage;
+
+	// The placed block is one a made wall of this area stands in for.
+	bool replacedByMadeWall(const PlacedInstance& placed) const;
 
 	// Every shape, buildings in id order then foliage: the order NavWorld rebuilds in.
 	std::vector<WorldShape> flatShapes() const;

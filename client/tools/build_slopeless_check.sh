@@ -23,6 +23,10 @@ for f in "$REAL"/*; do ln -s "$f" "$INST/Kenshi/data/$(basename "$f")"; done	# t
 for f in "$(dirname "$REAL")"/*; do case "$(basename "$f")" in data|mods) ;; *) ln -s "$f" "$INST/Kenshi/$(basename "$f")" ;; esac; done	# the install root's files (resources.cfg, ...) by link
 cp -r "$MODDIR" "$INST/Kenshi/mods/Slopeless"
 printf 'gamedata.base\nNewwworld.mod\nDialogue.mod\nrebirth.mod\nSlopeless.mod\n' > "$INST/mods.list"	# the four shipped files, then the mod; resolveLoadOrder finds it in <install>/mods/*/ (the data dir's parent)
+# The Slopeless data is not the tree the shared nav cache was baked for (all 4096 zones missing = the server refuses to start), so the server holds only
+# the zones the check visits (--nav-zones 17,30,21,33, zone cells: the slope spot (18,31) and the Hub (20,32)); it bakes them itself into its own
+# per-data-tree cache (~/.cache/kenshi-sim/navmesh/w162_*_<tree>), which the next run reuses (kenshi-k16.2.560). Needs a KSIM_DEV server (shared_server.sh's is).
+NAVZ=(--server-arg --nav-zones --server-arg 17,30,21,33)
 fail=0
 for leg in vanilla slopeless; do
 	MODARG=(); SRVARG=(); DATAARG=(--data "$INST/Kenshi/data")
@@ -45,7 +49,7 @@ for leg in vanilla slopeless; do
 590 build cancel
 620 quit
 EOS
-	HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} ${SRVARG[@]+"${SRVARG[@]}"} --server-arg --data --server-arg "$INST/Kenshi/data" --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure "${DATAARG[@]}" ${MODARG[@]+"${MODARG[@]}"} --script "$OUT/script_$leg.txt" > "$OUT/run_$leg.log" 2>&1 || true
+	HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} ${SRVARG[@]+"${SRVARG[@]}"} "${NAVZ[@]}" --server-arg --data --server-arg "$INST/Kenshi/data" --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure "${DATAARG[@]}" ${MODARG[@]+"${MODARG[@]}"} --script "$OUT/script_$leg.txt" > "$OUT/run_$leg.log" 2>&1 || true
 	grep -E '^(build:|kclient: mod)' "$OUT/run_$leg.log" > "$OUT/build_$leg.txt" || true
 	echo "== $leg"; cat "$OUT/build_$leg.txt"
 done

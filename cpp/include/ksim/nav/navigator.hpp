@@ -63,6 +63,8 @@ struct Route
 	// The check that refused it, for the server log (a literal; empty when found or when no check named itself): which of
 	// "no poly near the goal", "goal in another island", "search closed", "out of nodes" ... (kenshi-k16.6.260).
 	std::string_view check{};
+	// The search hit its node pool before it reached the goal (the goal may be reachable): a far goal is then walked by legs (routeFarFrom, kenshi-k16.6.615).
+	bool outOfNodes = false;
 	// A search with a body radius failed and the radius-0 search fails too (the bare mesh does not reach the goal): no retry at 0 helps.
 	bool plainFailed = false;
 	// Walkable ground, start to end. The first point is the walkable point
@@ -343,6 +345,9 @@ public:
 	bool zoneLoaded(kworld::ZoneCell zone) const;
 	// True when the goal lies in another zone than (fromX, fromZ) and that zone is not loaded: routeFarFrom clamps it.
 	bool farGoal(double fromX, double fromZ, double toX, double toZ) const;
+	// True when a plain route from (fromX, fromZ) to the goal may not fit one search: another zone, even a loaded one (a 26 ku walk runs the node pool dry).
+	// routeFarFrom tries the plain route first and clamps only on OutOfNodes.
+	bool otherZone(double fromX, double fromZ, double toX, double toZ) const;
 	// kZoneMargin: the loaded zone's box is grown by this (the exe's navsys+0x1d4, value not read: ours).
 	static constexpr double kZoneMargin = 50.0;
 	// routeFrom, except that a far goal is replaced by the exit of the walker's zone along the line walker -> goal (box grown by kZoneMargin, snapped

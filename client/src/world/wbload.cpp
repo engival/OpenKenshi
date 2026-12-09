@@ -415,12 +415,12 @@ void WorldBuildings::setProps(const std::vector<Prop>& props)
 
 // ---- workers ----
 
-void WorldBuildings::queue(bool isMesh, int id, const std::string& path, float prio)
+void WorldBuildings::queue(bool isMesh, int id, const std::string& path, float prio, std::shared_ptr<const MeshClip> clip)
 {
 	outstanding_++;
 	{
 		std::lock_guard<std::mutex> lk(mu_);
-		jobs_.push_back({ isMesh, id, path, prio });
+		jobs_.push_back({ isMesh, id, path, prio, std::move(clip) });
 	}
 	jobCv_.notify_one();
 }
@@ -491,15 +491,16 @@ static void uvTangents(const ogre::Geometry& g, const std::vector<uint32_t>& tri
 	}
 }
 
-bool WorldBuildings::decodeMesh(const std::string& path, MeshCpu& out)
+bool WorldBuildings::decodeMesh(const std::string& path, MeshCpu& out, const MeshClip* clip)
 {
 	ogre::Mesh mesh;
 	std::string err;
+	bool cut = false;
 	if (!ogre::load(path, mesh, err) || !mesh.vertexBounds(out.bmin, out.bmax)) { return false; }
 	for (const ogre::Submesh& sm : mesh.submeshes)
 	{
 		const ogre::Geometry& g = mesh.geometry(sm);
-		const std::vector<uint32_t> tris = sm.triangleList();
+		std::vector<uint32_t> tris = sm.triangleList();
 		if (tris.empty() || g.count == 0) { continue; }
 		std::vector<float> normals = g.normal;
 		if (normals.empty())	// area-weighted vertex normals
@@ -540,12 +541,39 @@ bool WorldBuildings::decodeMesh(const std::string& path, MeshCpu& out)
 			memcpy(v + 8, g.colour.empty() ? white : &g.colour[(size_t)i * 4], 4);
 			memcpy(v + 9, &tangents[(size_t)i * 4], 16);
 		}
+		if (clip)	// the interior-mask hulls of other buildings (kenshi-k16.2.565): this submesh's own vertices and triangles, cut
+		{
+			std::vector<float> block(out.verts.begin() + (ptrdiff_t)s.firstVertex * kVertexFloats, out.verts.end());
+			std::vector<uint32_t> local = tris;
+			if (clipTriangles(*clip, kVertexFloats, block, local))
+			{
+				out.verts.resize((size_t)s.firstVertex * kVertexFloats);
+				out.verts.insert(out.verts.end(), block.begin(), block.end());
+				tris = std::move(local);
+				s.indexCount = (int)tris.size();
+				cut = true;
+				if (clipLog()) { fprintf(stderr, "interior-clip: cut %s submesh %s: %zu triangles left\n", path.c_str(), sm.material.c_str(), tris.size() / 3); }
+			}
+			if (tris.empty()) { out.verts.resize((size_t)s.firstVertex * kVertexFloats); continue; }
+		}
 		out.hasColour = out.hasColour || !g.colour.empty();
 		out.indices.insert(out.indices.end(), tris.begin(), tris.end());
 		// render.open_windows: the submesh's small detached islands (a window barrier is a 2-triangle quad welded to nothing else)
 		if (openwindows::isPanePath(path)) { s.islands.push_back(openwindows::whole(out.verts, kVertexFloats, out.indices, (uint32_t)s.firstIndex, (uint32_t)s.indexCount)); }
 		else { s.islands = openwindows::find(out.verts, kVertexFloats, out.indices, (uint32_t)s.firstIndex, (uint32_t)s.indexCount); }
 		out.subs.push_back(s);
+	}
+	if (cut)	// the bounds follow what is left
+	{
+		for (int a = 0; a < 3; a++) { out.bmin[a] = 1e30f; out.bmax[a] = -1e30f; }
+		for (const Sub& sb : out.subs)
+		{
+			for (int i = 0; i < sb.indexCount; i++)
+			{
+				const float* v = &out.verts[((size_t)sb.firstVertex + out.indices[(size_t)sb.firstIndex + i]) * kVertexFloats];
+				for (int a = 0; a < 3; a++) { out.bmin[a] = std::min(out.bmin[a], v[a]); out.bmax[a] = std::max(out.bmax[a], v[a]); }
+			}
+		}
 	}
 	return !out.subs.empty();
 }
@@ -646,7 +674,7 @@ void WorldBuildings::worker()
 		}
 		const auto decode0 = std::chrono::steady_clock::now();
 #endif
-		r.ok = job.isMesh ? decodeMesh(job.path, r.mesh) : dds_load(job.path, r.tex, err);
+		r.ok = job.isMesh ? decodeMesh(job.path, r.mesh, job.clip.get()) : dds_load(job.path, r.tex, err);
 #ifdef KCLIENT_DEV_TOOLS
 		r.decodeS = std::chrono::duration<double>(std::chrono::steady_clock::now() - decode0).count();
 		const auto pick0 = std::chrono::steady_clock::now();
@@ -949,6 +977,44 @@ int WorldBuildings::meshFor(const std::string& recordPath)
 	return it->second;
 }
 
+int WorldBuildings::clippedMeshFor(const std::string& recordPath, uint32_t pid, std::shared_ptr<const MeshClip> clip)
+{
+	const std::string file = res_->locate(recordPath);
+	if (file.empty()) { return -1; }
+	meshes_.emplace_back();
+	meshes_.back().file = file;
+	meshes_.back().path = file + "#clip" + std::to_string(pid);	// its own key: pickTris_ and the logs are by path
+	meshes_.back().clip = std::move(clip);
+	return (int)meshes_.size() - 1;
+}
+
+// The hulls of a clipped part in its mesh frame. A world point w is m -> Pos + R (scale * stretch * (m + off)), so a plane n . w <= d becomes n' . m <= d' with
+// n'_a = scale * stretch_a * (R^T n)_a and d' = d - n . Pos - n' . off.
+std::shared_ptr<const MeshClip> WorldBuildings::clipOf(uint32_t pid) const
+{
+	const BuildingPartDef& def = data_.parts[pid];
+	const BuildingInstance& b = data_.instances[def.clipInstance];
+	double off[3];
+	toMesh(offsetFrame, def.offset, off);
+	auto out = std::make_shared<MeshClip>();
+	for (const uint32_t h : data_.clipSets[(size_t)def.clipSet])
+	{
+		std::vector<std::array<float, 4>> planes;
+		for (const std::array<float, 4>& pl : data_.clipHulls[h])
+		{
+			const double n[3] = { pl[0], pl[1], pl[2] };
+			const float conj[4] = { b.qw, -b.qx, -b.qy, -b.qz };
+			double r[3];
+			rotate(conj, n, r);
+			double q[3], d = pl[3] - (n[0] * b.x + n[1] * b.y + n[2] * b.z);
+			for (int a = 0; a < 3; a++) { q[a] = (double)b.scale * b.stretch[a] * r[a]; d -= q[a] * off[a]; }
+			planes.push_back({ (float)q[0], (float)q[1], (float)q[2], (float)d });
+		}
+		out->hulls.push_back(std::move(planes));
+	}
+	return out;
+}
+
 int WorldBuildings::textureFor(const std::string& file)
 {
 	auto [it, fresh] = texIds_.emplace(file, (int)textures_.size());
@@ -996,7 +1062,7 @@ void WorldBuildings::ensurePart(uint32_t pid)
 	const BuildingPartDef& def = data_.parts[pid];
 	if (rt.mesh == -2)
 	{
-		rt.mesh = def.marker && hideMarkers ? -1 : meshFor(def.mesh);
+		rt.mesh = def.marker && hideMarkers ? -1 : def.clipSet >= 0 ? clippedMeshFor(def.mesh, pid, clipOf(pid)) : meshFor(def.mesh);
 		if (rt.mesh >= 0)
 		{
 			if (meshParts_.size() < meshes_.size()) { meshParts_.resize(meshes_.size()); }
@@ -1016,7 +1082,7 @@ void WorldBuildings::ensurePart(uint32_t pid)
 	{
 		m.state = Loading;
 		holdMoved(m, forcePrio_ >= 0);	// every mesh state move bumps it (bedRay's memo, kenshi-k16.2.205.12.111)
-		queue(true, rt.mesh, m.path, partPrio(pid));
+		queue(true, rt.mesh, m.file.empty() ? m.path : m.file, partPrio(pid), m.clip);
 	}
 	if (m.state == Failed) { rt.openDone = true; return; }	// nothing to classify (and the bake's render.open_windows gate must not wait for it)
 	if (m.state != Ready) { return; }

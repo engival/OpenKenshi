@@ -3854,6 +3854,30 @@ struct CombatArena::Ctx
 				}
 			}
 		}
+		// A walker off the leg's level (stood on the floor beside or under a stair it was meant to climb: the funnel's corner is the stair's top, and
+		// the slide leaves a stair for the floor poly under its edge) goes back to the leg's start, which is on its own level, and climbs from the
+		// route line again, instead of walking the floor to the corner (kenshi-ey2r5: a bar patron seated on the floor below its chair).
+		if (pw && !cornerGoal && f.routeNext > 0 && f.routeNext < f.route.size())
+		{
+			const state::RoutePoint& legStart = f.route[f.routeNext - 1];
+			const state::RoutePoint& legEnd = f.route[f.routeNext];
+			const double legX = legEnd.x - legStart.x;
+			const double legZ = legEnd.z - legStart.z;
+			const double legLen2 = legX * legX + legZ * legZ;
+			const double along = legLen2 > 1.0e-9 ? std::clamp(((f.x - legStart.x) * legX + (f.z - legStart.z) * legZ) / legLen2, 0.0, 1.0) : 1.0;
+			const double legY = legStart.y + (legEnd.y - legStart.y) * along;
+			// Only where the mesh has a surface at the leg's level here, other than the one the walker stands on (a stair over a floor): a walker on a sloped
+			// surface that departs from the leg's straight line has no such surface, and the retreat would stall a road walk (kenshi-dg8rp, ksim_road_route).
+			if (std::fabs(f.y - legY) > kOffSurface + 0.1 * std::sqrt(legLen2)
+				&& std::fabs(f.y - legStart.y) <= kOffSurface && std::hypot(f.x - legStart.x, f.z - legStart.z) > 2.0
+				&& nav() != nullptr && nav()->walker().snap({f.x, legY, f.z}, 1.5, nullptr, 4.0).has_value())
+			{
+				cornerX = legStart.x;
+				cornerZ = legStart.z;
+				brakeToX = cornerX - f.x;
+				brakeToZ = cornerZ - f.z;
+			}
+		}
 		// A fighter its squadmates follow walks at the group's pace, not the gait's top speed: the carry gives a world squad's
 		// leader a short route every step, so at the top speed it would reach each carrot and stand until the next step.
 		const bool paced = !f.playerControlled && isFollowed(m.id);

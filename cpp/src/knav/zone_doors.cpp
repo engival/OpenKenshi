@@ -1265,15 +1265,6 @@ std::size_t cutDoorRect(native::Mesh& world, DoorRing& d, std::array<std::size_t
 
 } // namespace
 
-// TRIAL, off by default (KSIM_NAV_SPECIAL_RUINS=1): the special cases also on RUINED placements. Parked (user 2026-12-08: "should we step back and
-// put "ruins" in its own class of generator, and focus on getting the rest of our new generator merged first?"): a ruin is not a building with
-// crumbled walls (this one is all outdoors, the ground lies over half its floor), so it wants a generator of its own. Not for the merge.
-static bool specialRuinsOn()
-{
-	static const bool on = std::getenv("KSIM_NAV_SPECIAL_RUINS") != nullptr && std::atoi(std::getenv("KSIM_NAV_SPECIAL_RUINS")) != 0;
-	return on;
-}
-
 // The special cases, by BUILDING record id (PlacedInstance::buildingID). `sides`: how many edges a full circle of the ring gets.
 struct SpecialRing
 {
@@ -1290,9 +1281,8 @@ const SpecialRing kSpecialRings[] = {
 
 std::optional<RingWall> specialRingWall(const kworld::AreaBuilding& building)
 {
-	static const bool on = std::getenv("KSIM_NAV_SPECIAL") == nullptr || std::atoi(std::getenv("KSIM_NAV_SPECIAL")) != 0; // on; =0 for the plain generator
-	static const bool log = std::getenv("KSIM_NAV_SPECIAL_LOG") != nullptr;
-	if (!on || !building.localShapes)
+	static const bool log = KSIM_DEV && std::getenv("KSIM_NAV_SPECIAL_LOG") != nullptr;	// debug output only, a dev build's
+	if (!building.localShapes)
 		return std::nullopt;
 	const SpecialRing* entry = nullptr;
 	for (const SpecialRing& one : kSpecialRings)
@@ -1303,7 +1293,7 @@ std::optional<RingWall> specialRingWall(const kworld::AreaBuilding& building)
 		hasDoor = hasDoor || shape.use == kworld::NavUse::Door;
 	if (log && hasDoor)
 		std::fprintf(stderr, "special: building %s is record %s%s\n", building.id.c_str(), building.placed.buildingID.c_str(), entry != nullptr ? " (ring wall)" : "");
-	if (entry == nullptr || (building.nav.ruined && !specialRuinsOn()))
+	if (entry == nullptr || building.nav.ruined)
 		return std::nullopt;
 	// the centre: the hub of the floor's fan, the vertex most triangles of a ground-floor walkable shape share
 	std::array<double, 2> centre{};
@@ -1397,10 +1387,9 @@ const SpecialUpper kSpecialUppers[] = {
 
 std::vector<UpperRing> specialUpperRings(const kworld::AreaBuilding& building)
 {
-	static const bool on = std::getenv("KSIM_NAV_SPECIAL") == nullptr || std::atoi(std::getenv("KSIM_NAV_SPECIAL")) != 0; // on; =0 for the plain generator
-	static const bool log = std::getenv("KSIM_NAV_SPECIAL_LOG") != nullptr;
+	static const bool log = KSIM_DEV && std::getenv("KSIM_NAV_SPECIAL_LOG") != nullptr;	// debug output only, a dev build's
 	std::vector<UpperRing> rings;
-	if (!on || !building.localShapes || building.nav.ruined)
+	if (!building.localShapes || building.nav.ruined)
 		return rings;
 	constexpr double kTau = 6.283185307179586;
 	for (const SpecialUpper& entry : kSpecialUppers)
@@ -1562,9 +1551,8 @@ std::vector<kworld::WorldShape> specialShapes(const kworld::AreaBuilding& buildi
 {
 	if (madeRamp != nullptr)
 		*madeRamp = static_cast<std::size_t>(-1);
-	static const bool on = std::getenv("KSIM_NAV_SPECIAL") == nullptr || std::atoi(std::getenv("KSIM_NAV_SPECIAL")) != 0; // on; =0 for the plain generator
-	static const bool log = std::getenv("KSIM_NAV_SPECIAL_LOG") != nullptr;
-	if (!on || !building.localShapes || (building.nav.ruined && !specialRuinsOn()))
+	static const bool log = KSIM_DEV && std::getenv("KSIM_NAV_SPECIAL_LOG") != nullptr;	// debug output only, a dev build's
+	if (!building.localShapes || building.nav.ruined)
 		return {};
 	const SpecialShapes* entry = nullptr;
 	for (const SpecialShapes& one : kSpecialShapes)
@@ -1982,131 +1970,9 @@ std::vector<kworld::WorldShape> specialShapes(const kworld::AreaBuilding& buildi
 				std::fprintf(stderr, "special: %s %s: first floor deck replaced, %.3f .. %.3f u at %.3f (the data's reached %.3f)\n", entry->what, building.id.c_str(), rNear, rOut, y, rFar);
 		}
 	}
-	// A ruin (user 2026-12-08: "eliminate the default navmesh-from-collision step entirely. Just generate the ring, and the inside circle... then use
-	// the 'ruin mesh' to cut the inside circle apart"): of the building's own collision only the destroyed boundary stays, a cutter; the made deck
-	// (one disc: the ring and the inside circle) and the made ramp are all that is walked on. The emptied shapes keep their places in the list.
-	if (changed && building.nav.ruined)
-	{
-		std::size_t emptied = 0, boundaries = 0;
-		for (std::size_t s = 0; s < shapes.size(); ++s)
-		{
-			boundaries += shapes[s].boundary;
-			if (s == plateAt || s == rampAt || shapes[s].boundary || shapes[s].use == kworld::NavUse::Door)
-				continue;
-			shapes[s].vertices.clear();
-			shapes[s].indices.clear();
-			++emptied;
-		}
-		if (log)
-			std::fprintf(stderr, "special: %s %s: a ruin, %zu of %zu shapes left out, %zu boundary shapes cut the inside\n", entry->what, building.id.c_str(), emptied, shapes.size(), boundaries);
-	}
 	if (!changed)
 		shapes.clear();
 	return shapes;
-}
-
-// A special-case ruin's destroyed boundary read as outlines (user 2026-12-08: "use the 'ruin mesh' to cut the inside circle apart"). The boundary is
-// vertical sheets only: closed loops round the debris, and one open line round the floor that is left, its two ends at the doorway. The generator's
-// own rule only reads a closed ring off it (surfgen.cpp boundaryRing) and cuts no floor by it. Here the sheets' plan edges are chained: each closed
-// chain is a debris outline; the open chain that holds the building's origin once closed across its ends (the exe seeds a ruin's interior under the
-// origin, rwh.360) is the floor's outline. Nothing found: both empty, and the caller cuts nothing.
-RuinOutlines specialRuinOutlines(const kworld::AreaBuilding& building)
-{
-	static const bool on = std::getenv("KSIM_NAV_SPECIAL") == nullptr || std::atoi(std::getenv("KSIM_NAV_SPECIAL")) != 0; // on; =0 for the plain generator
-	static const bool log = std::getenv("KSIM_NAV_SPECIAL_LOG") != nullptr;
-	RuinOutlines out;
-	if (!on || !specialRuinsOn() || !building.localShapes || !building.nav.ruined)
-		return out;
-	const SpecialShapes* entry = nullptr;
-	for (const SpecialShapes& one : kSpecialShapes)
-		if (building.placed.buildingID == one.building)
-			entry = &one;
-	if (entry == nullptr)
-		return out;
-	// plan points welded to 1/100 u; each plan edge once
-	using Key = std::pair<long, long>;
-	std::map<Key, std::array<double, 2>> at;
-	std::map<Key, std::set<Key>> next;
-	for (const kworld::WorldShape& shape : *building.localShapes)
-		if (shape.boundary)
-			for (std::size_t t = 0; t + 2 < shape.indices.size(); t += 3)
-				for (int k = 0; k < 3; ++k)
-				{
-					const std::size_t i = 3 * shape.indices[t + k], j = 3 * shape.indices[t + (k + 1) % 3];
-					const Key a{ std::lround(shape.vertices[i] * 100.0), std::lround(shape.vertices[i + 2] * 100.0) }, b{ std::lround(shape.vertices[j] * 100.0), std::lround(shape.vertices[j + 2] * 100.0) };
-					if (a == b)
-						continue;
-					at[a] = { shape.vertices[i], shape.vertices[i + 2] };
-					at[b] = { shape.vertices[j], shape.vertices[j + 2] };
-					next[a].insert(b);
-					next[b].insert(a);
-				}
-	const auto holds = [](const std::vector<std::array<double, 2>>& ring, double x, double z)
-	{
-		bool in = false;
-		for (std::size_t k = 0, n = ring.size(); k < n; ++k)
-		{
-			const std::array<double, 2>& a = ring[k], & b = ring[(k + 1) % n];
-			if ((a[1] > z) != (b[1] > z) && x < a[0] + (z - a[1]) * (b[0] - a[0]) / (b[1] - a[1]))
-				in = !in;
-		}
-		return in;
-	};
-	std::set<Key> done;
-	std::size_t open = 0, forked = 0;
-	const auto walk = [&](Key from)
-	{
-		std::vector<std::array<double, 2>> chain;
-		Key before = from, here = from;
-		bool closed = false;
-		for (;;)
-		{
-			done.insert(here);
-			chain.push_back(at[here]);
-			Key to = here;
-			for (const Key& n : next[here])
-				if (n != before && (!done.count(n) || (n == from && chain.size() > 2)))
-				{
-					to = n;
-					break;
-				}
-			if (to == here)
-				break;
-			if (to == from)
-			{
-				closed = true;
-				break;
-			}
-			before = here;
-			here = to;
-		}
-		return std::pair{ chain, closed };
-	};
-	for (const auto& [key, others] : next)
-		forked += others.size() > 2;
-	// open chains first, from their ends; what is left is closed loops
-	for (const auto& [key, others] : next)
-		if (others.size() == 1 && !done.count(key))
-		{
-			auto [chain, closed] = walk(key);
-			++open;
-			if (chain.size() >= 3 && out.floor.empty() && holds(chain, 0.0, 0.0))
-				out.floor = std::move(chain);
-		}
-	for (const auto& [key, others] : next)
-		if (!done.count(key))
-		{
-			auto [chain, closed] = walk(key);
-			if (chain.size() >= 3)
-				out.debris.push_back(std::move(chain));
-		}
-	// a junction is a boundary this rule does not read: cut nothing
-	if (forked != 0)
-		out = {};
-	if (log)
-		std::fprintf(stderr, "special: %s %s: ruin boundary, %zu points, %zu open lines, %zu junctions: floor outline of %zu points, %zu debris loops\n", entry->what, building.id.c_str(), at.size(), open, forked,
-			out.floor.size(), out.debris.size());
-	return out;
 }
 
 // The same building's shapes for the ground's cutters, in the world: the placed ones, the ramp replaced by the made one as a solid (its two polygons
@@ -2396,10 +2262,10 @@ std::set<std::uint64_t> cutSlabDoors(native::Mesh& world, std::vector<GeneratedB
 				}
 				// The eater (user 2026-12-07, kenshi-ffmi.75: "when you cut out a door, auto-extend the small edges of the cutout by a very small amount
 				// (1 u?), and use that as an "eater", it destroys navmesh in that extension"): past each short end of the face, between the lines of its
-				// long sides, the floor goes for 1 u (KSIM_NAV_DOOR_EAT gives another length, 0 is off). What it removes is the sliver that hooks round a
+				// long sides, the floor goes for 1 u. What it removes is the sliver that hooks round a
 				// jamb and joins the two sides of the wall beside the door (35,10/6: a 0.14 u edge round the face's end).
-				static const double eat = std::getenv("KSIM_NAV_DOOR_EAT") != nullptr ? std::atof(std::getenv("KSIM_NAV_DOOR_EAT")) : 1.0;
-				if (eat > 0.0 && d.ring.size() == 4)
+				constexpr double eat = 1.0;
+				if (d.ring.size() == 4)
 				{
 					double cx = 0, cz = 0;
 					for (const auto& p : d.ring)

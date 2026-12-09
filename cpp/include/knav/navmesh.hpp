@@ -477,6 +477,9 @@ private:
 	bool standsOnLocked(const Point& point, const Point& halfExtents, DoorKey& door) const;
 	// A route / slide from a locked door's leaf walks as if through locks, kept only when it passes no OTHER locked door.
 	bool passesOtherLocked(const std::vector<DoorKey>& doors, DoorKey held) const;
+	// A route off the side of the locked leaf `held` that `from` stands on: a short step to ground beside it, then the route as normal (locks kept).
+	bool leaveSideways(const Point& from, const Point& to, const Point& halfExtents, const TravelFilter& travel, const TravelFilter& leave,
+		DoorKey held, PathResult& best) const;
 	PathResult findPathFrom(const Point& from, const Point& to, const Point& halfExtents, const TravelFilter& travel) const;
 
 	// findPath without the door pass (a leg of a door route plans with this); `snappedStart` gets the start on the mesh before the clearance refit and push.

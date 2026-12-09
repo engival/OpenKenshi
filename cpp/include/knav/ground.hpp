@@ -28,6 +28,7 @@
 // footprints, which bound the walkable faces: every collision object stays within 2 x 2 (the widest is 6.6 k, Bones_Town_Ribs). The only
 // 3 x 2 object is render-only (the Ashland Skylink). Code may rely on the rule. A mod that breaks it is to be refused at the bake, not
 // handled (the check, on walkable faces: kenshi-k16.7.226).
+#include <tuple>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -80,6 +81,8 @@ struct Cutter
 	// Set, the cutter has no triangles: a ground piece whose centre lies inside the hull (+-0.1 u, no height window) is dropped, whatever its
 	// height over the ground; `min` / `max` are the hull's box.
 	std::shared_ptr<const std::vector<std::array<float, 4>>> carve;
+	// The same building's interior space by its mask parts (kworld::interiorMaskVolumes), what the interior cull tests against (kenshi-k16.7.585).
+	std::shared_ptr<const kworld::InteriorMaskVolumes> maskParts;
 	// An interior's floor (interiorFloorCutter): its doorway edges (`linked`, no face across). The ground this cutter leaves beside one is that edge's other side (the
 	// world ring's vertices are the interior's own, rwh.383), so the ground's border vertices on it stay through the simplifier as a top's seam does.
 	std::vector<std::array<std::array<double, 3>, 2>> outline;
@@ -233,6 +236,13 @@ native::Mesh generate(const Grid& grid, const std::vector<std::array<double, 2>>
 // wall is its top cutter's; a ground face's wall is the cutter whose span takes the ground out just beyond it, else the terrain's.
 // `owner` (optional): per edge, the index in `cutters` of the one that decided it, -1 for the terrain's.
 std::vector<Material> wallMaterials(const native::Mesh& m, const std::vector<Cutter>& cutters, const Params& params, std::vector<int>* owner = nullptr);
+
+// A made wall's strip (label wallstrip, docs/MADE_WALL.md) gives way to another walkable top a little over it. The strip is prebuilt and joins no
+// group; a walkable solid cuts a top only where it rises over 2 u (kTopMergeHeight), and the wall's own boxes cut the tops under the strip, so a
+// placed piece's top or a building's zone side from 0.01 to 2 u over the strip lay double on it (the Hub: the wall's end under the top of
+// 20,32/4400-Newwworld-INGAME, 2.5 u2, 0.04 u apart). There the other top is the walkway and the strip's part under it is taken out. Call it once
+// the zone sides are among the cutters.
+void wallStripsGiveWay(std::vector<Cutter>& cutters);
 
 // A surfgen zone-side mesh (surfgen::Side::Zone, world coordinates) as a prebuilt top cutter: the faces fanned into up-facing triangles, the
 // `linked` boundary edges (the seam to the interior) as `seam`.
@@ -433,6 +443,8 @@ SurroundedStats removeSurroundedVertices(native::Mesh& m, const SurroundedParams
 struct CutterCounts
 {
 	std::size_t buildingShapes = 0, maskShapes = 0, foliage = 0, features = 0, doorsSkipped = 0;
+	std::size_t cullTris = 0, cullSolids = 0;	// upward triangles of another building's solids cut inside an interior mask hull, and the solids hit (cuttersOfArea)
+	std::vector<std::tuple<std::string, std::string, std::size_t>> culled;	// per cut solid: its label, the building whose hull cut it, the triangles
 	std::size_t lowWalkable = 0;	// walkable foliage within the climb of the terrain: left to the ground (cuttersOfArea)
 };
 

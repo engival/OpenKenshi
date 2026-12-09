@@ -223,6 +223,7 @@ struct GearQueue
 	double sentAt = 0;			// steady seconds (gear_now), for the lost-reply timeout
 	bool awaitVersion = false;	// it was applied; the INVENTORY that carries the new version is not here yet (the next order must wait)
 	double answeredAt = 0;		// when the applied answer came (awaitVersion's watchdog)
+	double sentWall = 0, answeredWall = 0;	// the same instants in wall seconds: the hard cap when the server stalls (kenshi-k16.2.564)
 };
 
 // The camera a save was made from (kenshi-k16.2.134.1): a sidecar beside the client's other per-user files, written when the client issues a save

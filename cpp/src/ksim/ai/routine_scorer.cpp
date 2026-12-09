@@ -2718,6 +2718,11 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 		double x = toX;
 		const std::optional<double> floor = siteFloor(best->y, x, toZ); // none: no floor to stand on, so the snap below is skipped and it stays put
 		double y = floor.value_or(f.y);
+		// A site with no height of its own (a home point, a door step) aims at the terrain, which lies below a building on a slope: the snap then
+		// puts the member outside, on the ground beside the wall (the Hub barman, k16.5.50). A site inside the building the member stands in
+		// keeps the member's own storey.
+		if (!best->y && f.building != 0 && buildingAt(x, f.y, toZ) == f.building)
+			y = f.y;
 		double z = toZ;
 		bool ok = true;
 		if (navigation_ != nullptr)
@@ -3522,6 +3527,12 @@ bool Simulation::seatedAt(std::size_t i, double* faceYaw) const
 	const std::array<double, 2>& seat = seats->second[held.slot];
 	if (std::hypot(f.x - seat[0], f.z - seat[1]) > routines::kSeatTolerance)
 		return false;
+	if (navigation_ != nullptr) // a seat's own storey: the mesh has the floors the pose's y names
+	{
+		const auto poses = residentData_->seatPoses.find(held.object);
+		if (poses != residentData_->seatPoses.end() && held.slot < poses->second.size() && std::fabs(f.y - poses->second[held.slot].y) > routines::kSeatStorey)
+			return false;
+	}
 	if (faceYaw != nullptr)
 	{
 		const auto table = residentData_->tableByKey.find(held.object);

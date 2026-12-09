@@ -184,14 +184,15 @@ echo "build_place_check: furniture classes: inside only '$IN_NAME' $IN_SID, eith
 HEADLESS_TIMEOUT=900 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_furn.txt" > "$OUT/run_furn.log" 2>&1 || true
 grep -E '^build: (dump: open|placed|place refused|check refused)' "$OUT/run_furn.log" > "$OUT/furn.txt" || true
 # sixth run: furniture in a player construction site (build_site: open ground, no town): a Small Shack placed and confirmed, the window opened again, an inside-only piece's ghost
-# over the unfinished site is incomplete_building (the sim's: the host is not complete)
+# over the unfinished site is incomplete_building (the sim's: the host is not complete). The dump waits for the site to be drawn and the sim's check reply,
+# which on the runtime mesh (no bake) arrive after frame 1200 (kenshi-k16.2.558)
 {
 	echo "402 set pos 81780,47150"; echo "403 set alt 200"; echo "404 set yaw 0"; echo "405 set pitch -70"
 	echo "420 build open"; echo "422 build pick Small Shack"; echo "500 mouse pos 640 360"; echo "540 build dump"
 	echo "541 mouse down left"; echo "542 mouse up left"; echo "550 build dump"; echo "560 build confirm"
-	echo "900 build open"; echo "905 build pick $IN_NAME"; echo "940 mouse pos 640 361"; echo "941 mouse pos 640 360"; echo "1200 build dump"; echo "1202 screenshot $OUT/18_site_inside_only.png"
-	echo "1230 build pick $EI_NAME"; echo "1400 build dump"; echo "1402 screenshot $OUT/19_site_either.png"
-	echo "1450 quit"
+	echo "900 build open"; echo "905 build pick $IN_NAME"; echo "940 mouse pos 640 361"; echo "941 mouse pos 640 360"; echo "1350 build dump"; echo "1352 screenshot $OUT/18_site_inside_only.png"
+	echo "1380 build pick $EI_NAME"; echo "1550 build dump"; echo "1552 screenshot $OUT/19_site_either.png"
+	echo "1600 quit"
 } > "$OUT/script_sitefurn.txt"
 HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/build_site.kscen" -- --debug --play build_site --script "$OUT/script_sitefurn.txt" > "$OUT/run_sitefurn.log" 2>&1 || true
 grep -E '^build: (dump: open|placed|place refused|check refused|confirm)' "$OUT/run_sitefurn.log" > "$OUT/sitefurn.txt" || true

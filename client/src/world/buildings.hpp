@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -45,6 +46,8 @@ struct BuildingPartDef
 	// and its parent's), 0..3; 0 is never hidden.
 	int kind = 0;
 	int floor = 0;
+	uint32_t clipInstance = 0;	// with clipSet: the building instance whose part this copy is (the hulls are in world space, the mesh frame is its)
+	int clipSet = -1;	// >= 0: this part is one instance's own copy, its mesh cut at the interior-mask hulls of BuildingSet::clipSets[clipSet] (kenshi-k16.2.565)
 	// The exe's INTERIOR material flag (0x100, kenshi-inspect findings/surface_dust_coat.md): an interior part or an interior-layout furniture piece.
 	// The dust coat takes the weather's `dust inside` (dustAmount.y) for these, not `dust` (objects.hlsl:213-214, k16.2.202.1).
 	bool interior = false;
@@ -148,6 +151,12 @@ struct BuildingSet
 	std::vector<BuildingPartDef> parts;
 	std::vector<BuildingInstance> instances;
 	std::vector<BuildingInstance> meshless;	// layout pieces with no geometry: appended after every drawn instance (loadBuildings), so a drawn instance keeps its index (the lamp variance seed uses it)
+	// Interior-mask hulls (world space planes nx,ny,nz,d; inside n.p <= d, kworld::interiorMaskHull) that another building's art must not reach into: no art inside a
+	// building's interior (user 2026-12-08, kenshi-ffmi.92). clipSets[i]: the hull indices a clipped instance's parts are cut at (BuildingPartDef::clipSet).
+	std::vector<std::vector<std::array<float, 4>>> clipHulls;
+	std::vector<std::vector<uint32_t>> clipSets;
+	size_t clipPairs = 0, clipInstances = 0;
+	double clipMs = 0;
 	std::vector<uint32_t> partRefs;		// indices into parts
 	std::vector<LightDef> lights;		// BuildingPartDef::firstLight
 	std::vector<EffectDef> effects;		// BuildingPartDef::firstEffect; BuildingInstance::firstEffect is the building/feature-level list

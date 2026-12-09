@@ -147,9 +147,6 @@ struct WorldShape
 	// A ruin's `destroyed boundary` mesh (kenshi-k16.7.294): an outline of walls through the floor. A cutter of the interior job only (surfgen; the ground skips it, kenshi-k16.7.373), and the surface
 	// generator keeps a ruin's interior floor inside the outline it closes.
 	bool boundary = false;
-	// A box of a ruin's drawn debris (collision.cpp debrisBoxes, trial KSIM_NAV_RUIN_DEBRIS, kenshi-ffmi.76): an obstacle for surfgen's headroom
-	// cut outside the boundary's ring; the ground skips it.
-	bool debris = false;
 };
 
 // The BUILDING fields that decide how a placement affects the navmesh.
@@ -284,6 +281,21 @@ private:
 // The planes (nx, ny, nz, d; inside: n . p <= d) of the ONE convex hull of every point of the given interior-mask shapes
 // (CollisionLibrary::addInteriorMask): the mask volume of NAVMESH_GENERATOR.md section 0. Empty with fewer than 4 points.
 std::vector<std::array<float, 4>> interiorMaskHull(const std::vector<WorldShape>& mask);
+
+// A building's interior space as its mask PARTS have it: one convex volume per mask shape (the hull of that shape's own points), the union of them.
+// The ONE test of what lies inside a building (kenshi-k16.7.585): the bake's interior cull and the client's art clip both call it. The one hull of
+// all the points (interiorMaskHull, the carver's) reaches into open air between and beside the parts (Holy Farm: a crossbow's leg beside a house).
+struct InteriorMaskVolumes
+{
+	std::vector<std::vector<std::array<float, 4>>> parts; // planes (nx, ny, nz, d; inside: n . p <= d) per part
+};
+InteriorMaskVolumes interiorMaskVolumes(const std::vector<WorldShape>& mask);
+// True when the point lies inside any part's volume, deeper than `margin` units under every one of that part's planes.
+bool insideInteriorMask(const InteriorMaskVolumes& volumes, const std::array<double, 3>& point, double margin = 0.0);
+// Clips one triangle (3 points) against the union: appends to `outside` (triangles, 3 points each) what lies outside every part, and returns
+// true when any of the triangle lay inside (`outside` then holds the remainder, maybe nothing); false: nothing of it is inside, `outside` is untouched.
+bool cutTriangleOutsideInteriorMask(const InteriorMaskVolumes& volumes, const std::array<std::array<double, 3>, 3>& triangle,
+	std::vector<std::array<double, 3>>& outside);
 
 // World placement of one model: pos + R(qw, qx, qy, qz) * (scale * v).
 void placeModel(const CollisionModel& model, const std::array<double, 3>& pos,

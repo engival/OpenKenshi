@@ -817,10 +817,28 @@ namespace
 	// The per-inventory order queue (kenshi-k16.20.14.2). Orders 63-68 carry the INVENTORY version the client last saw, so a second order sent before
 	// the answering INVENTORY is refused `stale`; the queue keeps one in flight per inventory and re-resolves the rest at send time. A lost answer must
 	// not wedge it (a reply comes within a tick; 2 s is noise), and a load / new world clears it.
+	// The wait counts only while the server is ticking (kenshi-k16.2.564): at simspeed 5 on a loaded host the answer can trail the send by
+	// seconds ("server not responding"), and a dropped wait let the sim's late answer go unseen (the order was applied; the next order then went
+	// out with a stale version). A hard wall cap still frees a really lost answer.
 	constexpr double kGearOrderTimeout = 2.0;
+	constexpr double kGearOrderWallCap = 30.0;
 
-	// Steady seconds, for the queue's watchdog.
-	double gear_now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+	double gear_wall() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+	// Live seconds: wall time minus the stretches where the sim's tick has not moved for over 1 s. Advanced once a frame by gear_orders_frame.
+	double g_gearLive = 0;
+	double gear_now() { return g_gearLive; }
+
+	void gear_live_advance()
+	{
+		static double lastWall = 0, tickAt = 0;
+		static uint64_t lastTick = 0;
+		const double w = gear_wall();
+		const uint64_t tick = app.sim.decoder().lastCompleteTick;
+		if (lastWall == 0 || tick != lastTick) { tickAt = w; lastTick = tick; }
+		if (lastWall != 0 && w - tickAt <= 1.0) { g_gearLive += w - lastWall; }	// a server stalled over 1 s does not run the watchdog
+		lastWall = w;
+	}
 
 	// The entry a queued order names, by its record + section + cell: -1 when it is gone or something else is there now.
 	int gear_order_index(const GearOrder& o, const simlink::Inventory& inv)
@@ -919,6 +937,7 @@ namespace
 		q.seq = app.sim.lastSentSeq();
 		q.version = inv ? inv->version : 0;
 		q.sentAt = gear_now();
+		q.sentWall = gear_wall();
 		printf("gear order %u: %s x%u at %u:%u,%u in %llu (seq %u, version %u)\n", o.kind, app.sim.nameOf(o.record, app.chars).c_str(), o.count,
 			o.section, o.x, o.y, (unsigned long long)o.inv, q.seq, q.version);
 		return true;
@@ -968,6 +987,7 @@ void gear_orders_clear()
 // loop's (the original's wordings); only a stale is handled here (re-resolved once with the new version, then a message).
 void gear_orders_frame()
 {
+	gear_live_advance();
 	for (const SimView::OrderAnswer& a : app.sim.takeOrderAnswers())
 	{
 		for (auto& [key, q] : app.gearQueues)
@@ -980,6 +1000,7 @@ void gear_orders_frame()
 				// it with the old version is a guaranteed stale; the burst found this).
 				q.awaitVersion = true;
 				q.answeredAt = gear_now();
+				q.answeredWall = gear_wall();
 				printf("gear order %u applied: %s (inventory %llu)\n", q.current.kind, app.sim.nameOf(q.current.record, app.chars).c_str(), (unsigned long long)key);
 				if (q.current.then) { app.gearFollow.push_back({ *q.current.then, gear_now() }); }
 				break;
@@ -1029,13 +1050,13 @@ void gear_orders_frame()
 		if (q.awaitVersion)
 		{
 			if (inv->version != q.version) { q.awaitVersion = false; }
-			else if (now - q.answeredAt >= kGearOrderTimeout)
+			else if (now - q.answeredAt >= kGearOrderTimeout || gear_wall() - q.answeredWall >= kGearOrderWallCap)
 			{
 				fprintf(stderr, "kclient: gear queue: no INVENTORY version %u after an applied order in %.0f s; going on\n", q.version, now - q.answeredAt);
 				q.awaitVersion = false;
 			}
 		}
-		if (q.flight && now - q.sentAt >= kGearOrderTimeout)	// a lost answer must not wedge the queue
+		if (q.flight && (now - q.sentAt >= kGearOrderTimeout || gear_wall() - q.sentWall >= kGearOrderWallCap))	// a lost answer must not wedge the queue
 		{
 			fprintf(stderr, "kclient: gear queue: no answer for %s in %.0f s; dropped\n", q.current.name.empty() ? "an order" : q.current.name.c_str(), now - q.sentAt);
 			q.flight = false;

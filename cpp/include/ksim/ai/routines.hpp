@@ -82,6 +82,8 @@ inline constexpr double kSeatReach = 20.0;
 // stool under a table edge lies inside the agent-radius margin round the table: the sitter stands at the walkable point nearest it, 0 to 6.1 u
 // off in the Hub bar. UNSURE: the original may walk to a use node and then sit on the seat itself.
 inline constexpr double kSeatTolerance = 8.0;
+// And within this of the seat pose's height: a patron on the floor under its chair's storey (same x, z) is not seated (kenshi-ey2r5). A storey is 60+ u.
+inline constexpr double kSeatStorey = 15.0;
 // A member with no seat stands on a ring of this radius round the table (UNSURE: spaced points, the data gave no seat), past the chairs (8-13 u
 // out). 1.5 put every point under the table, which is cut from the navmesh, so the walks ended together on its rim.
 inline constexpr double kTableRing = 16.0;

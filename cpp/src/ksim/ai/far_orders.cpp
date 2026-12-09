@@ -4,6 +4,7 @@
 // A leg that ends at a road marker is not walked to its end: the exe hands over the next marker when the walker is within the road's width of
 // this one, with a new request from the walker's position (rwh.268; PATH_WALK.md 3d). Within 547.7 u of the true goal the markers are dropped.
 
+#include <cstdio>
 #include "ksim/core/simulation.hpp"
 
 #include "ksim/nav/navigator.hpp"
@@ -20,6 +21,8 @@ namespace {
 constexpr double kLegLookahead = 300.0;
 // A failed goal is not asked for again for this long (addBlockedTarget, move_unreachable.md).
 constexpr double kBlockedSeconds = 20.0;
+constexpr std::uint32_t kShutRetries = 4; // re-plans of a shut route from the same stretch of ground
+constexpr double kShutProgress = 300.0;
 // Legs appended in one tick (short road legs follow each other).
 constexpr int kLegsPerTick = 4;
 // Within this xz distance of the true goal the road route is dropped (300000 u^2, rwh.268).
@@ -244,12 +247,16 @@ bool Simulation::planFarLeg(const state::Fighter& f, FarOrder& order, const knav
 		leg = navigation_->routeFarFrom(from, tx, tz, atGoal ? order.goalY : std::nullopt, false, traveller, true);
 		if (!leg.found || leg.points.empty())
 		{
+			std::fprintf(stderr, "far_leg seq=%u FAIL from=(%.1f %.1f) to=(%.1f %.1f) %s legs=%u clamps=%u\n", order.seq, from.x, from.z, tx, tz,
+				atGoal ? "goal" : "marker", order.legs, order.clamps);
 			if (atGoal)
 				return false;
 			++order.next; // "Skip road node" (14065ffa0): only a failed pather request (status 3) drops a marker; a route that ends short is walked (rwh.394)
 			continue;
 		}
 		++order.legs;
+		std::fprintf(stderr, "far_leg seq=%u from=(%.1f %.1f) end=(%.1f %.1f) goal=(%.1f %.1f) clamped=%d legs=%u\n", order.seq, from.x, from.z,
+			leg.points.back().x, leg.points.back().z, order.goalX, order.goalZ, leg.clamped ? 1 : 0, order.legs);
 		if (leg.clamped)
 			++order.clamps;
 		else if (atGoal)
@@ -367,6 +374,42 @@ void Simulation::stepFarOrders()
 				++it;
 				continue;
 			}
+		}
+		// The walker's route was abandoned as shut (out of re-paths at a corner, "routes blocked"): the order is not over. Plan the next leg from where it
+		// stands, up to kShutRetries times without 300 u of progress; then the order ends and the client sees the clear reason (kClearWayShut). The
+		// walk used to stop here for good (k16.6.897: the Hub's 26 ku move stood 18.8 ku short).
+		if (!ran && !arrived && !order.blocked && f != nullptr && !f->dead && f->route.empty() && f->clearWhy == state::Fighter::kClearWayShut && f->routeSeq == order.seq
+			&& !f->routeChase)
+		{
+			if (std::hypot(order.shutX - f->x, order.shutZ - f->z) > kShutProgress)
+				order.shutTries = 0;
+			order.shutX = f->x;
+			order.shutZ = f->z;
+			Route leg;
+			const bool retry = order.shutTries < kShutRetries && (++order.shutTries, planFarLeg(*f, order, {f->x, f->y, f->z}, leg));
+			std::fprintf(stderr, "far_leg seq=%u SHUT at=(%.1f %.1f) try=%u %s\n", order.seq, f->x, f->z, order.shutTries, retry ? "replanned" : "order ends");
+			if (!retry)
+			{
+				it = farOrders_.erase(it);
+				continue;
+			}
+			std::vector<state::RoutePoint> points;
+			for (std::size_t p = 0; p < leg.points.size(); ++p)
+				points.push_back({leg.points[p].x, leg.heights[p], leg.points[p].z});
+			setRoute(*f, std::move(points), navigation_.get(), body(*f));
+			f->routeSeq = order.seq;
+			f->routeSource = state::Fighter::PlanSource::Order;
+			f->routeChase = false;
+			f->routeApproach = order.done && leg.approach;
+			f->routeMoreLegs = !order.done;
+			f->routeTries = 0;
+			++f->routeVersion;
+			mirrorFighter(it->first);
+			if (order.done)
+				it = farOrders_.erase(it);
+			else
+				++it;
+			continue;
 		}
 		if (!ran && !arrived)
 		{

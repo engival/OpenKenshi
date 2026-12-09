@@ -10,6 +10,7 @@
 #include "kworld/zones.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <deque>
 #include <optional>
 #include <unordered_map>
@@ -109,6 +110,9 @@ struct AreaGatherer::State
 		CollisionCoverage coverage; // what building it added to a gather's coverage
 	};
 	std::unordered_map<std::size_t, BuiltBuilding> buildingCache; // by index in `placed`
+	// The world's made walls (docs/MADE_WALL.md), derived from `placed` at the first gather; a placement added later is not seen.
+	std::once_flag madeWallsOnce;
+	std::unique_ptr<MadeWalls> madeWalls;
 	static constexpr std::size_t kBuildingCacheMax = 4000;
 
 	BuiltBuilding buildBuilding(const PlacedInstance& placed)
@@ -321,7 +325,18 @@ AreaGeometry AreaGatherer::gather(ZoneCell min, ZoneCell max, const TownVariant*
 	}
 	area.features = std::make_shared<const std::vector<WorldShape>>(std::move(featureShapes));
 	area.foliage = std::make_shared<const std::vector<WorldShape>>(std::move(foliage));
+	std::call_once(s.madeWallsOnce, [&] { s.madeWalls = std::make_unique<MadeWalls>(s.gameData, s.placed, s.root); });
+	area.madeWalls = s.madeWalls->inCells({ min.x - 1, min.z - 1 }, { max.x + 1, max.z + 1 });
 	return area;
+}
+
+bool AreaGeometry::replacedByMadeWall(const PlacedInstance& placed) const
+{
+	for (const auto& made : madeWalls)
+		for (const kwall::Wall::Replaced& piece : made->wall.replaced)
+			if (std::fabs(piece.at[0] - placed.x) < 0.5 && std::fabs(piece.at[2] - placed.z) < 0.5 && placed.buildingID == piece.record)
+				return true;
+	return false;
 }
 
 namespace {
@@ -399,6 +414,23 @@ std::uint64_t areaDigest(const AreaGeometry& area)
 	}
 	if (area.foliage)
 		foldShapes(f, *area.foliage);
+	for (const auto& made : area.madeWalls)
+	{
+		for (const kwall::Wall::Replaced& piece : made->wall.replaced)
+		{
+			f.bytes(piece.record.data(), piece.record.size());
+			f.value(piece.at);
+		}
+		for (const kwall::Wall::Station& station : made->wall.stations)
+		{
+			f.value(station.run);
+			f.value(station.inner);
+			f.value(station.outer);
+		}
+		for (const kwall::Wall::Patch& patch : made->wall.patches)
+			f.value(patch.at);
+		f.list(made->wall.boxes);
+	}
 	return f.hash;
 }
 

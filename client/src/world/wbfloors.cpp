@@ -798,7 +798,7 @@ std::string WorldBuildings::drawnFloorReport(uint64_t key, double x, double z, d
 		const BuildingPartDef& def = data_.parts[pid];
 		if (def.kind == 2 || def.marker) { continue; }	// mask hulls are not drawn, a marker is not a floor
 		if (rt.mesh < 0 || !rt.resolved || meshes_[rt.mesh].state != Ready) { continue; }
-		const std::string& meshPath = meshes_[rt.mesh].path;
+		const std::string& meshPath = meshes_[rt.mesh].file.empty() ? meshes_[rt.mesh].path : meshes_[rt.mesh].file;
 		if (def.floor > shown)
 		{
 			snprintf(line, sizeof line, "  part %u %s: cut (floor %d, hidden at %d)\n", k, def.mesh.c_str(), def.floor, shown);
@@ -815,7 +815,7 @@ std::string WorldBuildings::drawnFloorReport(uint64_t key, double x, double z, d
 		if (it == cache.end())
 		{
 			MeshCpu mesh;
-			if (!decodeMesh(meshPath, mesh)) { continue; }
+			if (!decodeMesh(meshPath, mesh, meshes_[rt.mesh].clip.get())) { continue; }
 			it = cache.emplace(rt.mesh, std::move(mesh)).first;
 		}
 		const MeshCpu& mesh = it->second;
@@ -900,7 +900,7 @@ bool WorldBuildings::partGeometry(uint32_t index, uint32_t k, bool withVerts, Pa
 	out.xyz.clear();
 	if (!withVerts) { return true; }
 	MeshCpu cpu;
-	if (!decodeMesh(m.path, cpu)) { return false; }
+	if (!decodeMesh(m.file.empty() ? m.path : m.file, cpu, m.clip.get())) { return false; }
 	for (const Sub& s : cpu.subs)
 	{
 		for (int i = 0; i + 2 < s.indexCount; i += 3)

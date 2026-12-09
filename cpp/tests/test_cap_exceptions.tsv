@@ -215,3 +215,4 @@ ksim_world_follow_traceReadOnly	18.4	seeded from the k16.15.54 measurement; rewr
 ksim_world_hub	46.7	seeded from the k16.15.54 measurement; rewrite pending	kenshi-k16.15.53
 ksim_world_offmesh	22.4	seeded from the k16.15.54 measurement; rewrite pending	kenshi-k16.15.53
 knav_dropin	80.8	three bakes of one world zone with its neighbours' windows (before, rebake, fresh): the drop-in equality needs real zone data and the cull's flood over the seams	kenshi-k16.7.293
+ksim_nav_cache_canary	18	the canary bakes the Hub, which now generates its made wall (kwall) and runs the wall boxes through the interior cull; the pin needs the real bake	kenshi-k16.7.587

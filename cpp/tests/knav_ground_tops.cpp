@@ -156,7 +156,8 @@ int main()
 			expect(o, "stair over roof: the stair where it hovers over the roof", 67, 55, 13.2);
 			expect(o, "stair over roof: the roof beside the stair", 67, 70, 10);
 			expect(o, "stair over roof: the roof where the stair is under it", 78, 55, 10);
-			expect(o, "stair over roof: the stair past the roof", 90, 55, 4);
+			// z 57, not the stair's middle line: with tops within 2 u merged (kenshi-ffmi.64) a face diagonal runs through 90,55 and a point on an edge counts for both faces
+			expect(o, "stair over roof: the stair past the roof", 90, 57, 4);
 			noOverlap(o, "stair over roof");
 		}
 		pairOf("two buildings' tops over each other", "a", "b");

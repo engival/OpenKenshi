@@ -9,15 +9,19 @@
 #include "kworld/collision.hpp"
 #include "kworld/gamedata.hpp"
 #include "kworld/heightmap.hpp"
+#include "kworld/made_wall.hpp"
 #include "kworld/townpopulate.hpp"
 #include "kworld/towns.hpp"
 #include "kworld/zones.hpp"
 
 #include <algorithm>
-#include <chrono>
+#include <array>
+#include <thread>
+#include <sstream>
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <utility>
 #include <string>
 #include <string_view>
@@ -1125,6 +1129,52 @@ void World::placeBuildings(const kdata::GameData& gameData, std::string_view dat
 				MissingBuildingPrefab{instance.buildingID});
 		}
 		++counts_.placedBuildings;
+	}
+
+	// A turret on a made wall stands where kwall puts it on the top (docs/MADE_WALL.md): its saved height is not on the wall. The same call the
+	// bake and the client make. Only a wall whose own turret piece stands at a turret site is generated, and those in parallel.
+	const auto isTurret = [&](const MachineSite& site) { return machineInfos_[site.info].kind == machines::Kind::Turret; };
+	if (std::none_of(machineSites_.begin(), machineSites_.end(), isTurret))
+		return;
+	kworld::MadeWalls madeWalls(gameData, placements_, dataDir);
+	const std::vector<kworld::WallSite>& wallSites = madeWalls.sites();
+	std::vector<std::vector<std::array<double, 2>>> turretsOf(wallSites.size()); // each wall's turret pieces, world x z, from its site text
+	std::vector<std::size_t> wanted;
+	for (std::size_t w = 0; w < wallSites.size(); ++w)
+	{
+		const kworld::WallSite& wallSite = wallSites[w];
+		std::istringstream lines(wallSite.text);
+		for (std::string line; std::getline(lines, line);)
+		{
+			if (line.compare(0, 13, "piece\tturret\t") != 0)
+				continue;
+			std::vector<std::string> fields;
+			std::istringstream row(line);
+			for (std::string field; std::getline(row, field, '\t');)
+				fields.push_back(field);
+			double x, y, z;
+			if (fields.size() >= 9 && std::sscanf(fields[7].c_str(), "%lf %lf %lf", &x, &y, &z) == 3)
+				turretsOf[w].push_back({ x + wallSite.origin[0], z + wallSite.origin[2] });
+		}
+		if (std::any_of(machineSites_.begin(), machineSites_.end(), [&](const MachineSite& site)
+			{ return isTurret(site) && std::any_of(turretsOf[w].begin(), turretsOf[w].end(), [&](const std::array<double, 2>& at) { return std::hypot(at[0] - site.x, at[1] - site.z) < 1.5; }); }))
+			wanted.push_back(w);
+	}
+	madeWalls.prepare(wanted, std::min(16u, std::max(1u, std::thread::hardware_concurrency())));
+	for (std::size_t w : wanted)
+	{
+		const std::shared_ptr<const kworld::MadeWall> made = madeWalls.wall(w);
+		if (!made)
+			continue;
+		for (MachineSite& site : machineSites_)
+			if (isTurret(site))
+				for (const kwall::Wall::Mount& mount : made->wall.mounts)
+					if (mount.kind == "turret" && mount.fromGame && std::hypot(mount.was[0] - site.x, mount.was[2] - site.z) < 1.0)
+					{
+						site.x = mount.at[0];
+						site.y = mount.at[1];
+						site.z = mount.at[2];
+					}
 	}
 }
 

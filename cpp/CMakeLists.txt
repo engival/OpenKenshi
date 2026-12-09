@@ -235,6 +235,7 @@ add_library(kworld
 	src/kworld/roadfixups.cpp
 	src/kworld/collision.cpp
 	src/kworld/collision_area.cpp
+	src/kworld/made_wall.cpp
 	src/kworld/hull_tree.cpp
 	src/kworld/layouts.cpp
 	src/kworld/navhash.cpp
@@ -256,7 +257,7 @@ if(KSIM_BAKE_DATA_PATH)
 endif()
 # stb_image (PNG only) decodes biomemap.png; vendored, public domain / MIT.
 target_include_directories(kworld SYSTEM PRIVATE third_party/stb)
-target_link_libraries(kworld PUBLIC kdata kutil)
+target_link_libraries(kworld PUBLIC kdata kutil kwall)
 kdata_warnings(kworld)
 
 add_executable(kworld_survey tools/kworld_survey.cpp)
@@ -1939,7 +1940,7 @@ kdata_warnings(knav)
 set(KNAV_BAKE_CACHE "" CACHE PATH "knav_bake result cache directory (empty = off)")
 # The source hash is generated at build time (any generator), from the contents of the sources knav_bake is built from.
 file(GLOB_RECURSE KNAV_BAKE_SRCS CONFIGURE_DEPENDS src/knav/* include/knav/* src/kworld/* include/kworld/* src/kutil/platform/*/mapped_file.cpp include/kutil/platform/mapped_file.hpp
-	src/kdata/* include/kdata/* third_party/clipper2-2.0.1/*)
+	src/kdata/* include/kdata/* src/kwall/* include/kwall/* third_party/clipper2-2.0.1/*)
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/knav_bake_gen/knav_bake_srchash.h
 	COMMAND ${CMAKE_COMMAND} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/knav_bake_gen/knav_bake_srchash.h -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
 		-DBUILDID=${CMAKE_CURRENT_BINARY_DIR}/knav_bake_gen/buildid.txt
@@ -1973,6 +1974,39 @@ add_executable(knav_object_census tools/knav_object_census.cpp)
 target_link_libraries(knav_object_census PRIVATE knav)
 target_compile_definitions(knav_object_census PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_object_census)
+# kenshi-ffmi.89: town wall pieces against buildings with an interior mask: hull intersections, gaps, and whether the bake walks through (maintainer tool).
+add_executable(knav_wall_building_survey tools/knav_wall_building_survey.cpp)
+target_link_libraries(knav_wall_building_survey PRIVATE knav RecastNavigation::Detour)
+target_compile_definitions(knav_wall_building_survey PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_wall_building_survey)
+# kwall: the made wall generator (docs/MADE_WALL.md; kenshi-ffmi.90), ported from the kenshi-lab tool: its code as it is, with its own collision XML
+# and Ogre mesh readers and no dependency on our libraries (kworld links it: kworld::wallSites derives its input, the gather carries its walls), so
+# no warning set of ours is applied.
+add_library(kwall STATIC
+	src/kwall/madewall.cpp
+	src/kwall/wallpath.cpp
+	src/kwall/wallbuild.cpp
+	src/kwall/colxml.cpp
+	src/kwall/ogremesh.cpp
+)
+target_include_directories(kwall PUBLIC include PRIVATE src/kwall)
+add_executable(kwall_gen tools/kwall_gen.cpp)
+target_link_libraries(kwall_gen PRIVATE kwall)
+# kwall_sites: the made wall's site files for every walled town, from the world data.
+add_executable(kwall_sites tools/kwall_sites.cpp)
+target_link_libraries(kwall_sites PRIVATE kworld)
+target_compile_definitions(kwall_sites PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(kwall_sites)
+# knav_wall_report: what the bake did to each made wall's strip, from a baked cache tree (kenshi-k16.7.587).
+add_executable(knav_wall_report tools/knav_wall_report.cpp)
+target_link_libraries(knav_wall_report PRIVATE knav kworld)
+target_compile_definitions(knav_wall_report PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_wall_report)
+add_executable(kworld_made_wall tests/kworld_made_wall.cpp)
+target_link_libraries(kworld_made_wall PRIVATE kworld)
+target_compile_definitions(kworld_made_wall PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(kworld_made_wall)
+add_test(NAME kworld_made_wall COMMAND kworld_made_wall)
 # kenshi-k16.7.213: terrain-only first pass and straightening probe (maintainer tool).
 add_executable(knav_terrain_first tools/knav_terrain_first.cpp)
 target_link_libraries(knav_terrain_first PRIVATE knav)
@@ -2222,6 +2256,12 @@ target_link_libraries(knav_cutover PRIVATE knav clipper2)
 target_compile_definitions(knav_cutover PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_cutover)
 add_test(NAME knav_cutover COMMAND knav_cutover)
+add_executable(knav_interior_cull tests/knav_interior_cull.cpp)
+target_link_libraries(knav_interior_cull PRIVATE knav)
+target_compile_definitions(knav_interior_cull PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_interior_cull)
+add_test(NAME knav_interior_cull COMMAND knav_interior_cull)
+set_tests_properties(knav_interior_cull PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(knav_gate_interior_door tests/knav_gate_interior_door.cpp)
 target_link_libraries(knav_gate_interior_door PRIVATE knav)
@@ -2248,6 +2288,11 @@ target_link_libraries(knav_resident_trim PRIVATE knav RecastNavigation::Detour)
 kdata_warnings(knav_resident_trim)
 add_test(NAME knav_resident_trim COMMAND knav_resident_trim ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 set_tests_properties(knav_resident_trim PROPERTIES FIXTURES_REQUIRED knav_cache)
+add_executable(knav_detail_boundary tests/knav_detail_boundary.cpp)
+target_link_libraries(knav_detail_boundary PRIVATE knav RecastNavigation::Detour)
+kdata_warnings(knav_detail_boundary)
+add_test(NAME knav_detail_boundary COMMAND knav_detail_boundary ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
+set_tests_properties(knav_detail_boundary PROPERTIES FIXTURES_REQUIRED knav_cache)
 add_test(NAME knav_snap COMMAND knav_snap ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 add_executable(knav_walk tests/knav_walk.cpp)
 target_link_libraries(knav_walk PRIVATE knav)
@@ -2999,6 +3044,16 @@ target_compile_definitions(ksim_journey PRIVATE
 kdata_warnings(ksim_journey)
 add_test(NAME ksim_journey COMMAND ksim_journey ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 set_tests_properties(ksim_journey PROPERTIES FIXTURES_REQUIRED knav_cache)
+
+# kenshi-k16.5.50: journey_sell on the server's own world (runtime mesh, dialogue on): the Hub barman stands inside his bar and the talk opens his trade.
+add_executable(ksim_journey_sell_talk tests/ksim_journey_sell_talk.cpp)
+target_link_libraries(ksim_journey_sell_talk PRIVATE ksim)
+target_compile_definitions(ksim_journey_sell_talk PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+)
+kdata_warnings(ksim_journey_sell_talk)
+add_test(NAME ksim_journey_sell_talk COMMAND ksim_journey_sell_talk ${KSIM_NAVWORLD})
+set_tests_properties(ksim_journey_sell_talk PROPERTIES SKIP_RETURN_CODE 77)
 
 # The server's new game at the Hub with the squad AI: the Dust Bandit world squads over game hours (TOWN_LIFE_SLICE 5.14, "Hub debug").
 add_executable(ksim_world_hub tests/ksim_world_hub.cpp)
@@ -4018,6 +4073,16 @@ target_compile_definitions(ksim_far_move PRIVATE
 kdata_warnings(ksim_far_move)
 add_test(NAME ksim_far_move COMMAND ksim_far_move ${KSIM_NAVWORLD})
 set_tests_properties(ksim_far_move PROPERTIES SKIP_RETURN_CODE 77)
+# kenshi-k16.6.615: the Hub's far move 26 ku east reaches its goal (the k16.6.604 travel run stopped at x -41418).
+add_executable(ksim_far_move_hub tests/ksim_far_move_hub.cpp)
+target_link_libraries(ksim_far_move_hub PRIVATE ksim)
+target_compile_definitions(ksim_far_move_hub PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+)
+kdata_warnings(ksim_far_move_hub)
+add_test(NAME ksim_far_move_hub COMMAND ksim_far_move_hub ${KSIM_NAVWORLD})
+set_tests_properties(ksim_far_move_hub PROPERTIES SKIP_RETURN_CODE 77)
+
 # kenshi-k16.6.720: road look-ahead following vs the exe's marker rule (925 zig-zag, 152 switchback, Heft walk). argv[2]: the rwh295 frames tsv (optional).
 add_executable(ksim_road_lookahead tests/ksim_road_lookahead.cpp)
 target_link_libraries(ksim_road_lookahead PRIVATE ksim)
@@ -4082,6 +4147,16 @@ target_compile_definitions(ksim_interact_gate_lock PRIVATE
 kdata_warnings(ksim_interact_gate_lock)
 add_test(NAME ksim_interact_gate_lock COMMAND ksim_interact_gate_lock ${KSIM_NAVWORLD})
 set_tests_properties(ksim_interact_gate_lock PROPERTIES SKIP_RETURN_CODE 77)
+
+# kenshi-m80i: a diagonal walk-off from the shut Heft gate leaf heads for its target.
+add_executable(ksim_gate_walkoff tests/ksim_gate_walkoff.cpp)
+target_link_libraries(ksim_gate_walkoff PRIVATE ksim)
+target_compile_definitions(ksim_gate_walkoff PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+)
+kdata_warnings(ksim_gate_walkoff)
+add_test(NAME ksim_gate_walkoff COMMAND ksim_gate_walkoff ${KSIM_NAVWORLD})
+set_tests_properties(ksim_gate_walkoff PROPERTIES SKIP_RETURN_CODE 77)
 
 # kenshi-k16.6.132: CHAR_DYNAMIC kFlagDrawn follows the weapon in the hand (tasks 6 / 7), cage_prisoner's guards after the fight.
 add_executable(ksim_drawn_flag tests/ksim_drawn_flag.cpp ../client/src/net/simlink.cpp)
@@ -4378,6 +4453,13 @@ kdata_warnings(ksim_storm_door)
 add_test(NAME ksim_storm_door COMMAND ksim_storm_door ${KSIM_NAVWORLD})
 set_tests_properties(ksim_storm_door PROPERTIES SKIP_RETURN_CODE 77)
 
+add_executable(ksim_turret_wall_seat tests/ksim_turret_wall_seat.cpp)
+target_link_libraries(ksim_turret_wall_seat PRIVATE ksim RecastNavigation::Detour)
+target_compile_definitions(ksim_turret_wall_seat PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_turret_wall_seat)
+add_test(NAME ksim_turret_wall_seat COMMAND ksim_turret_wall_seat ${KSIM_NAVWORLD})
+set_tests_properties(ksim_turret_wall_seat PROPERTIES SKIP_RETURN_CODE 77)
+
 add_executable(ksim_route_wall_start tests/ksim_route_wall_start.cpp)
 target_link_libraries(ksim_route_wall_start PRIVATE ksim RecastNavigation::Detour)
 target_compile_definitions(ksim_route_wall_start PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -4464,6 +4546,8 @@ add_test(NAME ksim_town_repopulate COMMAND ksim_town_repopulate)
 # long tests"). Workers run `ctest -LE slow` plus the slow tests their change touches; the sim lead runs the full suite on each ksim head
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
+	ksim_hunting_smell_floor # 67..98 s in CI ksim 60ba228b..529a55c0 (kenshi-y5b9n)
+	ksim_turret_wall_seat # 72 / 105 s in CI ksim 0f5b0946 / 529a55c0 (kenshi-hjwfo, kenshi-y5b9n)
 	ksim_chase_scen # 60 s+ on dev (CI final 41378f04, kenshi-czpg2)
 	ksim_gate_heft_hole # same
 	ksim_town_repopulate
@@ -4482,6 +4566,7 @@ set(KSIM_SLOW_TESTS
 	ksim_interact_gate_lock
 	ksim_siv_residents
 	ksim_far_move
+	ksim_far_move_hub
 	ksim_server_import
 	ksim_venge_population
 	ksim_newgame_starts_0

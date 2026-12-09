@@ -2,7 +2,7 @@
 # Written to <build>/knav_bake_gen/buildid.txt at generate time (file(GENERATE) rewrites it only when the text changes), and
 # hashed into KNAV_BAKE_SRC_HASH by knav_srchash.cmake. Include it after knav_bake and its libraries exist.
 # Covers: compiler id + version, build type, the CXX flag variables, the directory's compile definitions/options, each of
-# knav_bake / knav / kworld / kutil / kdata / Recast / Detour's compile options + definitions (generator expressions resolved),
+# knav_bake / knav / kworld / kwall / kutil / kdata / Recast / Detour's compile options + definitions (generator expressions resolved),
 # and the Recast/Detour version (a system package: its library file's SHA256 and version; fetched: SHA256 of its sources).
 # cpp/CMakeLists.txt itself is NOT hashed (it changes with every added test): nothing in it reaches the bake's bytes except
 # through the values below and the source globs knav_srchash.cmake hashes.
@@ -14,7 +14,7 @@ string(APPEND KNAV_ID "ldflags ${CMAKE_EXE_LINKER_FLAGS}\n")
 get_directory_property(dirDefs COMPILE_DEFINITIONS)
 get_directory_property(dirOpts COMPILE_OPTIONS)
 string(APPEND KNAV_ID "dir_defs ${dirDefs}\ndir_opts ${dirOpts}\n")
-foreach(t knav_bake knav kworld kutil kdata Detour)
+foreach(t knav_bake knav kworld kwall kutil kdata Detour)
 	if(TARGET ${t})
 		get_target_property(aliased ${t} ALIASED_TARGET)
 		if(aliased)

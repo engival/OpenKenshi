@@ -1,6 +1,6 @@
 # Build-time hash of the sources knav_bake is built from (the bake cache key, tools/knav_bake_cache.hpp).
 # cmake -DOUT=<header> -DROOT=<cpp dir> -P knav_srchash.cmake ; the header is rewritten only when the hash changes.
-set(dirs src/knav include/knav src/kworld include/kworld src/kdata include/kdata)
+set(dirs src/knav include/knav src/kworld include/kworld src/kdata include/kdata src/kwall include/kwall)
 set(files)
 foreach(d ${dirs})
 	file(GLOB_RECURSE found "${ROOT}/${d}/*")

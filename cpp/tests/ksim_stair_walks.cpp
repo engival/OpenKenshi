@@ -43,10 +43,13 @@ constexpr Spot kStreet = { "the street", -51320.0, 1567.16, 2700.0 };
 const Spot kStairs[] = {
 	{ "bar floor 1 (door)", -51168.0, 1647.3, 2612.0 },
 	{ "bar floor 1, west (door)", -51216.0, 1648.1, 2660.0 },
-	{ "upper floor, south-east", -50736.0, 1653.97, 2611.4 },
+	// Three of these stood on raised parts of the game's wall blocks, 20 u over the walkway (a connector's top, twice, and a step of the wall
+	// beside the east gate). The made wall builds no connector and its walkway is one strip, so two aim at the walkway now and the third at the
+	// gate's top over where it was: the gate stays as placed, its stairs with it (kenshi-ffmi.103).
+	{ "the east gate's top", -50736.0, 1663.2, 2611.4 },
 	{ "upper floor, east", -50760.0, 1663.97, 2681.6 },
-	{ "upper floor, north", -51072.0, 1671.46, 2464.4 },
-	{ "upper floor, mid", -50976.0, 1657.09, 2516.0 },
+	{ "wall walk, north", -51120.0, 1649.2, 2451.0 },
+	{ "wall walk, mid", -50976.0, 1636.9, 2535.0 },
 };
 
 constexpr int kLimitTicks = 20 * 60; // a minute: the longest walk (740 u at 70 u/s, plus a door) takes 15 s

@@ -1110,6 +1110,12 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 				route = nav->routeFrom({fighter.x, fighter.y, fighter.z}, goalX, goalZ,
 					yValid ? std::optional<double>(y) : std::nullopt, false, arena->data().body(fighter), true);
 			}
+			// A loaded goal zone too far for one search (the node pool ran dry): the walk goes by legs like a far goal (kenshi-k16.6.615).
+			if (!route.found && route.outOfNodes && farY && nav->otherZone(arena->find(id)->x, arena->find(id)->z, goalX, goalZ))
+			{
+				commands.push_back(shared(Command::fighterMoveFar(state::Id{id}, goalX, goalZ, *farY, seq, queue), i));
+				continue;
+			}
 			if (!route.found)
 			{
 				// Which limit refused it (kenshi-h2v.25: a crowded-building click came back no_route and the cause was not on the wire).

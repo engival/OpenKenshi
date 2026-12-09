@@ -33,6 +33,10 @@ using P3 = std::array<double, 3>;
 // lines' angle; under this they are one point by construction, never by a later move.
 constexpr double kSeamOn = 1e-3;
 constexpr double kTopRayStart = 0.01;	// the original's ray start offset over a top piece (kenshi-rwh.339 / rwh.349): a surface 0.01 u or more over it is over it
+// Two walkable tops within this height of each other are one walkway (kenshi-ffmi.64; the skewed wall segments beside the Farming Village gate,
+// 48,30): neither's solid cuts the other's top there (a solid with no walkable top cuts as before), and surfgen's merge gives each connected
+// overlap whole to the higher one (no split along the planes' crossing line).
+constexpr double kTopMergeHeight = 2.0;
 
 // The signed loop area a corner removal takes away: the loop runs b -> v -> a (the boundary edge v -> a leaves v; a = the ring's first vertex)
 double loopCut(const P3& a, const P3& v, const P3& b)
@@ -2500,6 +2504,275 @@ int Gen::topVertex(double x, double y, double z)
 	return v;
 }
 
+// A made wall (docs/MADE_WALL.md; kworld::MadeWall, world coordinates) as cutters. Its boxes (8 corners) are the wall's solids: they cut the ground
+// and have no top. Its stations give the strip, one quad per pair of consecutive stations of a run (inner0, outer0, outer1, inner1), taken as a
+// prebuilt top: the only walkable surface of the wall. The placed ramps stay as they are: a ramp's own top reaches the strip's inner edge between
+// its pair of ramp stations (a head band 4.7 u wide, 0.16 u under the strip; a landing quad added there lay double on it and one ramp lost its
+// join). The placed blocks the wall stands in for leave the bake whole (AreaGeometry::replacedByMadeWall).
+struct MadeWallCutters
+{
+	std::vector<Cutter> boxes;
+	Cutter strip;
+};
+
+// The part of a triangle that no triangle of `over` (a flat list, three corners each) shares in xz at a height from `below` to `above` over it
+// (measured at the middle of the shared part), as convex pieces. A triangle of `over` that shares less than 0.01 u2 with a piece leaves it whole.
+// walkableOnly: only the triangles of `over` that face up (wound outward: cross2 < 0) and are no steeper than a top may be count.
+std::vector<std::vector<std::array<double, 3>>> freeOf(const std::array<std::array<double, 3>, 3>& tri, const std::vector<std::array<double, 3>>& over, double below, double above,
+	bool walkableOnly)
+{
+	using Poly = std::vector<std::array<double, 3>>;
+	// the part of a convex polygon on one side of the line a -> b in xz (side > 0: where cross2(a, b, point) > 0)
+	const auto half = [](const Poly& in, const std::array<double, 3>& a, const std::array<double, 3>& b, double side)
+	{
+		Poly kept;
+		for (std::size_t i = 0; i < in.size(); ++i)
+		{
+			const std::array<double, 3>& u = in[i], & w = in[(i + 1) % in.size()];
+			const double du = side * cross2(a, b, u), dw = side * cross2(a, b, w);
+			if (du >= 0)
+				kept.push_back(u);
+			if ((du >= 0) != (dw >= 0))
+			{
+				const double t = du / (du - dw);
+				kept.push_back({ u[0] + t * (w[0] - u[0]), u[1] + t * (w[1] - u[1]), u[2] + t * (w[2] - u[2]) });
+			}
+		}
+		return kept;
+	};
+	const auto areaOf = [](const Poly& poly)
+	{
+		double sum = 0;
+		for (std::size_t i = 1; i + 1 < poly.size(); ++i)
+			sum += cross2(poly[0], poly[i], poly[i + 1]);
+		return std::fabs(sum) / 2;
+	};
+	std::vector<Poly> pieces = { Poly(tri.begin(), tri.end()) };
+	const double lo[2] = { std::min({ tri[0][0], tri[1][0], tri[2][0] }), std::min({ tri[0][2], tri[1][2], tri[2][2] }) };
+	const double hi[2] = { std::max({ tri[0][0], tri[1][0], tri[2][0] }), std::max({ tri[0][2], tri[1][2], tri[2][2] }) };
+	for (std::size_t t = 0; t + 2 < over.size() && !pieces.empty(); t += 3)
+	{
+		const std::array<double, 3>& a = over[t], & b = over[t + 1], & c = over[t + 2];
+		if (std::max({ a[0], b[0], c[0] }) < lo[0] || std::min({ a[0], b[0], c[0] }) > hi[0] || std::max({ a[2], b[2], c[2] }) < lo[1] || std::min({ a[2], b[2], c[2] }) > hi[1]
+			|| std::fabs(cross2(a, b, c)) < 1e-9)
+			continue;
+		// the plane of the triangle: y = a.y + gx (x - a.x) + gz (z - a.z)
+		const double det = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
+		const double gx = ((b[1] - a[1]) * (c[2] - a[2]) - (c[1] - a[1]) * (b[2] - a[2])) / det, gz = ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / det;
+		if (walkableOnly && (cross2(a, b, c) > 0 || gx * gx + gz * gz > 0.73))	// tan(40.5 deg) squared
+			continue;
+		const double inside = cross2(a, b, c) > 0 ? 1.0 : -1.0;
+		std::vector<Poly> next;
+		for (const Poly& piece : pieces)
+		{
+			const Poly both = half(half(half(piece, a, b, inside), b, c, inside), c, a, inside);
+			bool shared = both.size() >= 3 && areaOf(both) >= 0.01;
+			if (shared)
+			{
+				std::array<double, 3> mid{};
+				for (const std::array<double, 3>& v : both)
+					for (std::size_t k = 0; k < 3; ++k)
+						mid[k] += v[k] / (double)both.size();
+				const double up = a[1] + gx * (mid[0] - a[0]) + gz * (mid[2] - a[2]) - mid[1];
+				shared = up >= below && up <= above;
+			}
+			if (!shared)
+			{
+				next.push_back(piece);
+				continue;
+			}
+			Poly rest = piece;
+			for (const auto& [u, w] : { std::pair{ a, b }, std::pair{ b, c }, std::pair{ c, a } })
+			{
+				Poly outside = half(rest, u, w, -inside);
+				if (outside.size() >= 3 && areaOf(outside) >= 0.01)
+					next.push_back(std::move(outside));
+				rest = half(rest, u, w, inside);
+				if (rest.size() < 3)
+					break;
+			}
+		}
+		pieces = std::move(next);
+	}
+	return pieces;
+}
+
+MadeWallCutters madeWallCutters(const kworld::MadeWall& made)
+{
+	MadeWallCutters out;
+	const kwall::Wall& wall = made.wall;
+	out.strip.top = Cutter::Top::Zone;
+	out.strip.prebuilt = true;
+	out.strip.label = "wallstrip";
+	out.strip.min = { 1e300, 1e300, 1e300 };
+	out.strip.max = { -1e300, -1e300, -1e300 };
+	const auto emit = [&](const std::array<std::array<double, 3>, 3>& tri)
+	{
+		std::array<std::array<double, 3>, 3> p = tri;
+		if (std::fabs(cross2(p[0], p[1], p[2])) < 1e-6)
+			return;
+		if (cross2(p[0], p[1], p[2]) > 0)	// up-facing is cross2 < 0 (tops())
+			std::swap(p[1], p[2]);
+		for (const auto& v : p)
+		{
+			out.strip.tris.push_back(v);
+			for (int k = 0; k < 3; ++k)
+			{
+				out.strip.min[k] = std::min(out.strip.min[k], v[k]);
+				out.strip.max[k] = std::max(out.strip.max[k], v[k]);
+			}
+		}
+	};
+	// A triangle that gives way: only the part of it no triangle of the strip so far lies over or under (within 18 u) is added. A balcony floor at
+	// an inside corner runs on under the next leg's walkway or into the other leg's balcony, 0.6 to 1.5 u apart (Okran's Shield); the strip is
+	// taken as it is, so what lies double here stays double in the mesh.
+	const auto emitFree = [&](const std::array<std::array<double, 3>, 3>& tri)
+	{
+		for (const std::vector<std::array<double, 3>>& piece : freeOf(tri, out.strip.tris, -18, 18, false))
+			for (std::size_t i = 1; i + 1 < piece.size(); ++i)
+				emit({ piece[0], piece[i], piece[i + 1] });
+	};
+	// a quad of the strip (not planar, need not be convex): the diagonal whose two triangles both face up, the shorter one when both do
+	const auto quad = [&](const std::array<std::array<double, 3>, 4>& q, bool givesWay)
+	{
+		const auto up = [&](int a, int b, int c) { return std::fabs(cross2(q[a], q[b], q[c])) > 1e-6 ? (cross2(q[a], q[b], q[c]) < 0 ? 1 : -1) : 0; };
+		const int s02 = up(0, 1, 2) * up(0, 2, 3), s13 = up(0, 1, 3) * up(1, 2, 3);
+		const double d02 = std::hypot(q[2][0] - q[0][0], q[2][2] - q[0][2]), d13 = std::hypot(q[3][0] - q[1][0], q[3][2] - q[1][2]);
+		const bool use02 = s02 > 0 && (s13 <= 0 || d02 <= d13);
+		const std::array<std::array<int, 3>, 2> tris = use02 ? std::array<std::array<int, 3>, 2>{ { { 0, 1, 2 }, { 0, 2, 3 } } } : std::array<std::array<int, 3>, 2>{ { { 0, 1, 3 }, { 1, 2, 3 } } };
+		for (const auto& tri : tris)
+		{
+			if (std::fabs(cross2(q[tri[0]], q[tri[1]], q[tri[2]])) < 1e-6)
+				continue;
+			if (givesWay)
+				emitFree({ q[tri[0]], q[tri[1]], q[tri[2]] });
+			else
+				emit({ q[tri[0]], q[tri[1]], q[tri[2]] });
+		}
+	};
+	// A patch (a balcony floor beside the strip, one quad: near a, near b, far b, far a; the near points lie on the run's inner line) is a quad of
+	// the same top. A strip quad is split at every patch point on its inner edge (the outer edge at the same fraction), so strip and patch share
+	// whole edges.
+	// The patches come after the whole strip and give way to it and to the patches before them.
+	// At a tight corner the generator's mitred line on the inside of the turn runs back (Heft's west corner: the inner line by 2 u at each of
+	// three stations): the quads there are folded and the two legs lie over each other beside the corner, 2 u apart in height. Every stretch of
+	// a side that runs against the wall's direction becomes one point, where the lines of the two legs on that side cross (the mean of the
+	// stretch when there is no leg on one end or they are nearly in line), at the stretch's mean height: the corner is a fan from that point.
+	std::vector<kwall::Wall::Station> stations = wall.stations;
+	for (std::size_t first = 0; first < stations.size();)
+	{
+		std::size_t end = first + 1;
+		while (end < stations.size() && stations[end].run == stations[first].run)
+			++end;
+		for (const bool inner : { true, false })
+		{
+			const auto side = [&](std::size_t k) -> std::array<double, 3>& { return inner ? stations[k].inner : stations[k].outer; };
+			const auto back = [&](std::size_t k)	// the side's edge k -> k + 1 runs against the centre line's
+			{
+				const kwall::Wall::Station& u = wall.stations[k];
+				const kwall::Wall::Station& w = wall.stations[k + 1];
+				const std::array<double, 3>& su = inner ? u.inner : u.outer, & sw = inner ? w.inner : w.outer;
+				return (sw[0] - su[0]) * (w.inner[0] + w.outer[0] - u.inner[0] - u.outer[0]) + (sw[2] - su[2]) * (w.inner[2] + w.outer[2] - u.inner[2] - u.outer[2]) < 0;
+			};
+			for (std::size_t a = first; a + 1 < end; ++a)
+			{
+				if (!back(a))
+					continue;
+				std::size_t b = a + 1;
+				while (b + 1 < end && back(b))
+					++b;
+				std::array<double, 3> at{};
+				for (std::size_t k = a; k <= b; ++k)
+					for (std::size_t c = 0; c < 3; ++c)
+						at[c] += side(k)[c] / (double)(b - a + 1);
+				if (a > first && b + 1 < end)
+				{
+					const std::array<double, 3>& p0 = side(a - 1), & p1 = side(a), & q0 = side(b), & q1 = side(b + 1);
+					const double ux = p1[0] - p0[0], uz = p1[2] - p0[2], vx = q1[0] - q0[0], vz = q1[2] - q0[2], den = ux * vz - uz * vx;
+					if (std::fabs(den) > 1e-6 * std::hypot(ux, uz) * std::hypot(vx, vz))
+					{
+						const double t = ((q0[0] - p0[0]) * vz - (q0[2] - p0[2]) * vx) / den;
+						if (std::hypot(p0[0] + t * ux - at[0], p0[2] + t * uz - at[2]) < 50)	// not a crossing far off, of two legs nearly in line
+						{
+							at[0] = p0[0] + t * ux;
+							at[2] = p0[2] + t * uz;
+						}
+					}
+				}
+				for (std::size_t k = a; k <= b; ++k)
+					side(k) = at;
+				a = b;
+			}
+		}
+		first = end;
+	}
+	for (std::size_t i = 1; i < stations.size(); ++i)
+	{
+		const kwall::Wall::Station& a = stations[i - 1];
+		const kwall::Wall::Station& b = stations[i];
+		if (a.run != b.run)
+			continue;
+		const double dx = b.inner[0] - a.inner[0], dz = b.inner[2] - a.inner[2], len2 = dx * dx + dz * dz;
+		std::vector<std::pair<double, std::array<double, 3>>> cuts;	// fraction along the inner edge, the patch's point
+		for (const kwall::Wall::Patch& patch : wall.patches)
+			for (std::size_t k = 0; k < 2 && patch.run == a.run && len2 > 1e-9; ++k)
+			{
+				const std::array<double, 3>& q = patch.at[k];
+				const double u = ((q[0] - a.inner[0]) * dx + (q[2] - a.inner[2]) * dz) / len2;
+				if (u * std::sqrt(len2) > 0.05 && (1 - u) * std::sqrt(len2) > 0.05 && std::hypot(a.inner[0] + u * dx - q[0], a.inner[2] + u * dz - q[2]) < 0.05)
+					cuts.push_back({ u, q });
+			}
+		std::sort(cuts.begin(), cuts.end(), [](const auto& l, const auto& r) { return l.first < r.first; });
+		std::array<std::array<double, 3>, 2> from = { a.inner, a.outer };
+		double at = 0;
+		for (const auto& [u, p] : cuts)
+		{
+			if (u - at < 1e-6)
+				continue;
+			std::array<double, 3> outer{};
+			for (std::size_t k = 0; k < 3; ++k)
+				outer[k] = a.outer[k] + u * (b.outer[k] - a.outer[k]);
+			quad({ from[0], from[1], outer, p }, false);
+			from = { p, outer };
+			at = u;
+		}
+		quad({ from[0], from[1], b.outer, b.inner }, false);
+	}
+	for (const kwall::Wall::Patch& patch : wall.patches)
+		quad(patch.at, true);
+	for (const std::array<std::array<double, 3>, 8>& v : wall.boxes)
+	{
+		std::array<double, 3> m{};
+		Cutter c;
+		c.top = Cutter::Top::None;
+		c.label = "wallstrip";
+		c.min = { 1e300, 1e300, 1e300 };
+		c.max = { -1e300, -1e300, -1e300 };
+		for (std::size_t i = 0; i < 8; ++i)
+			for (std::size_t k = 0; k < 3; ++k)
+			{
+				m[k] += v[i][k] / 8.0;
+				c.min[k] = std::min(c.min[k], v[i][k]);
+				c.max[k] = std::max(c.max[k], v[i][k]);
+			}
+		// 4 corners at one station, the same 4 at the next: two ends and four sides, each turned to face out
+		static const int kFace[6][4] = { { 0, 1, 2, 3 }, { 4, 5, 6, 7 }, { 0, 1, 5, 4 }, { 1, 2, 6, 5 }, { 2, 3, 7, 6 }, { 3, 0, 4, 7 } };
+		for (const auto& face : kFace)
+			for (const auto& tri : { std::array<int, 3>{ face[0], face[1], face[2] }, std::array<int, 3>{ face[0], face[2], face[3] } })
+			{
+				std::array<std::array<double, 3>, 3> p = { v[tri[0]], v[tri[1]], v[tri[2]] };
+				const std::array<double, 3> u = { p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2] }, w = { p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2] };
+				const std::array<double, 3> n = { u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0] };
+				if (n[0] * (p[0][0] - m[0]) + n[1] * (p[0][1] - m[1]) + n[2] * (p[0][2] - m[2]) < 0)
+					std::swap(p[1], p[2]);
+				for (const auto& q : p)
+					c.tris.push_back(q);
+			}
+		out.boxes.push_back(std::move(c));
+	}
+	return out;
+}
+
 void Gen::topFaces(const std::vector<Cutter>& cutters, const Params& prm, Stats& st)
 {
 	const auto t0 = std::chrono::steady_clock::now();
@@ -2591,6 +2864,7 @@ void Gen::topFaces(const std::vector<Cutter>& cutters, const Params& prm, Stats&
 		for (const auto& [first, list] : groups)
 		{
 			std::deque<kworld::WorldShape> shapes;
+			std::vector<const kworld::WorldShape*> stepShapes;	// the walkable solids among the obstacles (kTopMergeHeight)
 			std::vector<const Cutter*> walkOf;	// per walkable input shape, in the input's order
 			std::array<double, 3> lo = { 1e300, 1e300, 1e300 }, hi = { -1e300, -1e300, -1e300 };
 			for (const size_t ci : list)
@@ -2644,8 +2918,11 @@ void Gen::topFaces(const std::vector<Cutter>& cutters, const Params& prm, Stats&
 				for (size_t k = 0; k + 2 < o.tris.size(); k += 3)
 					put(whole, o.tris[k], o.tris[k + 1], o.tris[k + 2]);
 				shapes.push_back(std::move(whole));
+				if (o.top != Cutter::Top::None)
+					stepShapes.push_back(&shapes.back());
 			}
 			surfgen::Input in;
+			in.stepShapes = stepShapes;
 			for (const kworld::WorldShape& s : shapes)
 				in.shapes.push_back(&s);
 			in.paintDoors = false;
@@ -2653,6 +2930,7 @@ void Gen::topFaces(const std::vector<Cutter>& cutters, const Params& prm, Stats&
 			surfgen::Settings sg;
 			sg.slopeDegrees = std::max(prm.topSlopeDeg, prm.featureSlopeDeg);	// each member's own limit chose its triangles above
 			sg.characterHeight = prm.characterHeight;
+			sg.mergeHeight = sg.stepBase = kTopMergeHeight;
 			sg.cutBase = kTopRayStart;	// the original's ray starts 0.01 u over a top piece: a shape 0.01 u over it shadows it
 			sg.confirmBase = prm.cutBase;	// ... but one that only grazes the plane (never over 0.1 u) cuts nothing: its sliver cut a stair top's band away (13,12)
 			sg.keepIslands = true;
@@ -3838,7 +4116,19 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 			if (a < b && owner.count(key(b, a)))
 				shared.push_back({ std::hypot(P_[a][0] - P_[b][0], P_[a][2] - P_[b][2]), a, b });
 		}
-		std::sort(shared.begin(), shared.end(), [](const auto& x, const auto& y) { return std::get<0>(x) > std::get<0>(y); });
+		// Longest first; edges of one length (most are: the grid's 36 u sides and diagonals) in the order of their place, not of the map's
+		// iteration: that order followed the vertex numbers, so a triangle more or less anywhere in the window gave another set of merged faces,
+		// and the prune's refined-face rule, read off the merged faces, then kept or dropped ground 1,000 u away (zone 18,25: 9,234 u2 at a
+		// cliff edge went with the interior cull's 5 cut triangles, kenshi-k16.7.590).
+		std::sort(shared.begin(), shared.end(), [&](const auto& x, const auto& y)
+		{
+			const auto place = [&](const auto& e)
+			{
+				const P3& a = P_[std::get<1>(e)], & b = P_[std::get<2>(e)];
+				return std::make_tuple(-std::get<0>(e), a[0] + b[0], a[2] + b[2], a[1] + b[1], a[0], a[2], std::get<1>(e), std::get<2>(e));
+			};
+			return place(x) < place(y);
+		});
 		for (const auto& [len, a, b] : shared)
 		{
 			(void)len;
@@ -6251,6 +6541,32 @@ std::vector<Material> wallMaterials(const native::Mesh& m, const std::vector<Cut
 	return out;
 }
 
+void wallStripsGiveWay(std::vector<Cutter>& cutters)
+{
+	for (Cutter& strip : cutters)
+	{
+		if (!strip.prebuilt || strip.top == Cutter::Top::None || strip.label != "wallstrip")
+			continue;
+		for (const Cutter& other : cutters)
+		{
+			if (other.top == Cutter::Top::None || other.label == "wallstrip" || other.carve || other.max[0] < strip.min[0] || other.min[0] > strip.max[0]
+				|| other.max[2] < strip.min[2] || other.min[2] > strip.max[2] || other.max[1] < strip.min[1] || other.min[1] > strip.max[1] + kTopMergeHeight)
+				continue;
+			std::vector<std::array<double, 3>> kept;
+			for (std::size_t t = 0; t + 2 < strip.tris.size(); t += 3)
+				for (const std::vector<std::array<double, 3>>& piece : freeOf({ strip.tris[t], strip.tris[t + 1], strip.tris[t + 2] }, other.tris, kTopRayStart, kTopMergeHeight, !other.prebuilt))
+					for (std::size_t i = 1; i + 1 < piece.size(); ++i)
+					{
+						if (std::fabs(cross2(piece[0], piece[i], piece[i + 1])) < 1e-6)
+							continue;
+						const bool turn = cross2(piece[0], piece[i], piece[i + 1]) > 0;	// up-facing is cross2 < 0 (tops())
+						kept.insert(kept.end(), { piece[0], piece[turn ? i + 1 : i], piece[turn ? i : i + 1] });
+					}
+			strip.tris = std::move(kept);
+		}
+	}
+}
+
 Cutter zoneSideCutter(const native::Mesh& m, const std::string& label)
 {
 	Cutter c;
@@ -6433,9 +6749,11 @@ std::vector<Cutter> cuttersOfArea(const kworld::AreaGeometry& area, const kworld
 	for (const kworld::AreaBuilding& b : area.buildings)
 	{
 		const std::vector<kworld::WorldShape> special = b.shapes ? specialGroundShapes(b) : std::vector<kworld::WorldShape>{};	// a named building's made ramp (zone_doors.hpp, kenshi-ffmi.77)
+		if (area.replacedByMadeWall(b.placed))	// a placed wall block a made wall stands in for (docs/MADE_WALL.md)
+			continue;
 		if (b.shapes)
 			for (const kworld::WorldShape& s : !special.empty() ? special : *b.shapes)
-				if (!s.boundary && !s.debris)	// debris boxes (trial, kenshi-ffmi.76) are surfgen's too; a ruin's destroyed boundary cuts the interior job's floor only (rwh.350), not the ground or the ramp up to its door
+				if (!s.boundary)	// a ruin's destroyed boundary cuts the interior job's floor only (rwh.350), not the ground or the ramp up to its door
 					add(s, n.buildingShapes, b.mask ? Cutter::Top::None : Cutter::Top::Zone, b.id);	// a masked building's tops are surfgen's (sections 0-6)
 		// A wall gate (GatewayBuilding) gets no Interior job (rwh.402, rwh.404 Q3), so nothing gives back what a carver takes inside its mask's hull: its
 		// floor is the zone side's, a top the terrain rule trims where the ground lies over it, and the carved ground left that stretch with neither
@@ -6460,6 +6778,7 @@ std::vector<Cutter> cuttersOfArea(const kworld::AreaGeometry& area, const kworld
 			if (auto planes = kworld::interiorMaskHull(*b.mask); !planes.empty())
 			{
 				c.carve = std::make_shared<const std::vector<std::array<float, 4>>>(std::move(planes));
+				c.maskParts = std::make_shared<const kworld::InteriorMaskVolumes>(kworld::interiorMaskVolumes(*b.mask));
 				cutters.push_back(std::move(c));
 			}
 		}
@@ -6512,6 +6831,59 @@ std::vector<Cutter> cuttersOfArea(const kworld::AreaGeometry& area, const kworld
 	{
 		return (a.max[0] - a.min[0]) * (a.max[2] - a.min[2]) > (b.max[0] - b.min[0]) * (b.max[2] - b.min[2]);
 	});
+	// the made walls: each window takes the boxes that meet it, and the whole strip of a wall whose strip comes near
+	for (const auto& made : area.madeWalls)
+	{
+		MadeWallCutters wall = madeWallCutters(*made);
+		if (wall.strip.tris.empty() || wall.strip.max[0] < x0 - 200 || wall.strip.min[0] > x1 + 200 || wall.strip.max[2] < z0 - 200 || wall.strip.min[2] > z1 + 200)
+			continue;
+		for (Cutter& box : wall.boxes)
+			if (box.max[0] >= x0 - 1 && box.min[0] <= x1 + 1 && box.max[2] >= z0 - 1 && box.min[2] <= z1 + 1)
+				cutters.push_back(std::move(box));
+		cutters.push_back(std::move(wall.strip));
+	}
+	// Interior cull (kenshi-k16.7.585, trial kenshi-ffmi.88; user 2026-12-08: "Any outside building that tries to exist inside 'interrior space', should get chopped up and culled.
+	// No navmesh, no art."): the part of another building's solids (a made wall's boxes too) inside a building's interior space, the hull of its
+	// mask as the carver has it, is cut away: it cuts no ground there and leaves no top there. Foliage, map features and zone sides are left alone.
+	{
+		for (std::size_t h = 0; h < cutters.size(); ++h)
+		{
+			if (!cutters[h].carve)
+				continue;
+			const kworld::InteriorMaskVolumes volumes = *cutters[h].maskParts;
+			const std::array<double, 3> lo = cutters[h].min, hi = cutters[h].max;
+			const std::string owner = cutters[h].label;
+			for (Cutter& c : cutters)
+			{
+				if (c.carve || c.prebuilt || c.tris.empty() || c.label == owner || c.label == "foliage" || c.label.rfind("feature @", 0) == 0)
+					continue;
+				if (c.max[0] < lo[0] || c.min[0] > hi[0] || c.max[1] < lo[1] || c.min[1] > hi[1] || c.max[2] < lo[2] || c.min[2] > hi[2])
+					continue;
+				std::vector<std::array<double, 3>> kept;
+				std::size_t cut = 0;
+				for (std::size_t t = 0; t + 2 < c.tris.size(); t += 3)
+				{
+					// Only what faces up is cut (what could leave a top there). Sides and undersides stay whole so the solid stays closed: a box cut
+					// open at the hull no longer took the ground out under its part outside the hull (Sho-Battai 43,11, the wall end at the
+					// Watchtower: ground at local 1445.8, 426.4 stayed walkable under the made wall). The ground inside the hull goes to the carver.
+					const std::array<std::array<double, 3>, 3> tri{ c.tris[t], c.tris[t + 1], c.tris[t + 2] };
+					const std::array<double, 3> u{ tri[1][0] - tri[0][0], tri[1][1] - tri[0][1], tri[1][2] - tri[0][2] }, w{ tri[2][0] - tri[0][0], tri[2][1] - tri[0][1], tri[2][2] - tri[0][2] };
+					const std::array<double, 3> nrm{ u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0] };
+					if (nrm[1] > 0.3 * std::sqrt(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]) && kworld::cutTriangleOutsideInteriorMask(volumes, tri, kept))
+						++cut;
+					else
+						kept.insert(kept.end(), tri.begin(), tri.end());
+				}
+				if (cut)
+				{
+					c.tris.swap(kept);
+					n.cullTris += cut;
+					++n.cullSolids;
+					n.culled.push_back({ c.label, owner, cut });
+				}
+			}
+		}
+	}
 	if (counts)
 		*counts = n;
 	return cutters;

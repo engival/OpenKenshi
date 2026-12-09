@@ -33,6 +33,7 @@ struct Settings
 	double slopeDegrees = 60.0; // the building slope limit
 	double characterHeight = 18.0; // a solid this close above a face cuts it
 	double cutBase = 0.1; // ... but only above this rise (below it two surfaces are coplanar)
+	double stepBase = 0; // a solid listed in Input::stepShapes cuts only above this rise (0: as every solid, above cutBase; kenshi-ffmi.64)
 	double confirmBase = -1; // a solid cuts only if it also rises more than this over the surface somewhere (negative: no test): cutBase below it lets a solid that only grazes the plane cut a band across it (kenshi-k16.7.354)
 	double ownerTolerance = 0.1; // pieces this close to one plane form one surface
 	// Where two surfaces' regions (after the cut) overlap in plan within this of each other they merge: per connected piece of that overlap the
@@ -84,6 +85,9 @@ enum class Side
 struct Input
 {
 	std::vector<const kworld::WorldShape*> shapes; // the building's shell, stairs and furniture (use Door shapes are ignored)
+	// Solids whose own top is walkable (Settings::stepBase): one that rises no more than stepBase over a surface is stepped onto, not walked
+	// round, and cuts nothing of it. Each is also in `shapes`.
+	std::vector<const kworld::WorldShape*> stepShapes;
 	std::vector<const kworld::WorldShape*> mask; // the interior-mask boxes / hulls (CollisionLibrary::addInteriorMask); empty: keep everything
 	// An explicit pruning seed (a point on the floor, in the shapes' frame), overriding the lowest walkable piece: what the faces reach from it over
 	// links, either side, is the walkable area. For tests and debugging.

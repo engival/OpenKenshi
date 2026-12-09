@@ -1320,7 +1320,7 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 	// leaves a part on each side, and the part can join a neighbour that the whole face could not (kenshi-ffmi.31; Squin, the two triangles at
 	// 768, 167). Both must be of one mesh, one area, one door and one kind (top or ground); the edge is a neighbour edge on both, never a link.
 	// The detail triangles carry the heights, so the two need not lie in one plane.
-	if (kCell < kShippedTileCell && !std::getenv("KSIM_NAV_TILE_JOIN_OFF"))
+	if (kCell < kShippedTileCell)
 	{
 		for (;;)
 		{

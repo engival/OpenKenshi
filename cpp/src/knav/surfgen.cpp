@@ -668,8 +668,6 @@ std::vector<Link> matchEdges(const std::vector<Seg>& segs, const std::vector<Sol
 					for (std::size_t si = 0; si < solids.size(); ++si)
 					{
 						const Solid& s = solids[si];
-						if (s.shape->debris) // a ruin's debris box: the cut stage took the floor under it where it counts (outside the boundary's ring)
-							continue;
 						if (owners != nullptr && std::max(gapAt(s0), gapAt(s1)) <= kCrack && (std::binary_search((*owners)[A.surface].begin(), (*owners)[A.surface].end(), si) || std::binary_search((*owners)[B.surface].begin(), (*owners)[B.surface].end(), si)))
 							continue;
 						footprints(s, path, cfg.cutBase, cfg.characterHeight, lo, hi, cfg.barrierHalfWidth, cut);
@@ -1267,7 +1265,7 @@ void resetStepTotals()
 native::Mesh generate(const Input& input, const Settings& cfgIn, Report* report)
 {
 	Settings cfgTraced;
-	if (!cfgIn.cutTrace)
+	if (KSIM_DEV && !cfgIn.cutTrace)	// debug output only, a dev build's
 		if (const char* at = std::getenv("KSIM_SURFGEN_CUT_AT"))
 		{
 			P3 p{};
@@ -1582,13 +1580,14 @@ native::Mesh generate(const Input& input, const Settings& cfgIn, Report* report)
 			}
 			for (auto& [shape, tris] : ownTriangles)
 				std::sort(tris.begin(), tris.end());
-			std::vector<Poly> cutters, debrisCutters;
+			std::vector<Poly> cutters;
 			for (std::size_t sj = 0; sj < solids.size(); ++sj)
 			{
 				if (std::find(ownSolids.begin(), ownSolids.end(), sj) != ownSolids.end())
 					continue;
 				const auto skip = ownTriangles.find(sj);
 				const std::vector<std::size_t>* skipTriangles = skip != ownTriangles.end() ? &skip->second : nullptr;
+				const bool step = cfg.stepBase > cfg.cutBase && std::find(input.stepShapes.begin(), input.stepShapes.end(), solids[sj].shape) != input.stepShapes.end();
 				if (cfg.confirmBase > cfg.cutBase)
 				{
 					std::vector<Poly> real;
@@ -1597,12 +1596,34 @@ native::Mesh generate(const Input& input, const Settings& cfgIn, Report* report)
 						continue;
 				}
 				const std::size_t cuttersBefore = cutters.size();
-				if (solids[sj].shape->debris)
+				if (!step)
 				{
-					footprints(solids[sj], plane, cfg.cutBase, cfg.characterHeight, gmin, gmax, cfg.barrierHalfWidth, debrisCutters, skipTriangles);
-					continue;
+					footprints(solids[sj], plane, cfg.cutBase, cfg.characterHeight, gmin, gmax, cfg.barrierHalfWidth, cutters, skipTriangles);
+				} else {
+					// A walkable solid (kenshi-ffmi.64): each connected part of its footprint cuts as ever when the solid rises over stepBase somewhere
+					// in it (a ramp running under a platform is cut along their crossing line, Heng 42,22 door 151), and not at all when it stays within
+					// stepBase all over (two skewed wall tops overlapping: mergeOverlaps gives the whole overlap to one of them)
+					std::vector<Poly> low, high;
+					footprints(solids[sj], plane, cfg.cutBase, cfg.characterHeight, gmin, gmax, cfg.barrierHalfWidth, low, skipTriangles);
+					footprints(solids[sj], plane, cfg.stepBase, cfg.characterHeight, gmin, gmax, cfg.barrierHalfWidth, high, skipTriangles);
+					c2::Paths64 lowPaths, highPaths;
+					for (const Poly& c : low)
+						lowPaths.push_back(grid.path(c));
+					for (const Poly& c : high)
+						highPaths.push_back(grid.path(c));
+					const c2::Paths64 parts = c2::Union(lowPaths, c2::FillRule::NonZero);
+					highPaths = c2::Union(highPaths, c2::FillRule::NonZero);
+					// a cutting part hands on the footprints it is made of, untouched: the cut then has the corners it has without the trial
+					std::vector<bool> cuts(low.size(), false);
+					for (const c2::Path64& part : parts)
+						if (c2::Area(part) > 0 && !highPaths.empty() && std::fabs(c2::Area(c2::Intersect({ part }, highPaths, c2::FillRule::NonZero))) > 0)
+							for (std::size_t li = 0; li < low.size(); ++li)
+								if (!cuts[li] && std::fabs(c2::Area(c2::Intersect({ lowPaths[li] }, { part }, c2::FillRule::NonZero))) > 0)
+									cuts[li] = true;
+					for (std::size_t li = 0; li < low.size(); ++li)
+						if (cuts[li])
+							cutters.push_back(low[li]);
 				}
-				footprints(solids[sj], plane, cfg.cutBase, cfg.characterHeight, gmin, gmax, cfg.barrierHalfWidth, cutters, skipTriangles);
 				// debug: KSIM_SURFGEN_CUT_AT="x,y,z" (world) names the solids whose footprint on a surface within 3 u of that point holds it
 				if (cfg.cutTrace)
 				{
@@ -1628,19 +1649,6 @@ native::Mesh generate(const Input& input, const Settings& cfgIn, Report* report)
 			c2::Paths64 cut;
 			for (const Poly& c : cutters)
 				cut.push_back(grid.path(c));
-			// A ruin's debris boxes (kworld debrisBoxes, trial KSIM_NAV_RUIN_DEBRIS, kenshi-ffmi.76) cut only outside the boundary's ring: the ring
-			// is the floor the game's authors left clear, and the drawn debris lies across it (Storm Shack: 1,218 of its 2,704 u2). No ring: they
-			// cut like any solid.
-			if (!debrisCutters.empty())
-			{
-				c2::Paths64 debris;
-				for (const Poly& c : debrisCutters)
-					debris.push_back(grid.path(c));
-				debris = c2::Union(debris, c2::FillRule::NonZero);
-				if (!boundaryRing.empty())
-					debris = c2::Difference(debris, boundaryRing, c2::FillRule::NonZero);
-				cut.insert(cut.end(), debris.begin(), debris.end());
-			}
 			cut = c2::Union(cut, c2::FillRule::NonZero);
 			// a named building's special-case cut (Input::ExtraCut)
 			for (const Input::ExtraCut& extra : input.extraCut)
