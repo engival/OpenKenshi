@@ -361,6 +361,17 @@ set(KC_SRC_RENDER
 	src/render/water.cpp
 	src/render/weathermap.cpp
 )
+# The made wall's art cache key covers the generator itself (kenshi-k16.2.566): a hash of the kwall source, so a kwall change regenerates the cached art.
+# Re-configures when any of those files changes.
+file(GLOB KC_KWALL_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../cpp/src/kwall/* ${CMAKE_CURRENT_SOURCE_DIR}/../cpp/include/kwall/*)
+list(SORT KC_KWALL_FILES)
+set(KC_KWALL_ALL "")
+foreach(f ${KC_KWALL_FILES})
+	file(SHA256 ${f} h)
+	string(APPEND KC_KWALL_ALL "${h}")
+endforeach()
+string(SHA256 KC_KWALL_HASH "${KC_KWALL_ALL}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${KC_KWALL_FILES})
 set(KC_SRC_WORLD
 	src/world/buildings.cpp
 	src/world/clientnav.cpp
@@ -373,6 +384,7 @@ set(KC_SRC_WORLD
 	src/world/towns.cpp
 	src/world/wbdraw.cpp
 	src/world/meshclip.cpp
+	src/world/madewalldraw.cpp
 	src/world/wbfloors.cpp
 	src/world/wbload.cpp
 	src/world/wbpopin.cpp
@@ -480,6 +492,7 @@ if(KCLIENT_WEBP AND UNIX AND NOT APPLE)
 endif()
 kc_layer(kc_render DIR render SOURCES ${KC_SRC_RENDER} src/render/drawlist.cpp DEPS kc_app kc_assets kc_knobs kc_net kc_platform)
 kc_layer(kc_world DIR world SOURCES ${KC_SRC_WORLD} DEPS kc_app kc_assets kc_knobs kc_net kc_platform kc_render)
+set_source_files_properties(src/world/madewalldraw.cpp PROPERTIES COMPILE_DEFINITIONS "KCLIENT_KWALL_HASH=\"${KC_KWALL_HASH}\"")
 kc_layer(kc_characters DIR characters SOURCES ${KC_SRC_CHARACTERS} DEPS kc_app kc_assets kc_knobs kc_render)
 kc_layer(kc_bridge DIR bridge SOURCES ${KC_SRC_BRIDGE} DEPS kc_app kc_characters kc_net kc_platform)
 kc_layer(kc_input DIR input SOURCES ${KC_SRC_INPUT} DEPS kc_app kc_bridge kc_characters kc_net kc_render)

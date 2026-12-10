@@ -1,4 +1,5 @@
 #include "world/worldbuildings.hpp"
+#include "world/madewalldraw.hpp"
 #include "world/worldbuildings_internal.hpp"
 #include "app/config.hpp"
 #include "app/eventlog.hpp"
@@ -491,12 +492,16 @@ static void uvTangents(const ogre::Geometry& g, const std::vector<uint32_t>& tri
 	}
 }
 
-bool WorldBuildings::decodeMesh(const std::string& path, MeshCpu& out, const MeshClip* clip)
+bool WorldBuildings::decodeMesh(const std::string& path, MeshCpu& out, const MeshClip* clip, madewall::Store* made)
 {
 	ogre::Mesh mesh;
 	std::string err;
 	bool cut = false;
-	if (!ogre::load(path, mesh, err) || !mesh.vertexBounds(out.bmin, out.bmax)) { return false; }
+	size_t wallSite = 0, wallTile = 0, wallGroup = 0;
+	const bool madeWall = madewall::Store::parse(path, wallSite, wallTile, wallGroup);	// a made wall's piece: made in memory from the wall's art, never a file (kenshi-k16.2.566)
+	if (madeWall) { if (!made || !made->decode(wallSite, wallTile, wallGroup, mesh)) { return false; } }
+	else if (!ogre::load(path, mesh, err)) { return false; }
+	if (!mesh.vertexBounds(out.bmin, out.bmax)) { return false; }
 	for (const ogre::Submesh& sm : mesh.submeshes)
 	{
 		const ogre::Geometry& g = mesh.geometry(sm);
@@ -559,7 +564,8 @@ bool WorldBuildings::decodeMesh(const std::string& path, MeshCpu& out, const Mes
 		out.hasColour = out.hasColour || !g.colour.empty();
 		out.indices.insert(out.indices.end(), tris.begin(), tris.end());
 		// render.open_windows: the submesh's small detached islands (a window barrier is a 2-triangle quad welded to nothing else)
-		if (openwindows::isPanePath(path)) { s.islands.push_back(openwindows::whole(out.verts, kVertexFloats, out.indices, (uint32_t)s.firstIndex, (uint32_t)s.indexCount)); }
+		if (madeWall) {}	// no detached quads in a generated wall
+		else if (openwindows::isPanePath(path)) { s.islands.push_back(openwindows::whole(out.verts, kVertexFloats, out.indices, (uint32_t)s.firstIndex, (uint32_t)s.indexCount)); }
 		else { s.islands = openwindows::find(out.verts, kVertexFloats, out.indices, (uint32_t)s.firstIndex, (uint32_t)s.indexCount); }
 		out.subs.push_back(s);
 	}
@@ -674,7 +680,7 @@ void WorldBuildings::worker()
 		}
 		const auto decode0 = std::chrono::steady_clock::now();
 #endif
-		r.ok = job.isMesh ? decodeMesh(job.path, r.mesh, job.clip.get()) : dds_load(job.path, r.tex, err);
+		r.ok = job.isMesh ? decodeMesh(job.path, r.mesh, job.clip.get(), data_.madeWalls.get()) : dds_load(job.path, r.tex, err);
 #ifdef KCLIENT_DEV_TOOLS
 		r.decodeS = std::chrono::duration<double>(std::chrono::steady_clock::now() - decode0).count();
 		const auto pick0 = std::chrono::steady_clock::now();
@@ -966,7 +972,7 @@ void WorldBuildings::drain(bool wait, int maxItems)
 
 int WorldBuildings::meshFor(const std::string& recordPath)
 {
-	const std::string file = res_->locate(recordPath);
+	const std::string file = recordPath.compare(0, 9, "madewall:") == 0 ? recordPath : res_->locate(recordPath);	// a made wall piece has no file
 	if (file.empty()) { return -1; }
 	auto [it, fresh] = meshIds_.emplace(file, (int)meshes_.size());
 	if (fresh)
@@ -1031,6 +1037,7 @@ int WorldBuildings::textureFor(const std::string& file)
 std::string WorldBuildings::textureFile(const BuildingPartDef& def, const std::string& submeshMaterial, bool* scriptTexture, bool missingAsBlack) const
 {
 	if (scriptTexture) { *scriptTexture = false; }
+	if (def.madeWall) { return submeshMaterial.empty() ? std::string() : res_->locate(submeshMaterial); }	// the art's submesh material is its texture file (madewall::Store::decode)
 	// A feature record names its texture itself; a missing one keeps the no-albedo answer (rwh.160 measured the part-material path only, and
 	// 92 placed feature instances of 8 FOLIAGE_MESH / MAP_FEATURES records would turn black on that guess; see recordTexture).
 	if (def.featureMode >= 0 && !def.texture.empty()) { return res_->locate(def.texture); }

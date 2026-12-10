@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <memory>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -10,6 +11,8 @@
 // `phs or mesh` (.mesh only) + `material` -> MATERIAL_SPEC `texture map`. Docs: docs/formats/COLLISION_FORMAT.md section 3-4,
 // docs/reference/BUILDING_MATERIALS.md. Random choices (part groups, material collections) are seeded by the instance id, so they are
 // stable across frames and runs.
+namespace madewall { class Store; }
+
 struct BuildingPartDef
 {
 	std::string mesh;		// record path of the .mesh
@@ -25,6 +28,7 @@ struct BuildingPartDef
 	std::string texture2;		// MATERIAL_SPEC `texture map 2` (DUAL only)
 	std::string normal2;		// MATERIAL_SPEC `normal map 2` (DUAL only): texture2's normal, lerped in by vertex alpha like it
 	float offset[3] = {};		// BUILDING_PART offset X/Y/Z (authoring frame, see WorldBuildings::offsetFrame)
+	bool madeWall = false;	// a piece of a made town wall's art (madewall::Store, kenshi-k16.2.566): `mesh` is "madewall:<site>:<tile>", made in memory, its submesh materials are texture files
 	bool marker = false;		// `is for position marker`: the offset marks a standing spot, not a model position
 	int rotFunction = 0, rotAxis = 1;	// `rotation function` (0 none, 1-3 spinners, 4/5 wind/turret aiming), `rotation axis` (0 X, 1 Y, 2 Z)
 	float rotSpeed = 0;		// deg/s (larger magnitude of `rotation speed` min/max)
@@ -163,6 +167,9 @@ struct BuildingSet
 	std::vector<LightDef> ownLights;	// LIGHT instances on BUILDING records (BuildingInstance::firstOwnLight); read, not drawn yet (slice 2)
 	std::unordered_map<int, std::vector<uint32_t>> cells;	// zone index (x + 64 z) -> instance indices
 	size_t placedRaw = 0, noGeometry = 0, missingTarget = 0;
+	// The made town walls (kenshi-k16.2.566): null with KCLIENT_NO_MADE_WALL. A placed block one stands in for is an instance with no parts (its use nodes, key and index stay).
+	std::shared_ptr<madewall::Store> madeWalls;
+	size_t madeBlocks = 0, madePieces = 0, madeTurrets = 0;
 	size_t typeCount[5] = {};		// part uses per BuildingShader value, over all instances
 	// Hand-placed features (kworld::Features): features.dat placements, those with a drawable mesh, hidden markers, missing records, road foliage points
 	// (no record, not drawable), instances per MapFeatureMode.

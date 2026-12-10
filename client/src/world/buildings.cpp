@@ -26,6 +26,7 @@
 #include "kworld/zones.hpp"
 #include "world/plants.hpp"
 #include "world/meshclip.hpp"
+#include "world/madewalldraw.hpp"
 #include "app/userdirs.hpp"
 #include "assets/ogremesh.hpp"
 #include "assets/resources.hpp"
@@ -879,7 +880,7 @@ void clipInteriors(BuildingSet& set, const kdata::GameData& gd, const std::strin
 		if (ec) { return false; }
 		const auto mt = std::filesystem::last_write_time(file, ec);
 		if (ec) { return false; }
-		key = file + '\t' + std::to_string(size) + '\t' + std::to_string(mt.time_since_epoch().count());
+		key = file + '\t' + std::to_string(size) + '\t' + std::to_string((long long)mt.time_since_epoch().count());
 		return true;
 	};
 	{
@@ -943,7 +944,7 @@ void clipInteriors(BuildingSet& set, const kdata::GameData& gd, const std::strin
 		const kdata::Record* rec = gd.find(p.buildingID);
 		std::string sig = p.buildingID;
 		if (rec) { for (const std::string& id : kworld::selectBuildingParts(gd, *rec, (float)p.x, (float)p.z, kworld::PartStage::InteriorMask)) { sig += '|' + id; } }
-		const float q[4] = { p.qw, p.qx, p.qy, p.qz }, qc[4] = { p.qw, -p.qx, -p.qy, -p.qz };
+		const float q[4] = { (float)p.qw, (float)p.qx, (float)p.qy, (float)p.qz }, qc[4] = { (float)p.qw, (float)-p.qx, (float)-p.qy, (float)-p.qz };
 		auto it = localHulls.find(sig);
 		if (it == localHulls.end())
 		{
@@ -1255,6 +1256,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 		const kworld::Zones zones = kworld::Zones::load(dataDir);
 		const std::vector<kworld::PlacedInstance> placed = zones.placeMerged(terrain, gd);
 		set.placedRaw = placed.size();
+		if (!madewall::disabled()) { set.madeWalls = std::make_shared<madewall::Store>(gd, placed, dataDir, 6); }
 
 		const auto tInterior = std::chrono::steady_clock::now();
 		const auto layouts = loadLayouts(dataDir);
@@ -1274,6 +1276,15 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 			set.ruinedPlacements += rs.ruined;
 			rs.collect(*building, *building, hashString(p.instanceID), (float)p.x, (float)p.z, kworld::PartStage::Exterior, chosen);
 			if (chosen.empty()) { rs.ruined = false; set.noGeometry++; continue; }
+			// a block a made town wall stands in for (kenshi-k16.2.566): not drawn, picked or collided with, so the instance keeps its place (index, key, use nodes) and has no parts
+			const int madeSite = set.madeWalls ? set.madeWalls->replaced(p) : -1;
+			const bool madeOver = madeSite >= 0;
+			if (madeOver)
+			{
+				set.madeWalls->noteReplaced((size_t)madeSite, set.parts, chosen);	// the wall's material groups
+				chosen.clear();
+				set.madeBlocks++;
+			}
 			BuildingInstance b;
 			b.x = p.x; b.y = p.y; b.z = p.z;
 			b.qw = (float)p.qw; b.qx = (float)p.qx; b.qy = (float)p.qy; b.qz = (float)p.qz;
@@ -1283,7 +1294,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 			for (const uint32_t id : chosen) { set.typeCount[set.parts[id].materialType < 5 && set.parts[id].materialType >= 0 ? set.parts[id].materialType : 0]++; }
 			const size_t shellParts = chosen.size();
 			bool hasMask = false;
-			if (!rs.ruined)	// a ruin has no interior: the Hub's ruined Storm Houses have no stairs up in the original (STORM_HOUSE_INTERIOR_LIVE.md "Notes for the bake"); its debris is the shell's `destroyed mesh`
+			if (!rs.ruined && !madeOver)	// a ruin has no interior: the Hub's ruined Storm Houses have no stairs up in the original (STORM_HOUSE_INTERIOR_LIVE.md "Notes for the bake"); its debris is the shell's `destroyed mesh`
 			{
 				rs.collectAll(*building, kworld::PartStage::Interior, 1, hashString(p.instanceID), (float)p.x, (float)p.z, chosen);
 				rs.collectAll(*building, kworld::PartStage::InteriorMask, 2, hashString(p.instanceID), (float)p.x, (float)p.z, chosen);
@@ -1311,13 +1322,22 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 			std::tie(b.firstEffect, b.effectCount) = rs.ownEffectsOf(*building);	// Campfire / Cooking Pit flames
 			std::tie(b.firstOwnLight, b.ownLightCount) = rs.ownLightsOf(*building);	// campfire light (read, drawn in slice 2)
 			std::tie(b.firstNode, b.nodeCount) = rs.nodesOf(*building);
+			if (madeOver) { b.effectCount = 0; b.ownLightCount = 0; }
+			else if (set.madeWalls)	// a turret a made wall seats on its top: the building stands at the mount's `was` (the sim's machine site); it moves by the mount's move (Wall::mounts)
+			{
+				if (const madewall::Store::Mount* turret = set.madeWalls->turretAt(b.x, b.z))
+				{
+					b.x += turret->at[0] - turret->was[0]; b.y += turret->at[1] - turret->was[1]; b.z += turret->at[2] - turret->was[2];
+					set.madeTurrets++;
+				}
+			}
 			b.animation = rs.animationOf(*building);
 			const uint64_t cageKey = kworld::doorKey(kworld::placementId(p));
 			if (rs.isCage(*building)) { b.cageKey = cageKey; b.cageName = b.nameId; set.cageSlots[cageKey]++; }
 			const uint32_t index = (uint32_t)set.instances.size();
 			seen.push_back({ &p, index, hasMask });
 			const uint64_t key = kworld::doorKey(kworld::placementId(p));	// the wire's `building` for its doors, characters and layout containers
-			set.cells[kworld::zoneIndexOf(kworld::zoneCellOf(p.x, p.z))].push_back(index);
+			set.cells[kworld::zoneIndexOf(kworld::zoneCellOf(b.x, b.z))].push_back(index);
 			set.byKey[key] = index;
 			if (b.cageKey) { set.cagePieces.push_back(index); }	// a thin cage (a Prisoner Pole): the click lands on the ground beside it (kenshi-fyo79)
 			set.instances.push_back(b);
@@ -1346,7 +1366,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 					d.firstPart = (uint32_t)set.partRefs.size();
 					d.partCount = (uint32_t)leaf.size();
 					for (const uint32_t id : leaf) { set.partRefs.push_back(id); }
-					set.cells[kworld::zoneIndexOf(kworld::zoneCellOf(p.x, p.z))].push_back((uint32_t)set.instances.size());
+					set.cells[kworld::zoneIndexOf(kworld::zoneCellOf(b.x, b.z))].push_back((uint32_t)set.instances.size());
 					set.instances.push_back(d);
 					set.doorInstances++;
 				}
@@ -1370,6 +1390,49 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 					set.exteriorJoined++;
 					addFurniture(set, rs, gd, p, index, key, layout->second, true);
 				}
+			}
+		}
+		if (set.madeWalls)	// the made walls' art: one part and one instance per wall piece (madewall::Store), streamed like any building
+		{
+			madewall::Store& store = *set.madeWalls;
+			for (size_t site = 0; site < store.siteCount(); site++)
+			{
+				const uint32_t nameId = (uint32_t)set.names.size();
+				set.names.push_back("Made wall " + store.siteName(site));
+				const auto& origin = store.origin(site);
+				const auto& tiles = store.tiles(site);
+				const auto& groups = store.groups(site);
+				for (size_t k = 0; k < tiles.size(); k++)
+				{
+					BuildingInstance b;
+					b.x = tiles[k].centre[0]; b.y = tiles[k].centre[1]; b.z = tiles[k].centre[2];
+					b.ground = (float)origin[1];
+					b.nameId = nameId;
+					b.firstPart = (uint32_t)set.partRefs.size();
+					// one part a material group: the art of a texture some replaced block part used takes that part's settings (shader, alpha map, tiling),
+					// the last part the art none named
+					for (size_t g = 0; g <= groups.size(); g++)
+					{
+						BuildingPartDef d;
+						if (g < groups.size()) { d = groups[g].def; d.offset[0] = d.offset[1] = d.offset[2] = 0; d.lightCount = d.effectCount = 0; d.marker = false; d.rotFunction = 0; d.aimed = false; d.floor = 0; d.kind = 0; d.stairs = d.stairMate = d.sign = d.blackCap = false; }
+						d.mesh = madewall::Store::pathOf(site, k, g);
+						d.madeWall = true;
+						d.walkable = true;	// the deck: a click on its up-facing triangles is ground (WorldBuildings::groundDrawn)
+						d.pathMode = 3;
+						set.partRefs.push_back((uint32_t)set.parts.size());
+						set.parts.push_back(std::move(d));
+						b.partCount++;
+					}
+					const uint32_t index = (uint32_t)set.instances.size();
+					set.cells[kworld::zoneIndexOf(kworld::zoneCellOf(b.x, b.z))].push_back(index);
+					set.instances.push_back(b);
+					set.madePieces++;
+				}
+#ifdef KCLIENT_DEV_TOOLS
+#endif
+#ifdef KCLIENT_DEV_TOOLS
+				if (std::getenv("KCLIENT_MADE_WALL_LOG")) { size_t lm = 0, tn = 0, tu = 0; for (const auto& m : store.mounts(site)) { lm += m.kind == "lightmount"; tn += m.kind == "turretnode"; tu += m.kind == "turret"; } fprintf(stderr, "made-wall: mounts %s: %zu turrets (%zu moved to their seat), %zu turret nodes, %zu light mounts (nothing to move: a light mount node is a slot for a player's lamp, the game's wall blocks carry no LIGHT), %zu material groups\n", store.siteName(site).c_str(), tu, store.turretsMoved(site), tn, lm, groups.size()); }
+#endif
 			}
 		}
 		for (const kdata::Record* r : gd.byType(kworld::itemTypeByName("BUILDING")))
@@ -1446,6 +1509,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 		set.report += buf;
 		snprintf(buf, sizeof buf, "; interior-mask clip: %zu (mask building, other building) pairs by drawn mesh, %zu buildings get clipped part copies, %.0f ms", set.clipPairs, set.clipInstances, set.clipMs);
 		set.report += buf;
+		if (set.madeWalls) { set.report += "; " + set.madeWalls->report() + ", " + std::to_string(set.madeBlocks) + " placed blocks without parts, " + std::to_string(set.madePieces) + " wall pieces, " + std::to_string(set.madeTurrets) + " turrets moved to their seat"; }
 	}
 	catch (const std::exception& e) { set = BuildingSet(); set.report = std::string("building load failed: ") + e.what(); }
 	set.loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

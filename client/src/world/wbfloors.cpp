@@ -815,7 +815,7 @@ std::string WorldBuildings::drawnFloorReport(uint64_t key, double x, double z, d
 		if (it == cache.end())
 		{
 			MeshCpu mesh;
-			if (!decodeMesh(meshPath, mesh, meshes_[rt.mesh].clip.get())) { continue; }
+			if (!decodeMesh(meshPath, mesh, meshes_[rt.mesh].clip.get(), data_.madeWalls.get())) { continue; }
 			it = cache.emplace(rt.mesh, std::move(mesh)).first;
 		}
 		const MeshCpu& mesh = it->second;
@@ -900,7 +900,7 @@ bool WorldBuildings::partGeometry(uint32_t index, uint32_t k, bool withVerts, Pa
 	out.xyz.clear();
 	if (!withVerts) { return true; }
 	MeshCpu cpu;
-	if (!decodeMesh(m.file.empty() ? m.path : m.file, cpu, m.clip.get())) { return false; }
+	if (!decodeMesh(m.file.empty() ? m.path : m.file, cpu, m.clip.get(), data_.madeWalls.get())) { return false; }
 	for (const Sub& s : cpu.subs)
 	{
 		for (int i = 0; i + 2 < s.indexCount; i += 3)

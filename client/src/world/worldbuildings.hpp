@@ -860,7 +860,7 @@ private:
 	bool cutAbove(uint32_t building, int floor, const double p[3], double bottom, const DrawnPart* part);	// part of this building: partCutHidden; else aboveSlab
 	void findOccluders(const double cam[3], std::string* report = nullptr);	// report: a line per building the segment crosses, and why it is not one
 	int floorOfInstance(const BuildingInstance& b);
-	static bool decodeMesh(const std::string& path, MeshCpu& out, const MeshClip* clip = nullptr);
+	static bool decodeMesh(const std::string& path, MeshCpu& out, const MeshClip* clip = nullptr, madewall::Store* made = nullptr);	// made: the store a "madewall:" path is made by
 
 	const ResourceIndex* res_ = nullptr;
 	const MaterialLib* mats_ = nullptr;
