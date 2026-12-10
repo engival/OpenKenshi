@@ -159,6 +159,8 @@ struct Params
 	bool topClusters = true;
 	bool topOverlapCensus = false;	// measure Stats::topOverlapArea (tests and reports; the bake does not need it)
 	bool simplifyTops = true;	// the tops of map features and walkable foliage take the ground's vertex removal (kenshi-k16.7.346); a building's top stays as it is
+	double scrapArea = 1296;	// a plain patch under this area (one cell) hung on refined ground counts as refined for the prune; no safe value above one cell: 2592 rejoins the 36,36 island (kenshi-ffmi.113, k16.7.411)
+	int scrapPasses = 6;	// how often the scrap rule repeats (a flagged patch can free its neighbour)
 	bool keepLooseTops = false;	// debug: tops that reach no ground stay, so a viewer or a test can see what the prune would drop
 	// debug (the helper's viewer, kenshi-ffmi.24): called after each stage of generate with the stage's name and polygons in world coordinates.
 	// Stages: "grid" (every triangle of the height grid), "slope" (the grid triangles, or with slopeRefine their parts, the slope test dropped), "cut", "trim", "simplify", "retrim"

@@ -44,7 +44,7 @@ cat > "$OUT/script.txt" <<EOS
 721 screenshot $OUT/3_raised.png
 730 mouse down left
 731 mouse up left
-732 mouse pos 640 470
+732 mouse pos 1270 300
 760 build dump
 761 mouse down left
 762 mouse up left
@@ -137,15 +137,15 @@ EOS
 HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_flat.txt" > "$OUT/run_flat.log" 2>&1 || true
 grep -E '^build: (dump: open|chars)' "$OUT/run_flat.log" | paste - - > "$OUT/flat.txt" || true
 # fourth run (kenshi-5awtn.8): Confirm's BUILD end to end on open ground (build_site: the player alone, 3 Building Materials in the pack, no town in range): a Small
-# Shack ghost ~137 u from the character, placed, Confirm -> the character walks over, feeds its materials in and builds: the site's progress and hp rise over the run
+# Shack ghost ~237 u from the character (clear of the world building 217 at 81766..81811, 46940..46991, kenshi-5awtn.24), placed, Confirm -> the character walks over, feeds its materials in and builds: the site's progress and hp rise over the run
 {
-	echo "402 set pos 81780,47150"; echo "403 set alt 200"; echo "404 set yaw 0"; echo "405 set pitch -70"
+	echo "402 set pos 81780,47250"; echo "403 set alt 200"; echo "404 set yaw 0"; echo "405 set pitch -70"
 	echo "420 build open"; echo "422 build pick Small Shack"; echo "500 mouse pos 640 360"; echo "540 build dump"
 	echo "541 mouse down left"; echo "542 mouse up left"; echo "550 build dump"; echo "560 build confirm"
 	echo "600 dump inv 51520"
 	for f in $(seq 800 400 6400); do echo "$f dump playerbuildings"; done
 	echo "6500 dump inv 51520"
-	echo "7100 set pos 81780,47170"; echo "7101 set alt 150"; echo "7102 set pitch -50"	# north of the site: heading N looks toward -z, onto it
+	echo "7100 set pos 81780,47270"; echo "7101 set alt 150"; echo "7102 set pitch -50"	# north of the site: heading N looks toward -z, onto it
 	echo "7110 screenshot $OUT/11_site_part_built.png"; echo "7200 quit"
 } > "$OUT/script_site.txt"
 HEADLESS_TIMEOUT=900 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/build_site.kscen" -- --debug --play build_site --script "$OUT/script_site.txt" > "$OUT/run_site.log" 2>&1 || true
@@ -187,7 +187,7 @@ grep -E '^build: (dump: open|placed|place refused|check refused)' "$OUT/run_furn
 # over the unfinished site is incomplete_building (the sim's: the host is not complete). The dump waits for the site to be drawn and the sim's check reply,
 # which on the runtime mesh (no bake) arrive after frame 1200 (kenshi-k16.2.558)
 {
-	echo "402 set pos 81780,47150"; echo "403 set alt 200"; echo "404 set yaw 0"; echo "405 set pitch -70"
+	echo "402 set pos 81780,47250"; echo "403 set alt 200"; echo "404 set yaw 0"; echo "405 set pitch -70"
 	echo "420 build open"; echo "422 build pick Small Shack"; echo "500 mouse pos 640 360"; echo "540 build dump"
 	echo "541 mouse down left"; echo "542 mouse up left"; echo "550 build dump"; echo "560 build confirm"
 	echo "900 build open"; echo "905 build pick $IN_NAME"; echo "940 mouse pos 640 361"; echo "941 mouse pos 640 360"; echo "1350 build dump"; echo "1352 screenshot $OUT/18_site_inside_only.png"
@@ -215,8 +215,99 @@ cp "$TREE/scenarios/bar_lure.kscen" "$OUT/bar_lure_research.kscen"; printf 'rese
 } > "$OUT/script_research.txt"
 HEADLESS_TIMEOUT=900 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$OUT/bar_lure_research.kscen" -- --debug --script "$OUT/script_research.txt" > "$OUT/run_research.log" 2>&1 || true
 grep -E '^build: (dump: open|placed|place refused|check refused|list: (Bench|Table|Small Table|Camp Bed) )' "$OUT/run_research.log" > "$OUT/research.txt" || true
+# eighth run (kenshi-5awtn.22): build mode has no wall building. `build list` marks every `links together` record and every record that snaps only to such records (wall 1);
+# a script pick of one (by name, then by sid, then `build force`) is refused with a log line and starts no ghost; the window lists none. The window's own tree is the
+# unlocked records minus those, so the list is the check for the records and the shot (walls_category.png) for what the window shows.
+printf '421 build open\n430 build list\n440 quit\n' > "$OUT/script_walls_list.txt"
+HEADLESS_TIMEOUT=300 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_walls_list.txt" > "$OUT/run_walls_list.log" 2>&1 || true
+grep '^build: list:' "$OUT/run_walls_list.log" > "$OUT/walls_list.txt" || true
+WALL=$(grep -E 'wall 1$' "$OUT/walls_list.txt" | head -1 | sed -E 's/^build: list: (.*) \| ([^ ]+) \| .*/\1|\2/')
+WALL_NAME=${WALL%%|*}; WALL_SID=${WALL##*|}
+printf '%s\n' "402 set yaw 0" "403 set pitch -70" "404 set alt 200" "421 build open" "430 build pick $WALL_NAME" "431 build pick $WALL_SID" "432 build force $WALL_SID" \
+	"500 mouse pos 640 361" "501 mouse pos 640 360" "540 build dump" "541 screenshot $OUT/walls_refused.png" "600 quit" > "$OUT/script_walls.txt"
+HEADLESS_TIMEOUT=300 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_walls.txt" > "$OUT/run_walls.log" 2>&1 || true
+grep -E '^build: (refused|dump: open)' "$OUT/run_walls.log" > "$OUT/walls.txt" || true
+# ninth run (kenshi-5awtn.22 round 2): the four wall researches (Makeshift / Defensive / Large Defensive / Strong Defensive Walls) unlocked, which enable wall pieces and wall ramps: the
+# window's own tree (`build window`, from the state the window is drawn from) has no WALLS category, and `build list` shows no unlocked WALLS record that is not wall 1.
+cp "$TREE/scenarios/bar_lure.kscen" "$OUT/bar_lure_walls.kscen"
+for R in 2910-gamedata.base 2915-gamedata.base 2994-gamedata.base 2996-gamedata.base; do printf 'research sid=%s\n' "$R" >> "$OUT/bar_lure_walls.kscen"; done
+printf '%s\n' "421 build open" "440 build list" "450 build window" "460 quit" > "$OUT/script_wwin.txt"
+HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$OUT/bar_lure_walls.kscen" -- --debug --script "$OUT/script_wwin.txt" > "$OUT/run_wwin.log" 2>&1 || true
+grep -E '^build: (window:|list: .* WALLS / )' "$OUT/run_wwin.log" > "$OUT/wwin.txt" || true
+# tenth run (kenshi-5awtn.24, Footprint::vf2 1404d48f0, row 9 "Too close to another building."): the ghost's part boxes against the collision triangles of the world buildings the client
+# gathers for picking. (a) the Hub (a town: the sim's row 1 names the message, so the test reads the dump's `buildings:` field and the red state): a Small Shack swept along a screen row
+# over the Hub's buildings is red with a named shape where its boxes meet one and has none where it is clear. (b) open ground: a placed ghost, then a second swept away from it by its
+# part boxes: red with `placed ghost 0` while the boxes touch or overlap, green with none once apart.
+{
+	echo "402 set pos -50612,-957"; echo "403 set alt 200"; echo "404 set yaw 0"; echo "405 set pitch -70"
+	echo "421 build open"; echo "422 build pick Small Shack"; echo "500 mouse pos 640 300"
+	f=520
+	for x in 300 500 700 900; do echo "$f mouse pos $x 100"; echo "$((f+6)) build dump"; echo "$((f+7)) screenshot $OUT/27_row9_x$x.png"; f=$((f+14)); done
+	echo "$f quit"
+} > "$OUT/script_bld.txt"
+HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_bld.txt" > "$OUT/run_bld.log" 2>&1 || true
+grep -E '^build: (dump: open|chars)' "$OUT/run_bld.log" | paste - - > "$OUT/bld.txt" || true
+{
+	echo "402 set pos -60000,-4000"; echo "403 set alt 200"; echo "404 set yaw 0"; echo "405 set pitch -70"
+	echo "421 build open"; echo "422 build pick Small Shack"; echo "500 mouse pos 640 300"; echo "560 mouse down left"; echo "561 mouse up left"
+	f=570
+	for x in $(seq 640 30 1270); do echo "$f mouse pos $x 300"; echo "$((f+8)) build dump"; f=$((f+12)); done
+	echo "$f screenshot $OUT/26_pair_apart.png"; echo "$((f+10)) quit"
+} > "$OUT/script_pair.txt"
+HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_pair.txt" > "$OUT/run_pair.log" 2>&1 || true
+grep -E '^build: (dump: open|chars)' "$OUT/run_pair.log" | paste - - > "$OUT/pair.txt" || true
 cat "$OUT/build.txt"
+# eleventh run (kenshi-5awtn.26): right-click clears the cursor ghost and the building selection as the original (placed ghosts stay, the window stays open); Shift+click on a placed
+# ghost picks it back up (removed from the placed list, the cursor ghost again). Same open ground and camera as the first run; the second ghost ~110 u to the side, clear of
+# the first by the row-9 part-box test (kenshi-5awtn.24: the pair run turns green ~78 u apart).
+printf '%s\n' "402 set pos -60000,-4000" "403 set alt 200" "404 set yaw 0" "405 set pitch -70" "421 build open" "422 build pick Small Shack" "500 mouse pos 640 300" \
+	"640 mouse down left" "641 mouse up left" "642 mouse pos 1060 300" "720 mouse down left" "721 mouse up left" "740 build dump" \
+	"750 mouse down right" "751 mouse up right" "760 build dump" "761 build window" \
+	"770 mouse down left" "771 mouse up left" "780 build dump" \
+	"790 mouse pos 640 300" "800 key SHIFT down" "801 mouse down left" "802 mouse up left" "803 key SHIFT up" "830 build dump" "831 build window" \
+	"840 mouse pos 1060 300" "900 mouse down left" "901 mouse up left" "920 build dump" "930 quit" > "$OUT/script_rclear.txt"
+HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_rclear.txt" > "$OUT/run_rclear.log" 2>&1 || true
+grep -E '^build: (dump: open|placed|cursor ghost cleared|picked up|window:)' "$OUT/run_rclear.log" > "$OUT/rclear.txt" || true
+# twelfth run (kenshi-5awtn.27): a click on a build-window button never reaches the world. A ghost is placed, UNDO is tapped (press and release at the button with no
+# mouse move before them, so the hover is stale: the old order let the press start a world click under the button) and removes just that one; two are placed and CONFIRM is
+# tapped: it runs once and sends exactly the two, no third ghost is placed under the button. The second ghost ~110 u to the side (row 9, kenshi-5awtn.24).
+cat > "$OUT/script_tap.txt" <<EOS
+402 set pos -60000,-4000
+403 set alt 200
+404 set yaw 0
+405 set pitch -70
+421 build open
+422 build pick Small Shack
+500 mouse pos 640 300
+561 mouse down left
+562 mouse up left
+600 mouse tap build undo
+610 build dump
+640 mouse pos 640 301
+650 mouse pos 640 300
+661 mouse down left
+662 mouse up left
+680 mouse pos 1060 300
+701 mouse down left
+702 mouse up left
+720 mouse pos 640 300
+721 mouse tap build confirm
+740 build dump
+760 quit
+EOS
+HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bar_lure.kscen" -- --debug --play bar_lure --script "$OUT/script_tap.txt" > "$OUT/run_tap.log" 2>&1 || true
+grep -E '^build: (dump: open|placed|confirm|undo|window)' "$OUT/run_tap.log" > "$OUT/tap.txt" || true
 fail=0
+[ -n "$WALL_SID" ] || { echo "build_place_check: FAIL: no wall record in the build list"; fail=1; }
+wchk() { grep -q -E "$2" "$OUT/walls.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
+wchk "a script pick of a wall piece by name is refused with a log line" "refused: pick '$WALL_NAME' \\($WALL_SID\\)"
+wchk "build force of a wall piece is refused" "refused: .*\\($WALL_SID\\) is a wall piece"
+wchk "no ghost starts for a wall piece" 'dump: open 1 placing 0 cursor -'
+wwchk() { grep -q -E "$2" "$OUT/wwin.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
+wwchk "wall researches unlocked: the build list holds unlocked WALLS records (the case is live)" 'list: .* \| WALLS / .*unlocked 1 wall 1$'
+wwchk "the window lists its categories" 'window: [0-9]+ categories'
+! grep -q -E 'build: window: WALLS ' "$OUT/wwin.txt" || { echo "build_place_check: FAIL: the window offers a WALLS category"; fail=1; }
+! grep -E 'list: .* \| WALLS / .*unlocked 1' "$OUT/wwin.txt" | grep -q -v 'wall 1$' || { echo "build_place_check: FAIL: an unlocked WALLS record is not hidden"; fail=1; }
 chk() { grep -q -E "$2" "$OUT/build.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
 chk "paused on open" 'window open \(paused by us: 1\)'
 chk "green ghost" 'dump: open 1 placing 1 cursor .* state 0 reason ..'
@@ -226,10 +317,16 @@ chk "undo and confirm enabled with ghosts placed" 'buttons undo enabled 1 confir
 chk "undo leaves one" 'build: undo \(1 placed\)'
 chk "red on a character (its message follows the original's row order, so the sim's town row 1 may name it)" 'state 2 reason'
 chk "the blocker is named by id, part and gap" 'build: chars: blocked by [0-9]+ part [0-9]+ gap -?[0-9.]+ body'
+# the eighth run: row 9 against the world buildings and the placed ghosts
+bchk() { grep -q -E "$3" "$OUT/$2" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
+bchk "row 9: a ghost whose part boxes meet a Hub building's collision is red and names the shape" bld.txt "state 2 reason .*buildings: shape [0-9]+ part [0-9]+ tri [0-9]+"
+bchk "row 9: a ghost clear of every building is not red and has no blocker" bld.txt "state 1 reason .*buildings: none shapes [0-9]+"
+bchk "row 9: a ghost touching or overlapping a placed ghost is red (too_close_building) and names it" pair.txt "state 2 reason 'too_close_building' .*buildings: placed ghost 0"
+bchk "row 9: a ghost whose boxes clear the placed ghost is green" pair.txt "state 0 reason '' .*placed 1 .*buildings: none shapes"
 # the second run (build_chars): per-part boxes, no margin, KO'd skipped
 cchk() { grep -q -E "$2" "$OUT/chars.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
 cchk "red when a standing character's box overlaps a footprint part" "state 2 .*blocked by [0-9]+ part [0-9]+ gap -[0-9.]+"
-cchk "not red just outside the part box, inside the old 2.5 u margin" "state [01] .*none bodies [0-9]+ skipped.* nearest gap (0\\.[1-9]|1\\.[0-9]|2\\.[0-4])"
+cchk "not red just outside the part box, inside the old 2.5 u margin (the chars test; the Hub's buildings may redden the ghost by row 9)" "state [012] .*none bodies [0-9]+ skipped.* nearest gap (0\\.[1-9]|1\\.[0-9]|2\\.[0-4])"
 # a KO'd character is skipped by the test (the dump counts it: skipped(carried/KO/dead)); no cheap scenario puts one under a ghost: see the close report
 # the upright ghost at its lowest altitude: the part boxes at the mesh centres (rwh413: +41.40 the walls, +36.55 the upper black walls), unscaled halves, the body 17 u tall not blocked
 fchk() { grep -q -E "$2" "$OUT/flat.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
@@ -280,6 +377,20 @@ rchk "research run: Table on the Hub ruin floor: green" "cursor $TABLE state 0 r
 rchk "research run: Camp Bed on the ruin floor at -51515,3409 is not bad_value" "cursor $CAMPBED state [0-9] reason '[a-z_]*' pos -515[0-9][0-9]\\.[0-9] [0-9.]+ 34[0-9][0-9]"
 rchk "research run: Camp Bed on the ruin floor at -51609,4068 is not bad_value" "cursor $CAMPBED state [0-9] reason '[a-z_]*' pos -516[0-9][0-9]\\.[0-9] [0-9.]+ 40[0-9][0-9]"
 ! grep -q "bad_value" "$OUT/research.txt" || { echo "build_place_check: FAIL: bad_value in the research run"; fail=1; }
+# the eleventh run: right-click and Shift+click (kenshi-5awtn.26)
+xchk() { grep -q -E "$2" "$OUT/rclear.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
+xchk "right-click: the cursor ghost is cleared, the two placed ghosts stay" 'build: cursor ghost cleared \(.*, selection cleared, 2 placed stay\)'
+xchk "right-click: the window stays open, no cursor ghost, 2 placed" 'dump: open 1 placing 0 .* placed 2 '
+xchk "a left click with no cursor ghost places nothing (still 2 placed)" 'dump: open 1 placing 0 .* placed 2 .*\n?'
+xchk "Shift+click on a placed ghost picks it up: 1 placed left, the cursor ghost is back" 'build: picked up placed ghost [0-9]+ \(.*; 1 placed left\)'
+xchk "after the pick-up: placing, 1 placed" 'dump: open 1 placing 1 .* placed 1 '
+xchk "the pick-up ghost places again (2 placed)" 'build: placed .* \(2 placed\)'
+[ "$(grep -c 'dump: open 1 placing 0 .* placed 2 ' "$OUT/rclear.txt")" -ge 2 ] || { echo "build_place_check: FAIL: the click after right-click placed a ghost"; fail=1; }
+tchk() { grep -q -E "$2" "$OUT/tap.txt" || { echo "build_place_check: FAIL: $1"; fail=1; }; }
+tchk "tap run: a tap on UNDO undoes the one ghost and places nothing" 'undo \(0 placed\)'
+tchk "tap run: a tap on CONFIRM sends exactly the two placed, once" 'confirm: 2 build_place sent of 2 placed'
+[ "$(grep -c 'build: confirm:' "$OUT/tap.txt")" = 1 ] || { echo "build_place_check: FAIL: tap run: Confirm did not run exactly once"; fail=1; }
+[ "$(grep -c 'build: placed' "$OUT/tap.txt")" = 3 ] || { echo "build_place_check: FAIL: tap run: placed count changed by a button click (want 3: one, then two after the undo)"; fail=1; }
 grep -q "REJECTED" "$OUT/run.log" && { echo "build_place_check: FAIL: an order was rejected"; fail=1; }
 grep -q '\[sg\]\[error\]' "$OUT/run.log" && { echo "build_place_check: FAIL: [sg][error]"; fail=1; }
 [ "$fail" = 0 ] && echo "build_place_check: PASS (shots in $OUT)" || exit 1

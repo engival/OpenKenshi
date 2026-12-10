@@ -105,6 +105,7 @@
 #include "render/weathermap.hpp"
 #include "world/worldbuildings.hpp"
 #include "world/worldmap.hpp"
+#include "host/loadbox.hpp"
 
 namespace host
 {
@@ -278,6 +279,18 @@ struct App
 	ui::MinimapState minimapState;	// what the host passes the minimap each frame (level / place from the saved settings, then its actions)
 	std::unique_ptr<ui::Minimap> minimap;	// the corner minimap window (ui.minimap; place and zoom saved as minimap.x / .y / .level)
 	std::unique_ptr<ui::StatusPopup> statusPopup;	// the top-right status lines (server not responding, link lost; kenshi-k16.2.445.3)
+	// The loading box (kenshi-b29fg.2): the server's status, from SERVER_STATUS frames or the in-process ServerProgress; load_box_update feeds it.
+	std::unique_ptr<LoadBox> loadBox;
+	LoadStatus loadFail;	// a failed start's status, kept on screen until the player's OK (or for good when no menu follows)
+	uint32_t loadFailSerialSeen = 0;
+	bool loadFailLatched = false;
+	uint32_t loadSerialSeen = 0;	// the status serial the elapsed clock below started at
+	std::chrono::steady_clock::time_point loadSerialAt;
+	int loadPrevState = -1;	// the last state seen, for the menu's coming up on the change to kMenu
+	bool loadFromProgress = false;	// the status is the in-process server's (the combo build): Abort calls it, not the link
+	bool devEarlyConnect = false;	// script `serverearly`: a scripted run connects to the local server's early address instead of waiting for "listening"
+	LoadStatus devLoadFake;	// script `loadfake`: a made-up status for the box's shots
+	bool devLoadFakeOn = false;
 	std::unique_ptr<ui::Overview> overview;	// the original's overview window (MAP / ... / SQUADS tabs); outlives squadsUi
 	std::unique_ptr<ui::Squads> squadsUi;	// U (MINE: the original's key for its SQUADS tab is not captured): PLAYER_SQUADS (SIMLINK 31) and orders 70-75
 	uint64_t activeSquad = 0;	// the HUD tab: the portrait bar shows its members (client-side, SIMLINK 31)
@@ -328,6 +341,8 @@ struct App
 		bool outsideClass = false;	// `is exterior furniture` or `is node` (the dev `build list` prints the class; the sim judges)
 		bool createsTown = true;	// `creates player town` (the schema default true)
 		float tolerance = 20, scale = 1;
+		bool wall = false;	// a wall piece (`links together`) or one that only snaps into walls (every `snaps to` target links together): build mode offers no wall building (kenshi-5awtn.22), so the window and every ghost path leave it out
+		std::string wallWhy;	// "links together" / "snaps only to walls" / "walls category"
 		std::string selectSound;	// the record's `select sound` as the Buildings_Click switch value (ui::BuildEntry::selectSound); empty = none
 	};
 	struct InteriorSound { int ambience = 0; float integrity = 0; bool cavernous = false; };	// BUILDING `interior ambience` / `interior integrity` / `cavernous` (Enter_Building)

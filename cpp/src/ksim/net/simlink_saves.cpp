@@ -301,6 +301,28 @@ void Session::resetKnown()
 	newGameOutcomes_.clear();
 }
 
+void loadSaveFile(Simulation& sim, const std::string& path, const std::string& name, const char*& reason)
+{
+	std::ifstream in(path, std::ios::binary);
+	if (!in)
+		throw SaveError("cannot open " + path);
+	in.seekg(0, std::ios::end);
+	const std::uint64_t size = static_cast<std::uint64_t>(in.tellg());
+	in.seekg(0, std::ios::beg);
+	const SaveInfo info = readSaveInfo(in, size);
+	if (!info.readable)
+	{
+		// A file with our magic and an OLDER version number was made by an older build (there are no migrations): old_version,
+		// so the save panel can say so. A newer one, or anything with no readable head, stays bad_value.
+		if (info.version != 0 && info.version < kSaveVersion)
+			reason = "old_version";
+		throw SaveError(name + " is not a readable save of this version");
+	}
+	in.clear();
+	in.seekg(0, std::ios::beg);
+	sim.reload(in);
+}
+
 void Session::runSaveControl(std::uint16_t kind, std::uint32_t seq, const std::string& name, RecordWriter& out)
 {
 	if (kind == 83)
@@ -350,27 +372,13 @@ void Session::runSaveControl(std::uint16_t kind, std::uint32_t seq, const std::s
 			ackRejected(out, seq, "bad_target");
 			return;
 		}
-		std::ifstream in(path, std::ios::binary);
 		const char* reason = "bad_value";
 		try
 		{
-			if (!in)
-				throw SaveError("cannot open " + path);
-			in.seekg(0, std::ios::end);
-			const std::uint64_t size = static_cast<std::uint64_t>(in.tellg());
-			in.seekg(0, std::ios::beg);
-			const SaveInfo info = readSaveInfo(in, size);
-			if (!info.readable)
-			{
-				// A file with our magic and an OLDER version number was made by an older build (there are no migrations): old_version,
-				// so the save panel can say so. A newer one, or anything with no readable head, stays bad_value.
-				if (info.version != 0 && info.version < kSaveVersion)
-					reason = "old_version";
-				throw SaveError(name + " is not a readable save of this version");
-			}
-			in.clear();
-			in.seekg(0, std::ios::beg);
-			sim_.reload(in);
+			if (ctx_.startGame && ctx_.planGame)
+				ctx_.planGame(path); // the save's buildings and town versions, before the navmesh loads
+			ctx_.beginGame(); // --menu: the navmesh loads now
+			loadSaveFile(sim_, path, name, reason);
 			restoreViewFocus(); // the save's ViewFocus may be another camera's, or none
 			restoreCameraFollow();
 		} catch (const std::exception& e) {
@@ -394,6 +402,7 @@ void Session::runNewWorld(std::uint32_t seq, RecordWriter& out)
 {
 	try
 	{
+		ctx_.beginGame(); // --menu: the navmesh loads now
 		sim_.newWorld();
 		restoreViewFocus(); // the pristine mark's ViewFocus, not this client's camera
 		restoreCameraFollow();

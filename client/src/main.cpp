@@ -2817,7 +2817,18 @@ struct TitleStatus { std::string text; int step = 0, steps = 0; bool error = fal
 static TitleStatus title_status_full()
 {
 	TitleStatus t;
-	if (app.sim.active()) { return t; }
+	if (app.sim.active())
+	{
+		// A local server connected at its early address (the data still loads): the title's buttons wait for its menu state, as before the connect (kenshi-b29fg.2)
+		if (app.local && app.sim.loadStatus().valid && (app.sim.loadStatus().state == LoadStatus::kStarting || app.sim.loadStatus().state == LoadStatus::kLoadingData))
+		{
+			t.text = "Starting the game server";
+			if (!app.sim.loadStatus().stage.empty()) { t.text += ": " + app.sim.loadStatus().stage; }
+			t.step = app.sim.loadStatus().state + 1;
+			t.steps = 4;
+		}
+		return t;
+	}
 #ifdef KCLIENT_DEV_TOOLS
 	const char* const where = "; run client/tools/play.sh game";
 #else
@@ -2841,7 +2852,11 @@ static TitleStatus title_status_full()
 std::string title_status() { return title_status_full().text; }
 
 // A local start in flight: the only state a held click waits for (kenshi-k16.2.210.6). A failure line or a dropped join never clears by itself.
-static bool title_starting() { return !app.sim.active() && app.serverErr.empty() && app.local && app.server.running(); }
+static bool title_starting()
+{
+	if (app.local && app.sim.active() && app.sim.loadStatus().valid) { return app.sim.loadStatus().state == LoadStatus::kStarting || app.sim.loadStatus().state == LoadStatus::kLoadingData; }
+	return !app.sim.active() && app.serverErr.empty() && app.local && app.server.running();
+}
 
 static const char* const kMenuButtonNames[4] = { "CONTINUE", "NEW GAME", "LOAD GAME", "IMPORT GAME" };
 
@@ -2887,7 +2902,8 @@ void frame_title(FramePacket& pk, double dt)
 {
 	const TitleStatus ts = title_status_full();
 	const std::string& status = ts.text;
-	if (ts.error) { app.mainMenu->setError(status); } else { app.mainMenu->setOffline(status, ts.step, ts.steps); }	// may grey the buttons: on screen it is drawn after this
+	if (ts.error) { app.mainMenu->setError(status); }
+	else { app.mainMenu->setOffline(app.loadBox && app.loadBox->shown() ? std::string() : status, ts.step, ts.steps); }	// the loading box says it; the hold below still reads the status	// may grey the buttons: on screen it is drawn after this
 	// The click held while the server started (kenshi-k16.2.210.4): run it once a game can act. A local server's link is open a frame or two before its
 	// HELLO, and no order may go before that (a CONTINUE's load would be refused): the title's line is clear, the held click waits for the greeting.
 	if (status.empty() && app.menuPendingRun && (!app.local || app.greeted)) { run_held_menu_action(); }
@@ -3499,8 +3515,13 @@ void poll_local_server()
 		return;
 	}
 #endif
-	while (app.scripted() && app.server.address().empty() && app.server.running()) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); }	// shots stay deterministic
-	if (const std::string at = app.server.address(); !at.empty())
+	const auto serverAt = [] { return app.devEarlyConnect && !app.server.earlyAddress().empty() ? app.server.earlyAddress() : app.server.address(); };
+	while (app.scripted() && serverAt().empty() && app.server.running()) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); }	// shots stay deterministic
+	// The early address (the server's "accepting" line) takes the connection while the data loads, and the status frames feed the loading box (kenshi-b29fg.2); a
+	// scripted run waits for "listening" as before unless it asked for `serverearly`. An older server prints no such line: the one address.
+	std::string at = serverAt();
+	if (at.empty() && !app.scripted()) { at = app.server.earlyAddress(); }
+	if (!at.empty())
 	{
 		std::string err;
 		if (app.sim.open(at, app.opt.data, app.opt.mods, err)) { sim_opened(); }
@@ -3708,7 +3729,7 @@ static ui::BuildState build_state_lists()
 	for (uint32_t sid : app.sim.decoder().unlocked)
 	{
 		const auto b = app.buildRecs.find(app.sim.decoder().str(sid));
-		if (b != app.buildRecs.end()) { tree[b->second.category][b->second.group.empty() ? b->second.name : b->second.group].push_back(&b->second); }
+		if (b != app.buildRecs.end() && !b->second.wall) { tree[b->second.category][b->second.group.empty() ? b->second.name : b->second.group].push_back(&b->second); }
 	}
 	if (!tree.count(app.buildCategory)) { app.buildCategory.clear(); app.buildGroup.clear(); }
 	for (const auto& [cat, groups] : tree) { s.categories.push_back({ cat, cat, {} }); }

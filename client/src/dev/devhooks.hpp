@@ -54,7 +54,7 @@ namespace dev
 			std::string verdict, chars;
 		};
 		struct Flat { std::string sid; size_t parts = 0; double L = 0, U = 0, tol = 0, scale = 1; std::vector<std::string> list; };
-		struct Rec { std::string sid, name, category, group; int materials = 0; bool inside = false, outside = false, createsTown = true, unlocked = false; };
+		struct Rec { std::string sid, name, category, group; int materials = 0; bool inside = false, outside = false, createsTown = true, unlocked = false, wall = false; };
 		std::function<void()> open, confirm, undo, cancel;
 		std::function<std::vector<Rec>()> records;
 		std::function<void(const std::string& category, const std::string& group, int step)> pick;	// the window's pick and variant, placement started
@@ -64,6 +64,7 @@ namespace dev
 		std::function<void(const std::string&)> force;	// a record the window does not list
 		std::function<void(double)> setHeight;
 		std::function<void(double)> setSlope;	// the tilt factor 0..1
+		std::function<std::vector<std::string>()> window;	// the window's tree as lines: "category | group | group ...", from the state the window is drawn from
 	};
 	// What the dev tools know of the running game: only main.cpp can answer. Filled once, before init().
 	struct Env

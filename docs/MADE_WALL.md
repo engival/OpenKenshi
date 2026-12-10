@@ -104,6 +104,8 @@ generator's output does not: three cases were found, each fixed where the strip 
   stations). The quads there were folded (a triangle facing down that nothing joined: the strip was in two, in the trial as well,
   where the far part hung on the gate tower top) and the two legs lay over each other, 2.2 u apart (51 u2). Now every stretch of
   a side that runs against the wall's direction is one point, where the two legs' lines on that side cross: the corner is a fan.
+  Since kenshi-ffmi.96 the generator does the same itself (`unfold_edges` in `cpp/src/kwall/wallpath.cpp`), from the true legs, so the
+  solids and the drawn wall are unfolded too; the bake's pass stays for the four ends named under "Open".
 - **A balcony at an inside corner** (level 3, Okran's Shield). The balcony floor of one leg runs on under the next leg's walkway or
   into the other leg's balcony, 0.6 to 1.5 u apart (88 u2 and 86 u2 at two corners). The patches now come after the whole strip and
   give way to it and to the patches before them.
@@ -194,8 +196,8 @@ bent is subdivided uniformly; needed only at corners). The collision boxes are u
   dismantles or a faction change replaces: the made wall is one object, and what a partly destroyed wall is has no answer
   (kenshi-ffmi.94). Level 0 (Swamp Fence) and level 5 (player-built only) were never run.
 - A wall is generated in every process the first time a gather comes near it; nothing is cached (kenshi-ffmi.95).
-- The generator's strip lies over itself at tight corners and balcony corners; the bake repairs it, the generator and so the
-  drawn wall and the collision boxes do not (kenshi-ffmi.96); dropped strip pieces at two towns are not located
+- Four run ends that meet their gate or turret very obliquely still fold the strip, 387 u2 in all (kenshi-ffmi.108); balcony floors
+  still give way to the strip in the bake only; dropped strip pieces at two towns are not located
   (kenshi-ffmi.97); Heft's gate tower top (kenshi-ffmi.98).
 - Whether the interior cull should also apply to placements that are not walls: see "Interiors".
 - Doubled faces at stretch seams inside the drawn wall (lab: left in on purpose) could flicker where a seam shows.
@@ -211,6 +213,23 @@ Whole world at recipe 164 against the shared w163 tree. navcheck: FAIL (1 zone w
 row on both sides: not this change). The two zones the hull version failed (20,23 steps, 25,34 use_off) pass. 31 zones changed; the Hub zone
 20,32 changed (canary digest 0xb82fcc87a9a9fd99). World deltas (w163 -> w164): int_cut, use_off, use_island and open edges unchanged; steps -3, island_area -1,983 u2, cut_area +3, links +118, slivers +6, comps -2, walkable area -13,567 u2, interior area -123 u2 (12,37 -149 u2, 14,56
 +24, 43,11 +2). Holy Farm (zone 22,26, the crossbow at -43888, -23422): the zone is unchanged, nothing there was cut, its walkable top is kept.
+
+**The interior volume is the mask's drawn mesh (kenshi-k16.7.596, recipe 170; user 2026-12-09, kenshi-ffmi.111).** `interiorMaskVolumes(mask, &maskMesh)`:
+the mask part's `phs or mesh` (`CollisionLibrary::addInteriorMaskMesh`, `AreaBuilding::maskMesh`), the game's terrain clip (INTERIORS.md D2, C31), is the
+volume, tested by the generalized winding number (the meshes are not closed solids: 3 to 186 open edges in 17 of the 33 records, and not convex);
+the collision shapes are the volume only where a building has no mesh. The shell bound and the non-convex skip of the first rounds are gone from the
+mesh path (the mesh leaves the collision shell by up to 164 u, so no shell fits it). A triangle straddling the mesh is cut by quarters (4 rounds,
+classed by centroid), exact for the collision-shape fallback. The roof turrets (Mounted Crossbows 2881 / 2887) the collision hull held lie outside the
+mesh: `kworld_interior_mask_mesh`. Whole world w169 -> w170: 19 zones changed (12,37, 14,56, 20,32, 20,33, 43,11, 50,32, 47,52, ... small); int_cut,
+use_off, use_island, cut_area, open edges, steps unchanged; interior area -1,654 u2 net; navcheck FAIL is 8,46 area ratio 0.8752, identical in w169.
+
+**The in / out split stays on the mask hull (kenshi-k16.7.597, not merged; branch archived).** Tried: surfgen's interior / exterior split taking the mask
+mesh, a part of the hull's inside going to the zone side where the mesh holds nothing over it and the point just under it (a roof deck). Findings. (1) The mesh
+is a terrain clip, not the room: "the mesh holds the point" as the interior test takes 30 to 45 % of the interior plan area (Heft camp 48,794 -> 26,555 u2,
+Hub 23,878 -> 14,445, Armoury 91,641 -> 62,656); this bears on the cull of kenshi-k16.7.596 (checked on kenshi-k16.7.601). (2) Unbounded, the rule moved the
+upper storeys of 3384 / 3809 / 4104 towers (about 9,000 u2 each) to the zone side, where the world cull drops them (only the interior's own stairs reach them):
+int_cut +1 in six zones (47,16 22,20 24,22 12,35 18,35 25,50). (3) Bounded to decks the zone side reaches from the building's foot, nothing moves in the whole
+world (w172 vs w170 identical). The roof decks (Storm House, Squin) are reached only through the interior, so interior is the right side for them; no change.
 
 The survey tool (`knav_wall_building_survey`, 3,487 pairs) re-run on w164 against a w163 re-run: no pair changes class, route, passage width or
 cover; the planner cross-check text changes on two (20,33 wall 12 / building 4645 "around 4879 -> 4848", 43,11 wall 218 / building 14 "around 7099 ->
@@ -415,3 +434,10 @@ zones re-baked on dev with and without them ("kept" = strip quads the live bake 
   45_33, 45_33_1, 9_55). Found when the generator's one-at-a-time lock was removed. A one-station line is now that station at every distance.
   Recipe 168. `kwall::generate` keeps its state per thread: walls can be generated in parallel, and `kworld_made_wall` checks all 87 come out the
   same on 8 threads as alone.
+- **The inner line ran back at tight corners (kenshi-ffmi.96; 34,46 Mourn's west wall, Heft, Okran's Shield).** The bake's repair took the
+  crossing of the two edges beside the folded stretch; where those were 0.15 u long (Mourn) their direction meant nothing and the corner became
+  a stack of near-coincident faces, of which a different layer was kept from one bake to the next. The generator now unfolds its own line:
+  a stretch of a side that runs back, with the edges under 1 u beside it, is one point where the two legs' lines cross; at a run's end the
+  stations come to the end's point. Two pins at one place (a ramp's) no longer throw the edge three half widths out. Over the world: folded
+  quads 129 -> 4, the strip over itself 36,168 -> 20,350 u2 (what is left is two runs crossing, and kenshi-ffmi.108). Mourn's zone: 10
+  near-coincident face pairs (233 u2) -> 1 (0.1 u2), and 12,066 u2 of wall top that was cut as islands is kept. Recipe 169.

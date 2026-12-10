@@ -152,7 +152,6 @@ int main(int argc, char** argv)
 			ksim::ServerConfig bad;
 			bad.listen = "127.0.0.1:0";
 			bad.log = &log;
-			bad.navCache = false;
 			bad.importSave = save + "/missing";
 			std::atomic<bool> stop{false};
 			test::require(ksim::runServer(bad, stop) == 1 && log.str().find("missing") != std::string::npos, "a missing save ends the server with code 1 and names the path: " + log.str());
@@ -165,7 +164,7 @@ int main(int argc, char** argv)
 		config.listen = "127.0.0.1:0";
 		config.out = &out;
 		config.log = &log;
-		config.navCache = false;
+		// the nav cache stays on (ctest points it at the build's private tree): a cold bake of the hub and the members' zones took ~125 s of the ~210 s alone (kenshi-h8jc4)
 		config.importSave = save;
 		config.importReport = report.string();
 		config.paused = true;

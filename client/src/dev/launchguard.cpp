@@ -3,8 +3,9 @@
 // client/tools/headless.sh wraps every agent run in) is there to receive the window instead of the user's desktop.
 //
 // The environment: Claude Code sets CLAUDECODE=1 on every session it starts, and CLAUDE_CODE_* variables (the session id, the entrypoint,
-// the model, ...); our worker sessions on ds have those plus CLAUDE_PID and CLAUDE_EFFORT. Every name starting with CLAUDE counts, so a
-// session that sets only the newer names is caught too.
+// the model, ...); our worker sessions on ds have those plus CLAUDE_PID and CLAUDE_EFFORT. Only the session markers count (kSessionMarkers),
+// not the CLAUDE prefix: the user's desktop profile exports CLAUDE_CODE_TMUX_TRUECOLOR (a display preference) into every login shell, and
+// the prefix refused the user's own launches from the asks page (kenshi-k16.2.575).
 //
 // The ancestor: /proc/<pid>/stat's ppid, one process at a time up to pid 1, each named by /proc/<pid>/comm (the exe's basename as a
 // fallback). A gamescope's name is "gamescope", "gamescope-wl" (what a headless run comes up as on ds) or the gamescopereaper it spawns,
@@ -19,7 +20,6 @@
 
 #if defined(__linux__)
 #include <unistd.h>
-extern char** environ;	// the process environment (the global one: a declaration inside a namespace would name another symbol)
 #endif
 
 namespace dev
@@ -27,14 +27,15 @@ namespace dev
 namespace
 {
 #if defined(__linux__)
-// Any variable whose name starts with CLAUDE: CLAUDECODE, CLAUDE_CODE_SESSION_ID, CLAUDE_PID, ...
+// Set by Claude Code (or our worker launcher) on every session and inherited by what it runs; no user shell has them.
+constexpr const char* kSessionMarkers[] = { "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID" };
+
 bool claudeEnvironment()
 {
-	for (char** e = ::environ; e && *e; ++e)
+	for (const char* name : kSessionMarkers)
 	{
-		const char* eq = std::strchr(*e, '=');
-		const std::size_t n = eq ? (std::size_t)(eq - *e) : std::strlen(*e);
-		if (n >= 6 && std::strncmp(*e, "CLAUDE", 6) == 0) { return true; }
+		const char* v = std::getenv(name);
+		if (v && *v) { return true; }
 	}
 	return false;
 }

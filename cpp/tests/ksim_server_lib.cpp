@@ -78,6 +78,32 @@ int main()
 			require(!rolls({}) && !rolls({"--scenario", "squad"}), "a scenario run keeps seed 1");
 		}
 
+		{
+			// kenshi-k16.7.599.2: --load-save and --menu are launch modes of a --listen server and exclude each other and the other game options.
+			const auto code = [&](std::vector<std::string> extra)
+			{
+				std::vector<std::string> words = {"ksim_server", "--listen", "127.0.0.1:0"};
+				words.insert(words.end(), extra.begin(), extra.end());
+				ServerConfig probe;
+				probe.log = &log;
+				return parse(words, probe);
+			};
+			const auto menu = [&](std::vector<std::string> extra)
+			{
+				std::vector<std::string> words = {"ksim_server", "--listen", "127.0.0.1:0"};
+				words.insert(words.end(), extra.begin(), extra.end());
+				ServerConfig probe;
+				probe.log = &log;
+				require(parse(words, probe) == -1, "a menu probe parses");
+				return probe.menu;
+			};
+			require(menu({}) && menu({"--menu"}) && !menu({"--scenario", "duel"}) && !menu({"--scenario-file", "x.kscen"}) && !menu({"--load-save", "a"})
+				&& !menu({"--import-save", "x"}) && !menu({"--no-world"}), "no game option is the menu; any game option or --no-world is not");
+			require(code({"--load-save", "a"}) == -1 && code({"--menu"}) == -1, "--load-save NAME and --menu parse");
+			require(code({"--load-save", "a", "--menu"}) == 2 && code({"--load-save", "a", "--import-save", "x"}) == 2
+				&& code({"--menu", "--scenario-file", "x.kscen"}) == 2 && code({"--menu", "--no-world"}) == 2, "the launch modes exclude each other");
+		}
+
 		const std::string dump = "ksim_server_lib.txt";
 		ServerConfig config;
 		std::ostringstream out;

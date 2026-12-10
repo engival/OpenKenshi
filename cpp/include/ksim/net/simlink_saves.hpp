@@ -9,6 +9,10 @@
 #include <string>
 #include <vector>
 
+namespace ksim {
+class Simulation;
+}
+
 namespace ksim::simlink {
 
 inline constexpr std::size_t kSaveNameMaxChars = 64;
@@ -40,6 +44,9 @@ std::vector<SaveEntry> listSaves(const std::string& dir);
 
 // "<dir>/<name>" for a name that passed checkSaveName.
 std::string savePath(const std::string& dir, const std::string& name);
+
+// Reads the save at `path` (a name of `savePath`) into the sim. Throws SaveError; `reason` is the wire reason to give ("old_version" when set).
+void loadSaveFile(Simulation& sim, const std::string& path, const std::string& name, const char*& reason);
 
 // Writes the bytes to a temp file beside the target and renames it over it. Throws std::runtime_error.
 void writeFileAtomic(const std::string& path, const std::string& bytes);

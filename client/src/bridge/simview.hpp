@@ -150,6 +150,9 @@ public:
 	bool loadGame(const std::string& name, bool resetPositions);
 	bool deleteSave(const std::string& name);
 	bool listSaves();
+	// The server's load status (SERVER_STATUS 68; kenshi-b29fg.2) and the abort of the game start it shows (START_ABORT 105, honoured while status().abortAllowed()).
+	const LoadStatus& loadStatus() const { return dec_.status; }
+	bool abortStart();
 	// New game (SIMLINK 84, 111, 62): newWorld drops the world like a load; newGame then places the start-off's squad (decoder().newGame answers).
 	bool newWorld();
 	bool newGame(const std::string& name, uint32_t startoff, const std::vector<simlink::OrderWriter::NewGameSpec>& specs = {});
@@ -414,6 +417,14 @@ private:
 	size_t fed_ = 0;
 	kutil::net::Socket fd_ = kutil::net::kNoSocket;
 	bool helloSent_ = false;
+	// The server's early status responder (SIMLINK "Before the full HELLO") looks like the full server until it hands over: no snapshot has come on a connection that is
+	// still its. unsynced_ keeps the orders sent meanwhile (the responder ignores them) and a reconnect replays them; linkSynced_ = a snapshot came, so it is the full server.
+	bool linkSynced_ = false;
+	int reconnects_ = 0;
+	std::vector<uint8_t> unsynced_;
+	bool hashChecked_ = false;	// the data hash was compared (HELLO's, or the first SERVER_STATUS that has one)
+	std::string target_;	// HOST:PORT, for the reconnect
+	bool reconnect(std::string& why);
 	std::vector<uint8_t> preHello_;	// frames sent before our HELLO: HELLO is always the first frame (the server refuses the link otherwise), these follow it in order
 	uint64_t focusSent_ = 0;
 	bool focusProducer_ = false;	// the focus is a producer's id: its BUILDING row is the focus row, not a player's building

@@ -223,6 +223,11 @@ const cfg::Bool kMinimap{ cfg::Group{ "HUD and labels" }, "ui.minimap", true, "M
 namespace host
 {
 
+// A server at its menu (SERVER_STATUS state 2) has no world, so it has no navigation mesh and marks every start '(not ready)': a start's readiness only says the
+// mesh can place it. A new_world from the menu loads the world first, so the title lists every start then (a failed start returns to state 2 with the reason).
+static bool server_at_menu() { return app.loadPrevState == LoadStatus::kMenu && app.sim.active() && app.sim.loadStatus().valid; }
+static bool start_usable(const simlink::SimLinkDecoder::Start& s) { return s.ready || server_at_menu(); }
+
 // The title screen, the Escape menu and their save panel (docs/UI.md "Menus"). Saving and loading wait for the server's orders (SIMLINK 80-83, planned);
 // NEW GAME / IMPORT GAME have no server side yet.
 
@@ -299,7 +304,7 @@ static void init_menus()
 		if (!live("Starting a new game")) { return; }
 		const simlink::SimLinkDecoder& d = app.sim.decoder();
 		const auto s = std::find_if(d.starts.begin(), d.starts.end(), [&](const auto& s) { return d.str(s.startoff) == id; });
-		if (s == d.starts.end() || !s->ready) { ui::message("That start is not available on this server yet."); return; }
+		if (s == d.starts.end() || !start_usable(*s)) { ui::message("That start is not available on this server yet."); return; }
 		app.newGameSpecs.clear();
 		if (std::none_of(s->members.begin(), s->members.end(), [](const auto& m) { return m.flags & 1; })) { ng_begin(id); return; }
 		// the squad editor first (no CANCEL: the original has none; Escape is the game menu)
@@ -523,6 +528,12 @@ void init_ui()
 		};
 		app.minimap = std::make_unique<ui::Minimap>(std::move(mma));
 		app.minimap->show(false);
+		{
+			LoadBox::Actions la;
+			la.abort = [] { if (app.loadFromProgress) { app.server.requestAbort(); } else { app.sim.abortStart(); } };
+			la.ok = [] { app.loadFailLatched = false; if (app.sim.active() && app.sim.loadStatus().state == LoadStatus::kMenu && app.mainMenu && !title_shown()) { app.mainMenu->show(true); } };	// the failed start's reason is read: the title (the server's menu) is the way on
+			app.loadBox = std::make_unique<LoadBox>(std::move(la));
+		}
 		app.statusPopup = std::make_unique<ui::StatusPopup>(ui::StatusPopupActions{});	// kenshi-k16.2.445.3: server / link conditions, top right (update_ui feeds it)
 		const auto saved = [](const char* key, float def) { const std::string v = cfg::getRaw(key); return v.empty() ? def : (float)atof(v.c_str()); };
 		app.minimapState.level = std::clamp((int)saved("minimap.level", ui::Minimap::kDefaultLevel), 0, ui::Minimap::kLevels - 1);
@@ -606,6 +617,47 @@ static void status_popup_update()
 	app.statusPopup->update(st);
 }
 
+// The loading box and the main menu's coming up (kenshi-b29fg.2). The status is the in-process server's when there is one (the combo build, no frames), else
+// the link's last SERVER_STATUS; none (a server older than protocol 9, or no link yet): no box, nothing changes. Busy states (0 starting, 1 loading data,
+// 3 loading game) show the box; a failure stays on it until the player's OK; menu ready (2) brings the title up for a join; ready (4) drops everything.
+static void load_box_update()
+{
+	if (!app.loadBox) { return; }
+	LoadStatus st;
+	bool have = false;
+	app.loadFromProgress = false;
+#ifdef KCLIENT_DEV_TOOLS
+	if (app.devLoadFakeOn) { st = app.devLoadFake; have = true; }
+#endif
+	if (!have && app.local && app.server.loadStatus(st)) { have = true; app.loadFromProgress = true; }
+	if (!have && app.sim.active() && app.sim.loadStatus().valid) { st = app.sim.loadStatus(); have = true; }
+	const auto now = std::chrono::steady_clock::now();
+	if (have && (st.serial != app.loadSerialSeen || st.state != app.loadPrevState)) { app.loadSerialSeen = st.serial; app.loadSerialAt = now; }
+	if (app.sim.active() && app.sim.decoder().failSerial > 0 && app.sim.decoder().lastFail.serial != app.loadFailSerialSeen)	// a state-5 frame the state-2 frame after it replaced before this frame saw it
+	{
+		app.loadFailSerialSeen = app.sim.decoder().lastFail.serial;
+		app.loadFail = app.sim.decoder().lastFail;
+		app.loadFailLatched = true;
+		fprintf(stderr, "kclient: server start failed (kind %u): %s\n", (unsigned)app.loadFail.reasonKind, app.loadFail.reason.c_str());
+	}
+	if (have && st.failed() && (!app.loadFailLatched || st.serial != app.loadFail.serial)) { app.loadFail = st; app.loadFailLatched = true; fprintf(stderr, "kclient: server start failed (kind %u): %s\n", (unsigned)st.reasonKind, st.reason.c_str()); }
+	if (have && (st.busy() || st.state == LoadStatus::kReady)) { app.loadFailLatched = false; }
+	if (have && st.state != app.loadPrevState)
+	{
+		static const char* const kNames[] = { "starting", "loading data", "menu ready", "loading game", "ready", "failed" };
+		fprintf(stderr, "kclient: server status: %s%s%s (step %u, %llu of %llu)\n", st.state < 6 ? kNames[st.state] : "?", st.stage.empty() ? "" : ": ", st.stage.c_str(), (unsigned)st.step, (unsigned long long)st.done, (unsigned long long)st.total);
+		// The server's menu state: a joined or local client shows its title (New Game / Load Game go to the server as orders). A scripted local run keeps its own flow; a scripted join has none to keep (nothing is loaded), so its script drives the title.
+		if (st.state == LoadStatus::kMenu && (!app.scripted() || !app.opt.simlink.empty()) && app.mainMenu && !title_shown() && (!app.opt.simlink.empty() || app.local)) { app.mainMenu->show(true); }
+		app.loadPrevState = st.state;
+	}
+	const LoadStatus& shown = app.loadFailLatched ? app.loadFail : st;
+	const bool show = app.loadFailLatched || (have && st.busy());
+	if (!show) { app.loadBox->hide(); return; }
+	const double since = std::chrono::duration<double>(now - app.loadSerialAt).count();
+	// OK appears with the menu state that follows the failure, or when the server is gone (a launch with a game exits on a failed start; no menu will come)
+	app.loadBox->update(shown, shown.elapsedSeconds + (app.loadFailLatched ? 0.0 : since), (have && st.state == LoadStatus::kMenu) || (app.loadFailLatched && (!have || !app.sim.error().empty())));
+}
+
 void update_ui(double dt)
 {
 	cfg::poll();
@@ -669,6 +721,8 @@ void update_ui(double dt)
 		app.mainMenu->setContinue(can == 1 || can == 2, can == 3 ? "The game server is starting." : can == 0 ? "No game is running and nothing is saved." : "");
 	}
 	app.creatorUi->update(creator_state());
+	static bool startsAtMenu = false;
+	if (server_at_menu() != startsAtMenu) { startsAtMenu = server_at_menu(); app.seen.starts = ~0u; }	// the list follows the menu state too
 	if (app.sim.decoder().startsSerial != app.seen.starts)	// STARTS: the panel lists the start-offs this server can place now (MINE: the original has every start)
 	{
 		app.seen.starts = app.sim.decoder().startsSerial;
@@ -676,7 +730,7 @@ void update_ui(double dt)
 		std::vector<ui::StartEntry> v;
 		for (const ui::StartEntry& e : app.starts)
 		{
-			if (std::any_of(d.starts.begin(), d.starts.end(), [&](const auto& s) { return s.ready && d.str(s.startoff) == e.id; })) { v.push_back(e); }
+			if (std::any_of(d.starts.begin(), d.starts.end(), [&](const auto& s) { return start_usable(s) && d.str(s.startoff) == e.id; })) { v.push_back(e); }
 		}
 		app.newGame->setStarts(v);
 		if (app.scripted())	// the creator's CLOTHES source (k16.2.107): each member's drawn outfit, the WIRE's strids resolved to record names
@@ -1377,6 +1431,7 @@ void update_ui(double dt)
 		app.minimap->update(app.minimapState);
 	}
 	status_popup_update();
+	load_box_update();
 	dev::updateUi();	// the playtest windows
 	ui::frame(dt);
 	map_view_frame();	// k16.2.435: the map's default view, once the MAP page has a rect (before this frame's draws are recorded)

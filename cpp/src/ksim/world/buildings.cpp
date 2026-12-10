@@ -17,6 +17,8 @@
 #include "kworld/collision.hpp"
 #include "kworld/coords.hpp"
 #include "kworld/gamedata.hpp"
+#include "ksim/save/save.hpp"
+#include <fstream>
 
 #include <algorithm>
 #include <cmath>
@@ -394,6 +396,59 @@ bool slopeBlocked(const double h[4], double halfA, double halfB, bool matchSlope
 	if (ny < kMinNormalY)
 		return true;
 	return matchSlope && std::acos(std::min(ny, 1.0)) * 180.0 / 3.14159265358979323846 > maxSlopeDeg;
+}
+
+std::vector<HeadroomPart> headroomParts(const kdata::GameData& data, const kdata::Record& record)
+{
+	std::vector<HeadroomPart> out;
+	if (const kdata::RefCategory* parts = record.findRefs("parts"))
+	{
+		for (const kdata::RefEntry& entry : parts->entries)
+		{
+			const kdata::Record* part = entry.opaqueEntry ? nullptr : data.find(entry.targetID);
+			if (part != nullptr && part->boolOr("affects footprint", false))
+				out.push_back({part->boolOr("above ground", false), static_cast<double>(part->floatOr("footprint vertical", 0.0f))});
+		}
+	}
+	return out;
+}
+
+bool headroomBlocked(const std::vector<HeadroomPart>& parts, const double ground[4], const double plane[4], double scale, double tolerance) noexcept
+{
+	if (parts.empty())
+		return false;
+	constexpr double kInf = 1e18;
+	double lower = -kInf; // L
+	double upper = kInf; // U
+	bool haveAbove = false;
+	bool haveBelow = false;
+	double maxRel = -kInf;
+	double minRel = kInf;
+	for (int c = 0; c < 4; ++c)
+	{
+		const double rel = std::max(100.0, ground[c]) - plane[c];
+		maxRel = std::max(maxRel, rel);
+		minRel = std::min(minRel, rel);
+		for (const HeadroomPart& part : parts)
+		{
+			if (part.above)
+			{
+				haveAbove = true;
+				lower = std::max(lower, rel - part.footprintVertical * scale);
+			} else {
+				haveBelow = true;
+				upper = std::min(upper, rel - part.footprintVertical * scale);
+			}
+		}
+	}
+	if (std::fabs(tolerance) > 0.0)
+	{
+		if (!haveAbove)
+			lower = maxRel - tolerance * scale;
+		if (!haveBelow)
+			upper = minRel + std::fabs(tolerance) * scale;
+	}
+	return lower > upper;
 }
 
 double builderFactor(unsigned builders) noexcept
@@ -983,6 +1038,31 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 	}
 	if (slopeBlocked(corners, box.halfA, box.halfB, record.boolOr("match slope", false), record.floatOr("max slope", 45.0f)))
 		return "not_level";
+	// Headroom: the part footprints' corners (the record's union box stands in for each part's own box), the ghost plane at the order's tilt.
+	const std::vector<HeadroomPart> headParts = headroomParts(*gameData_, record);
+	const Footprint& fp = geometry->of(record);
+	if (!order.scenario && !headParts.empty() && fp.valid) // a scenario line stands an existing building, not a player ghost
+	{
+		const double qs = 1.0 / qNorm;
+		const double w = order.qw * qs, qx = order.qx * qs, qy = order.qy * qs, qz = order.qz * qs;
+		const double r0[3] = {1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - w * qz), 2.0 * (qx * qz + w * qy)};
+		const double r1[3] = {2.0 * (qx * qy + w * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - w * qx)};
+		const double r2[3] = {2.0 * (qx * qz - w * qy), 2.0 * (qy * qz + w * qx), 1.0 - 2.0 * (qx * qx + qy * qy)};
+		const double lx[4] = {fp.minX, fp.maxX, fp.maxX, fp.minX};
+		const double lz[4] = {fp.minZ, fp.minZ, fp.maxZ, fp.maxZ};
+		double ground4[4];
+		double plane4[4];
+		for (int i = 0; i < 4; ++i)
+		{
+			const std::optional<double> h = groundHeight(order.x + r0[0] * lx[i] + r0[2] * lz[i], order.z + r2[0] * lx[i] + r2[2] * lz[i]);
+			if (!h)
+				return "bad_value";
+			ground4[i] = *h;
+			plane4[i] = order.y + r1[0] * lx[i] + r1[2] * lz[i];
+		}
+		if (headroomBlocked(headParts, ground4, plane4, record.floatOr("scale", 1.0f), record.floatOr("vertical position tolerance", 0.0f)))
+			return "not_level";
+	}
 	// overlap: the footprint boxes of other player buildings and of the placed buildings that have doors. UNSURE: the world's other
 	// static shapes (foliage, doorless buildings) are not kept by the sim, so a site on them passes.
 	bool overlaps = false;
@@ -1733,17 +1813,15 @@ void Simulation::stepConstructionOrders(const std::function<bool(std::uint64_t, 
 	}
 }
 
-std::size_t Simulation::restandBuildings(bool navOnly)
+namespace
 {
-	if (gameData_ == nullptr || (navOnly && navigation_ == nullptr))
-		return 0;
-	std::set<std::string> have;
-	for (const kworld::PlacedInstance& placed : world_.placements())
-		have.insert(placed.instanceID);
+// The player buildings of a world's state as placements (a save's PlayerBuilding rows); `have` = placement ids to leave out.
+std::vector<kworld::PlacedInstance> standingOf(flecs::world& ecs, const kdata::GameData& gameData, const std::set<std::string>* have)
+{
 	std::vector<kworld::PlacedInstance> standing;
-	ecsMutable().each([&](const state::PlayerBuilding& building)
+	ecs.each([&](const state::PlayerBuilding& building)
 	{
-		if (building.placement.empty() || (!navOnly && have.count(building.placement) != 0))
+		if (building.placement.empty() || (have != nullptr && have->count(building.placement) != 0))
 			return;
 		kworld::PlacedInstance placed;
 		placed.instanceID = building.placement;
@@ -1759,23 +1837,65 @@ std::size_t Simulation::restandBuildings(bool navOnly)
 		placed.interiorLayout = building.interiorLayout;
 		placed.label = building.label;
 		placed.townHand = building.townHand;
-		world_.ecs().each([&](const state::Id& id, const state::FactionState& faction)
+		ecs.each([&](const state::Id& id, const state::FactionState& faction)
 		{
 			if (id.value == building.ownerFaction)
 				placed.ownerFaction = faction.templateSid;
 		});
-		if (gameData_->find(placed.buildingID) != nullptr) // as standBuildings skips an unknown record
+		if (gameData.find(placed.buildingID) != nullptr) // as standBuildings skips an unknown record
 			standing.push_back(std::move(placed));
 	});
-	if (!navOnly)
-		return standBuildings(std::move(standing)).placed;
-	// A new navigator over a world that already holds the placements: only the collision and the patch bake (the cell and scale as standBuildings fills them).
+	return standing;
+}
+
+// The cell and scale as Simulation::standBuildings fills them.
+void fillStandingCells(std::vector<kworld::PlacedInstance>& standing, const kdata::GameData& gameData)
+{
 	for (kworld::PlacedInstance& one : standing)
 	{
 		one.positionCell = one.cell = kworld::zoneCellOf(one.x, one.z);
-		one.scale = gameData_->find(one.buildingID)->floatOr("scale", 1.0f);
+		one.scale = gameData.find(one.buildingID)->floatOr("scale", 1.0f);
 		one.hasScale = true;
 	}
+}
+}
+
+MeshNavigator::GamePlan Simulation::gamePlanOfSave(const std::string& path, const kdata::GameData& gameData, const std::vector<std::string>& order)
+{
+	MeshNavigator::GamePlan plan;
+	std::ifstream in(path, std::ios::binary);
+	if (!in)
+		return plan;
+	flecs::world scratch;
+	try
+	{
+		readSave(in, scratch, order, false);
+	} catch (const std::exception&) {
+		return {}; // the load itself reports it
+	}
+	plan.placed = standingOf(scratch, gameData, nullptr);
+	fillStandingCells(plan.placed, gameData);
+	plan.sidecar = path + ".knavz";
+	scratch.each([&](const state::TownState& town)
+	{
+		if (!town.activeSid.empty() && town.activeSid != town.rootSid)
+			plan.townVersions[town.rootSid] = town.activeSid;
+	});
+	return plan;
+}
+
+std::size_t Simulation::restandBuildings(bool navOnly)
+{
+	if (gameData_ == nullptr || (navOnly && navigation_ == nullptr))
+		return 0;
+	std::set<std::string> have;
+	for (const kworld::PlacedInstance& placed : world_.placements())
+		have.insert(placed.instanceID);
+	std::vector<kworld::PlacedInstance> standing = standingOf(ecsMutable(), *gameData_, navOnly ? nullptr : &have);
+	if (!navOnly)
+		return standBuildings(std::move(standing)).placed;
+	// A new navigator over a world that already holds the placements: only the collision and the patch bake (the cell and scale as standBuildings fills them).
+	fillStandingCells(standing, *gameData_);
 	if (!navSidecar_.empty())
 		navigation_->loadSidecar(navSidecar_);
 	return navigation_->standBuildings(standing);

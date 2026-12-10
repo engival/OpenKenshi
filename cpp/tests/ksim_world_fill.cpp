@@ -120,6 +120,94 @@ void testFill(const fs::path& scratch, std::uint64_t worldKey)
 	test::require(state == WorldFillProgress::State::Cancelled || state == WorldFillProgress::State::Done, "a cancelled fill is neither Cancelled nor Done");
 }
 
+// kenshi-k16.7.599.5: a tiny fake reference table, the free-space refusal, the calibrated estimate, and an abort that keeps what it wrote.
+void testColdStart(const fs::path& scratch, std::uint64_t worldKey)
+{
+	ksim::WorldFillConfig config;
+	config.dataDir = KENSHI_DATA;
+	config.cache.dir = (scratch / "cold").string();
+	config.cache.sharedDir = (scratch / "no_shared").string();
+	config.cache.worldKey = worldKey;
+	config.zones = smallWorld();
+	config.jobs = 2;
+	config.calibrateAbove = 4;
+	config.calibrateReferenceSeconds = 3.0;
+	const fs::path table = scratch / "reference.tsv";
+	{
+		std::ofstream out(table);
+		out << "# fake\ntree_bytes 16777216\n";
+		for (const kworld::ZoneCell zone : config.zones)
+			out << "zone " << zone.x << " " << zone.z << " 1.0\n";
+	}
+	config.reference = ksim::loadWorldFillReference(table.string());
+	test::require(config.reference.treeBytes == 16777216 && config.reference.zoneSeconds.size() == 16 && config.reference.secondsOf(config.zones) == 16.0, "the reference table did not load");
+	// Free space: a fake low figure refuses, naming the path, the need and the free; nothing is baked.
+	ksim::WorldFillSurvey survey = ksim::surveyWorldFill(config.cache, &config.zones);
+	const std::string refusal = ksim::worldFillSpaceRefusal(survey, config.reference, 1ull << 20);
+	test::require(refusal.find(survey.privateTree) != std::string::npos && refusal.find("MiB is free") != std::string::npos && refusal.find("needs") != std::string::npos, "the refusal is incomplete: " + refusal);
+	test::require(ksim::worldFillSpaceRefusal(survey, config.reference, 1ull << 40).empty(), "plenty of space was refused");
+	config.freeBytes = 1ull << 20;
+	WorldFillProgress refused = runFill(config);
+	test::require(refused.state == WorldFillProgress::State::Failed && refused.error == refusal, "a low free figure did not fail the fill: " + refused.error);
+	test::require(ksim::surveyWorldFill(config.cache, &config.zones).zonesMissing == 16, "a refused fill baked zones");
+	// Calibration and the estimate: 16 zones missing > 4, so the sample bakes first; the estimate shows and the stage says so.
+	config.freeBytes = 1ull << 40;
+	ksim::WorldFill fill(config);
+	fill.start();
+	bool sawCalibrating = false, sawAbortAllowed = false;
+	while (!fill.finished())
+	{
+		const WorldFillProgress now = fill.progress();
+		sawCalibrating = sawCalibrating || now.stage == "Calibrating...";
+		sawAbortAllowed = sawAbortAllowed || now.abortAllowed;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	const WorldFillProgress done = fill.progress();
+	test::require(done.state == WorldFillProgress::State::Done, "the cold fill failed: " + done.error);
+	test::require(done.sampleZones >= 3 && done.estimateSeconds > 0 && done.sampleSeconds > 0, "no calibration estimate");
+	test::require(done.cachePath == survey.privateTree && sawAbortAllowed, "no cache path or abort flag in the progress");
+	(void)sawCalibrating; // the sample can finish between two polls of a fast machine; the stage is covered by the sample counts
+	// Abort: zones written stay, no manifest.
+	config.cache.dir = (scratch / "abort").string();
+	ksim::WorldFill aborted(config);
+	aborted.start();
+	while (aborted.progress().zonesDone < 2 && !aborted.finished())
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	aborted.cancel();
+	aborted.wait();
+	const ksim::WorldFillSurvey after = ksim::surveyWorldFill(config.cache, &config.zones);
+	const WorldFillProgress::State state = aborted.progress().state;
+	test::require(state == WorldFillProgress::State::Cancelled || state == WorldFillProgress::State::Done, "abort: neither Cancelled nor Done");
+	test::require(after.zonesMissing < 16, "abort: the written zones did not stay cached");
+	test::require(!fs::exists(fs::path(after.privateTree) / "manifest.knm"), "abort: a manifest was written for a partial tree");
+}
+
+// kenshi-k16.7.599.8: the table round-trips through write and load, and a table of another recipe warns (and is still used).
+void testReferenceRoundTrip(const fs::path& scratch)
+{
+	ksim::WorldFillReference table;
+	table.recipe = ksim::MeshNavigator::nativeCacheRecipe();
+	table.treeBytes = 123456789;
+	const std::vector<kworld::ZoneCell> zones = smallWorld();
+	for (std::size_t i = 0; i < zones.size(); ++i)
+	{
+		table.zoneSeconds[kworld::zoneIndexOf(zones[i])] = 0.5 + static_cast<double>(i);
+		table.zoneBytes[kworld::zoneIndexOf(zones[i])] = 1000 + i;
+	}
+	const std::string path = (scratch / "roundtrip.tsv").string();
+	test::require(ksim::writeWorldFillReference(path, table, "test"), "the table did not write");
+	const ksim::WorldFillReference back = ksim::loadWorldFillReference(path);
+	test::require(back.recipe == table.recipe && back.treeBytes == table.treeBytes && back.zoneSeconds == table.zoneSeconds && back.zoneBytes == table.zoneBytes,
+		"the table did not round-trip");
+	test::require(ksim::worldFillReferenceWarning(back).empty(), "a table of this recipe warned");
+	ksim::WorldFillReference other = back;
+	other.recipe += 1;
+	const std::string warning = ksim::worldFillReferenceWarning(other);
+	test::require(!warning.empty() && warning.find(std::to_string(other.recipe)) != std::string::npos, "a table of another recipe did not warn");
+	test::require(other.secondsOf(zones) == back.secondsOf(zones), "a mismatched table is not used");
+	test::require(ksim::worldFillReferenceWarning(ksim::WorldFillReference{}).empty(), "an empty table warned");
+}
+
 } // namespace
 
 int main()
@@ -132,6 +220,7 @@ int main()
 		fs::create_directories(scratch);
 		const std::uint64_t worldKey = kworld::dataHash(kworld::resolveLoadOrder(KENSHI_DATA));
 		testPlan(scratch, worldKey);
+		testReferenceRoundTrip(scratch);
 #ifdef __linux__
 		const double freeGb = static_cast<double>(kutil::availableMemoryBytes()) / (1024.0 * 1024.0 * 1024.0);
 		test::require(freeGb > 0, "availableMemoryBytes is 0 on Linux");
@@ -143,6 +232,7 @@ int main()
 			return 77;
 		}
 		testFill(scratch, worldKey);
+		testColdStart(scratch, worldKey);
 		std::cout << "ksim_world_fill ok\n";
 		return 0;
 	} catch (const std::exception& e) {

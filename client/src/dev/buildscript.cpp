@@ -26,6 +26,7 @@ bool buildOp(const BuildHooks& h, const std::vector<std::string>& a)
 		const BuildHooks::Rec* rec = nullptr;
 		for (const auto& b : recs) { if (b.name == name || b.sid == name) { rec = &b; break; } }
 		if (!rec) { printf("build: pick: no record '%s'\n", name.c_str()); return true; }
+		if (rec->wall) { printf("build: refused: pick '%s' (%s): a wall piece; build mode has no wall building\n", rec->name.c_str(), rec->sid.c_str()); return true; }
 		std::vector<const BuildHooks::Rec*> members;
 		for (const auto& b : recs) { if (b.category == rec->category && b.group == rec->group) { members.push_back(&b); } }
 		std::stable_sort(members.begin(), members.end(), [](const BuildHooks::Rec* x, const BuildHooks::Rec* y) { return x->materials > y->materials; });
@@ -34,7 +35,7 @@ bool buildOp(const BuildHooks& h, const std::vector<std::string>& a)
 	}
 	if (a[0] == "list")	// every record the window lists: name, sid, category / group, materials (stdout)
 	{
-		for (const auto& b : h.records()) { printf("build: list: %s | %s | %s / %s | materials %d | inside %d outside %d creates_town %d unlocked %d\n", b.name.c_str(), b.sid.c_str(), b.category.c_str(), b.group.c_str(), b.materials, b.inside ? 1 : 0, b.outside ? 1 : 0, b.createsTown ? 1 : 0, b.unlocked ? 1 : 0); }
+		for (const auto& b : h.records()) { printf("build: list: %s | %s | %s / %s | materials %d | inside %d outside %d creates_town %d unlocked %d wall %d\n", b.name.c_str(), b.sid.c_str(), b.category.c_str(), b.group.c_str(), b.materials, b.inside ? 1 : 0, b.outside ? 1 : 0, b.createsTown ? 1 : 0, b.unlocked ? 1 : 0, b.wall ? 1 : 0); }
 		return true;
 	}
 	if (a[0] == "dump")
@@ -62,6 +63,13 @@ bool buildOp(const BuildHooks& h, const std::vector<std::string>& a)
 		const BuildHooks::Flat f = h.flat();
 		printf("build: parts: %s count %zu\n", f.sid.c_str(), f.parts);
 		for (const std::string& l : f.list) { printf("build: part: %s\n", l.c_str()); }
+		return true;
+	}
+	if (a[0] == "window")	// what the open window offers: one line per category with its groups (stdout), the check for a hidden category
+	{
+		const std::vector<std::string> lines = h.window();
+		for (const auto& l : lines) { printf("build: window: %s\n", l.c_str()); }
+		printf("build: window: %zu categories\n", lines.size());
 		return true;
 	}
 	if (a[0] == "force" && a.size() == 2) { h.force(a[1]); return true; }	// a record the window does not list (locked); Confirm would still be refused by the sim

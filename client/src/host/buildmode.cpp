@@ -8,6 +8,8 @@
 
 #include "host/buildlimits.hpp"
 #include "host/pick.hpp"
+#include "input/collisionpick.hpp"
+#include "kworld/collision.hpp"
 #include "ui/keys.hpp"
 #include "ui/ui.hpp"
 
@@ -181,7 +183,7 @@ struct Limits
 	bool havePlane = false, hasParts = false, hostless = false, s1Red = false, windowRed = false, groundOk = true, nodesOk = true;
 	int nodesPass = 0;
 	size_t nodeCount = 0, partCount = 0;
-	std::string chars;
+	std::string chars, bld;
 } lim;
 
 buildlimits::Pose limitPose(const double hit[3], const double q[4])
@@ -310,15 +312,83 @@ int row(const std::string& r)
 }
 
 // the tests that need no server (the dispatch; the sim's own test answers at check and place): every local failure in the original's order, the first named
+// Row 9, "Too close to another building." (Footprint::vf2 1404d48f0, build_place_tests_static.md section 4): the ghost's footprint part boxes (its pose: yaw, tilt, scale, as
+// charsInWay) against the other previews and the world buildings. The placed ghosts by their own part boxes; the world buildings by the collision triangles the client gathers
+// for picking (CollisionPick::gathered: the building shapes, not foliage, not door leaves: rocks and trees have their own rows). Touching blocks. lim.bld names the shape.
+buildlimits::Pose poseOfGhost(const Ghost& g)
+{
+	buildlimits::Pose p;
+	for (int i = 0; i < 3; i++) { p.pos[i] = g.pos[i]; }
+	for (int i = 0; i < 4; i++) { p.q[i] = g.quat[i]; }
+	return p;
+}
+
+bool buildingsInWay(const Footprint& f)
+{
+	lim.bld = "none";
+	if (!f.ok || f.parts.empty() || !cursorValid) { return false; }
+	const buildlimits::Pose pose = poseOfGhost(cursor);
+	for (size_t gi = 0; gi < placed.size(); gi++)
+	{
+		const Ghost& g = placed[gi];
+		const Footprint& pf = footprint(g.sid);
+		bool hit;
+		if (pf.ok && !pf.parts.empty()) { hit = buildlimits::partsTouch(f.parts, pose, lim.rec.scale, pf.parts, poseOfGhost(g), recOf(g.sid).scale); }
+		else { hit = std::hypot(g.pos[0] - cursor.pos[0], g.pos[2] - cursor.pos[2]) < kGhostSpacing && std::abs(g.pos[1] - cursor.pos[1]) < kGhostSpacing; }
+		if (hit) { char b[80]; snprintf(b, sizeof b, "placed ghost %zu (%s)", gi, g.sid.c_str()); lim.bld = b; return true; }
+	}
+	if (!lim.hostless) { lim.bld = "none (on a host building: its own collision is not tested; UNSURE which shapes the original skips)"; return false; }
+	const auto shapes = app.collide.gathered();
+	if (!shapes) { lim.bld = "none (no collision gathered)"; return false; }
+	std::vector<std::array<double, 6>> boxes;	// the parts' world AABBs
+	for (size_t k = 0; k < f.parts.size(); k++)
+	{
+		double lo[3], hi[3];
+		buildlimits::partAabb(f.parts, pose, lim.rec.scale, k, lo, hi);
+		boxes.push_back({ lo[0], lo[1], lo[2], hi[0], hi[1], hi[2] });
+	}
+	size_t near = 0;
+	for (size_t si = 0; si < shapes->size(); si++)
+	{
+		const kworld::WorldShape& sh = (*shapes)[si];
+		if (sh.foliage || sh.use == kworld::NavUse::Door) { continue; }
+		for (size_t k = 0; k < boxes.size(); k++)
+		{
+			const auto& bx = boxes[k];
+			if (sh.max[0] < bx[0] || sh.min[0] > bx[3] || sh.max[1] < bx[1] || sh.min[1] > bx[4] || sh.max[2] < bx[2] || sh.min[2] > bx[5]) { continue; }
+			near++;
+			for (size_t t = 0; t + 2 < sh.indices.size(); t += 3)
+			{
+				double v[3][3];
+				double tlo[3] = { 1e30, 1e30, 1e30 }, thi[3] = { -1e30, -1e30, -1e30 };
+				for (int i = 0; i < 3; i++)
+				{
+					for (int a = 0; a < 3; a++) { v[i][a] = sh.vertices[(size_t)sh.indices[t + i] * 3 + a]; tlo[a] = std::min(tlo[a], v[i][a]); thi[a] = std::max(thi[a], v[i][a]); }
+				}
+				if (thi[0] < bx[0] || tlo[0] > bx[3] || thi[1] < bx[1] || tlo[1] > bx[4] || thi[2] < bx[2] || tlo[2] > bx[5]) { continue; }
+				if (!buildlimits::partTouchesTriangle(f.parts, pose, lim.rec.scale, k, v[0], v[1], v[2])) { continue; }
+				char b[200];
+				snprintf(b, sizeof b, "shape %zu part %zu tri %zu box %.0f %.0f %.0f .. %.0f %.0f %.0f", si, k, t / 3, sh.min[0], sh.min[1], sh.min[2], sh.max[0], sh.max[1], sh.max[2]);
+				lim.bld = b;
+				return true;
+			}
+		}
+	}
+	char b[100];
+	snprintf(b, sizeof b, "none shapes %zu near %zu", shapes->size(), near);
+	lim.bld = b;
+	return false;
+}
+
+// the tests that need no server (the dispatch; the sim's own test answers at check and place): every local failure in the original's order, the first named
 std::string localReason()
 {
 	const Footprint& f = footprint(cursorSid);
-	for (const Ghost& g : placed)
-	{
-		if (std::hypot(g.pos[0] - cursor.pos[0], g.pos[2] - cursor.pos[2]) < kGhostSpacing && std::abs(g.pos[1] - cursor.pos[1]) < kGhostSpacing) { return "too_close_building"; }
-	}
+	const bool buildings = buildingsInWay(f);	// row 9
+	const bool chars = charsInWay(f);	// row 11 (always run: the dump names its nearest body)
+	if (buildings) { return "too_close_building"; }
 	if (!lim.nodesOk) { return "no_usage_nodes"; }	// row 10: the host-less node 40 u test
-	if (charsInWay(f)) { return "characters_in_way"; }	// row 11
+	if (chars) { return "characters_in_way"; }	// row 11
 	if (!lim.groundOk) { return "invalid_ground"; }	// row 13
 	return "";
 }
@@ -406,19 +476,85 @@ bool leftPlace()
 	return true;
 }
 
+// Right-click as the original's (build_mode_static.md Q4 "Clear paths": 1404d3750 + 1404d33a0 in 1404e27e0 L281-284): the cursor ghost and the building selection go,
+// the window stays open and the placed ghosts stay; picking a building again starts a new ghost
 void rightClear()
 {
-	if (!cursorValid) { return; }
-	int best = -1;
-	for (int i = (int)placed.size() - 1; i >= 0; i--) { if (inFootprint(placed[i], cursor.pos[0], cursor.pos[2])) { best = i; break; } }
-	if (best < 0) { return; }
-	printf("build: cleared placed ghost %d (%zu left)\n", best, placed.size() - 1);
-	placed.erase(placed.begin() + best);
+	if (!placingOn) { return; }
+	printf("build: cursor ghost cleared (%s dropped, selection cleared, %zu placed stay)\n", cursorSid.c_str(), placed.size());
+	placingOn = false;
+	wantStart = false;
+	cursorValid = false;
+	cursorSid.clear();
+	forcedSid.clear();
+	shownSid.clear();
+	app.buildGroup.clear();
+	app.buildStep = 0;
+	check = {};
+	refusal.clear();
+	shownState = kGreen;
 	bump();
+}
+
+// The window's selection (category, group, step) of a record, as build_state lists it (members of a group by `build materials`, highest first)
+void selectRecord(const std::string& sid)
+{
+	const auto b = app.buildRecs.find(sid);
+	if (b == app.buildRecs.end()) { forcedSid = sid; return; }
+	std::vector<const App::BuildRec*> members;
+	for (uint32_t u : app.sim.decoder().unlocked)
+	{
+		const auto m = app.buildRecs.find(app.sim.decoder().str(u));
+		if (m != app.buildRecs.end() && !m->second.wall && m->second.category == b->second.category
+			&& (m->second.group.empty() ? m->second.name : m->second.group) == (b->second.group.empty() ? b->second.name : b->second.group)) { members.push_back(&m->second); }
+	}
+	std::stable_sort(members.begin(), members.end(), [](const App::BuildRec* x, const App::BuildRec* y) { return x->materials > y->materials; });
+	const auto at = std::find_if(members.begin(), members.end(), [&](const App::BuildRec* m) { return m->sid == sid; });
+	if (at == members.end()) { forcedSid = sid; return; }
+	app.buildCategory = b->second.category;
+	app.buildGroup = b->second.group.empty() ? b->second.name : b->second.group;
+	app.buildStep = (int)(at - members.begin());
+}
+
+// Shift+click on a placed ghost (1404e27e0 L87-151, 1404d3bf0): it leaves the placed list and becomes the cursor ghost again (the one on the cursor is dropped)
+bool shiftPickUp()
+{
+	if (!app.hm) { return false; }
+	double dir[3];
+	mouse_ray(app.mouseX, app.mouseY, dir);
+	const double near = camera_near();
+	const double origin[3] = { app.pos[0] + dir[0] * near, app.pos[1] + dir[1] * near, app.pos[2] + dir[2] * near };
+	double hit[3];
+	bool onBuilding = false;
+	if (!ray_hit(origin, dir, hit, &onBuilding, app.pos)) { return false; }
+	int best = -1;
+	for (int i = (int)placed.size() - 1; i >= 0; i--) { if (inFootprint(placed[i], hit[0], hit[2])) { best = i; break; } }
+	if (best < 0) { return false; }
+	const Ghost g = placed[best];
+	placed.erase(placed.begin() + best);
+	selectRecord(g.sid);
+	shownSid = g.sid;
+	cursorSid = g.sid;
+	yaw = g.yaw;
+	check = {};
+	placingOn = true;
+	wantStart = false;
+	printf("build: picked up placed ghost %d (%s; %zu placed left)\n", best, g.sid.c_str(), placed.size());
+	bump();
+	return true;
 }
 }
 
 void want() { wantStart = true; }
+
+// Build mode offers no wall building (kenshi-5awtn.22): the one predicate every ghost start asks
+bool refuseWall(const std::string& sid)
+{
+	const auto b = app.buildRecs.find(sid);
+	if (b == app.buildRecs.end() || !b->second.wall) { return false; }
+	printf("build: refused: %s (%s) is a wall piece (%s); wall building is not available\n", b->second.name.c_str(), sid.c_str(), b->second.wallWhy.c_str());
+	return true;
+}
 
 void shown(const std::string& sid) { shownSid = sid; }
 
@@ -581,16 +717,22 @@ bool event(const sapp_event& e)
 		return true;	// pause, speed, stop, the character keys: not while building
 	}
 	if (e.type == SAPP_EVENTTYPE_KEY_UP) { return false; }
-	if (!placingOn) { return false; }
+	const bool shiftHeld = (e.modifiers & SAPP_MODIFIER_SHIFT) != 0;
+	if (e.type == SAPP_EVENTTYPE_MOUSE_DOWN && e.mouse_button == SAPP_MOUSEBUTTON_LEFT && !placingOn && shiftHeld && !ui::wantsMouse()) { lmbDown = true; return true; }	// Shift+click picks a placed ghost up with no cursor ghost too
+	if (e.type == SAPP_EVENTTYPE_MOUSE_UP && e.mouse_button == SAPP_MOUSEBUTTON_LEFT && shiftHeld && lmbDown) { lmbDown = false; shiftPickUp(); return true; }
+	if (!placingOn) { if (e.type == SAPP_EVENTTYPE_MOUSE_UP) { lmbDown = false; } return false; }
 	if (e.type == SAPP_EVENTTYPE_MOUSE_DOWN && (e.mouse_button == SAPP_MOUSEBUTTON_LEFT || e.mouse_button == SAPP_MOUSEBUTTON_RIGHT) && !ui::wantsMouse())
 	{
 		(e.mouse_button == SAPP_MOUSEBUTTON_LEFT ? lmbDown : rmbDown) = true;
 		return true;
 	}
-	if (e.type == SAPP_EVENTTYPE_MOUSE_UP && e.mouse_button == SAPP_MOUSEBUTTON_LEFT && lmbDown) { lmbDown = false; leftPlace(); return true; }
-	if (e.type == SAPP_EVENTTYPE_MOUSE_UP && e.mouse_button == SAPP_MOUSEBUTTON_RIGHT && rmbDown) { rmbDown = false; rightClear(); return true; }
+	// a release over a window that the world's press began (the ghost is not posed under a window): nothing is placed or cleared
+	if (e.type == SAPP_EVENTTYPE_MOUSE_UP && e.mouse_button == SAPP_MOUSEBUTTON_LEFT && lmbDown) { lmbDown = false; if (!ui::wantsMouse()) { leftPlace(); } return true; }
+	if (e.type == SAPP_EVENTTYPE_MOUSE_UP && e.mouse_button == SAPP_MOUSEBUTTON_RIGHT && rmbDown) { rmbDown = false; if (!ui::wantsMouse()) { rightClear(); } return true; }
 	return false;
 }
+
+void dropPress(bool left) { (left ? lmbDown : rmbDown) = false; }
 
 Probe probe()
 {
@@ -616,7 +758,7 @@ Probe probe()
 	l.matchSlope = lim.rec.matchSlope; l.tiltRed = lim.tilt.red; l.normalY = lim.normalY; l.s1Red = lim.s1Red;
 	l.groundOk = lim.groundOk; l.nodesPass = lim.nodesPass; l.nodeCount = lim.nodeCount; l.nodesOk = lim.nodesOk;
 	l.maxSlopeDeg = lim.rec.maxSlopeDeg; l.tol = lim.rec.tol; l.scale = lim.rec.scale;
-	l.chars = lim.chars;
+	l.chars = lim.chars + " || buildings: " + lim.bld;
 	l.verdict = angleRed ? "red:not_level" : refusal.empty() ? "ok" : refusal;
 	return p;
 }
@@ -640,7 +782,7 @@ Probe::Flat flat()
 	return o;
 }
 
-void force(const std::string& sid) { forcedSid = sid; want(); }
+void force(const std::string& sid) { if (refuseWall(sid)) { return; } forcedSid = sid; want(); }
 void setHeight(double h) { heightOffset = h; }
 
 void setYaw(double deg) { yaw = deg * kPi / 180; }

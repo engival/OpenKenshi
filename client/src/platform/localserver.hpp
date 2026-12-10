@@ -1,12 +1,16 @@
 #pragma once
 #include <atomic>
+#include <memory>
 #include <chrono>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "app/loadstatus.hpp"
 #include "platform/process.hpp"
+
+namespace ksim { class ServerProgress; }
 
 // The single-player server (docs/CLIENT_GOALS.md "Session front end"): OpenKenshi-server run as a child process on localhost, port 0 (the system picks
 // one), killed with the client (PR_SET_PDEATHSIG; Windows: a kill-on-close job, platform/process.hpp). Ready once its stdout says "listening HOST:PORT"; its stderr is read on the same pipe, echoed to the client's stderr unchanged, and gives stage(). stop() sends
@@ -33,6 +37,12 @@ public:
 	// The address to connect to once it listens; empty before. False: not started, or it exited (exited() says why).
 	bool running();
 	std::string address() const;
+	// The early address (the server's "accepting HOST:PORT (loading)" line, kenshi-k16.7.599.2): it takes a client's connection while the data loads and answers it with
+	// SERVER_STATUS; empty before the line, and from a server older than that (then address() is the only one).
+	std::string earlyAddress() const;
+	// The in-process server's own progress (the `kenshi` target; kenshi-b29fg.2): no frames, read each frame. False in the forked-child build and before start().
+	bool loadStatus(LoadStatus& out) const;
+	void requestAbort();	// ServerProgress::requestAbort (embedded); the child build aborts over the link (SimView::abortStart)
 	const std::string& exited() const { return exited_; }
 	// Ends the server. graceful: SIGTERM, then up to 2 s for it to exit, then SIGKILL (a child that has not installed its handler yet, or is stuck in
 	// load, must not hold the client: kenshi-k16.2.271.1). Not graceful (the no-cleanup _exit paths): SIGKILL at once, nothing needs saving.
@@ -52,5 +62,6 @@ private:
 	bool embedded_ = false;
 	std::thread thread_;
 	mutable std::mutex m_;
-	std::string address_, exited_;
+	std::string address_, exited_, early_;
+	std::shared_ptr<ksim::ServerProgress> progress_;
 };

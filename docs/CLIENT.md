@@ -80,7 +80,7 @@ separately (`docs/STATE.md`, the sim coordinator). Keep this file current.
   `client/tools/dev_off_check.sh`. `KCLIENT_DEBUG_VIEW` (`src/debug/`) is the older model and stays. New dev code goes
   inside the fence from now on; what sits outside today moves under the children of kenshi-k16.2.153.
 - **The launch guard (kenshi-k16.2.392, user 2026-11-19).** `kclient` and `kui_demo` refuse to open a window from a Claude session
-  (any `CLAUDE*` variable in the environment) with no `gamescope` ancestor process — the tell of an agent run that skipped
+  (a Claude Code session marker in the environment: `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_ENTRYPOINT` or `CLAUDE_PID`; not the `CLAUDE` prefix, which the user's profile also exports, kenshi-k16.2.575) with no `gamescope` ancestor process — the tell of an agent run that skipped
   `client/tools/headless.sh`: one line to stderr and exit 1, before the game data resolve (its folder picker is a window) and any
   sokol setup. `KCLIENT_ALLOW_DESKTOP=1` skips it for a deliberate desktop run (it prints that it did). Dev-only: `src/dev/launchguard.cpp`,
   called from `sokol_main`; a release build (`KCLIENT_DEV_TOOLS` OFF) has no guard. Linux only (`/proc`); a no-op elsewhere.

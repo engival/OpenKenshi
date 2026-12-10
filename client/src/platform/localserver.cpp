@@ -5,6 +5,7 @@
 
 #ifdef KENSHI_EMBED_SERVER
 #include "ksim/server_main.hpp"
+#include "ksim/net/server_progress.hpp"
 #include <functional>
 #include <ostream>
 #include <streambuf>
@@ -25,6 +26,11 @@ void LocalServer::line(const char* l)
 	}
 	// Only ever raise the step: every build prints "sim data", only the release server (runtime --data) also prints "game data"; the first of them is step 2.
 	const auto at = [this](int step, const char* text) { if (step > step_) { step_ = step; stageText_ = text; } };
+	if (strncmp(l, "accepting ", 10) == 0)	// "accepting HOST:PORT (loading)"
+	{
+		early_ = l + 10;
+		early_.erase(early_.find(' ') == std::string::npos ? early_.size() : early_.find(' '));
+	}
 	if (strncmp(l, "listening ", 10) == 0) { address_ = l + 10; at(4, "Opening the connection"); }
 	else if (strncmp(l, "ksim_server: game data ", 23) == 0 || strncmp(l, "ksim_server: sim data ", 22) == 0) { at(2, "Reading the game data"); }
 	else if (strncmp(l, "ksim_server: world ready", 24) == 0) { at(3, "Loading the dialogue"); }
@@ -35,6 +41,62 @@ std::string LocalServer::lastLine() const
 {
 	std::lock_guard<std::mutex> lk(m_);
 	return last_;
+}
+
+std::string LocalServer::earlyAddress() const
+{
+	std::lock_guard<std::mutex> lk(m_);
+	return early_;
+}
+
+bool LocalServer::loadStatus(LoadStatus& out) const
+{
+#ifdef KENSHI_EMBED_SERVER
+	std::shared_ptr<ksim::ServerProgress> p;
+	{
+		std::lock_guard<std::mutex> lk(m_);
+		p = progress_;
+	}
+	if (!p) { return false; }
+	const ksim::ServerProgress::Snapshot t = p->get();
+	out = LoadStatus{};
+	out.valid = true;
+	out.serial = t.serial;
+	switch (t.phase)
+	{
+	case ksim::ServerProgress::Phase::Starting: out.state = LoadStatus::kStarting; break;
+	case ksim::ServerProgress::Phase::LoadingData: out.state = LoadStatus::kLoadingData; break;
+	case ksim::ServerProgress::Phase::Menu: out.state = LoadStatus::kMenu; break;
+	case ksim::ServerProgress::Phase::LoadingNavmesh:
+	case ksim::ServerProgress::Phase::StartingGame: out.state = LoadStatus::kLoadingGame; break;
+	case ksim::ServerProgress::Phase::Ready: out.state = LoadStatus::kReady; break;
+	case ksim::ServerProgress::Phase::Failed: out.state = LoadStatus::kFailed; break;
+	}
+	out.step = t.step;
+	out.flags = (t.abortAllowed ? LoadStatus::kAbortAllowed : 0) | (t.estimateSeconds >= 0 ? LoadStatus::kEstimateKnown : 0) | (t.etaSeconds >= 0 ? LoadStatus::kEtaKnown : 0);
+	out.done = t.done;
+	out.total = t.total;
+	out.estimateSeconds = (float)t.estimateSeconds;
+	out.etaSeconds = (float)t.etaSeconds;
+	out.elapsedSeconds = (float)t.elapsedSeconds;
+	out.stage = t.stage;
+	out.cachePath = t.cachePath;
+	out.reasonKind = t.reasonKind;
+	out.reason = t.reason;
+	out.dataHash = t.dataHash;
+	return true;
+#else
+	(void)out;
+	return false;
+#endif
+}
+
+void LocalServer::requestAbort()
+{
+#ifdef KENSHI_EMBED_SERVER
+	std::lock_guard<std::mutex> lk(m_);
+	if (progress_) { progress_->requestAbort(); }
+#endif
 }
 
 ServerStage LocalServer::stage() const
@@ -92,6 +154,12 @@ bool LocalServer::start(const std::string& exe, const std::vector<std::string>& 
 	if (const int rc = ksim::parseServerArgs((int)all.size(), argv.data(), config); rc >= 0) { err = "the server options were refused (exit code " + std::to_string(rc) + ")"; return false; }
 	std::string cmd;
 	for (const std::string& a : all) { cmd += (cmd.empty() ? "" : " ") + a; }
+	{
+		std::lock_guard<std::mutex> lk(m_);
+		early_.clear();
+		progress_ = std::make_shared<ksim::ServerProgress>();
+		config.progress = progress_;
+	}
 	printf("local server: in process (thread): %s\n", cmd.c_str());
 	stopFlag_ = false;
 	done_ = false;
@@ -115,6 +183,7 @@ bool LocalServer::start(const std::string& exe, const std::vector<std::string>& 
 	{
 		std::lock_guard<std::mutex> lk(m_);
 		address_.clear();
+		early_.clear();
 		exited_.clear();
 		t0_ = std::chrono::steady_clock::now();
 		step_ = 1;

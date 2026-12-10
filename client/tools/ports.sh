@@ -51,7 +51,7 @@ nav_cache_shared()
 	local d=${KENSHI_NAV_CACHE_SHARED:-$HOME/.cache/kenshi/navcache_shared}
 	if [ -d "$d" ]; then export KENSHI_NAV_CACHE_SHARED=$d
 	else
-		echo "ports.sh: note: no shared navmesh cache dir $d (KENSHI_NAV_CACHE_SHARED): the server refuses to start unless its own cache holds the whole world (it will not bake the world live without --nav-bake-world)" >&2
+		echo "ports.sh: note: no shared navmesh cache dir $d (KENSHI_NAV_CACHE_SHARED): a server start bakes the zones its own cache lacks before it listens" >&2
 		unset KENSHI_NAV_CACHE_SHARED
 	fi
 }

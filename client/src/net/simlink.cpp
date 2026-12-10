@@ -1291,6 +1291,32 @@ bool SimLinkDecoder::frame(uint16_t type, const uint8_t* p, size_t n)
 		events.push_back(e);
 		break;
 	}
+	case kServerStatus:	// u32 serial, u8 state, u8 step, u8 flags, u64 done, u64 total, f32 estimate, f32 eta, f32 elapsed, str stage, str cachePath, u8 reasonKind, str reason, u64 dataHash
+	{
+		LoadStatus t;
+		t.serial = r.u32();
+		t.state = r.u8();
+		t.step = r.u8();
+		t.flags = r.u8();
+		t.done = r.u64();
+		t.total = r.u64();
+		t.estimateSeconds = r.f32();
+		t.etaSeconds = r.f32();
+		t.elapsedSeconds = r.f32();
+		t.stage = r.str();
+		t.cachePath = r.str();
+		t.reasonKind = r.u8();
+		t.reason = r.str();
+		t.dataHash = r.u64();
+		if (!r.bad)
+		{
+			t.valid = true;
+			if (t.state == LoadStatus::kFailed) { lastFail = t; failSerial++; }
+			status = std::move(t);
+			statusSerial++;
+		}
+		break;
+	}
 	case kGameOptions:	// u64 tick, u8 flags (bit 0 feed_animals, bit 1 share_food), f32 cod, f32 gdm, f32 ht; read by the frame length, a longer tail is skipped
 	{
 		GameOptions g;
@@ -1512,6 +1538,13 @@ uint32_t OrderWriter::deleteSave(std::vector<uint8_t>& out, const std::string& n
 	w.put(++seq_);
 	w.put((uint16_t)82);
 	w.str(name);
+	return seq_;
+}
+
+uint32_t OrderWriter::startAbort(std::vector<uint8_t>& out)
+{
+	Writer w(out, kStartAbort);
+	w.put(++seq_);
 	return seq_;
 }
 

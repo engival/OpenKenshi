@@ -408,6 +408,9 @@ public:
 	void saveGame(const std::string& path) const;
 	// The sidecar the next enableNavigation reads before it stands the saved buildings; loadGame sets it to `<save path>.knavz`.
 	void setNavSidecar(std::string path) { navSidecar_ = std::move(path); }
+	// What a save overrides in the base world, read before the world loads (kenshi-k16.7.599.3): its player buildings, sidecar and town versions, for MeshNavigator::planGame.
+	// Empty when the file cannot be read (the load reports that).
+	static MeshNavigator::GamePlan gamePlanOfSave(const std::string& path, const kdata::GameData& gameData, const std::vector<std::string>& order);
 
 	// Takes ownership of a world and adopts its state. A world holding a
 	// saved state::Scheduler keeps its saved seed; seed is used otherwise.

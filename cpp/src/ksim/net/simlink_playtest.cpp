@@ -345,6 +345,7 @@ void Session::runScenarioLoad(std::uint32_t seq, const std::string& name, std::u
 	const std::uint32_t runSeed = seed != 0 ? seed : static_cast<std::uint32_t>(splitMix64(sim_.clockTick() ^ 0x5CE7A110ull));
 	try
 	{
+		ctx_.beginGame(); // --menu: the navmesh loads now
 		sim_.newWorld(); // the pristine world: no player faction, no scenario
 		restoreViewFocus();
 		const scenario::Placed placed = scenario::apply(sim_, *ctx_.gameData, sim_.combat()->data(), ctx_, file, runSeed);

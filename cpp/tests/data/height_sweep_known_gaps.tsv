@@ -1101,3 +1101,5 @@ stair	69776 -71856	Heft: face 1246.170, nearest hit 1250.777; the made wall's st
 stair	69792 -71872	Heft: face 1250.932, nearest hit 1254.618; the made wall's strip (docs/MADE_WALL.md, k16.7.587) stands at the generator's height, the sim's collision hit is the replaced block's (wire = face)
 upper	67216 -70752	Heft: face 1706.131, nearest hit 1709.754; the made wall's strip (docs/MADE_WALL.md, k16.7.587) stands at the generator's height, the sim's collision hit is the replaced block's (wire = face)
 upper	67232 -70752	Heft: face 1706.653, nearest hit 1710.068; the made wall's strip (docs/MADE_WALL.md, k16.7.587) stands at the generator's height, the sim's collision hit is the replaced block's (wire = face)
+slope	67568 -71008	Heft: face 1399.898, nearest hit 1399.044, terrain 1399.074; wire y differs from the face y (ground kept since the one-cell patch rule, recipe 171, kenshi-bi4hj)
+slope	67584 -71008	Heft: face 1396.855, nearest hit 1396.031, terrain 1396.074; wire y differs from the face y (ground kept since the one-cell patch rule, recipe 171, kenshi-bi4hj)

@@ -10,6 +10,7 @@
 #include "test_util.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -47,6 +48,9 @@ int main()
 			std::cerr << "ksim_nav_town_variants: SKIPPED: no shipped navtiles in " << KENSHI_DATA << "\n";
 			return 77;
 		}
+		// The ctest environment may name a shared tree (KSIM_NAV_CACHE_SHARED) that already holds the variant zone: the swap would read it
+		// there and write no private zonevar_ file. This test is about the private cache, so it runs without one.
+		unsetenv("KENSHI_NAV_CACHE_SHARED");
 		const std::string dir = std::string(KSIM_BINARY_DIR) + "/navcache_town_variants";
 		std::filesystem::remove_all(dir);
 		NativeCacheOptions cache;

@@ -68,8 +68,7 @@ World navmesh bake **$name**: recipe $recipe, game data hash $datahash, $files z
 Unzip $asset into the server's navmesh cache root (the directory \`KENSHI_NAV_CACHE_SHARED\` names); it then holds \`$name/\`.
 
 The data hash is that of the game data the bake was made from. A server whose game data hashes differently, or whose build has another
-recipe, finds no tree here: it bakes a missing zone when it needs it, and refuses a start that would bake the whole world unless it is
-given \`--nav-bake-world\` (a world bake takes hours of every core). navmesh-manifest.txt has the zip's sha256.
+recipe, finds no tree here: it bakes the missing zones before it starts (a cold-start estimate is shown; a world bake takes hours of every core).
 EOF
 if ! gh release view "$tag" --repo "$repo" >/dev/null 2>&1
 then

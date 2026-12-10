@@ -384,6 +384,15 @@ int main(int argc, char** argv)
 		mesh.replaceTiles({}, { *source });
 		std::cout << "clearance entries before replaceTiles " << cachedBefore << ", after " << query.clearanceEntries() << "\n";
 		test::require(query.clearanceEntries() == 0, "a stale clearance entry survived replaceTiles");
+		// The same replace inside a bulk load (kenshi-k16.7.602): the old tile leaves at once, one tile per zone remains, and the settled mesh matches.
+		{
+			const std::size_t tilesBefore = mesh.tiles().size();
+			const std::size_t polysBefore = mesh.polyCount();
+			mesh.beginBulk();
+			mesh.replaceTiles({}, { *mesh.tile(doorPoly.tileX, doorPoly.tileZ) });
+			mesh.endBulk();
+			test::require(mesh.tiles().size() == tilesBefore && mesh.polyCount() == polysBefore, "a replace inside a bulk left a second tile");
+		}
 		const knav::NavQuery requery(mesh);
 		const knav::PathResult afterReplace = requery.findPath(near.outside, near.inside, kReach);
 		test::require(!afterReplace.complete || !crosses(afterReplace.doors, near.key), "a replaced tile forgot the locked door");

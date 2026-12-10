@@ -32,6 +32,9 @@ constexpr double kButtSide = 80.0;
 constexpr double kButtThere = 6.0;			// u: an end this close to where the gate ends at the wall's own height stands there already
 constexpr double kPassageSide = 30.0, kPassageHeight = 60.0;	// a run's end this close to a tower's doorway (beside its middle, above or under its floor) goes through it
 constexpr double kMitreLimit = 3.0;		// the strip's corner is at most this many half-widths out
+constexpr double kFoldShort = 1.0;		// u: an edge of a side shorter than this, beside one that runs back, goes into the same point
+constexpr double kFoldReach = 50.0;		// u: the two legs' crossing is taken when it lies within this of the folded stretch
+constexpr int kFoldPasses = 4;
 
 struct End
 {
@@ -56,9 +59,17 @@ void make_edges(std::vector<PathNode>& nodes, double half)
 	const size_t n = nodes.size();
 	for (size_t i = 0; i < n; i++)
 	{
-		double in[2], out[2];
-		plan_dir(nodes[i > 0 ? i - 1 : i].pos, nodes[i > 0 ? i : i + 1].pos, in);
-		plan_dir(nodes[i + 1 < n ? i : i - 1].pos, nodes[i + 1 < n ? i + 1 : i].pos, out);
+		// the spans before and after: to the nearest node that is not at the same place (a ramp's two pins may be: a span of no length has
+		// no direction, and the mitre against it would throw the edge points three half widths out)
+		size_t before = i, after = i;
+		while (before > 0 && plan_dist(nodes[before].pos, nodes[i].pos) < 0.01) { before--; }
+		while (after + 1 < n && plan_dist(nodes[after].pos, nodes[i].pos) < 0.01) { after++; }
+		const bool hasIn = plan_dist(nodes[before].pos, nodes[i].pos) >= 0.01, hasOut = plan_dist(nodes[after].pos, nodes[i].pos) >= 0.01;
+		double in[2] = { 1, 0 }, out[2] = { 1, 0 };
+		if (hasIn) { plan_dir(nodes[before].pos, nodes[i].pos, in); }
+		if (hasOut) { plan_dir(nodes[i].pos, nodes[after].pos, out); }
+		if (!hasIn) { std::copy(out, out + 2, in); }
+		if (!hasOut) { std::copy(in, in + 2, out); }
 		// left normals of the two spans (y up, left of the direction of travel), and their mitre
 		const double n1[2] = { in[1], -in[0] }, n2[2] = { out[1], -out[0] };
 		double m[2] = { n1[0] + n2[0], n1[1] + n2[1] };
@@ -75,6 +86,84 @@ void make_edges(std::vector<PathNode>& nodes, double half)
 	}
 }
 
+
+// At a corner tighter than the walkway is wide, the offset line on the inside of the turn runs back: the arc's stations bunch there and one
+// or more of that side's edges point against the wall's direction, so the strip, the solids and the drawn wall lie folded over themselves
+// (Heft's west corner, Okran's Shield, Mourn's west wall). Every such stretch of a side, with the edges under kFoldShort beside it (their
+// direction means nothing), becomes one point: where that side's lines of the leg before and the leg after cross, or the stretch's mean
+// when the two are nearly in line; a stretch at the run's end goes to the end's own point. The corner is then a fan from that point.
+void unfold_edges(std::vector<PathNode>& st)
+{
+	for (const bool isLeft : { true, false })
+	{
+		const auto side = [&](size_t k) -> double* { return isLeft ? st[k].left : st[k].right; };
+		for (int pass = 0; pass < kFoldPasses; pass++)
+		{
+			bool merged = false;
+			const auto back = [&](size_t k)	// the side's edge k -> k + 1 runs against the centre line's
+			{
+				return (side(k + 1)[0] - side(k)[0]) * (st[k + 1].pos[0] - st[k].pos[0]) + (side(k + 1)[2] - side(k)[2]) * (st[k + 1].pos[2] - st[k].pos[2]) < 0 && plan_dist(side(k), side(k + 1)) > 1e-6;
+			};
+			const auto bad = [&](size_t k) { return back(k) || plan_dist(side(k), side(k + 1)) < kFoldShort; };
+			for (size_t k = 0; k + 1 < st.size(); k++)
+			{
+				if (!back(k)) { continue; }
+				size_t a = k, b = k + 1;	// the stations a..b of this side become one point
+				while (a > 0 && bad(a - 1)) { a--; }
+				while (b + 1 < st.size() && bad(b)) { b++; }
+				double at[2] = { 0, 0 };
+				for (size_t i = a; i <= b; i++)
+				{
+					at[0] += side(i)[0] / (double)(b - a + 1);
+					at[1] += side(i)[2] / (double)(b - a + 1);
+				}
+				if (a == 0 || b + 1 == st.size())
+				{
+					// a run's end is where it is (against a gate it lies in the gate's plane): the stations beside it come to it
+					at[0] = side(a == 0 ? 0 : b)[0];
+					at[1] = side(a == 0 ? 0 : b)[2];
+				}
+				else
+				{
+					const double* p0 = side(a - 1);
+					const double* q1 = side(b + 1);
+					const double u[2] = { side(a)[0] - p0[0], side(a)[2] - p0[2] }, v[2] = { q1[0] - side(b)[0], q1[2] - side(b)[2] }, den = u[0] * v[1] - u[1] * v[0];
+					if (std::fabs(den) > 1e-3 * std::hypot(u[0], u[1]) * std::hypot(v[0], v[1]))
+					{
+						const double t = ((side(b)[0] - p0[0]) * v[1] - (side(b)[2] - p0[2]) * v[0]) / den;
+						const double cross[2] = { p0[0] + t * u[0], p0[2] + t * u[1] };
+						if (std::hypot(cross[0] - at[0], cross[1] - at[1]) < kFoldReach) { at[0] = cross[0]; at[1] = cross[1]; }
+					}
+				}
+				for (size_t i = a; i <= b; i++)
+				{
+					side(i)[0] = at[0];
+					side(i)[2] = at[1];
+				}
+				merged = true;
+				k = b;
+			}
+			if (!merged) { break; }	// (a point moved may leave the edge beside it running back: once more)
+		}
+	}
+}
+
+// A side's point shared by several stations (unfold_edges) has one height: the mean of theirs.
+void level_shared_edges(std::vector<PathNode>& st)
+{
+	for (const bool isLeft : { true, false })
+	{
+		const auto side = [&](size_t k) -> double* { return isLeft ? st[k].left : st[k].right; };
+		for (size_t a = 0; a < st.size();)
+		{
+			size_t b = a;
+			double sum = side(a)[1];
+			while (b + 1 < st.size() && plan_dist(side(b), side(b + 1)) < 1e-6) { sum += side(++b)[1]; }
+			for (size_t i = a; i <= b && b > a; i++) { side(i)[1] = sum / (double)(b - a + 1); }
+			a = b + 1;
+		}
+	}
+}
 
 // The run as one line (WallRun::stations) from its control line.
 void make_stations(WallRun& run, double half)
@@ -249,6 +338,7 @@ void make_line(WallRun& run)
 	run.length = run.maxSlope = run.maxSmooth = 0;
 	make_stations(run, half);
 	make_edges(run.stations, half);
+	unfold_edges(run.stations);
 	// An end that stands against a plane: its two edge points are put in the plane, so the wall ends square to the gate, not square to
 	// itself, and nothing is left to fill between them.
 	for (int e = 0; e < 2; e++)
@@ -267,6 +357,7 @@ void make_line(WallRun& run)
 		end.right[0] = end.pos[0] - t[0] * half / along;
 		end.right[2] = end.pos[2] - t[1] * half / along;
 	}
+	unfold_edges(run.stations);	// (an end put into a gate's plane may lie behind the station after it)
 	// The heights once more, now that the edges are known. The strip is level across, so on the inside of a corner the same rise lies on
 	// a shorter edge: a span that is walkable along the centre line is too steep for the baker there, and the walkway beyond it is cut
 	// off (Okran's Fist: a third of the wall behind one corner). A span whose rise is over kWalkRise of its shortest edge gives the rest
@@ -280,7 +371,9 @@ void make_line(WallRun& run)
 		{
 			PathNode& a = run.stations[i];
 			PathNode& b = run.stations[i + 1];
-			const double most = kWalkRise * std::min({ plan_dist(a.pos, b.pos), plan_dist(a.left, b.left), plan_dist(a.right, b.right) });
+			// (a side the two stations share one point of, at a corner's fan, sets no limit: the fan's triangle rises along the other two)
+			const auto edge = [](const double* p, const double* q) { return plan_dist(p, q) < 1e-6 ? 1e30 : plan_dist(p, q); };
+			const double most = kWalkRise * std::min({ plan_dist(a.pos, b.pos), edge(a.left, b.left), edge(a.right, b.right) });
 			const double over = std::fabs(b.pos[1] - a.pos[1]) - most;
 			if (over < 0.01 || (a.fixed && b.fixed)) { continue; }
 			const double up = b.pos[1] > a.pos[1] ? 1.0 : -1.0, share = a.fixed || b.fixed ? 1.0 : 0.5;
@@ -296,6 +389,7 @@ void make_line(WallRun& run)
 		if (!moved) { break; }
 	}
 	for (PathNode& s : run.stations) { s.left[1] = s.right[1] = s.pos[1]; }
+	level_shared_edges(run.stations);
 	for (size_t i = 0; i + 1 < run.stations.size(); i++)
 	{
 		const double len = plan_dist(run.stations[i].pos, run.stations[i + 1].pos);

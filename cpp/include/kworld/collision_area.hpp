@@ -51,6 +51,9 @@ struct AreaBuilding
 	// carry 0.004 u of noise, the size of surfgen's lattice, and flush pieces stop meeting (the Hub bar lost its entry).
 	std::shared_ptr<const std::vector<WorldShape>> localShapes;
 	std::shared_ptr<const std::vector<WorldShape>> localMask;
+	// The interior mask's drawn mesh placed in the world (CollisionLibrary::addInteriorMaskMesh), where `mask` is set and every mask part has a
+	// readable mesh; null otherwise. The volume of the interior test (kenshi-k16.7.596).
+	std::shared_ptr<const std::vector<WorldShape>> maskMesh;
 };
 
 struct AreaGeometry
@@ -117,6 +120,9 @@ public:
 
 	// What the gatherer loaded; the references live as long as it does (terrain is the caller's).
 	AreaSources sources() const;
+
+	// The model files every gather so far has read (sorted, as found under the data dir): the nav cache manifest hashes them.
+	std::vector<std::string> usedModelFiles() const;
 
 private:
 	struct State;

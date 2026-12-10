@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -236,6 +237,11 @@ public:
 	// indoors" test; a box in the Storm House). Nothing and false when the building has no mask or its file is unreadable.
 	bool addInteriorMask(const PlacedInstance& placed, std::vector<WorldShape>& out);
 
+	// Appends the drawn mesh of the building's `interior mask` parts (the part's `phs or mesh`, e.g. Storm_House_01_Interior_MASK.mesh): the game's
+	// terrain clip in an interior (docs/reference/INTERIORS.md D2, C31), the volume of the interior test (kenshi-k16.7.596). Triangle shapes, `out`
+	// untouched and false when a mask part has no readable mesh.
+	bool addInteriorMaskMesh(const PlacedInstance& placed, std::vector<WorldShape>& out);
+
 	// Appends the collision of one foliage instance, if its FOLIAGE_MESH
 	// names a collision file (walkable only if `walkable`), else a box of
 	// `navmesh cutter` radius times the instance scale. Returns whether it added shapes.
@@ -262,6 +268,9 @@ public:
 	double featureReach(const FeaturePlacement& placement);
 	// Forgets the parsed models (pointers from model() are invalid after it; the next use parses again).
 	void dropModels() { const std::lock_guard<std::mutex> lock(modelMutex_); models_.clear(); } // the caller keeps gathers out (AreaGatherer's lock)
+	// Every model file a gather has read since construction (paths as found under the data dir; survives dropModels), sorted: the nav
+	// cache manifest hashes their content (kenshi-k16.7.599.1).
+	std::vector<std::string> usedFiles() const { const std::lock_guard<std::mutex> lock(modelMutex_); return { usedFiles_.begin(), usedFiles_.end() }; }
 
 private:
 	// nullptr when the record names no file, the file is absent or bad.
@@ -276,24 +285,40 @@ private:
 	std::unordered_map<std::string, double> reach_; // collision file -> largest vertex distance (featureReach)
 	std::unordered_map<std::string, std::string> files_; // lower-case relative path -> path
 	std::map<std::string, std::unique_ptr<CollisionModel>> models_; // null = unreadable
+	std::set<std::string> usedFiles_; // every file model() resolved (usedFiles)
 };
 
 // The planes (nx, ny, nz, d; inside: n . p <= d) of the ONE convex hull of every point of the given interior-mask shapes
 // (CollisionLibrary::addInteriorMask): the mask volume of NAVMESH_GENERATOR.md section 0. Empty with fewer than 4 points.
 std::vector<std::array<float, 4>> interiorMaskHull(const std::vector<WorldShape>& mask);
 
-// A building's interior space as its mask PARTS have it: one convex volume per mask shape (the hull of that shape's own points), the union of them.
+// A building's interior space: the interior mask's drawn mesh when the building has one (CollisionLibrary::addInteriorMaskMesh: the game's terrain clip,
+// kenshi-k16.7.596, user 2026-12-09), else the mask's collision shapes as PARTS (one convex volume per shape: the hull of that shape's own points).
 // The ONE test of what lies inside a building (kenshi-k16.7.585): the bake's interior cull and the client's art clip both call it. The one hull of
 // all the points (interiorMaskHull, the carver's) reaches into open air between and beside the parts (Holy Farm: a crossbow's leg beside a house).
+// The mask meshes are not closed solids (a few open edges) and not convex (stair overhangs, wings), so inside is the generalized winding number
+// of the triangles about the point (|w| > 1/2), which a crack or a mixed winding does not upset.
+struct InteriorMaskMesh
+{
+	std::vector<float> triangles; // 9 floats per triangle
+	std::array<float, 3> min{}, max{};
+};
 struct InteriorMaskVolumes
 {
-	std::vector<std::vector<std::array<float, 4>>> parts; // planes (nx, ny, nz, d; inside: n . p <= d) per part
+	std::vector<InteriorMaskMesh> meshes; // one per mask mesh shape
+	std::vector<std::vector<std::array<float, 4>>> parts; // planes (nx, ny, nz, d; inside: n . p <= d) per part, when there is no mesh
 };
-InteriorMaskVolumes interiorMaskVolumes(const std::vector<WorldShape>& mask);
-// True when the point lies inside any part's volume, deeper than `margin` units under every one of that part's planes.
+// A mesh mask shape (half == 0) departs from convex by this much at most to count as a part (the collision-shape fallback: its hull would cover air).
+constexpr double kMaxMaskNonConvexity = 0.5;
+// How far a mesh shape departs from convex: the largest, over its triangle planes, of the smaller distance a vertex lies on either side (0 = convex).
+double meshShapeNonConvexity(const WorldShape& s);
+// The volumes of a building: `mesh` (the placed mask mesh, null or empty: none) as the meshes, else `mask` (its collision shapes) as the parts.
+InteriorMaskVolumes interiorMaskVolumes(const std::vector<WorldShape>& mask, const std::vector<WorldShape>* mesh = nullptr);
+// True when the point lies inside the volumes; with a margin, also each of its six axis neighbours at that distance (the point is that deep).
 bool insideInteriorMask(const InteriorMaskVolumes& volumes, const std::array<double, 3>& point, double margin = 0.0);
-// Clips one triangle (3 points) against the union: appends to `outside` (triangles, 3 points each) what lies outside every part, and returns
+// Clips one triangle (3 points) against the union: appends to `outside` (triangles, 3 points each) what lies outside the volumes, and returns
 // true when any of the triangle lay inside (`outside` then holds the remainder, maybe nothing); false: nothing of it is inside, `outside` is untouched.
+// Parts clip exactly; a mesh splits a triangle with an inside and an outside corner (or sample) in up to 4 rounds of quarters, classed by their centroid.
 bool cutTriangleOutsideInteriorMask(const InteriorMaskVolumes& volumes, const std::array<std::array<double, 3>, 3>& triangle,
 	std::vector<std::array<double, 3>>& outside);
 

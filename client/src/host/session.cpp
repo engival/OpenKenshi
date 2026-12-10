@@ -652,12 +652,30 @@ bool init_characters()
 						const kdata::RefCategory* p = f->findRefs("produces");
 						if (p && !p->entries.empty()) { b.produces = itemName(gd, p->entries.front().targetID); }
 					}
+					if (r->boolOr("links together", false)) { b.wall = true; b.wallWhy = "links together"; }
+					else if (const kdata::RefCategory* sn = r->findRefs("snaps to"); sn && !sn->entries.empty())
+					{
+						bool all = true;
+						for (const kdata::RefEntry& e : sn->entries) { const kdata::Record* t = gd.find(e.targetID); all = all && t && t->boolOr("links together", false); }
+						if (all) { b.wall = true; b.wallWhy = "snaps only to walls"; }
+					}
+					if (b.wall) { printf("build: hidden wall record: %s | %s | %s\n", b.name.c_str(), r->stringID.c_str(), b.wallWhy.c_str()); }
 					app.buildRecs[r->stringID] = std::move(b);
 					app.interiorSounds[r->name] = { r->intOr("interior ambience", 0), r->floatOr("interior integrity", 0), r->intOr("cavernous", 0) != 0 };
 					app.sim.setDoorSound(r->stringID, r->intOr("door type", 0), r->floatOr("door move speed", 0.5f));
 					app.doorSlides[r->stringID] = { r->intOr("door axis", 0), r->floatOr("door move dist", 30), r->floatOr("door comes out", 0), r->floatOr("door move speed", 0.5f) };
 				});
 			}
+			// Wall building goes entirely (kenshi-5awtn.22): the category that holds the base game's links-together walls takes its other pieces with it
+			recs.push_back([]
+			{
+				std::set<std::string> wallCats;
+				for (const auto& [sid, b] : app.buildRecs) { if (b.wall && b.wallWhy == "links together" && sid.size() > 14 && sid.compare(sid.size() - 14, 14, "-gamedata.base") == 0) { wallCats.insert(b.category); } }	// the base game's walls name the category (WALLS); a mod filing a wall under EXTERIOR does not take that category
+				for (auto& [sid, b] : app.buildRecs)
+				{
+					if (!b.wall && wallCats.count(b.category)) { b.wall = true; b.wallWhy = "walls category"; printf("build: hidden wall record: %s | %s | %s\n", b.name.c_str(), sid.c_str(), b.wallWhy.c_str()); }
+				}
+			});
 			for (const kdata::Record* r : gd.byType(kworld::itemTypeByName("TOWN")))
 			{
 				recs.push_back([r]

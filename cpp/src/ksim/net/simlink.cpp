@@ -68,6 +68,8 @@ const char* typeName(std::uint16_t type)
 	case kItemStats: return "ITEM_STATS";
 	case kMenuEntries: return "MENU_ENTRIES";
 	case kCameraStart: return "CAMERA_START";
+	case kServerStatus: return "SERVER_STATUS";
+	case kStartAbort: return "START_ABORT";
 	case kCages: return "CAGES";
 	case kProfile: return "PROFILE";
 	case kCharStats: return "CHAR_STATS";
@@ -692,6 +694,28 @@ bool Session::onFrame(std::uint16_t type, const std::uint8_t* payload, std::size
 		}
 		return handleScenarioFrame(type, payload, size, out);
 	}
+	if (type == kStartAbort)
+	{
+		if (rateLimit_ != 0 && ++ordersInWindow_ > rateLimit_)
+		{
+			refuse(out, "order rate exceeded (" + std::to_string(rateLimit_) + " per second)");
+			return false;
+		}
+		Reader r{payload, size};
+		r.u32(); // clientSeq: the answer is the next SERVER_STATUS
+		if (r.bad || r.at != size)
+		{
+			refuse(out, "malformed START_ABORT");
+			return false;
+		}
+		// Honoured only while a cold bake can stop; otherwise ignored and logged, never a kick.
+		const ServerProgress::Snapshot status = ctx_.progress ? ctx_.progress->get() : ServerProgress::Snapshot{};
+		if (status.abortAllowed && (status.phase == ServerProgress::Phase::LoadingNavmesh || status.phase == ServerProgress::Phase::StartingGame))
+			ctx_.progress->requestAbort();
+		else if (ctx_.log)
+			ctx_.log("START_ABORT ignored: no abortable start (the last status said not abortable)");
+		return true;
+	}
 	if (type == kNewGame)
 	{
 		if (rateLimit_ != 0 && ++ordersInWindow_ > rateLimit_)
@@ -804,6 +828,18 @@ bool Session::handleNewGame(const std::uint8_t* payload, std::size_t size, Recor
 	{
 		NewGameOutcome rejected;
 		rejected.reason = reason;
+		writeNewGameResult(out, rejected);
+		return true;
+	}
+	try
+	{
+		ctx_.beginGame(); // --menu: the navmesh loads now (a refused new game above started nothing)
+	} catch (const std::exception& e) {
+		// A failed or aborted start (SERVER_STATUS says why): a rejection, the connection stays up.
+		if (ctx_.log)
+			ctx_.log(std::string("new_game: the game start failed: ") + e.what());
+		NewGameOutcome rejected;
+		rejected.reason = "game start failed";
 		writeNewGameResult(out, rejected);
 		return true;
 	}

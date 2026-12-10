@@ -86,6 +86,7 @@ bool SimView::open(const std::string& target, std::uint64_t dataHash, std::strin
 	}
 	if (colon == std::string::npos) { err = target + ": no such file (or HOST:PORT)"; return false; }
 	dataHash_ = dataHash;
+	target_ = target;
 	std::string why;
 	fd_ = kutil::net::tcpConnect(target.substr(0, colon), target.substr(colon + 1), why);
 	if (fd_ == kutil::net::kNoSocket) { err = target + ": " + why; return false; }
@@ -144,7 +145,21 @@ bool SimView::pump()
 		std::string why;
 		const kutil::net::Io r = kutil::net::tcpRecv(fd_, buf, sizeof buf, n, why);
 		if (r == kutil::net::Io::Ok) { if (!dec_.feed(buf, n)) { fail(dec_.error()); return false; } continue; }
-		if (r == kutil::net::Io::Closed) { fail("server closed the connection"); return false; }
+		if (r == kutil::net::Io::Closed)
+		{
+			// The early responder closes at the handover to the full server (SIMLINK "Before the full HELLO"): a menu or ready status last heard, and the full
+			// server is on the same address. A Failed status stays on screen with no link (a headless start that failed exits).
+			const LoadStatus& st = dec_.status;
+			if (!linkSynced_ && reconnects_ < 5 && st.valid && (st.state == LoadStatus::kMenu || st.state == LoadStatus::kReady))
+			{
+				std::string why2;
+				if (!reconnect(why2)) { fail("reconnect to the server: " + why2); return false; }
+				return true;
+			}
+			if (!linkSynced_ && st.failed()) { fail("the game start failed: " + st.reason); return false; }
+			fail("server closed the connection");
+			return false;
+		}
 		if (r == kutil::net::Io::WouldBlock) { break; }
 		fail("recv: " + why);
 		return false;
@@ -155,13 +170,26 @@ bool SimView::pump()
 		OrderWriter::hello(out, dataHash_, "kclient");
 		if (!sendNow(out, "hello")) { return false; }
 		helloSent_ = true;
+		hashChecked_ = dec_.serverDataHash() != 0;
 		if (!preHello_.empty())
 		{
 			std::vector<uint8_t> h;
 			h.swap(preHello_);
 			if (!sendNow(h, "held frames")) { return false; }
 		}
-		if (dec_.serverDataHash() != dataHash_) { fprintf(stderr, "kclient: simlink: data hash %016llx, server %016llx (the server will refuse)\n", (unsigned long long)dataHash_, (unsigned long long)dec_.serverDataHash()); }
+		if (dec_.serverDataHash() != 0 && dec_.serverDataHash() != dataHash_) { fprintf(stderr, "kclient: simlink: data hash %016llx, server %016llx (the server will refuse)\n", (unsigned long long)dataHash_, (unsigned long long)dec_.serverDataHash()); }
+	}
+	if (!linkSynced_ && dec_.snapSerial > 0) { linkSynced_ = true; unsynced_.clear(); unsynced_.shrink_to_fit(); }
+	if (!hashChecked_ && dec_.status.valid && dec_.status.dataHash != 0)
+	{
+		hashChecked_ = true;
+		if (dataHash_ != 0 && dec_.status.dataHash != dataHash_)
+		{
+			char b[160];
+			snprintf(b, sizeof b, "data hash %016llx, server %016llx (different game data or mods)", (unsigned long long)dataHash_, (unsigned long long)dec_.status.dataHash);
+			fail(b);
+			return false;
+		}
 	}
 	if (helloSent_ && std::chrono::steady_clock::now() - lastSend_ >= std::chrono::seconds(5))
 	{
@@ -1655,7 +1683,36 @@ bool SimView::send(const std::vector<uint8_t>& out, const char* what)
 	// HELLO is always the first frame (SIMLINK: "expected HELLO as the first frame"): the server's own HELLO is not decoded yet, so an order
 	// (a playtest load, a scenario frame) is held here whole and goes out right after ours, in order (kenshi-k16.2.406.1).
 	if (mode_ == Live && !helloSent_) { preHello_.insert(preHello_.end(), out.begin(), out.end()); return true; }
+	if (mode_ == Live && !linkSynced_ && unsynced_.size() < 65536) { unsynced_.insert(unsynced_.end(), out.begin(), out.end()); }
 	return sendNow(out, what);
+}
+
+// The early responder is gone: connect to the full server again, a fresh HELLO exchange; the held orders follow it (pump).
+bool SimView::reconnect(std::string& why)
+{
+	const size_t colon = target_.rfind(':');
+	if (colon == std::string::npos) { why = "no address"; return false; }
+	kutil::net::tcpClose(fd_);
+	fd_ = kutil::net::tcpConnect(target_.substr(0, colon), target_.substr(colon + 1), why);
+	if (fd_ == kutil::net::kNoSocket) { return false; }
+	dec_.restart();
+	helloSent_ = false;
+	reconnects_++;
+	preHello_.insert(preHello_.begin(), unsynced_.begin(), unsynced_.end());	// what the responder ignored goes again, after our HELLO
+	unsynced_.clear();
+	hashChecked_ = false;
+	linkSynced_ = false;
+	lastSend_ = std::chrono::steady_clock::now();
+	fprintf(stderr, "kclient: simlink: the server's early listener handed over; reconnected\n");
+	return true;
+}
+
+bool SimView::abortStart()
+{
+	if (mode_ != Live || fd_ == kutil::net::kNoSocket) { return false; }
+	std::vector<uint8_t> out;
+	quiet_.insert(orders_.startAbort(out));
+	return sendNow(out, "start abort");	// not held: the early responder honours it too
 }
 
 bool SimView::sendNow(const std::vector<uint8_t>& out, const char* what)

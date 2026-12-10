@@ -20,8 +20,8 @@
 
 namespace {
 
-constexpr std::uint32_t kPinnedRecipe = 168;
-constexpr std::uint64_t kPinnedDigest = 0x05542a3bb261b8ffull;
+constexpr std::uint32_t kPinnedRecipe = 171;
+constexpr std::uint64_t kPinnedDigest = 0x6f0081ededdc556dull;
 
 std::string hex(std::uint64_t value)
 {

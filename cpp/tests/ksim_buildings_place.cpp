@@ -158,6 +158,76 @@ int main(int argc, char** argv)
 			std::cout << "town and ground ok\n";
 		}
 
+
+		namespace bd = ksim::buildings;
+		// ---- the headroom window on planar slopes (kenshi-00zbd.3; kenshi-l40al): a Storm House, its parts' real fields ----
+		{
+			const kdata::Record* storm = gd->find("3384-TwoStorey.mod");
+			test::require(storm != nullptr, "the Storm House record 3384-TwoStorey.mod");
+			const std::vector<bd::HeadroomPart> parts = bd::headroomParts(*gd, *storm);
+			test::require(!parts.empty(), "the Storm House has parts with affects footprint");
+			const double half = r.sim.footprintHalf(*storm);
+			const double scale = storm->floatOr("scale", 1.0f);
+			const double tol = storm->floatOr("vertical position tolerance", 0.0f);
+			std::cout << "storm: parts " << parts.size() << " half " << half << " max slope " << storm->floatOr("max slope", 45.0f) << " match " << storm->boolOr("match slope", false)
+				<< " tol " << tol << "\n";
+			// A planar slope of `deg` along x; the ghost plane is tilted by min(deg, max slope) (the client's tilt, slope factor 1).
+			auto red = [&](const kdata::Record& rec, double deg, bool matchRed)
+			{
+				const double slope = std::tan(deg * 3.14159265358979323846 / 180.0);
+				const double maxSlope = rec.floatOr("max slope", 45.0f);
+				const double phi = rec.boolOr("match slope", false) ? deg : std::min(deg, static_cast<double>(maxSlope));
+				const double tilt = std::tan(phi * 3.14159265358979323846 / 180.0);
+				const double xs[4] = {-half, half, half, -half};
+				double ground[4], plane[4], h[4];
+				for (int i = 0; i < 4; ++i)
+				{
+					ground[i] = 300.0 + slope * xs[i];
+					plane[i] = 300.0 + tilt * xs[i];
+					h[i] = ground[i];
+				}
+				const bool slopeRed = bd::slopeBlocked(h, half, half, rec.boolOr("match slope", false), maxSlope);
+				return slopeRed || (!matchRed && bd::headroomBlocked(parts, ground, plane, scale, rec.floatOr("vertical position tolerance", 0.0f)));
+			};
+			test::require(!red(*storm, 15.0, false) && red(*storm, 21.0, false), "Storm House: green at 15 degrees, red by 21 (the union footprint is about 245 long: tan 10 + 45 / 245 = 19.8 degrees)");
+			test::require(red(*storm, 35.0, false), "Storm House: not_level at 35 degrees");
+			// max slope 9999 in the record copy: the ghost lies on the plane, green at 60 (S1 limit 78.5)
+			kdata::Record slopeless = *storm;
+			const float big = 9999.0f;
+			kdata::FieldFloat field;
+			field.key = "max slope";
+			std::memcpy(field.value.data(), &big, 4);
+			slopeless.floats.push_back(field);
+			test::require(slopeless.floatOr("max slope", 0.0f) == 9999.0f, "the record copy carries max slope 9999");
+			test::require(!red(slopeless, 60.0, false), "max slope 9999: green at 60 degrees");
+			test::require(red(slopeless, 80.0, false), "max slope 9999: S1 still refuses 80 degrees");
+			// match slope true: red above the max slope, whatever the window says
+			kdata::Record matching = *storm;
+			kdata::FieldBool mb;
+			mb.key = "match slope";
+			mb.value = true;
+			matching.bools.push_back(mb);
+			test::require(!red(matching, 8.0, false) && red(matching, 12.0, false), "match slope: red above max slope 10");
+			// one-sided records: the tolerance fallback decides (sign: signed tol first, -|tol| second)
+			const double g[4] = {300, 300, 300, 300};
+			const double lifted[4] = {290, 290, 290, 290}; // ground 10 above the plane
+			const double sunk[4] = {330, 330, 330, 330}; // ground 30 above the plane... plane below ground by 30 is rel 30
+			const std::vector<bd::HeadroomPart> belowOnly = {{false, -45.0}};
+			const std::vector<bd::HeadroomPart> aboveOnly = {{true, 0.0}};
+			// below-only: U = rel - fv*s = rel + 45; L = max rel - tol: rel = 10, tol 20: L = -10 <= 55 green; tol 80 and rel = 10: L = -70, still green;
+			// the fallback blocks when ground relief over the plane exceeds U + tol: rel = g - p varies over the corners
+			const double ramp[4] = {300, 300, 400, 400};
+			const double flatPlane[4] = {300, 300, 300, 300};
+			test::require(!bd::headroomBlocked(belowOnly, ramp, flatPlane, 1.0, 60.0) && bd::headroomBlocked(belowOnly, ramp, flatPlane, 1.0, 20.0),
+				"below-only: relief 100 over the plane: a tolerance of 60 passes (L = 100-60 <= U = 0+45), 20 does not");
+			test::require(bd::headroomBlocked(belowOnly, ramp, flatPlane, 1.0, 0.0) == false, "below-only: no tolerance, no fallback side: unbounded");
+			// above-only: L = rel - 0 = 100; U = min rel + |tol| = 0 + |tol|: |tol| 150 passes, 50 does not, sign dropped on the U side
+			test::require(!bd::headroomBlocked(aboveOnly, ramp, flatPlane, 1.0, -150.0) && bd::headroomBlocked(aboveOnly, ramp, flatPlane, 1.0, -50.0),
+				"above-only: -|tol| widens the up side");
+			(void)g; (void)lifted; (void)sunk;
+			std::cout << "headroom ok\n";
+		}
+
 		// ---- a character in the way, then the dry run, then the placement ----
 		{
 			const std::uint64_t who = r.squad.players[0];

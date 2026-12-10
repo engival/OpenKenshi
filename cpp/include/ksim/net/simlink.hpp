@@ -20,6 +20,7 @@
 #include "ksim/core/simulation.hpp"
 
 #include "kdata/gamedata.hpp"
+#include "ksim/net/server_progress.hpp"
 #include "kutil/platform/socket.hpp"
 #include "knav/navmesh.hpp"
 #include "kworld/loadorder.hpp"
@@ -61,7 +62,7 @@ inline double catchUpLag(double lag, double interval, int perSnapshot, bool fast
 }
 
 inline constexpr std::uint32_t kMagic = 0x4D49534B; // 'KSIM'
-inline constexpr std::uint16_t kProtocol = 8; // bump in the same commit as any incompatible wire / snapshot / server-args change (SIMLINK.md "Protocol version"); the client has its own copy
+inline constexpr std::uint16_t kProtocol = 9; // bump in the same commit as any incompatible wire / snapshot / server-args change (SIMLINK.md "Protocol version"); the client has its own copy
 // INTERACTABLE `kind` (SIMLINK.md section 13).
 inline constexpr std::uint8_t kInteractableDoor = 1;
 inline constexpr std::uint8_t kInteractableItem = 2;
@@ -125,12 +126,14 @@ enum FrameType : std::uint16_t
 	kDetectedBy = 60, // DETECTED_BY: a sneaking player character's detection records (observer, red/yellow, friendly) for the stealth arrows (SIMLINK.md)
 	kBeams = 58, // BEAMS: Venge's sky beams, planned ahead, to the sessions in range (SIMLINK.md section 6; 57 is ITEM_LOCK)
 	kScenarioMetrics = 56, // SCENARIO_METRICS: the answer to SCENARIO_END 104
+	kServerStatus = 68, // SERVER_STATUS: the server's start status (state, stage, n / m, cache path, estimate, ETA, elapsed, failure reason, dataHash); simlink_status.hpp (SIMLINK.md SERVER_STATUS; kenshi-k16.7.599.10)
 	kCameraStart = 65, // CAMERA_START: the imported save's camera (pos, rot, zoom) and floor, once per session before the first SNAPSHOT_BEGIN (SIMLINK.md CAMERA_START; kenshi-cym.39)
 	kCages = 64, // CAGES: the caged characters in the session's view: cage key, record, lock state, level, hardness (SIMLINK.md CAGES; kenshi-k16.5.7)
 	kResearchState = 63, // RESEARCH_STATE: the player faction's tech level, every RESEARCH record's state and the unlocked refs per kind (SIMLINK.md RESEARCH_STATE)
 	kNewGameResult = 62, // NEW_GAME's answer: result, then the faction and its members, or the reason (SIMLINK.md NEW_GAME, MULTIPLAYER.md 4a)
 	kScenarioListReq = 102, // SCENARIO_LIST_REQ (client -> server): u32 clientSeq (SIMLINK.md SCENARIO; task CE)
 	kScenarioLoad = 103, // SCENARIO_LOAD: u32 clientSeq, str name, u32 seed (0 = the server picks); any session
+	kStartAbort = 105, // START_ABORT (client -> server): u32 clientSeq; stops a cold bake while SERVER_STATUS says abort allowed (SIMLINK.md START_ABORT)
 	kScenarioEnd = 104, // SCENARIO_END: u32 clientSeq; answered with SCENARIO_METRICS; any session
 	kOrder = 100,
 	kNewGame = 111, // NEW_GAME (client -> server): start a player faction at a start-off (MULTIPLAYER.md 4a). 110 AUTH, 112 JOIN, 113 LEAVE: not built
@@ -450,9 +453,29 @@ struct ServerContext
 	// The InteractionPolicy of every dialogue menu (DIALOGUE.md 13.2): false = Hold, the V1 default since 2026-11-12 (real time, only the two
 	// parties held: menuHolds stays empty, REPLY_MENU's freezes bit is 0); true = Freeze (`--dialogue-pause freeze`): the rows above.
 	bool dialogueFreeze = false;
-	bool pausedNow() const noexcept { return paused || idle || !menuHolds.empty(); }
+	// --menu (kenshi-k16.7.599.2): the server listens with the world built and no navmesh; no tick runs until a game start (load_game, new_world,
+	// NEW_GAME, SCENARIO_LOAD) has called `startGame`, which loads the navmesh and the squad AI. Empty and false on every other server.
+	std::function<void()> startGame;
+	// load_game calls this with the save file before beginGame: the game start then loads each zone once from the save's own source (kenshi-k16.7.599.3). Empty when not --menu.
+	std::function<void(const std::string& path)> planGame;
+	bool awaitingGame = false;
+	// SERVER_STATUS / START_ABORT (kenshi-k16.7.599.10): the start's status, shared with the early-socket responder and the combo client. Null on a test rig.
+	std::shared_ptr<ServerProgress> progress;
+	// A game start that blocks the server loop (the --menu startGame: navmesh load, cold bake) calls this now and then: the server sends the
+	// status frames due and reads START_ABORT meanwhile. Set by SimLinkServer::run, empty before and after.
+	std::function<void()> pump;
+	// The game-start orders call this first: the navmesh is complete before the order's own work and before any tick.
+	void beginGame()
+	{
+		if (!startGame)
+			return;
+		startGame(); // a throw leaves it set: the next game-start order tries again
+		startGame = nullptr;
+		awaitingGame = false;
+	}
+	bool pausedNow() const noexcept { return paused || idle || awaitingGame || !menuHolds.empty(); }
 	// CLOCK `paused`: bit 0 the idle or admin pause, bit 1 the dialogue pause.
-	std::uint8_t pauseBits() const noexcept { return static_cast<std::uint8_t>((paused || idle ? 1 : 0) | (menuHolds.empty() ? 0 : 2)); }
+	std::uint8_t pauseBits() const noexcept { return static_cast<std::uint8_t>((paused || idle || awaitingGame ? 1 : 0) | (menuHolds.empty() ? 0 : 2)); }
 	float speed = 1.0f;
 	// CAMERA_START (type 65): set when the world came from an import (saveimport::Report CAMERA); each session sends it once, first.
 	struct CameraStart
@@ -936,6 +959,9 @@ struct ServerOptions
 	int port = 0; // 0 = pick one; onListening says which
 	std::string recordPath; // every byte sent to the client, appended (a recorded stream)
 	std::function<void(int port)> onListening;
+	// A socket the caller bound already (kenshi-k16.7.599.2: the server listens before its world loads); listen() takes it over and reports adoptPort.
+	kutil::net::Socket adoptSocket = kutil::net::kNoSocket;
+	int adoptPort = 0;
 	int helloTimeoutMs = 10000; // connect -> valid HELLO
 	int frameTimeoutMs = 10000; // a started frame must finish within this
 	int pingTimeoutMs = 30000;  // after HELLO: no frame of any type for this long = dropped

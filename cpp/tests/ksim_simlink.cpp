@@ -13,6 +13,7 @@
 #include "ksim/nav/navigator.hpp"
 #include "ksim/ai/perception.hpp"
 #include "ksim/net/simlink.hpp"
+#include "ksim/net/simlink_status.hpp"
 #include "ksim/combat/stealth_ko.hpp"
 #include "ksim/net/simlink_scenario.hpp"
 #include "ksim/core/simulation.hpp"
@@ -877,6 +878,7 @@ struct Client
 	std::vector<std::uint16_t> types; // every frame type so far
 	std::vector<std::vector<std::uint8_t>> cameraStarts; // the body of every CAMERA_START (65) so far
 	std::vector<std::vector<std::uint8_t>> gameOptions; // the body of every GAME_OPTIONS (67) so far
+	std::vector<std::vector<std::uint8_t>> statusFrames; // the body of every SERVER_STATUS (68) so far
 	std::uint64_t lastSnapshotEnd = 0;
 	std::uint64_t snapshots = 0;
 	std::vector<std::uint64_t> snapTicks; // the tick of every snapshot so far
@@ -936,6 +938,8 @@ struct Client
 			cameraStarts.emplace_back(p, p + n);
 		if (type == ks::kGameOptions)
 			gameOptions.emplace_back(p, p + n);
+		if (type == ks::kServerStatus)
+			statusFrames.emplace_back(p, p + n);
 		const auto tickOf = [&]() { std::uint64_t t = 0; test::require(n >= 8, "short frame"); std::memcpy(&t, p, 8); return t; };
 		switch (type)
 		{
@@ -1190,6 +1194,153 @@ int main()
 			test::require(sl::catchUpLag(0.6, iv, per, true) <= (per + 1) * iv + 1e-12, "pacing x5: lag not capped");
 			test::require(sl::catchUpLag(0.9, 0.05, 1, false) == 0.9 && sl::catchUpLag(0.3, 0.05, 1, false) == 0.3, "pacing x1: burst rule changed");
 			test::require(sl::catchUpLag(1.01, 0.05, 1, false) == 0.0, "pacing x1: no resync after 1 s");
+		}
+		// ---- SERVER_STATUS (68) and START_ABORT (105) (kenshi-k16.7.599.10) ----
+		{
+			namespace sl = ksim::simlink;
+			using P = ksim::ServerProgress;
+			// The encoder / decoder round trip, state by state; flags follow the snapshot; strings stop at 2 KiB; a reason only in Failed.
+			const auto roundTrip = [](const P::Snapshot& snapshot)
+			{
+				std::vector<std::uint8_t> bytes;
+				sl::BinaryWriter writer(bytes);
+				sl::encodeServerStatus(writer, snapshot);
+				std::uint32_t len = 0;
+				std::uint16_t type = 0;
+				std::memcpy(&len, bytes.data(), 4);
+				std::memcpy(&type, bytes.data() + 4, 2);
+				test::require(type == sl::kServerStatus && len + 4 == bytes.size(), "SERVER_STATUS frame header");
+				sl::ServerStatus status;
+				test::require(sl::decodeServerStatus(bytes.data() + 6, bytes.size() - 6, status), "SERVER_STATUS decodes");
+				return status;
+			};
+			P::Snapshot snapshot;
+			snapshot.phase = P::Phase::LoadingNavmesh;
+			snapshot.stage = "baking navmesh zones";
+			snapshot.done = 12;
+			snapshot.total = 400;
+			snapshot.cachePath = "/cache/tree";
+			snapshot.estimateSeconds = 1800;
+			snapshot.etaSeconds = 1500.5;
+			snapshot.elapsedSeconds = 42.25;
+			snapshot.abortAllowed = true;
+			snapshot.serial = 77;
+			snapshot.step = P::kStepBaking;
+			snapshot.dataHash = 0x1122334455667788ull;
+			snapshot.reasonKind = P::kReasonAborted; // not Failed: not sent
+			snapshot.reason = "ignored";
+			sl::ServerStatus status = roundTrip(snapshot);
+			test::require(status.serial == 77 && status.state == sl::kStatusLoadingGame && status.step == P::kStepBaking && status.flags == 7, "status: state, step, flags (abort, estimate, ETA)");
+			test::require(status.done == 12 && status.total == 400 && status.estimateSeconds == 1800.0f && status.etaSeconds == 1500.5f && status.elapsedSeconds == 42.25f, "status: counts and times");
+			test::require(status.stage == "baking navmesh zones" && status.cachePath == "/cache/tree" && status.dataHash == 0x1122334455667788ull, "status: strings and hash");
+			test::require(status.reasonKind == 0 && status.reason.empty(), "status: no reason unless Failed");
+			snapshot.estimateSeconds = -1;
+			snapshot.etaSeconds = -1;
+			snapshot.abortAllowed = false;
+			status = roundTrip(snapshot);
+			test::require(status.flags == 0 && status.estimateSeconds == -1.0f && status.etaSeconds == -1.0f, "status: unknown estimate and ETA are -1 with their flags clear");
+			snapshot.phase = P::Phase::Failed;
+			snapshot.reasonKind = P::kReasonColdNoBake;
+			snapshot.reason = std::string(5000, 'r');
+			status = roundTrip(snapshot);
+			test::require(status.state == sl::kStatusFailed && status.reasonKind == P::kReasonColdNoBake && status.reason.size() == 2048, "status: Failed carries the reason, cut at 2 KiB");
+			const std::pair<P::Phase, std::uint8_t> states[] = {{P::Phase::Starting, 0}, {P::Phase::LoadingData, 1}, {P::Phase::Menu, 2}, {P::Phase::LoadingNavmesh, 3},
+				{P::Phase::StartingGame, 3}, {P::Phase::Ready, 4}, {P::Phase::Failed, 5}};
+			for (const auto& [phase, wire] : states)
+				test::require(sl::statusState(phase) == wire, "status: phase mapping");
+			{
+				std::vector<std::uint8_t> bytes;
+				sl::BinaryWriter writer(bytes);
+				sl::encodeServerStatus(writer, snapshot);
+				test::require(!sl::decodeServerStatus(bytes.data() + 6, bytes.size() - 7, status), "status: a truncated frame does not decode");
+			}
+
+			// The pacer: the first at once, the same serial never again, progress at most 4 a second, a change of state at once, Failed then Menu.
+			{
+				sl::StatusPacer pacer(true);
+				const auto t0 = sl::StatusPacer::Clock::now();
+				P::Snapshot now;
+				now.phase = P::Phase::LoadingNavmesh;
+				now.serial = 1;
+				test::require(pacer.due(now, t0).size() == 1, "pacer: the first goes at once");
+				test::require(pacer.due(now, t0 + std::chrono::seconds(1)).empty(), "pacer: an unchanged serial is not resent");
+				now.serial = 2;
+				now.done = 1;
+				test::require(pacer.due(now, t0 + std::chrono::milliseconds(50)).empty(), "pacer: progress inside 250 ms waits");
+				test::require(pacer.due(now, t0 + std::chrono::milliseconds(300)).size() == 1, "pacer: the last progress value goes out");
+				now.serial = 3;
+				now.abortAllowed = true;
+				test::require(pacer.due(now, t0 + std::chrono::milliseconds(310)).size() == 1, "pacer: a change of the abort flag goes at once");
+				now.serial = 5;
+				now.phase = P::Phase::Failed;
+				now.reasonKind = P::kReasonAborted;
+				const auto failed = pacer.due(now, t0 + std::chrono::milliseconds(320));
+				test::require(failed.size() == 2 && failed[0].phase == P::Phase::Failed && failed[1].phase == P::Phase::Menu && failed[1].serial == 6, "pacer: Failed is followed by Menu");
+				sl::StatusPacer headless(false);
+				test::require(headless.due(now, t0).size() == 1, "pacer: a headless failure is one frame");
+			}
+
+			// On the wire: a connected client gets SERVER_STATUS after the server HELLO and again on change; an old client skips the kind (the
+			// decoder of this test does); START_ABORT is ignored (no kick) while no bake can stop and stops it when it can.
+			World w = makeWorld(order, data, gd, nav);
+			w.context.progress = std::make_shared<ksim::ServerProgress>();
+			w.context.progress->setDataHash(w.context.dataHash);
+			w.context.progress->set(P::Phase::LoadingNavmesh, "loading the navmesh", 3, 10, P::kStepNavmeshLoad);
+			std::promise<int> portPromise;
+			ks::ServerOptions statusOptions;
+			statusOptions.onListening = [&portPromise](int listening) { portPromise.set_value(listening); };
+			ks::SimLinkServer statusServer(*w.sim, w.context, statusOptions);
+			statusServer.listen();
+			const int statusPort = portPromise.get_future().get();
+			std::atomic<bool> statusStop{false};
+			std::thread statusThread([&]() { statusServer.run(statusStop); });
+			const struct StatusJoiner
+			{
+				std::atomic<bool>& stop;
+				std::thread& thread;
+				~StatusJoiner()
+				{
+					stop.store(true);
+					if (thread.joinable())
+						thread.join();
+				}
+			} statusJoiner{statusStop, statusThread};
+			Client c(statusPort);
+			c.send(helloFrame(w.context.dataHash));
+			test::require(c.pump([&]() { return !c.statusFrames.empty(); }, 5000), "status: no SERVER_STATUS after the connect");
+			test::require(sl::decodeServerStatus(c.statusFrames.front().data(), c.statusFrames.front().size(), status) && status.state == sl::kStatusLoadingGame
+				&& status.step == P::kStepNavmeshLoad && status.done == 3 && status.total == 10 && status.dataHash == w.context.dataHash, "status: the first frame is the current status");
+			test::require(c.dec.error().empty(), "status: a client that does not know 68 skips it");
+			const std::size_t before = c.statusFrames.size();
+			c.send(rawFrame(sl::kStartAbort, {1, 0, 0, 0}));
+			c.pump([]() { return false; }, 400);
+			test::require(!w.context.progress->abortRequested() && !c.closed && c.dec.error().empty(), "START_ABORT with no abortable bake is ignored, never a kick");
+			w.context.progress->setBake("baking navmesh zones", 5, 100, "/cache/tree", 600, 500, true, P::kStepBaking);
+			test::require(c.pump([&]() { return c.statusFrames.size() > before && sl::decodeServerStatus(c.statusFrames.back().data(), c.statusFrames.back().size(), status) && (status.flags & sl::kStatusAbortAllowed) != 0; }, 5000),
+				"status: the abort-allowed change goes out");
+			test::require(status.step == P::kStepBaking && status.cachePath == "/cache/tree" && status.estimateSeconds == 600.0f && status.done == 5 && status.total == 100, "status: the bake fields");
+			c.send(rawFrame(sl::kStartAbort, {2, 0, 0, 0}));
+			bool aborted = false;
+			for (int i = 0; i < 100 && !aborted; ++i)
+			{
+				c.pump([]() { return false; }, 50);
+				aborted = w.context.progress->abortRequested();
+			}
+			test::require(aborted && !c.closed, "START_ABORT while abortable calls requestAbort");
+			c.send(rawFrame(sl::kStartAbort, {2, 0}));
+			test::require(c.pump([&]() { return !c.dec.error().empty(); }, 5000) && c.dec.error().find("START_ABORT") != std::string::npos, "a malformed START_ABORT is refused");
+			// Failed, then the menu, on the same connection.
+			Client d(statusPort);
+			d.send(helloFrame(w.context.dataHash));
+			w.context.progress->fail(P::kReasonNoSpace, "not enough free space at /cache/tree: 10 GiB needed, 1 GiB free");
+			test::require(d.pump([&]() { return d.statusFrames.size() >= 2 && sl::decodeServerStatus(d.statusFrames.back().data(), d.statusFrames.back().size(), status) && status.state == sl::kStatusMenu; }, 5000),
+				"status: a failure is followed by the menu state");
+			sl::ServerStatus failedStatus;
+			bool sawFailed = false;
+			for (const auto& frame : d.statusFrames)
+				if (sl::decodeServerStatus(frame.data(), frame.size(), failedStatus) && failedStatus.state == sl::kStatusFailed)
+					sawFailed = failedStatus.reasonKind == P::kReasonNoSpace && failedStatus.reason.find("10 GiB needed") != std::string::npos;
+			test::require(sawFailed && !d.closed, "status: the Failed frame names the kind and the reason");
 		}
 		// ---- the default pause policy: the sim idles while no ready session is connected ----
 		{

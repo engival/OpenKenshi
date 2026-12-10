@@ -973,6 +973,39 @@ parts with no bump) and a narrow key. Now:
 - Not covered: the digest is of one zone; a change that only shows in another zone's geometry would pass it. Pin a second
   zone if a recipe change ever slips by.
 
+## Manifest: one key at start, per-zone keys in the background (kenshi-k16.7.599.1, user 2026-12-10)
+
+The resident load used to prove every zone's cache key (`zoneCacheKey`: the original's zone hash and our gather + `areaDigest`, ~20 ms a zone, serial under
+`dataMutex_`), 4096 times: ~80 s of an 87 s start, with the cache read itself at 0.6 ms a zone. Now the tree carries `manifest.knm`:
+
+- **File** (text): `knav-manifest 1`, `key <hex>`, the model files the gather read (relative to the data dir, sorted), and the 4096 zone keys by zone index
+  (0 = not known; that zone takes the per-zone path). Code: `ksim/nav/nav_manifest.hpp`.
+- **Key** (`navManifestKey`): the recipe, the world key (load order content, solid features list: the tree name's), every file under `newland/leveldata`
+  (name + content), the heightmap, biome map, `features.dat`, the navtiles' `seeds.def`, and the listed model files. By content only, no stamps, so a copy
+  on another host keys the same. Hashed on up to 8 threads. Mod files are covered by the world key; the model list is what the bake's gather read
+  (`CollisionLibrary::usedFiles`).
+- **Written** by `ksim_navcache_bake` at the end of a whole-world run (it computes every zone's key, 8 threads, and refuses when a zone has no entry
+  for its key), and by a server start that took the per-zone path over the whole world (the keys are all known by then): a tree without a manifest
+  heals itself on its first start. Into the private tree; a shared tree is never written.
+- **At start** (`openNative` -> `openManifest`; private tree's manifest, else the shared one's): recompute the key from the data. Match: every zone
+  loads by the manifest's key, no gather (log `nav cache manifest: key ... matches`). No manifest or a different key: the per-zone path, as before
+  (logged). Alt-town variant zones always take their own key.
+- **After the load** the server starts `MeshNavigator::startRecheck(world)`: a low-priority thread recomputes each zone's key. A zone whose key moved
+  is rebaked, written under the new key, and swapped into the mesh by the tick (`applyRecheckSwaps`, called from `syncNavCoverage`'s resident
+  branch); the manifest is rewritten. It is logged (`nav cache recheck: zone x,z key moved ...`). With stood buildings in the world (`addPlacement`
+  moves a key too) a differing key is left as loaded and logged.
+- **The recipe covers the gather too.** The manifest key does not hash source; a change to the gather code (`AreaGatherer`, the placement and foliage
+  code, `areaDigest`) that moves any zone's bake needs a `kNativeCacheRecipe` bump exactly as a change to the bake does, or a start with an
+  old manifest trusts keys the new code would not compute. (The background check would still find it, after the start.)
+- The log's "from cache (stale hash)" now reads "shipped tile stale: our cached bake used": the shipped tile was stale, our cached bake is
+  used, and nothing is rebuilt.
+- **Measured** (dev, recipe 170, one complete tree read as the shared tree, `ksim_server --scenario newgame`, same tree with and without its manifest):
+  start to "navmesh resident" 85 s -> 42 s. The manifest check costs 0.2 s (hash of the data files, 804 models); the zone keys cost nothing; the
+  background recheck of 4096 keys took 89 s, 0 stale. What is left is not the key: 5.3 s world layout, 31 s resident load (cache read 4.4 s of
+  pool time, 4.6 s stale-check bookkeeping, the rest adding 1.3 M tiles to the mesh, not split further), 1.7 s connected sets. The < 10 s target needs
+  that tile load cut too (a separate item). The whole-world bake's manifest step: 29 s.
+- Test: `ksim_nav_manifest`.
+
 ## Streaming coverage (`MeshNavigator::openWorld`, `ksim_server --navworld DIR`, 2026-11-02)
 
 The full-detail navigation of the server is one `MeshNavigator`. With `--navworld DIR` it is built over the world bake and
@@ -1104,6 +1137,22 @@ decide if it needs a better cache reuse system later"). Today the only such bake
 - **Not built:** a shared reuse pool by digest across saves (the entry key is already a pure function of the inputs, so the pool is a directory of
   entries named by it); a sidecar written by the SIMLINK stream save (`save(ostream)` has no path).
 
+## Game plan (kenshi-k16.7.599.3)
+
+A game start loads each zone once, from the source the game being started wants. `Simulation::gamePlanOfSave(path)` reads the save's player buildings,
+`<save>.knavz` path and town versions (a scratch ECS, nothing applied); `MeshNavigator::planGame(plan)` runs between `openNative` and `makeResident`:
+
+- **Town versions** go into `townVersions_` first, so the zone load (`applyStaleCheck` -> `variantAt`) reads each variant zone's `zonevar_` entry and the later
+  `swapTownVariant` for the same version returns at once.
+- **Player buildings** stand first (`standBuildings`: gatherer, sidecar or bake). `applyCoverage` then leaves out of the loaded zone tiles those under a
+  non-pending stood entry's rects, so `applyStood` finds nothing to replace. A later `standBuildings` for the same placements (Simulation's restand) skips them once.
+- **Base keys are pinned** (`pinnedKeys_`) for the zones one cell around each placement before the placements join the gatherer (a zone key moves with them),
+  and the plan stands them only if each such base entry is cached (a miss would bake with the placement in and write it into the base entry); otherwise the
+  buildings stand after the load as before. The pins clear when `makeResident` ends.
+- The load logs `resident load: N tiles loaded then replaced` (0 with a plan; `loadReplacedTiles()`) and how many base tiles were not loaded.
+- Server: `--load-save` plans before the navmesh loads; `--menu`'s `load_game` calls `ServerContext::planGame` before `beginGame`. A new game or scenario has no plan.
+- Test: `ksim_nav_load_plan` (per-zone digests equal to base load + stand + swap).
+
 ## Bake thread (kenshi-k16.24, design 2026-11-22; stage 1 built, kenshi-k16.24.1)
 
 **The world is filled before the server starts, never while it runs (user 2026-11-30, kenshi-k16.24.19; amends the same day's refusal).** A
@@ -1192,6 +1241,40 @@ zone's rebake (Hub ~0.8 s) run on the tick, in `syncNavCoverage`, the first time
   Reading: the cold whole map is about an hour on 8 threads, 4 GiB on disk (inside the 8 GB default cap); a warm start finishes the map in 2.3 min with RSS about 1 GB; the resident window is cheap. k16.24.4 (the swap) is not a cost problem at these numbers.
 - **Report (first build):** cold whole-world time on the pool and on one thread (estimate 13-16 min single), disk of a fully cached
   world, RSS of the pool, tick wall-time p99 / max on the gate_heft far walk before and after (kenshi-k16.6.699 measures before).
+
+### Listen first, the game start loads the navmesh (kenshi-k16.7.599.2, 2026-12-10)
+
+The server binds its socket within about 10 ms of the process start and prints `accepting HOST:PORT (loading)`; the `listening` line keeps its meaning
+(the game is ready; client/tools/demo.sh waits on it). The data load (records, heightmap; about 6 s) follows on the same thread; a client that connects
+meanwhile waits in the kernel's queue and its HELLO is answered when the game is ready. The resident load above is the *game start's* step, after the
+world is built: a launch with a game (`--scenario`, `--scenario-file`, `--import-save`, `--load-save NAME`) runs it at once; `--menu` starts no game and
+runs it at the first game-start order (load_game, new_world, NEW_GAME, SCENARIO_LOAD: `ServerContext::beginGame`), with the tick held until then
+(`awaitingGame`: no tick on no mesh). `ServerProgress` (ksim/net/server_progress.hpp) is the one place the stage text and n / m live.
+Measured on dev against the shared tree of recipe 170: `--menu` accepting 0.01 s, listening 6.0 s (world built, no navmesh); `--scenario newgame` accepting
+0.01 s, listening 46.8 s (manifest trusted; the rest is the tile load, kenshi-k16.7.602); a first start of a private tree (no manifest yet) 85 s.
+
+### Cold start (kenshi-k16.7.599.5, user 2026-12-09)
+
+A game start that finds more than 8 zones missing from the cache (private + shared tree, this recipe) bakes them first; it no longer refuses at 10 % or
+bakes silently below it (`--nav-bake-world` is a no-op alias). The library API is `ksim/nav/world_fill.hpp`; `fillWorldBeforeStart` in server_main.cpp drives it.
+
+- **Free space first.** The reference table gives the full tree's size; the start needs (missing zones x bytes per zone) + 512 MiB free on the cache
+  directory's filesystem, else it fails naming the path, the space needed and the space free (`worldFillSpaceRefusal`). No bake starts.
+- **Reference table** `cpp/data/nav_bake_reference.tsv` (override `--bake-reference FILE`): `recipe N`, `tree_bytes N`, and per zone `zone X Z SECONDS` and
+  `zone_bytes X Z N`. `ksim_navcache_bake` writes it beside the tree (`<cachedir>/w<recipe>_<hash>.bake_reference.tsv`) at the end of every run (the CI
+  whole-world navcheck run gives the real one; seconds are a region's wall time split over its zones by entry size, so bake from a cold tree). Copy it with
+  `tools/navcache_reference.sh CACHEDIR` and commit it with the recipe's NAVCHECK. A fill logs one warning when the table's recipe is not the running one, and
+  still uses it. With no rows a zone counts 1 s and 1 MiB and the estimate comes from the calibration alone.
+- **Calibration.** The first missing zones (until their reference cost is >= 15 s, at least the bake thread count) bake first, with the bake's thread count,
+  and stay as real cache. Stage text "Calibrating...". Estimate = reference cost of the missing zones x (measured / reference on the sample): the machine's own speed.
+- **Progress.** `ServerProgress` carries stage, cache path, the estimate, zones done / total, an ETA from real progress and the abort-allowed flag; the
+  fill logs `nav fill:` lines. (Wire fields: kenshi-k16.7.599.4.)
+- **Abort.** SIGINT, or `ServerProgress::requestAbort()` in process: the bake stops, the start throws, `--menu` returns to the menu state, a headless run
+  exits. Zones written stay cached; no manifest is written, so a partial tree is never read as complete.
+- **`--nav-cold-bake no`** (default `yes`): fails fast with the missing-zone count instead of baking. Tests and scripts that must never pay a cold bake pass it.
+  ctest's own servers (`KSIM_NAV_BAKE_WORLD=1`) skip the fill as before; none relied on a silent cold bake. client/tools scripts that start `ksim_server`
+  with no flag (e.g. lightning/run.sh) now bake a cold cache.
+- Tests: `ksim_world_fill` (fake table, free-space refusal, calibration + estimate, abort keeps zones and no manifest), `ksim_server_early_listen` (`--nav-cold-bake no`).
 
 ### Whole-world resident load: memory and start time (kenshi-k16.7.331, 2026-11-29, recipe 106 keys unchanged)
 

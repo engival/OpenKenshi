@@ -39,6 +39,13 @@ void partBox(const std::vector<Part>& parts, const Pose& pose, double scale, siz
 // The characters-in-the-way test (kenshi-rwh.412, build_chars_in_way_static.md 2): the footprint part's oriented box (partBox, no margin) against a character's axis-aligned body box lo..hi. Separating-axis test over the 15 axes. Returns the largest signed separation (u): > 0 the boxes are apart, <= 0 they touch or overlap (touching blocks).
 double partBodyGap(const std::vector<Part>& parts, const Pose& pose, double scale, size_t part, const double lo[3], const double hi[3]);
 
+// Row 9, "Too close to another building." (build_place_tests_static.md section 4: Footprint::vf2 1404d48f0 tests the part boxes against the other previews and the world buildings).
+// A part's oriented box (partBox, no margin) against another part's box (a placed ghost) or a collision triangle (a world building's shape): true when they touch or overlap.
+bool partsTouch(const std::vector<Part>& a, const Pose& pa, double scaleA, const std::vector<Part>& b, const Pose& pb, double scaleB);
+bool partTouchesTriangle(const std::vector<Part>& parts, const Pose& pose, double scale, size_t part, const double v0[3], const double v1[3], const double v2[3]);
+// The world AABB of a part's oriented box (lo / hi), to skip shapes far from it
+void partAabb(const std::vector<Part>& parts, const Pose& pose, double scale, size_t part, double lo[3], double hi[3]);
+
 // theta (radians) and the unit normal of the plane through the four ground heights under the box lo..hi turned by yaw about `pos` (the diagonal cross product
 // (c3-c1) x (c2-c0)); false when the box is degenerate
 struct Plane { double theta = 0; double normal[3] = { 0, 1, 0 }; };

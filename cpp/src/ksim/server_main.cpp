@@ -2,7 +2,7 @@
 // (docs/formats/SIMLINK.md).
 //
 //   ksim_server --listen 127.0.0.1:PORT [--scenario duel|duel_katana|duel_armour|squad|newgame [--start SID] [--stealth N]] [--seed N] [--wire-version] [--no-world] [--follow-heading-fix]
-//               [--run-without-clients] [--bake DIR [--regions RX0 RZ0 RX1 RZ1]] [--navmesh FILE | --navworld DIR] [--ai-routes] [--squad-limit N]
+//               [--run-without-clients] [--bake DIR [--regions RX0 RZ0 RX1 RZ1]] [--nav-cold-bake yes|no] [--bake-reference FILE] [--navmesh FILE | --navworld DIR] [--ai-routes] [--squad-limit N]
 //               [--log-world-squads N] [--place-squad TEMPLATE X Z]... [--force-dialogue CHARACTER DIALOGUE] [--own-container ID]... [--money N] [--give-item ITEM [COUNT]]... [--record FILE] [--order-log FILE] [--mods FILE] [--save-dir DIR]
 //               [--scenario-file PATH] [--import-save SAVEDIR [--import-report PATH]] [--paused]
 //   ksim_server --dump-snapshot FILE [--dump-bin FILE] [--dump-ticks N] [--dump-script FILE]
@@ -13,6 +13,14 @@
 // --import-save SAVEDIR: the session's world is the import of an original quick-save folder (quick.save and platoon/), the same importSave call and
 // Options as ksim_soak (docs/reference/SAVE_IMPORT.md); no scenario is spawned. A failed import prints the importer's message and exits 1: there is no
 // fallback to a new game. Not with --no-world or --scenario-file.
+// --load-save NAME: a KSAV save of --save-dir (our own saves) is the game at launch, as order 81 would load it; the same after the listen as every launch game
+// (--scenario, --scenario-file, --import-save). A missing name fails before the world is built. Not with --import-save / --scenario-file / --no-world.
+// No game option (--scenario, --scenario-file, --load-save, --import-save) is --menu; a launch that wants the duel says --scenario duel. (--no-world has no menu: it
+// keeps the default scenario.)
+// --menu: no game at launch. The world is built and the server listens; no navmesh or AI is loaded and no tick runs until the first game-start order
+// (load_game 81, new_world 84, NEW_GAME, SCENARIO_LOAD) loads them (ServerContext::startGame). The menu orders (list_saves, SCENARIO_LIST) need neither.
+// Listening: the socket is bound first and `accepting HOST:PORT (loading)` is printed; the `listening` line (demo.sh waits on it) still means the game is
+// ready. A client that connects meanwhile waits in the kernel's queue. ServerConfig::progress (ksim/net/server_progress.hpp) carries the stage and n / m.
 // --paused: start with the admin pause set (CLOCK says paused), with or without --import-save. The first speed or pause order of a client releases it
 // (a pause 0 order, or a speed order, which also sets the speed); an admin pause order later works as ever.
 // --import-report PATH (needs --import-save): after the import, the id map as JSON, written atomically (tmp + rename): the original's platoon pool index
@@ -116,8 +124,10 @@
 #include "ksim/save/scenario_run.hpp"
 #include "ksim/ai/server_ai.hpp"
 #include "ksim/server_main.hpp"
+#include "ksim/net/server_progress.hpp"
 #include "kutil/thread_priority.hpp"
 #include "ksim/net/simlink_scenario.hpp"
+#include "ksim/net/simlink_status.hpp"
 #include "ksim/core/simulation.hpp"
 
 #include "kworld/gamedata.hpp"
@@ -267,9 +277,9 @@ std::vector<std::uint8_t> orderFrame(std::uint32_t seq, const std::string& line,
 int usage(std::ostream& err)
 {
 	err << "OpenKenshi server\nusage: OpenKenshi-server --listen HOST:PORT [--data DIR] [--sim-data DIR] [--scenario duel|duel_katana|duel_armour|squad|newgame [--start SID] [--stealth N]] [--seed N] [--no-world] [--follow-heading-fix [on|off]] [--shared-route on|off] [--fix-extra-attack-slots on|off] [--no-runaway-skills on|off]"
-		" [--run-without-clients] [--bake DIR [--regions RX0 RZ0 RX1 RZ1]] [--navmesh FILE | --navworld DIR] [--no-nav-cache] [--nav-bake background|blocking] [--nav-bake-world] [--nav-zones SET (dev)] [--bake-threads N|auto] [--nav-cache-gb G] [--bake-priority lowest|normal] [--sim-priority normal|raise] [--no-ai] [--ai-routes] [--debug-view] [--trace-member ID]... [--token-speeds on|off] [--squad-limit N]"
+		" [--run-without-clients] [--bake DIR [--regions RX0 RZ0 RX1 RZ1]] [--nav-cold-bake yes|no] [--bake-reference FILE] [--navmesh FILE | --navworld DIR] [--no-nav-cache] [--nav-bake background|blocking] [--nav-bake-world (no-op, kept)] [--nav-zones SET (dev)] [--bake-threads N|auto] [--nav-cache-gb G] [--bake-priority lowest|normal] [--sim-priority normal|raise] [--no-ai] [--ai-routes] [--debug-view] [--trace-member ID]... [--token-speeds on|off] [--squad-limit N]"
 		" [--dismemberment 0|1|2] [--dialogue 0|1] [--log-world-squads N] [--place-squad TEMPLATE X Z]... [--force-dialogue CHARACTER DIALOGUE] [--own-container ID]... [--money N] [--give-item ITEM [COUNT]]... [--record FILE] [--order-log FILE] [--mods FILE] [--save-dir DIR] [--crash-dir DIR] [--import-save SAVEDIR [--import-report PATH]] [--paused]"
-		" [--scenario-file PATH] [--scenarios DIR] [--combat-retarget-hold SECONDS] [--turret-manning on|off] [--offscreen-medical on|off] [--offscreen-fights on|off] [--campaign-victory-ai on|off] [--npc-raids on|off] [--dialogue-pause hold|freeze]\n"
+		" [--scenario-file PATH] [--load-save NAME | --menu (the default with no game option)] [--scenarios DIR] [--combat-retarget-hold SECONDS] [--turret-manning on|off] [--offscreen-medical on|off] [--offscreen-fights on|off] [--campaign-victory-ai on|off] [--npc-raids on|off] [--dialogue-pause hold|freeze]\n"
 		"       OpenKenshi-server --dump-snapshot FILE [--dump-bin FILE] [--dump-ticks N] [--dump-script FILE]"
 		" [--seed N] [--no-world] [--squad-limit N]\n";
 	return 2;
@@ -354,6 +364,7 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 {
 	std::ostream& err = options.log != nullptr ? *options.log : std::cerr;
 	bool seedGiven = false;
+	bool scenarioGiven = false;
 	try
 	{
 		for (int i = 1; i < argc; ++i)
@@ -384,7 +395,10 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 			else if (arg == "--listen" && hasValue)
 				options.listen = argv[++i];
 			else if (arg == "--scenario" && hasValue)
+			{
 				options.scenario = argv[++i];
+				scenarioGiven = true;
+			}
 			else if (arg == "--start" && hasValue)
 				options.start = argv[++i];
 			else if (arg == "--stealth" && hasValue)
@@ -435,6 +449,15 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 				options.noAi = true;
 			else if (arg == "--bake" && hasValue)
 				options.bake = argv[++i];
+			else if (arg == "--nav-cold-bake" && hasValue)
+			{
+				const std::string value = argv[++i];
+				if (value != "yes" && value != "no")
+					throw std::runtime_error("--nav-cold-bake takes yes or no");
+				options.coldBake = value == "yes";
+			}
+			else if (arg == "--bake-reference" && hasValue)
+				options.bakeReference = argv[++i];
 			else if (arg == "--navmesh" && hasValue)
 				options.navmesh = argv[++i];
 			else if (arg == "--navworld" && hasValue)
@@ -558,6 +581,10 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 				options.orderLog = argv[++i];
 			else if (arg == "--save-dir" && hasValue)
 				options.saveDir = argv[++i];
+			else if (arg == "--load-save" && hasValue)
+				options.loadSave = argv[++i];
+			else if (arg == "--menu")
+				options.menu = true;
 			else if (arg == "--import-save" && hasValue)
 				options.importSave = argv[++i];
 			else if (arg == "--import-report" && hasValue)
@@ -594,6 +621,16 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 		err << "ksim_server: --import-save needs the default world and no --scenario-file\n";
 		return 2;
 	}
+	// No game option (--scenario, --scenario-file, --load-save, --import-save): the menu state, as --menu (kenshi-k16.7.599.6). --no-world has no menu.
+	if (!options.listen.empty() && !scenarioGiven && options.scenarioFile.empty() && options.loadSave.empty() && options.importSave.empty()
+		&& !options.noWorld)
+		options.menu = true;
+	if ((!options.loadSave.empty() || options.menu) && (options.noWorld || !options.scenarioFile.empty() || !options.importSave.empty() || !options.dumpSnapshot.empty()
+		|| (!options.loadSave.empty() && options.menu)))
+	{
+		err << "ksim_server: --load-save / --menu need the default world, a --listen server, and exclude each other, --scenario-file and --import-save\n";
+		return 2;
+	}
 	if (!options.importReport.empty() && options.importSave.empty())
 	{
 		err << "ksim_server: --import-report needs --import-save\n";
@@ -623,51 +660,84 @@ std::string duration(double seconds)
 	return text;
 }
 
-// Pre-start world fill (docs/formats/NAVMESH_CACHE.md "Bake thread"): the library API of ksim/nav/world_fill.hpp, driven from the CLI.
-void fillWorldBeforeStart(bool permitted, const std::string& dataDir, const kdata::GameData* gameData, const NativeCacheOptions& cache, std::ostream& err)
+// A game start's failure with the SERVER_STATUS reasonKind (ServerProgress::Reason) it reports.
+struct StartFailure : std::runtime_error
+{
+	StartFailure(std::uint8_t kind, const std::string& what) : std::runtime_error(what), kind(kind) {}
+	std::uint8_t kind;
+};
+
+// A cache missing no more zones than this just bakes them, with no estimate (the calibration sample is not worth it).
+constexpr std::size_t kHandfulOfZones = 8;
+
+// Pre-start world fill (docs/formats/NAVMESH_CACHE.md "Bake thread"; kenshi-k16.7.599.5): the library API of ksim/nav/world_fill.hpp, driven from the CLI.
+// A game start that finds the cache missing zones bakes them: free space checked first, a calibrated estimate, progress with the path and ETA in
+// `progress`, abortable (`stop` = SIGINT, or progress->requestAbort()). Zones written stay cached; no manifest is written, so a partial tree is
+// never read as complete. --nav-cold-bake no (options.coldBake false) refuses with the missing count instead.
+void fillWorldBeforeStart(const ServerConfig& options, const std::string& dataDir, const kdata::GameData* gameData, const NativeCacheOptions& cache,
+	ServerProgress& progress, const std::atomic<bool>& stop, const std::function<void()>& pump, std::ostream& err)
 {
 	const WorldFillSurvey survey = surveyWorldFill(cache);
-	const WorldFillPlan plan = planWorldFill(survey, permitted);
+	const WorldFillPlan plan = planWorldFill(survey, true);
 	if (plan == WorldFillPlan::None)
 		return;
 	const std::string tree = "tree " + survey.treeName + " (private " + survey.privateTree + ", shared KENSHI_NAV_CACHE_SHARED="
 		+ (std::getenv("KENSHI_NAV_CACHE_SHARED") ? std::getenv("KENSHI_NAV_CACHE_SHARED") : "unset") + ")";
 	const std::string missing = std::to_string(survey.zonesMissing) + " of " + std::to_string(survey.zonesTotal) + " zones";
 	if (plan == WorldFillPlan::CacheOff)
-		throw std::runtime_error("the navmesh cache is off (--no-nav-cache) and " + missing + " have no entry: a background-bake or whole-world start needs the cache");
-	if (plan == WorldFillPlan::Ask)
-		throw std::runtime_error("the navmesh cache is missing " + missing + " for this build's recipe, " + tree + ": 10 % or more. Point KENSHI_NAV_CACHE_SHARED at"
-			" a baked tree's root (e.g. ~/.cache/kenshi/navcache_shared), or pass --nav-bake blocking (no world bake), or --nav-bake-world to bake it now, before the server starts");
+		throw StartFailure(ServerProgress::kReasonOther, "the navmesh cache is off (--no-nav-cache) and " + missing + " have no entry: a background-bake or whole-world start needs the cache");
+	if (!options.coldBake && survey.zonesMissing > kHandfulOfZones)
+		throw StartFailure(ServerProgress::kReasonColdNoBake, "--nav-cold-bake no: the navmesh cache is missing " + missing + " for this build's recipe, " + tree
+			+ ". Point KENSHI_NAV_CACHE_SHARED at a baked tree's root, or start without --nav-cold-bake no to bake it");
 	WorldFillConfig config;
 	config.dataDir = dataDir;
 	config.gameData = gameData;
 	config.cache = cache;
 	config.jobs = cache.bakeThreads > 0 ? cache.bakeThreads : survey.suggestedJobs;
 	config.log = [&err](const std::string& line) { err << "ksim_server: " << line << "\n"; };
-	const bool big = static_cast<double>(survey.zonesMissing) >= kWorldFillAutoShare * static_cast<double>(survey.zonesTotal);
-	if (big)
-		err << "ksim_server: WARNING: --nav-bake-world: baking " << missing << " of the navmesh BEFORE the server starts; it uses up to " << config.jobs
-			<< " bake threads on this host for a long while (the ETA follows once the first zones are timed), writes about " << survey.bytesEstimate / (1ull << 20)
-			<< " MiB into " << survey.privateTree << ", and the server listens only when it is done\n";
-	err << "ksim_server: nav fill: " << missing << " missing, baking before the server starts; " << config.jobs << " bake threads ("
-		<< (cache.bakeThreads > 0 ? "--bake-threads" : "auto: min(usable CPUs, free memory / 2 GB, zones)") << "), " << tree << "\n";
+	config.freeBytes = options.fillFreeBytes;
+	config.calibrateAbove = kHandfulOfZones;
+	std::string referencePath = options.bakeReference;
+	if (referencePath.empty())
+		referencePath = simDataDir() + "/nav_bake_reference.tsv";
+	config.reference = loadWorldFillReference(referencePath);
+	err << "ksim_server: nav fill: " << missing << " missing, baking before the game starts; " << config.jobs << " bake threads ("
+		<< (cache.bakeThreads > 0 ? "--bake-threads" : "auto: min(usable CPUs, free memory / 2 GB, zones)") << "), writing " << survey.privateTree << ", " << tree << "\n";
 	WorldFill fill(config);
 	fill.start();
 	auto next = std::chrono::steady_clock::now();
+	bool aborted = false;
 	while (!fill.finished())
 	{
-		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		const WorldFillProgress now = fill.progress();
+		const std::uint8_t step = now.stage.rfind("Calibrating", 0) == 0 ? ServerProgress::kStepCalibrating : now.stage.rfind("Baking", 0) == 0 ? ServerProgress::kStepBaking : ServerProgress::kStepOther;
+		progress.setBake(now.stage.empty() ? "Checking the disk space" : now.stage, now.zonesDone, now.zonesTotal, now.cachePath, now.estimateSeconds, now.etaSeconds, now.abortAllowed, step);
+		if (pump)
+			pump();
+		if (!aborted && (stop || progress.abortRequested()))
+		{
+			aborted = true;
+			fill.cancel();
+			err << "ksim_server: nav fill: abort requested, stopping\n";
+		}
 		if (std::chrono::steady_clock::now() < next)
 			continue;
 		next += std::chrono::seconds(10);
-		const WorldFillProgress now = fill.progress();
-		err << "ksim_server: nav fill: " << now.zonesDone << " / " << now.zonesTotal << " zones, " << now.zonesPerSecond << " zones/s, "
+		err << "ksim_server: nav fill: " << now.stage << " " << now.zonesDone << " / " << now.zonesTotal << " zones into " << now.cachePath << ", "
+			<< (now.estimateSeconds < 0 ? std::string("estimate pending") : "estimate " + duration(now.estimateSeconds)) << ", "
 			<< (now.etaSeconds < 0 ? std::string("ETA unknown") : "ETA " + duration(now.etaSeconds)) << ", elapsed " << duration(now.elapsedSeconds) << "\n";
 	}
 	const WorldFillProgress done = fill.progress();
+	progress.setBake("", 0, 0, "", -1, -1, false);
+	progress.clearAbort();
+	if (done.state == WorldFillProgress::State::Cancelled)
+		throw StartFailure(ServerProgress::kReasonAborted, "the navmesh bake was aborted: " + std::to_string(done.zonesDone) + " of " + std::to_string(done.zonesTotal) + " zones written stay cached in "
+			+ done.cachePath + ", no manifest written");
 	if (done.state != WorldFillProgress::State::Done)
-		throw std::runtime_error("the navmesh fill failed: " + done.error);
-	err << "ksim_server: nav fill done: " << done.zonesDone << " zones in " << duration(done.elapsedSeconds) << ", starting the server\n";
+		throw StartFailure(done.error.find("not enough disk space") != std::string::npos ? ServerProgress::kReasonNoSpace : ServerProgress::kReasonOther,
+			"the navmesh fill failed: " + done.error);
+	err << "ksim_server: nav fill done: " << done.zonesDone << " zones in " << duration(done.elapsedSeconds) << ", starting the game\n";
 }
 } // namespace
 
@@ -683,8 +753,32 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		else
 			err << "ksim_server: --sim-priority raise refused (" << refusal << "); the tick runs at normal priority (Linux: setcap cap_sys_nice+ep on the binary, or an RLIMIT_NICE grant)\n";
 	}
+	std::shared_ptr<ServerProgress> progress = options.progress != nullptr ? options.progress : std::make_shared<ServerProgress>();
+	kutil::net::Socket earlySocket = kutil::net::kNoSocket; // bound at once; the server adopts it, else this closes it
+	int earlyPort = 0;
+	struct SocketCloser
+	{
+		kutil::net::Socket& socket;
+		~SocketCloser() { kutil::net::tcpClose(socket); }
+	} earlyCloser{earlySocket};
+	std::unique_ptr<simlink::StatusResponder> responder; // answers early clients (HELLO, SERVER_STATUS, START_ABORT) until the full server takes the socket; ends before the socket closes
 	try
 	{
+		// Listen first (kenshi-k16.7.599.2): the socket is bound before the data loads, so a client that connects early waits in the kernel's
+		// queue and its HELLO is answered when the game is ready ('listening' below keeps that meaning for demo.sh).
+		if (options.dumpSnapshot.empty())
+		{
+			const std::size_t colon = options.listen.rfind(':');
+			if (colon == std::string::npos)
+				return usage(err);
+			std::string bindError;
+			earlySocket = kutil::net::tcpListen(options.listen.substr(0, colon), std::stoi(options.listen.substr(colon + 1)), 4, earlyPort, bindError);
+			if (earlySocket == kutil::net::kNoSocket)
+				throw std::runtime_error("simlink: " + bindError);
+			out << "accepting " << options.listen.substr(0, colon) << ":" << earlyPort << " (loading)" << std::endl;
+			responder = std::make_unique<simlink::StatusResponder>(earlySocket, progress, "ksim_server");
+		}
+		progress->set(ServerProgress::Phase::LoadingData, "loading the game data", 0, 0);
 		using Wall = std::chrono::steady_clock;
 		const auto start = Wall::now();
 		const auto seconds = [&]() { return std::chrono::duration<double>(Wall::now() - start).count(); };
@@ -716,6 +810,7 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		for (const std::string& missing : order.missing)
 			throw std::runtime_error("--mods lists a missing file: " + missing);
 		simlink::ServerContext context;
+		context.progress = progress;
 		if (options.dumpSnapshot.empty())
 		{
 			// Fail before the slow world build when the directory is unusable. The install is the data dir's parent.
@@ -725,6 +820,15 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 			context.saveDir = simlink::prepareSaveDir(options.saveDir.empty() ? simlink::defaultSaveDir() : options.saveDir,
 				{data.parent_path().string()});
 			err << "ksim_server: save directory " << context.saveDir << "\n";
+			if (!options.loadSave.empty())
+			{
+				// Fail before the slow world build: the named save must be there (a readable one is checked when it loads).
+				if (const std::string bad = simlink::checkSaveName(options.loadSave); !bad.empty())
+					throw std::runtime_error("--load-save: '" + options.loadSave + "' is not a save name");
+				std::error_code ec;
+				if (!std::filesystem::is_regular_file(simlink::savePath(context.saveDir, options.loadSave), ec))
+					throw std::runtime_error("--load-save: no save '" + options.loadSave + "' in " + context.saveDir);
+			}
 		}
 		context.scenariosDir = options.scenarios; // task CE: SCENARIO_LIST and SCENARIO_LOAD read it
 		if (!options.scenarios.empty())
@@ -732,6 +836,7 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		// The load order alone, not the road fixup tables: the client's hello sends kworld::dataHash (a folded hash refused every client once a table
 		// had rows), and the navmesh cache is keyed on it as the bake tools key it. Folding the tables back in waits on the client (kenshi-dmad1).
 		context.dataHash = simlink::dataHash(order);
+		progress->setDataHash(context.dataHash);
 		context.squadLimit = options.squadLimit;
 		context.dialogueFreeze = options.dialogueFreeze;
 		err << "ksim_server: dialogue pause " << (options.dialogueFreeze ? "freeze (--dialogue-pause freeze: the tick stops while a menu is open)" : "hold (default: real time, the two parties held)") << "\n";
@@ -748,6 +853,7 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		spawnOptions.seed = seed;
 		spawnOptions.stageHook = [&](const std::string& stage)
 		{
+			progress->set(ServerProgress::Phase::LoadingData, stage, 0, 0);
 			err << "ksim_server: " << stage << " (stage " << lap() << " s, " << seconds() << " s since start)\n";
 		};
 		Simulation sim = options.noWorld ? Simulation::load(dataDir, seed)
@@ -808,6 +914,7 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		// Task CE: the pristine world is the bare one even for --scenario-file, so SCENARIO_LOAD (103) can place another file on it.
 		err << "ksim_server: world ready (" << seconds() << " s; stage " << lap() << " s: snapshot and containers)\n";
 
+		progress->set(options.menu ? ServerProgress::Phase::Menu : ServerProgress::Phase::StartingGame, options.menu ? "waiting for a game start" : "starting the game", 0, 0);
 		const std::shared_ptr<const CombatData> data = CombatData::build(*context.gameData, dataDir);
 		err << "ksim_server: combat data built (stage " << lap() << " s, " << seconds() << " s since start)\n";
 		CombatSettings settings;
@@ -880,54 +987,86 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		cacheOptions.bakeThreads = options.bakeThreads;
 		cacheOptions.maxBytes = static_cast<std::uint64_t>(options.navCacheGb * (1ull << 30));
 		cacheOptions.bakePriority = options.bakeLowPriority ? kutil::ThreadPriority::Lowest : kutil::ThreadPriority::Normal;
-		// The world's navmesh is filled BEFORE the server starts, never while it runs (user 2026-11-30, kenshi-k16.24.19): under 10 % of the zones
-		// missing from the cache bake now, then the server starts; 10 % or more is refused unless --nav-bake-world. ctest's own servers
+		// The world's navmesh is filled BEFORE the server starts, never while it runs (user 2026-11-30, kenshi-k16.24.19): a cache missing zones
+		// bakes them first (calibrated estimate, progress, abort; kenshi-k16.7.599.5) unless --nav-cold-bake no, which refuses; --nav-bake-world is now a no-op. ctest's own servers
 		// (KSIM_NAV_BAKE_WORLD=1) skip it: they bake the zones they stand on, as with --nav-bake blocking.
 		const char* testServer = std::getenv("KSIM_NAV_BAKE_WORLD");
 		const bool ctestServer = testServer != nullptr && std::string(testServer) == "1";
-		if (native && options.navZones.empty() && !ctestServer)
-			fillWorldBeforeStart(options.navBakeWorld, dataDir, context.gameData.get(), cacheOptions, err);
-		const std::shared_ptr<MeshNavigator> mesh = (native ? MeshNavigator::openNative(dataDir, hubZones,
-			[&err](const std::string& line) { err << "ksim_server: " << line << "\n"; }, context.gameData.get(),
-			cacheOptions)
-			: !options.navworld.empty() ? MeshNavigator::openWorld(options.navworld, hubZones, dataDir)
-			: MeshNavigator::load(options.navmesh, dataDir));
-		// The whole world's navmesh is resident before tick 0 (kenshi-k16.7.204, always: kenshi-k16.24.26): no zone streaming, no prefetch, no walker on no mesh.
-		// --nav-zones restricts the set (dev). A ctest server (KSIM_NAV_BAKE_WORLD=1, no --nav-zones) cannot pay the whole world per test (282 s, 21.5 GB,
-		// kenshi-k16.7.209): it keeps the library navigator, whose coverage follows its players' areas, as before.
-		if (mesh->streaming() && (!ctestServer || !options.navZones.empty()))
+		// The navmesh half of a game start: the fill, the resident load, the stale-tile check. A launch with a game runs it at once; --menu runs it
+		// on the first game-start order (ServerContext::startGame), so nothing world-related loads before the player starts a game.
+		// What the save about to load overrides (kenshi-k16.7.599.3): read before the navmesh loads, so each zone loads once from its right source.
+		std::optional<MeshNavigator::GamePlan> navPlan;
+		const auto planSave = [&](const std::string& path)
 		{
-			std::vector<kworld::ZoneCell> resident = MeshNavigator::worldZones();
-			if (!options.navZones.empty())
+			const double begun = seconds();
+			navPlan = Simulation::gamePlanOfSave(path, *context.gameData, sim.world().loadOrder());
+			err << "ksim_server: save plan: " << navPlan->placed.size() << " player buildings, " << navPlan->townVersions.size() << " town versions (" << seconds() - begun << " s)\n";
+		};
+		context.planGame = planSave;
+		const auto loadNavmesh = [&]()
+		{
+			progress->set(ServerProgress::Phase::LoadingNavmesh, "loading the navmesh", 0, MeshNavigator::worldZones().size(), ServerProgress::kStepNavmeshLoad);
+			if (native && options.navZones.empty() && !ctestServer)
+				fillWorldBeforeStart(options, dataDir, context.gameData.get(), cacheOptions, *progress, stop, [&context]() { if (context.pump) context.pump(); }, err);
+			const std::shared_ptr<MeshNavigator> mesh = (native ? MeshNavigator::openNative(dataDir, hubZones,
+				[&err](const std::string& line) { err << "ksim_server: " << line << "\n"; }, context.gameData.get(),
+				cacheOptions)
+				: !options.navworld.empty() ? MeshNavigator::openWorld(options.navworld, hubZones, dataDir)
+				: MeshNavigator::load(options.navmesh, dataDir));
+			// The whole world's navmesh is resident before tick 0 (kenshi-k16.7.204, always: kenshi-k16.24.26): no zone streaming, no prefetch, no walker on no mesh.
+			// --nav-zones restricts the set (dev). A ctest server (KSIM_NAV_BAKE_WORLD=1, no --nav-zones) cannot pay the whole world per test (282 s, 21.5 GB,
+			// kenshi-k16.7.209): it keeps the library navigator, whose coverage follows its players' areas, as before.
+			if (mesh->streaming() && (!ctestServer || !options.navZones.empty()))
 			{
-#if KSIM_DEV
-				const auto named = dev::namedZoneSet(options.navZones);
-				if (!named)
-					throw std::runtime_error("--nav-zones: not a zone set: " + options.navZones);
-				resident = *named;
-#else
-				throw std::runtime_error("--nav-zones is a dev option");
-#endif
+				std::vector<kworld::ZoneCell> resident = MeshNavigator::worldZones();
+				if (!options.navZones.empty())
+				{
+	#if KSIM_DEV
+					const auto named = dev::namedZoneSet(options.navZones);
+					if (!named)
+						throw std::runtime_error("--nav-zones: not a zone set: " + options.navZones);
+					resident = *named;
+	#else
+					throw std::runtime_error("--nav-zones is a dev option");
+	#endif
+				}
+				if (navPlan)
+				{
+					mesh->planGame(*navPlan);
+					navPlan.reset();
+				}
+				mesh->makeResident(resident, [&](std::size_t done, std::size_t total)
+				{
+					progress->set(ServerProgress::Phase::LoadingNavmesh, "loading the navmesh", done, total, ServerProgress::kStepNavmeshLoad);
+					if (context.pump)
+						context.pump();
+				});
+				mesh->startRecheck(resident); // a trusted manifest's zone keys are checked in the background (kenshi-k16.7.599.1); no-op otherwise
+				const MeshNavigator::ResidentLoad& load = mesh->residentLoad();
+				err << "ksim_server: resident navmesh: " << load.zones << " zones, " << load.tiles << " tiles, " << load.polys << " polys; load "
+					<< load.loadMs / 1000.0 << " s, connected sets " << load.setsMs / 1000.0 << " s\n";
 			}
-			mesh->makeResident(resident);
-			const MeshNavigator::ResidentLoad& load = mesh->residentLoad();
-			err << "ksim_server: resident navmesh: " << load.zones << " zones, " << load.tiles << " tiles, " << load.polys << " polys; load "
-				<< load.loadMs / 1000.0 << " s, connected sets " << load.setsMs / 1000.0 << " s\n";
-		}
-		sim.enableNavigation(mesh);
-		err << "ksim_server: navmesh " << (mesh->resident() ? "resident"
-			: mesh->streaming() ? "streaming" : "loaded") << (native ? ", shipped navtiles" : !options.navworld.empty() ? ", from " + options.navworld : "") << " ("
-			<< sim.navigation()->mesh().tiles().size() << " tiles, " << sim.navigation()->mesh().polyCount()
-			<< " polys, stage " << lap() << " s, " << seconds() << " s since start)\n";
-		if (native)
+			sim.enableNavigation(mesh);
+			err << "ksim_server: navmesh " << (mesh->resident() ? "resident"
+				: mesh->streaming() ? "streaming" : "loaded") << (native ? ", shipped navtiles" : !options.navworld.empty() ? ", from " + options.navworld : "") << " ("
+				<< sim.navigation()->mesh().tiles().size() << " tiles, " << sim.navigation()->mesh().polyCount()
+				<< " polys, stage " << lap() << " s, " << seconds() << " s since start)\n";
+			if (native)
+			{
+				// The original's stale-tile check: what shipped as is, what our bake replaced, and what could not be verified
+				// (docs/formats/NAVMESH_CACHE.md "The stale-tile check in the loader").
+				const MeshNavigator::NativeStaleStats& stale = sim.navigation()->nativeStaleStats();
+				err << "ksim_server: native stale check: zones " << stale.zonesShipped << " shipped, " << stale.zonesRebaked
+					<< " rebaked (stale hash), " << stale.zonesCached << " shipped tile stale: our cached bake used, " << stale.zonesNotComputable << " unverifiable; interiors "
+					<< stale.interiorsShipped << " shipped, " << stale.interiorsRebaked << " rebaked (stale hash), "
+					<< stale.interiorsNotComputable << " unverifiable; check " << stale.checkMs << " ms, bake " << stale.bakeMs << " ms\n";
+			}
+		};
+		if (!options.menu)
 		{
-			// The original's stale-tile check: what shipped as is, what our bake replaced, and what could not be verified
-			// (docs/formats/NAVMESH_CACHE.md "The stale-tile check in the loader").
-			const MeshNavigator::NativeStaleStats& stale = sim.navigation()->nativeStaleStats();
-			err << "ksim_server: native stale check: zones " << stale.zonesShipped << " shipped, " << stale.zonesRebaked
-				<< " rebaked (stale hash), " << stale.zonesCached << " from cache (stale hash), " << stale.zonesNotComputable << " unverifiable; interiors "
-				<< stale.interiorsShipped << " shipped, " << stale.interiorsRebaked << " rebaked (stale hash), "
-				<< stale.interiorsNotComputable << " unverifiable; check " << stale.checkMs << " ms, bake " << stale.bakeMs << " ms\n";
+			if (!options.loadSave.empty())
+				planSave(simlink::savePath(context.saveDir, options.loadSave));
+			loadNavmesh();
 		}
 		// --import-save: the streaming mesh is up (the import snaps its Full members to the ground), the world has its combat data. No fallback.
 		std::optional<saveimport::Report> imported; // kept for CAMERA_START (CAMERA_START: context.cameraStart below)
@@ -992,8 +1131,10 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 			}
 		};
 		std::map<std::string, std::uint64_t> names; // the script's names for the scenario's characters
-		if (imported)
+		if (options.menu || !options.loadSave.empty())
 		{
+			// No game at launch: --menu waits for a game-start order, --load-save loads its save below, once the squad AI is on.
+		} else if (imported) {
 			// The world is the import; no scenario is spawned (the player's members are the imported Fighters).
 		} else if (!options.scenarioFile.empty())
 		{
@@ -1042,7 +1183,7 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 			names["PLAYER"] = duel.player;
 			names["ENEMY"] = duel.enemy;
 		}
-		if (!unowned.empty())
+		if (!unowned.empty() && !options.menu && options.loadSave.empty())
 		{
 			ownContainers(std::vector<std::uint64_t>(unowned), "scenario");
 			if (!unowned.empty())
@@ -1061,27 +1202,67 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		// The squad AI runs on every server (server_ai.hpp): --bake only chooses its navigator (the world bake's own streaming
 		// ones), and without it the AI takes the server's navmesh. Before 2026-11-08 only --bake switched the AI on, so a server
 		// over --navworld / --native-nav / the Hub bake ran every character goal-less and no scenario fight ever started.
-		if (!options.noAi)
+		const auto startAi = [&]()
 		{
-			ServerAiOptions ai;
-			ai.registryPath = simDataAiTable();
-			ai.tokenSpeeds = options.tokenSpeeds;
-			ai.victoryAi = options.campaignVictoryAi;
-			ai.npcRaids = options.npcRaids;
-			ai.bake = options.bake;
-			ai.regionX0 = options.regions[0];
-			ai.regionZ0 = options.regions[1];
-			ai.regionX1 = options.regions[2];
-			ai.regionZ1 = options.regions[3];
-#if KSIM_DEBUG_VIEW
-			if (options.debugView)
-				ai.decision = debugview::decisionSink(); // the debug view's goal-pick sink
-#endif
-			const char* navigator = enableServerAi(sim, ai);
-			err << "ksim_server: squad AI on, navigator " << navigator << " (" << seconds() << " s); ai.token_speeds "
-				<< (options.tokenSpeeds ? "on (--token-speeds)" : "off (default: flat 15 u/s)") << ", world.campaign_victory_ai "
-				<< (options.campaignVictoryAi ? "on (--campaign-victory-ai)" : "off (default: the original's raids go home)") << ", world.npc_raids "
-				<< (options.npcRaids ? "on (--npc-raids)" : "off (default: raids target player towns only)") << "\n";
+			if (!options.noAi)
+			{
+				ServerAiOptions ai;
+				ai.registryPath = simDataAiTable();
+				ai.tokenSpeeds = options.tokenSpeeds;
+				ai.victoryAi = options.campaignVictoryAi;
+				ai.npcRaids = options.npcRaids;
+				ai.bake = options.bake;
+				ai.regionX0 = options.regions[0];
+				ai.regionZ0 = options.regions[1];
+				ai.regionX1 = options.regions[2];
+				ai.regionZ1 = options.regions[3];
+	#if KSIM_DEBUG_VIEW
+				if (options.debugView)
+					ai.decision = debugview::decisionSink(); // the debug view's goal-pick sink
+	#endif
+				const char* navigator = enableServerAi(sim, ai);
+				err << "ksim_server: squad AI on, navigator " << navigator << " (" << seconds() << " s); ai.token_speeds "
+					<< (options.tokenSpeeds ? "on (--token-speeds)" : "off (default: flat 15 u/s)") << ", world.campaign_victory_ai "
+					<< (options.campaignVictoryAi ? "on (--campaign-victory-ai)" : "off (default: the original's raids go home)") << ", world.npc_raids "
+					<< (options.npcRaids ? "on (--npc-raids)" : "off (default: raids target player towns only)") << "\n";
+			}
+		};
+		if (!options.menu)
+			startAi();
+		else
+		{
+			// --menu: the world is built and nothing else; the tick holds until the first game-start order has loaded the navmesh and started the AI.
+			context.awaitingGame = true;
+			context.startGame = [&]()
+			{
+				const double begun = seconds();
+				try
+				{
+					loadNavmesh();
+					startAi();
+				} catch (const std::exception& error) {
+					// The connection stays up: the status says why (state 5), then the menu; the order that asked is answered as a failed start.
+					const StartFailure* failure = dynamic_cast<const StartFailure*>(&error);
+					progress->fail(failure != nullptr ? failure->kind : static_cast<std::uint8_t>(ServerProgress::kReasonOther), error.what());
+					err << "ksim_server: game start failed: " << error.what() << "\n";
+					throw;
+				}
+				progress->set(ServerProgress::Phase::Ready, "ready", 0, 0);
+				err << "ksim_server: game start: navmesh and AI ready (" << seconds() - begun << " s)\n";
+			};
+		}
+		if (!options.loadSave.empty())
+		{
+			const double begun = seconds();
+			progress->set(ServerProgress::Phase::StartingGame, "loading the save " + options.loadSave, 0, 0, ServerProgress::kStepSaveLayer);
+			const char* reason = "bad_value";
+			try
+			{
+				simlink::loadSaveFile(sim, simlink::savePath(context.saveDir, options.loadSave), options.loadSave, reason);
+			} catch (const std::exception& e) {
+				throw std::runtime_error("--load-save " + options.loadSave + ": " + e.what() + " (" + reason + ")");
+			}
+			err << "ksim_server: load-save " << options.loadSave << ": clock tick " << sim.clockTick() << ", " << seconds() - begun << " s\n";
 		}
 
 		if (!options.dumpSnapshot.empty())
@@ -1160,14 +1341,20 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		serverOptions.port = std::stoi(options.listen.substr(colon + 1));
 		serverOptions.recordPath = options.record;
 		serverOptions.runWithoutClients = options.runWithoutClients;
+		serverOptions.adoptSocket = earlySocket;
+		serverOptions.adoptPort = earlyPort;
 		serverOptions.onListening = [&out](int port)
 		{
 			out << "listening 127.0.0.1:" << port << std::endl;
 		};
+		if (!options.menu)
+			progress->set(ServerProgress::Phase::Ready, "ready", 0, 0);
 		if (options.beforeRun)
 			options.beforeRun();
+		responder.reset(); // its clients get the last status and close; the full server takes the socket
 		simlink::SimLinkServer server(sim, context, serverOptions);
 		server.listen();
+		earlySocket = kutil::net::kNoSocket; // the server owns it now
 		server.run(stop);
 		if (!options.orderLog.empty())
 		{
@@ -1186,6 +1373,13 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 	catch (const std::exception& error)
 	{
 		err << "ksim_server: " << error.what() << "\n";
+		if (responder)
+		{
+			// A headless start that fails tells a connected client why before it exits (SERVER_STATUS state 5).
+			const StartFailure* failure = dynamic_cast<const StartFailure*>(&error);
+			progress->fail(failure != nullptr ? failure->kind : static_cast<std::uint8_t>(ServerProgress::kReasonOther), error.what());
+			responder->finish();
+		}
 		return 1;
 	}
 	return 0;

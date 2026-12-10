@@ -458,6 +458,13 @@ the left edge under the window; the row's title reopens it, its red X completes 
 Starting a game or a load shows the loading screen while the world round the camera streams in; the game runs paused
 under it and starts when nothing is still loading.
 
+While the game server itself is starting (the local start, or `--simlink HOST:PORT` joining a server that is still
+loading, which skips the title screen) a **Starting the game** box stands over a dimmed screen. It says what the server
+is doing ("Starting the game server", "Loading the game data", "Loading the navmesh", "Calibrating the navmesh bake",
+"Baking the navmesh (first start only)", "Loading the saved game"), a bar when the server counts its work, the time
+elapsed, the bake's estimate and time left when known, and where a bake is saved. `Abort` shows only while the server
+allows it. A start that fails says "The game could not start" with the server's reason, and `OK` when the menu is behind it.
+
 `stream.precache` (Options > Graphics > Performance; `off` by default) set to `high` loads every static building in the world, with its interiors, furniture and features, in the background once the
 loading screen has lifted, so a far town shows no black stand-in when you reach it (a teleport, a long fly). It never delays the loading screen or
 the game: the decodes run on two loader threads, the GPU uploads take only what the nearby and in-view buildings leave of each frame
@@ -851,7 +858,7 @@ greyed-out item cannot be picked up, clicked or dropped onto meanwhile; its tool
 
 `B` opens the build window: `CATEGORIES`, then `BUILDINGS` (the unlocked ones), the picked building's name between `<`
 `>` when it has variants, its picture, cost and stats, and its description. Clicking a list row picks it; the arrows
-step a group's variants.
+step a group's variants. Wall building is not available yet: wall pieces (the original's linked walls, and gates that only fit into a wall) are not listed.
 
 **Pause.** Opening the window pauses the game, as the original does. Closing it by any route restores the state you had:
 a game you had paused yourself stays paused. While the window is up, the pause, speed, stop and character-switch keys do
@@ -862,16 +869,19 @@ point under the cursor, the ground or a building's surface.
 - Green: it can be placed.
 - Blue: a soft refusal: too close to a town, a piece that must go inside (or outside), a building that isn't yours, or
   your building isn't finished yet.
-- Red: it can't go there, for example characters in the way or too close to another ghost.
+- Red: it can't go there, for example characters in the way, or overlapping a building in the world or another placed
+  ghost ("Too close to another building.").
 
-A refused click shows the reason.
+A refused click shows the reason. A click on the window, `CONFIRM` or `UNDO` never reaches the world: it places nothing
+under the button.
 
 The `COMMANDS` box lists the keys (rebindable in Options, group Build):
 
 | Key | Does |
 |-----|------|
 | Left-click | place the ghost; a new one of the same building follows the cursor |
-| Right-click | clear the placed ghost under the cursor |
+| Right-click | clear the ghost on the cursor and the picked building (placed ghosts stay), as the original does |
+| Shift+Left-click | pick a placed ghost back up: it goes back on the cursor to be moved |
 | `,` / `.` (hold) | rotate, continuously; the angle is kept for the next ghost |
 | `=` / `-` (hold) | raise / lower; hold Shift for fine steps |
 | `[` / `]` (hold) | less / more tilt to the ground's slope (fully aligned when the window opens); no effect on a piece that can go inside, which always lies on the floor's slope |

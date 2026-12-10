@@ -203,4 +203,79 @@ bool nodesValid(const std::vector<std::array<double, 3>>& nodes, const Rec& rec,
 	return nodes.empty() || ok > 0;
 }
 
+namespace
+{
+struct Obb { double c[3], a[3][3], h[3]; };	// centre, axes (rows), half extents
+
+Obb obbOf(const std::vector<Part>& parts, const Pose& pose, double scale, size_t part)
+{
+	Obb o;
+	partBox(parts, pose, scale, part, o.c, o.h);
+	for (int i = 0; i < 3; i++) { double e[3] = { 0, 0, 0 }; e[i] = 1; rotate(pose.q, e, o.a[i]); }
+	return o;
+}
+
+double dot3(const double a[3], const double b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+void cross3(const double a[3], const double b[3], double r[3]) { r[0] = a[1] * b[2] - a[2] * b[1]; r[1] = a[2] * b[0] - a[0] * b[2]; r[2] = a[0] * b[1] - a[1] * b[0]; }
+}
+
+void partAabb(const std::vector<Part>& parts, const Pose& pose, double scale, size_t part, double lo[3], double hi[3])
+{
+	const Obb o = obbOf(parts, pose, scale, part);
+	for (int k = 0; k < 3; k++)
+	{
+		const double r = o.h[0] * std::fabs(o.a[0][k]) + o.h[1] * std::fabs(o.a[1][k]) + o.h[2] * std::fabs(o.a[2][k]);
+		lo[k] = o.c[k] - r;
+		hi[k] = o.c[k] + r;
+	}
+}
+
+bool partsTouch(const std::vector<Part>& a, const Pose& pa, double scaleA, const std::vector<Part>& b, const Pose& pb, double scaleB)
+{
+	for (size_t i = 0; i < a.size(); i++)
+	{
+		const Obb A = obbOf(a, pa, scaleA, i);
+		for (size_t j = 0; j < b.size(); j++)
+		{
+			const Obb B = obbOf(b, pb, scaleB, j);
+			double d[3] = { B.c[0] - A.c[0], B.c[1] - A.c[1], B.c[2] - A.c[2] };
+			bool apart = false;
+			const auto sep = [&](const double ax[3]) {
+				if (apart || dot3(ax, ax) < 1e-12) { return; }
+				double ra = 0, rb = 0;
+				for (int k = 0; k < 3; k++) { ra += A.h[k] * std::fabs(dot3(A.a[k], ax)); rb += B.h[k] * std::fabs(dot3(B.a[k], ax)); }
+				if (std::fabs(dot3(d, ax)) > ra + rb) { apart = true; }
+			};
+			for (int k = 0; k < 3 && !apart; k++) { sep(A.a[k]); sep(B.a[k]); }
+			for (int k = 0; k < 3 && !apart; k++) { for (int m = 0; m < 3 && !apart; m++) { double c[3]; cross3(A.a[k], B.a[m], c); sep(c); } }
+			if (!apart) { return true; }
+		}
+	}
+	return false;
+}
+
+bool partTouchesTriangle(const std::vector<Part>& parts, const Pose& pose, double scale, size_t part, const double v0[3], const double v1[3], const double v2[3])
+{
+	const Obb o = obbOf(parts, pose, scale, part);
+	const double* v[3] = { v0, v1, v2 };
+	double p[3][3];	// the triangle in the box's centre frame (world axes)
+	for (int i = 0; i < 3; i++) { for (int k = 0; k < 3; k++) { p[i][k] = v[i][k] - o.c[k]; } }
+	double e[3][3];
+	for (int i = 0; i < 3; i++) { for (int k = 0; k < 3; k++) { e[i][k] = p[(i + 1) % 3][k] - p[i][k]; } }
+	bool apart = false;
+	const auto sep = [&](const double ax[3]) {
+		if (apart || dot3(ax, ax) < 1e-12) { return; }
+		double lo = 1e300, hi = -1e300;
+		for (int i = 0; i < 3; i++) { const double t = dot3(p[i], ax); lo = std::min(lo, t); hi = std::max(hi, t); }
+		const double r = o.h[0] * std::fabs(dot3(o.a[0], ax)) + o.h[1] * std::fabs(dot3(o.a[1], ax)) + o.h[2] * std::fabs(dot3(o.a[2], ax));
+		if (lo > r || hi < -r) { apart = true; }
+	};
+	double n[3];
+	cross3(e[0], e[1], n);
+	sep(n);
+	for (int k = 0; k < 3; k++) { sep(o.a[k]); }
+	for (int i = 0; i < 3 && !apart; i++) { for (int k = 0; k < 3 && !apart; k++) { double c[3]; cross3(e[i], o.a[k], c); sep(c); } }
+	return !apart;
+}
+
 }

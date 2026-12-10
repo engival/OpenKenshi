@@ -34,7 +34,7 @@ int main()
 			config.originX + (config.window.x1 + 1) * config.tileSize, config.originZ + (config.window.z1 + 1) * config.tileSize, &counts);
 		std::cout << "knav_interior_cull: " << counts.cullTris << " upward triangles of " << counts.cullSolids << " solids cut at interiors\n";
 		test::require(counts.cullTris > 0, "the cull took no triangle in Sho-Battai: a wall piece's top inside a house's hull stays");
-		// what is left inside a hull: an upward triangle of a solid of another building with a vertex deeper than 1 cm in every plane
+		// what is left inside a hull: an upward triangle of a solid of another building with its centroid deeper than 1 cm inside
 		std::size_t inside = 0, hulls = 0;
 		for (const knav::ground::Cutter& h : cutters)
 		{
@@ -52,12 +52,10 @@ int main()
 					const std::array<double, 3> n{ u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0] };
 					if (n[1] <= 0.3 * std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]))
 						continue;
-					for (int k = 0; k < 3; ++k)
-						if (kworld::insideInteriorMask(*h.maskParts, c.tris[t + k], 0.01))
-						{
-							++inside;
-							break;
-						}
+					// the mask mesh's cut is by quarters of a triangle (4 rounds): a kept piece may have a corner in; its centroid is out
+					const std::array<double, 3> centroid{ (a[0] + c.tris[t + 1][0] + c.tris[t + 2][0]) / 3, (a[1] + c.tris[t + 1][1] + c.tris[t + 2][1]) / 3, (a[2] + c.tris[t + 1][2] + c.tris[t + 2][2]) / 3 };
+					if (kworld::insideInteriorMask(*h.maskParts, centroid, 0.01))
+						++inside;
 				}
 			}
 		}

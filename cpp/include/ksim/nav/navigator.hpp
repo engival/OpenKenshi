@@ -38,6 +38,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace kdata {
@@ -255,6 +256,8 @@ struct NativeCacheOptions
 	// bakeNativeZone shares each zone's ground window with its neighbours (knav::GroundWindows): for a bake that walks zones in row order
 	// (ksim_navcache_bake); a streaming server bakes zones in any order and leaves it off (kenshi-k16.7.215).
 	bool shareGroundWindows = false;
+	// Look for the tree's manifest at open and trust its zone keys when its key matches (kenshi-k16.7.599.1). The bake tool turns it off.
+	bool useManifest = true;
 	// TEST ONLY (kenshi-k16.24.3): called on the pool thread at the start of every zone job, before it does any work. A test blocks in it to hold a
 	// zone back (a slow bake) and releases it later. Unset in every server and tool.
 	std::function<void(kworld::ZoneCell)> jobHook;
@@ -585,12 +588,13 @@ public:
 	// with no entry. ksim/nav/world_fill.hpp builds the pre-start fill on it.
 	// `zones` (null: the whole world) is the zone set to check, for a test with a small world; `treesOut` gets the tree directories read (private, then shared).
 	static bool worldCachePresent(const NativeCacheOptions& cache, std::size_t* missing = nullptr, const std::vector<kworld::ZoneCell>* zones = nullptr,
-		std::vector<std::string>* treesOut = nullptr);
+		std::vector<std::string>* treesOut = nullptr, std::vector<kworld::ZoneCell>* missingOut = nullptr);
 	// Loads exactly `zones` (a region at a time, so the converted tiles are not held twice at once), builds the connected sets the planner uses,
 	// and from then on the mesh is resident: setCoverage changes nothing (no zone streaming, no prefetch) and Simulation::syncNavCoverage only
 	// furnishes. The server passes worldZones(); a test passes a small named set. Tiles of a stood or changed building still swap
 	// (standBuilding / replaceTiles). A zone with no tiles is simply an empty zone.
-	CoverageChange makeResident(const std::vector<kworld::ZoneCell>& zones);
+	// `progress` (kenshi-k16.7.599.5): called after each region with the zones loaded so far and the total.
+	CoverageChange makeResident(const std::vector<kworld::ZoneCell>& zones, const std::function<void(std::size_t done, std::size_t total)>& progress = {});
 	bool resident() const noexcept { return resident_; }
 	struct ResidentLoad
 	{
@@ -599,6 +603,31 @@ public:
 		double setsMs = 0.0; // the connected sets (the clearance components of the planner), built once
 	};
 	const ResidentLoad& residentLoad() const noexcept { return residentLoad_; }
+
+	// ---- The whole-tree manifest (kenshi-k16.7.599.1; docs/formats/NAVMESH_CACHE.md "Manifest") ----
+	// openNative looks for `manifest.knm` in the private tree, else the shared one, and recomputes its key from the data files (by content).
+	// A match trusts the manifest's zone keys: a zone loads from the cache with no gather. No manifest, or a different key: the per-zone keys, as before.
+	enum class ManifestState { None, Missing, Mismatch, Trusted };
+	ManifestState manifestState() const noexcept { return manifestState_; }
+	double manifestCheckSeconds() const noexcept { return manifestSeconds_; }
+	// Writes the tree's manifest from the zone keys known so far (computing the missing ones, over `threads` threads) for `zones`; every other
+	// entry stays 0. Refuses (false, logged) when a zone's entry file is not in the tree. Needs openNative with a cache tree.
+	bool writeManifest(const std::vector<kworld::ZoneCell>& zones, int threads = 1) const;
+	// A trusted manifest's zone keys, rechecked on a background thread (low priority): each zone's key is recomputed by the gather and
+	// compared. A zone that differs is rebaked, written under its new key and queued for applyRecheckSwaps; the manifest is rewritten when
+	// any did. No-op unless the manifest is trusted. makeResident does not start it: the server does, after the load.
+	void startRecheck(const std::vector<kworld::ZoneCell>& zones);
+	// Joins the recheck thread (the destructor does too).
+	void waitRecheck();
+	struct RecheckStats
+	{
+		std::size_t checked = 0, stale = 0, skipped = 0; // skipped: a differing key with a stood building in the world (not rebaked)
+		double seconds = 0.0;
+		bool done = false;
+	};
+	RecheckStats recheckStats() const;
+	// Tick thread: the zones the recheck rebaked go into the mesh (removed tiles + added, one epoch step). A relaxed flag test when none.
+	void applyRecheckSwaps() const;
 
 	// The nav cache's recipe number, and a digest of one zone's fresh bake (the canary test pins the two together:
 	// tests/ksim_nav_cache_canary.cpp). Needs openNative.
@@ -640,6 +669,20 @@ public:
 	// Several at once: one zone gather and one bake per zone they fall in. Returns how many had collision; `tiles` the tiles replaced.
 	std::size_t standBuildings(const std::vector<kworld::PlacedInstance>& placed, std::size_t* tiles = nullptr) const;
 	std::size_t stoodBuildings() const noexcept { return stood_.size(); }
+	// A game start's overrides, known before the world loads (kenshi-k16.7.599.3): the saved player buildings, the sidecar to read, the town versions
+	// in force. planGame, between openNative and makeResident, stands them first, so makeResident loads each zone once from its right source: the
+	// tiles under a stood building's rects and the zones of a variant town are never loaded from the base cache to be replaced. Placements are
+	// planned only when the manifest is trusted and every base entry around them is cached (a base bake with the placements in the gatherer would
+	// write them into the base entry); otherwise they stand by the old path (the later standBuildings call) and the log says so.
+	struct GamePlan
+	{
+		std::vector<kworld::PlacedInstance> placed; // as Simulation::restandBuildings fills them (cell, scale)
+		std::string sidecar; // `<save>.knavz`, "" = none
+		std::map<std::string, std::string> townVersions; // town root sid -> variant sid in force (base-version towns left out)
+	};
+	void planGame(const GamePlan& plan);
+	// Tiles loaded from the base cache and then replaced by a stood building or a variant in the last makeResident (the plan makes it 0).
+	std::size_t loadReplacedTiles() const noexcept { return loadReplaced_; }
 	// A save import's start path (kenshi-k16.24.29): with a focus set, a zone further than one cell from every focus zone is not baked inside
 	// standBuildings; its stood tiles stay the shipped ones until the bake pool's result is taken by pollStood (a tick, main thread), nearest
 	// the focus first. An empty focus (the default, and after the import) bakes inline as before.
@@ -690,6 +733,10 @@ private:
 		std::vector<knav::BakedTile> tiles;
 	};
 	mutable std::vector<SidecarEntry> sidecar_;
+	mutable std::vector<kworld::PlacedInstance> planned_; // planGame's placements, until the later standBuildings call for the same ones takes them
+	mutable std::size_t loadReplaced_ = 0, loadAvoided_ = 0;
+	mutable std::map<int, std::uint64_t> pinnedKeys_; // planGame: base zone keys by zone index taken before its placements joined the gatherer (statsMutex_)
+	bool inLoad_ = false; // makeResident is running: applyStood counts what it replaces
 	mutable std::size_t sidecarHits_ = 0, standRebakes_ = 0;
 	void applyStood(const std::vector<kworld::ZoneCell>& zones) const;
 	mutable std::vector<StoodBuilding> stood_;
@@ -786,6 +833,24 @@ private:
 	mutable std::map<int, bool> fileOk_; // canCover answers (a stat per zone per tick would be waste)
 	mutable CoverageChange totals_;
 	bool resident_ = false; // makeResident: setCoverage is a no-op from here on
+	// The manifest (openNative): zoneKeys_ by zone index holds the trusted manifest's keys and every key computed since (statsMutex_); 0 = unknown.
+	ManifestState manifestState_ = ManifestState::None;
+	double manifestSeconds_ = 0.0;
+	mutable std::vector<std::uint64_t> zoneKeys_; // by zone index; the trusted manifest's, then what is computed or rebaked
+	std::vector<std::string> manifestModels_; // the trusted manifest's model files (a rewrite keeps them: a trusted start gathers nothing)
+	std::uint64_t manifestKey_ = 0; // the key the trusted manifest matched
+	mutable std::atomic<std::size_t> placementsAdded_{0}; // gatherer addPlacement calls: a zone key moves with them, so a recheck cannot tell stale from stood
+	void openManifest();
+	// A base zone's cache key: the trusted manifest's, else computed (and remembered for writeManifest).
+	std::uint64_t baseZoneKey(kworld::ZoneCell zone) const;
+	std::string manifestPath(bool shared) const;
+	void recheckRun(std::vector<kworld::ZoneCell> zones);
+	std::thread recheckThread_;
+	std::atomic<bool> recheckStop_{false};
+	mutable std::mutex recheckMutex_;
+	RecheckStats recheckStats_;
+	mutable std::vector<std::pair<kworld::ZoneCell, std::vector<knav::BakedTile>>> recheckSwaps_;
+	mutable std::atomic<bool> recheckReady_{false};
 	ResidentLoad residentLoad_;
 	CoverageChange applyCoverage(const std::vector<kworld::ZoneCell>& wanted, std::size_t cap, bool offTick) const;
 	// Mutable for applyDoors only: the paint is the navigator's door view, the tiles themselves never change.

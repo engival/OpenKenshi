@@ -1,6 +1,6 @@
 # SIMLINK: the live sim <-> client protocol
 
-Status: **protocol version 8 (2026-11-20)**; version 8 = CHAR_STATS row 6 grows to `extraKind u8, extraSkill u8, extra f32` (k16.6.472, client-approved on k16.6.470); version 7 = BEAMS (type 58) gains `visibleTicks u16` after `endTick` (h2v.14.12); version 6 = STARTS 33 entries grew mid-array (the squad `members` block, 2026-11-01; the Member outfit, 2026-11-12; section 6 STARTS) and WEATHER 41 entries grew `fogBlend, skyBlend, strength` (2026-11-01), which an older per-entry decoder misparses; version 5 = CHAR_APPEARANCE gains a trailing `portraitSerial u32`; version 4 = CHAR_APPEARANCE gains a trailing `name strid`, CHAR_DYNAMIC `flags` bit 12
+Status: **protocol version 9 (2026-12-10)**; version 9 = the early-socket status responder: the server HELLO carries `dataHash` 0 while the data loads and the client checks the hash at the first SERVER_STATUS (type 68) that has one, plus START_ABORT 105 (k16.7.599.10, client-approved on k16.7.599.9); version 8 = CHAR_STATS row 6 grows to `extraKind u8, extraSkill u8, extra f32` (k16.6.472, client-approved on k16.6.470); version 7 = BEAMS (type 58) gains `visibleTicks u16` after `endTick` (h2v.14.12); version 6 = STARTS 33 entries grew mid-array (the squad `members` block, 2026-11-01; the Member outfit, 2026-11-12; section 6 STARTS) and WEATHER 41 entries grew `fogBlend, skyBlend, strength` (2026-11-01), which an older per-entry decoder misparses; version 5 = CHAR_APPEARANCE gains a trailing `portraitSerial u32`; version 4 = CHAR_APPEARANCE gains a trailing `name strid`, CHAR_DYNAMIC `flags` bit 12
 (run), the INVENTORY record (type 25), order 61 `drop`, toggle `which` 2 (run), event 6 sent (all in section 6, 7, 13); version 3 = the `move_to` body of section 7 (click height `y` and a `flags` byte
 replacing `queue`); version 2 = CHAR_DYNAMIC `driveSeq`, `y` with `yValid`, CHAR_ROUTE
 (type 23), event 12, the order 20 body. The client wishlist is kenshi-0f's. The sim
@@ -2188,3 +2188,60 @@ multiplayer, where MULTIPLAYER 6.2's pause policy decides). A refusal is an answ
   answers an empty list and refuses every load). Tests: `ksim_simlink` (all six messages over a live session, the fixture
   `cpp/tests/data/scenarios/wire.kscen`) and `ksim_scenario_load` (every shipped `scenarios/*.kscen` parses, checks, loads by name
   and answers every metric its header names).
+
+## SERVER_STATUS (type 68) and START_ABORT (client -> server frame 105) (kenshi-k16.7.599.4 proposal, approved by the client lead and built in kenshi-k16.7.599.10, 2026-12-10; `kProtocol` 9)
+
+Built (`cpp/include/ksim/net/simlink_status.hpp`). Both are new frame kinds, so they are **compatible** under the version rule (an older peer skips an unknown kind by its length); the one change that is not additive is "Before the full HELLO" below, which is why `kProtocol` is 9.
+
+**What it is for.** The server listens at once (kenshi-k16.7.599.2) and loads the world only when a game starts (menu: Load Game / New Game; `--load-save`, `--scenario`, `--import-save` headless). What the user waits on (data load, navmesh load, a required cold-cache bake with its path, estimate and abort) shows in the client's loading box, from a status the server already keeps: `ServerProgress` (`cpp/include/ksim/net/server_progress.hpp`, .2 and .5). This frame is that snapshot on the wire.
+
+### SERVER_STATUS (type 68), server -> client
+
+Sent to every connected client: once on connect (right after the server HELLO, before the client's HELLO is answered), then at each change of state, stage, abortable flag or failure, and for progress (`done`) **at most 4 per second** (coalesced; the last value always goes out). Each frame is the whole status (no deltas). A session that connects mid-bake gets the current one first.
+
+| Field | Type | Notes |
+|---|---|---|
+| serial | u32 | counts up with every change; a client keeps the highest it has seen (frames are ordered on TCP, so this is for logs and for the combo path's "changed?" check) |
+| state | u8 | 0 starting (process up, nothing loaded), 1 loading data (records, heightmap, world build), 2 menu ready (world up, no game: menu orders answer), 3 loading game (navmesh load or cold bake, then scenario / import / save), 4 ready (the game runs; frames stop after this one), 5 failed (see reason) |
+| step | u8 | what state 3 or 1 is doing, for the box's icon and wording: 0 other, 1 navmesh load (from cache), 2 calibrating (the bake's timed sample), 3 baking (cold cache), 4 loading the save's layer (buildings, `.knavz`, town variants) |
+| flags | u8 | bit 0 abort allowed (START_ABORT is honoured now), bit 1 estimate known, bit 2 ETA known |
+| done | u64 | n of n / m (zones, or items of the stage); 0 with total 0 = no count |
+| total | u64 | m; 0 = no count (show the stage text only, no bar) |
+| estimateSeconds | f32 | the calibrated whole-bake estimate, valid when flags bit 1; else -1 |
+| etaSeconds | f32 | from real progress, refined as it runs, valid when flags bit 2; else -1 |
+| elapsedSeconds | f32 | seconds since the current state began (server clock, resets on each state change): a box with no count (total 0) and a late joiner show the right time (client lead's amendment, k16.7.599.9) |
+| stage | str | the line to show, e.g. `loading the navmesh`, `baking navmesh zones`, `player buildings` (the server's English; the client may map `state` / `step` to its own wording and use this as the fallback) |
+| cachePath | str | the tree a bake writes into (shown "saved to: <path>"); empty when none |
+| reasonKind | u8 | state 5 only (else 0): 1 not enough free space for the cache, 2 cold cache and `--nav-cold-bake no` (fails fast with the missing-zone count), 3 aborted by the user, 4 other |
+| reason | str | state 5 only: the full text. Kind 1 names the path, the space needed and the space free; kind 2 the number of missing zones |
+| dataHash | u64 | the merged load-order hash (HELLO's `dataHash`), 0 until the data is loaded (state >= 2) |
+
+No field above can be longer than 2 KiB; typical frame < 200 bytes. A client treats state 4 (ready) as the cue to drop the box; the normal string table and snapshot follow in the same stream.
+
+**Failure and abort leave the connection up** (a `--menu` server; the game-start order is answered as rejected, never a kick). A failed or aborted game start sends one frame with state 5 (reason set, `flags` 0), then at once a frame with state 2 (menu ready; its serial is the Failed one + 1), so the client shows the reason, offers the menu and the user may start again. Zones already written stay cached, so the next start resumes; a partial cache is never read as complete (.5).
+
+### START_ABORT (client -> server frame 105)
+
+`u32 clientSeq`. Honoured only while the status has flags bit 0 (a cold bake after the free-space check); otherwise ignored and logged, never a kick. A frame that is not exactly `u32` is a protocol error (ERROR + close). It is honoured while the server loop is held by the game start too (the start pumps the loop: status out, START_ABORT in). The server stops the bake (`ServerProgress::requestAbort`), the game start fails with reasonKind 3, the state returns to 2 (above). Any session may send it (loopback, one user, as the other admin-class frames); it counts as one order against the rate limit and gets no event 9 / 10 answer: the answer is the next SERVER_STATUS. SIGINT in a headless run does the same.
+
+### Before the full HELLO (the one non-additive point; option 1, approved)
+
+A client that connects while the data loads (or, headless, while the launch's game starts) is served by a small **status responder** on the early-bound socket (`StatusResponder`, one thread, no sim access): the server HELLO with `dataHash` **0 = not known yet** (it carries the real hash once the data is loaded), then SERVER_STATUS frames; it reads the client's HELLO (magic, protocol and role are checked as always; the data hash is not), PING and START_ABORT, and ignores any other frame. The client skips the data-hash check at HELLO and makes it at the first SERVER_STATUS with `dataHash` != 0; a mismatch is the same ERROR + close as before. When the full server takes the socket over (the world is built; `--menu`: the menu is up; headless: the game started), the responder sends each client the last status and **closes the connection**; the client reconnects to the full server (HELLO with the real `dataHash`, then the snapshot). A headless launch that fails (`--load-save` missing zones with `--nav-cold-bake no`, no space, abort) sends the Failed frame (state 5, no Menu frame after it: the process exits) and closes. `kProtocol` 9 (server and client together) because an older client reads `dataHash` 0 as a mismatch.
+
+### The combo client (in-process, same state)
+
+No frames: the combo client reads the server object's `ServerProgress` directly, `Snapshot get()` each frame (cheap, mutex-guarded copy), and calls `requestAbort()` for START_ABORT. So the snapshot struct is the one definition and the wire frame is a straight encoding of it (`simlink::encodeServerStatus(RecordWriter&, const ServerProgress::Snapshot&)`, one function, with `decodeServerStatus` for the round trip test). `ServerProgress::Snapshot` carries `Failed`, `step`, `reasonKind`, `reason`, `dataHash`, `serial` and `elapsedSeconds` (filled by `get()`) beside phase, stage, done, total, cachePath, estimate, ETA, abortAllowed. Phase mapping: Starting 0, LoadingData 1, Menu 2, LoadingNavmesh / StartingGame 3, Ready 4, Failed 5. The client's loading box is the same widget for both paths; it takes a `Snapshot`-shaped struct (the wire decoder fills one).
+
+### Estimate and thread count (how the numbers come about; .5, already built)
+
+- **Estimate** = (sum of the shipped per-zone reference cost of the missing zones, `cpp/data/nav_bake_reference.tsv`) x (measured / reference ratio of a calibration sample of a few missing zones, ~10-20 s, timed at the thread count the bake will use). It is measured on this PC, so it covers CPU, disk and memory; `step` 2 (calibrating) shows while it samples and the box says "Calibrating...". The table ships empty until kenshi-k16.7.599.8 writes it; with no reference row the estimate stays unknown (flags bit 1 clear) and the box shows the bar and ETA only. The ETA then follows actual progress (done / total zones).
+- **Thread count:** `--bake-threads N` if given, else `suggestedFillJobs` = min(usable CPUs, free RAM / the per-job GB budget, missing zones, 1024). So a 4-6 core PC gets 4-6 jobs, a machine short of RAM fewer. The sample uses the same count.
+- Reference measure on dev: recipe 170's CI bake, 256 regions, 8,849 s of region time, about 25 min wall at 6 jobs; roughly 35-60 min on a 4-6 core PC (a guess to be replaced by the calibrated number).
+
+### Rationale and alternatives left out
+
+- One whole-state frame (not events per stage): a late joiner or a client that drops a frame is right again at the next one; it also matches `ServerProgress` one-to-one for the combo path.
+- Dedicated frame, not a STARTS / EVENT extension: the status is needed before any sim exists (state 0-1), and EVENT is tick-stamped.
+- Generic question / answer frames were dropped (user 2026-12-10): the bake is required, so the game start does not ask; the only interaction is the one abort. The `reasonKind` + `reason` pair and the separate frame number leave room to add a question frame later without changing this one.
+- Tests: `ksim_simlink` (round trip, pacer, status on a live server, START_ABORT ignored / honoured / malformed, a client that skips 68), `ksim_server_early_listen` (an early client sees HELLO dataHash 0, states up to Ready with the hash and the close at handover; `--nav-cold-bake no`, no free space and an abort during a cold fill each end in a Failed frame with the kind).
+- Tests and scripts that must never pay for a cold bake pass `--nav-cold-bake no`; they are those the kenshi-k16.7.599.5 close lists. Not repeated here.

@@ -670,9 +670,38 @@ bool NavMesh::doorCentre(DoorKey door, Point& out, DoorFootprint* footprint) con
 
 const BakedTile* NavMesh::tile(int x, int z) const noexcept
 {
+	if (bulkDirty_)
+		const_cast<NavMesh*>(this)->settleBulk(); // a lookup inside a bulk load: the load is one thread, and this puts the order back
 	const auto found = std::lower_bound(tiles_.begin(), tiles_.end(), TileCoord{ x, z },
 		[](const BakedTile& t, const TileCoord& at) { return TileCoord{ t.x, t.z } < at; });
 	return found != tiles_.end() && found->x == x && found->z == z ? &*found : nullptr;
+}
+
+void NavMesh::settleBulk()
+{
+	bulkDirty_ = false;
+	std::sort(tiles_.begin(), tiles_.end(), [](const BakedTile& a, const BakedTile& b)
+		{ return TileCoord{ a.x, a.z } < TileCoord{ b.x, b.z }; });
+	std::vector<TileCoord> touched;
+	if (shareTileData_)
+	{
+		// regrowLinks widens each seed to its 3 x 3 block; the seeds are the dry pools, not every tile the load added.
+		touched.clear();
+		for (const BakedTile& tile : tiles_)
+			if (tile.fullLinks != 0)
+				if (const dtMeshTile* loaded = std::as_const(*mesh_).getTileAt(tile.x, tile.z, 0); loaded != nullptr && loaded->linksFreeList == DT_NULL_LINK)
+					touched.push_back({ tile.x, tile.z });
+		regrowLinks(touched);
+	}
+	countPolys();
+	indexDoors();
+}
+
+void NavMesh::endBulk()
+{
+	bulk_ = false;
+	if (bulkDirty_)
+		settleBulk();
 }
 
 void NavMesh::countPolys()
@@ -712,12 +741,19 @@ void NavMesh::replaceTiles(const std::vector<TileCoord>& removed, std::vector<Ba
 		addToDetour(*mesh_, tile, shareTileData_);
 		tiles_.push_back(std::move(tile));
 	}
-	std::sort(tiles_.begin(), tiles_.end(), [](const BakedTile& a, const BakedTile& b)
-		{ return TileCoord{ a.x, a.z } < TileCoord{ b.x, b.z }; });
-	if (shareTileData_)
-		regrowLinks(touched);
-	countPolys();
-	indexDoors();
+	if (bulk_)
+	{
+		// A bulk load (beginBulk) adds region after region: the sort, the link regrow, the polygon count and the door index each walk
+		// the whole mesh, so they wait for endBulk (once, not once per region).
+		bulkDirty_ = true;
+	} else {
+		std::sort(tiles_.begin(), tiles_.end(), [](const BakedTile& a, const BakedTile& b)
+			{ return TileCoord{ a.x, a.z } < TileCoord{ b.x, b.z }; });
+		if (shareTileData_)
+			regrowLinks(touched);
+		countPolys();
+		indexDoors();
+	}
 	// A rebuilt tile is a whole new tile: one version step, and no patch chain across it.
 	revision_ = nextRevision();
 	geometryRevision_ = revision_;

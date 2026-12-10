@@ -1,4 +1,5 @@
 #pragma once
+#include "app/loadstatus.hpp"
 #include <array>
 #include <cstdint>
 #include <deque>
@@ -15,9 +16,9 @@
 namespace simlink
 {
 	constexpr uint32_t kMagic = 0x4D49534B;	// 'KSIM'
-	constexpr uint16_t kProtocol = 8;
+	constexpr uint16_t kProtocol = 9;
 	enum FrameType : uint16_t { kHello = 1, kStrtab = 2, kError = 3, kPing = 4, kSnapBegin = 10, kSnapEnd = 11, kAppearance = 20, kDynamic = 21, kMedical = 22, kRoute = 23, kInteractable = 24, kInventory = 25, kDetect = 26, kItemQuality = 27, kItemGrid = 28, kItemStats = 29, kSquads = 30, kPlayerSquads = 31, kSaves = 32, kStarts = 33, kJobs = 34, kProspect = 35, kUnlocks = 36, kDiscovered = 37, kFactionRelations = 38, kTaskProgress = 39, kBuilding = 47, kBuildingGrid = 48, kCharStats = 49,
-		kClock = 40, kWeather = 41, kBounds = 42, kNavParams = 43, kNavTile = 44, kNavPolyFlags = 45, kEvent = 50, kTrade = 53, kScenarioList = 54, kScenarioStarted = 55, kScenarioMetrics = 56, kItemLock = 57, kBeams = 58, kSeenBy = 59, kDetectedBy = 60, kMenuEntries = 61, kNewGameResult = 62, kResearchState = 63, kCages = 64, kCameraStart = 65, kTownState = 66, kGameOptions = 67, kProfile = 70, kOrder = 100, kScenarioListReq = 102, kScenarioLoad = 103, kScenarioEnd = 104, kNewGame = 111 };
+		kClock = 40, kWeather = 41, kBounds = 42, kNavParams = 43, kNavTile = 44, kNavPolyFlags = 45, kEvent = 50, kTrade = 53, kScenarioList = 54, kScenarioStarted = 55, kScenarioMetrics = 56, kItemLock = 57, kBeams = 58, kSeenBy = 59, kDetectedBy = 60, kMenuEntries = 61, kNewGameResult = 62, kResearchState = 63, kCages = 64, kCameraStart = 65, kTownState = 66, kGameOptions = 67, kServerStatus = 68, kProfile = 70, kOrder = 100, kScenarioListReq = 102, kScenarioLoad = 103, kScenarioEnd = 104, kStartAbort = 105, kNewGame = 111 };
 	enum Flag : uint32_t { kCombat = 1, kStealth = 2, kDrawn = 4, kKO = 8, kDead = 16, kProne = 32, kPlayer = 64, kCarryL = 128, kCarryR = 256, kYValid = 512,
 		kLowDetail = 1024, kBlockMode = 2048, kRun = 4096, kHold = 8192,
 		kHostile = 16384,	// hostile: the sim's fight test says it would fight this session's characters (never on our own)
@@ -448,6 +449,13 @@ namespace simlink
 			uint64_t tick = 0;
 		};
 		GameOptions gameOptions;
+		// SERVER_STATUS (68, SIMLINK.md "SERVER_STATUS"): the server's load state, the last frame heard; statusSerial counts the frames. Survives restart().
+		LoadStatus status;
+		uint32_t statusSerial = 0;
+		LoadStatus lastFail;	// the last state-5 frame, kept when the state-2 frame that follows it at once replaces `status` (a failed start with the menu back)
+		uint32_t failSerial = 0;	// counts the state-5 frames
+		// A new connection to the same server (the early responder closed at the handover): HELLO, string table and any partial frame are forgotten, the status kept.
+		void restart() { buf_.clear(); strings_.assign(1, std::string()); error_.clear(); dataHash_ = 0; openTick_ = 0; hello_ = inSnap_ = false; }
 		uint32_t townStateSerial = 0;
 		// BUILDING (47, BUILDINGS_SLICE.md section 12): the player faction's buildings by id, a record replaced on change, dropped by event 11.
 		// status: section 7's enum; progress at `tick`, advanced by rate per sim-second (as TASK_PROGRESS).
@@ -598,6 +606,7 @@ namespace simlink
 	{
 	public:
 		static void hello(std::vector<uint8_t>& out, uint64_t dataHash, const std::string& name);
+		uint32_t startAbort(std::vector<uint8_t>& out);	// 105: abort the game start in progress (honoured while the status says abort allowed)
 	static void ping(std::vector<uint8_t>& out) { const uint8_t f[6] = { 2, 0, 0, 0, kPing, 0 }; out.insert(out.end(), f, f + 6); }	// empty payload; every 5 s after HELLO (SIMLINK 11)
 		uint32_t moveTo(std::vector<uint8_t>& out, const std::vector<uint64_t>& ids, float x, float z, bool queue, float y = 0, bool yValid = false);	// y: the clicked surface height (yValid: 3D snap)
 		uint32_t attack(std::vector<uint8_t>& out, const std::vector<uint64_t>& ids, uint64_t target);

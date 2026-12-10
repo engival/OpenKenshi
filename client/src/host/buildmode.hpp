@@ -18,8 +18,10 @@ namespace host::buildmode
 // Called once a logic frame (logicframe.cpp, before the props list): the window's open / close transitions (pause, reset), the held keys (rotate,
 // height, slope), the cursor ray and the validity check's cadence and answers.
 void update(double dt);
-// Called first by events.cpp's event(), before ui::event: the keys and clicks the placement owns. True when the event is consumed.
+// Called by events.cpp's event(): the keys ahead of ui::event, the mouse buttons only after the UI declined them. The keys and clicks the placement owns. True when the event is consumed.
 bool event(const sapp_event& e);
+// A press or release the UI used (events.cpp): the half-made click is forgotten, nothing is placed or cleared (kenshi-5awtn.27).
+void dropPress(bool left);
 // The pick / arrow actions of the window: placement (re)starts on the building the window now shows.
 void want();
 // The window's Confirm, Undo and Cancel (the hammer, Esc, close).
@@ -54,6 +56,7 @@ struct Probe
 Probe probe();
 Probe::Flat flat();	// the cursor record's window on a perfectly flat plane
 void setYaw(double deg);
+bool refuseWall(const std::string& sid);	// wall pieces are not buildable (kenshi-5awtn.22): logs and returns true for one
 void force(const std::string& sid);	// dev: ghost a record the window does not list (locked); Confirm would still be refused by the sim
 void setHeight(double h);
 void setSlope(double f);	// dev: the tilt factor (0: the ghost stays upright on a slope)

@@ -292,6 +292,11 @@ target_compile_definitions(kworld_terrain PRIVATE
 kdata_warnings(kworld_terrain)
 add_test(NAME kworld_terrain COMMAND kworld_terrain)
 
+add_executable(kworld_interior_volumes tests/kworld_interior_volumes.cpp)
+target_link_libraries(kworld_interior_volumes PRIVATE kworld)
+kdata_warnings(kworld_interior_volumes)
+add_test(NAME kworld_interior_volumes COMMAND kworld_interior_volumes)
+
 add_executable(kworld_zones tests/kworld_zones.cpp)
 target_link_libraries(kworld_zones PRIVATE kworld)
 target_compile_definitions(kworld_zones PRIVATE
@@ -521,6 +526,7 @@ add_library(ksim
 	src/ksim/save/snapshot.cpp
 	src/ksim/ai/behaviours.cpp
 	src/ksim/nav/navigator.cpp
+	src/ksim/nav/nav_manifest.cpp
 	src/ksim/ai/ai.cpp
 	src/ksim/world/factions.cpp
 	src/ksim/world/factions_script.cpp
@@ -601,6 +607,7 @@ add_library(ksim
 	src/ksim/net/simlink_saves.cpp
 	src/ksim/net/simlink_playtest.cpp
 	src/ksim/net/simlink_server.cpp
+	src/ksim/net/simlink_status.cpp
 	src/ksim/net/simlink_scenario.cpp
 	src/ksim/save/scenario_file.cpp
 	src/ksim/save/save_import.cpp
@@ -722,11 +729,12 @@ if(NOT KSIM_BAKE_DATA_PATH)
 		COMMAND ${CMAKE_COMMAND} -E remove_directory $<TARGET_FILE_DIR:ksim_server>/simdata
 		COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:ksim_server>/simdata
 		COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/data/behaviour $<TARGET_FILE_DIR:ksim_server>/simdata/behaviour
-		COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/data/ksim_ai_behaviours.tsv $<TARGET_FILE_DIR:ksim_server>/simdata/)
+		COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/data/ksim_ai_behaviours.tsv $<TARGET_FILE_DIR:ksim_server>/simdata/
+		COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/data/nav_bake_reference.tsv $<TARGET_FILE_DIR:ksim_server>/simdata/)
 endif()
 install(TARGETS ksim_server RUNTIME DESTINATION .)
 install(DIRECTORY data/behaviour DESTINATION simdata)
-install(FILES data/ksim_ai_behaviours.tsv DESTINATION simdata)
+install(FILES data/ksim_ai_behaviours.tsv data/nav_bake_reference.tsv DESTINATION simdata)
 # The fixup tables (kworld::fixupFilePath looks in simdata/fixups/ beside the exe before the source tree).
 install(DIRECTORY ../data/fixups DESTINATION simdata FILES_MATCHING PATTERN "*.tsv")
 kdata_warnings(ksim_server)
@@ -737,6 +745,21 @@ target_link_libraries(ksim_server_lib PRIVATE ksim)
 add_test(NAME ksim_server_lib COMMAND ksim_server_lib
 	WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 kdata_warnings(ksim_server_lib)
+# ksim_server_early_listen (kenshi-k16.7.599.2): the socket is bound before the world builds; --load-save starts a save, --menu none.
+add_executable(ksim_server_early_listen tests/ksim_server_early_listen.cpp)
+target_link_libraries(ksim_server_early_listen PRIVATE ksim)
+target_compile_definitions(ksim_server_early_listen PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+add_test(NAME ksim_server_early_listen COMMAND ksim_server_early_listen
+	WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+kdata_warnings(ksim_server_early_listen)
+# ksim_server_menu_load (kenshi-k16.7.599.7): --menu, then load_game of a save with a stood building (+ .knavz) and a town variant: each zone loads once.
+add_executable(ksim_server_menu_load tests/ksim_server_menu_load.cpp)
+target_link_libraries(ksim_server_menu_load PRIVATE ksim)
+target_compile_definitions(ksim_server_menu_load PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+add_test(NAME ksim_server_menu_load COMMAND ksim_server_menu_load
+	WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(ksim_server_menu_load PROPERTIES SKIP_RETURN_CODE 77)
+kdata_warnings(ksim_server_menu_load)
 # The real binary prints its kProtocol for the deploy script (kenshi-k16.2.306.4.1): one number, exit 0.
 add_test(NAME ksim_server_wire_version COMMAND ksim_server --wire-version)
 set_tests_properties(ksim_server_wire_version PROPERTIES PASS_REGULAR_EXPRESSION "^[0-9]+\n$")
@@ -2262,6 +2285,12 @@ target_compile_definitions(knav_interior_cull PRIVATE KENSHI_DATA="${KENSHI_DATA
 kdata_warnings(knav_interior_cull)
 add_test(NAME knav_interior_cull COMMAND knav_interior_cull)
 set_tests_properties(knav_interior_cull PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(kworld_interior_mask_mesh tests/kworld_interior_mask_mesh.cpp)
+target_link_libraries(kworld_interior_mask_mesh PRIVATE knav)
+target_compile_definitions(kworld_interior_mask_mesh PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(kworld_interior_mask_mesh)
+add_test(NAME kworld_interior_mask_mesh COMMAND kworld_interior_mask_mesh)
+set_tests_properties(kworld_interior_mask_mesh PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(knav_gate_interior_door tests/knav_gate_interior_door.cpp)
 target_link_libraries(knav_gate_interior_door PRIVATE knav)
@@ -2359,6 +2388,12 @@ target_compile_definitions(ksim_nav_town_variants PRIVATE KENSHI_DATA="${KENSHI_
 kdata_warnings(ksim_nav_town_variants)
 add_test(NAME ksim_nav_town_variants COMMAND ksim_nav_town_variants)
 set_tests_properties(ksim_nav_town_variants PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(ksim_nav_load_plan tests/ksim_nav_load_plan.cpp)
+target_link_libraries(ksim_nav_load_plan PRIVATE ksim)
+target_compile_definitions(ksim_nav_load_plan PRIVATE KENSHI_DATA="${KENSHI_DATA}" KSIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+kdata_warnings(ksim_nav_load_plan)
+add_test(NAME ksim_nav_load_plan COMMAND ksim_nav_load_plan)
+set_tests_properties(ksim_nav_load_plan PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(knav_sidecar tests/knav_sidecar.cpp)
 target_link_libraries(knav_sidecar PRIVATE ksim)
 target_compile_definitions(knav_sidecar PRIVATE KENSHI_DATA="${KENSHI_DATA}" KSIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
@@ -2467,6 +2502,14 @@ target_compile_definitions(ksim_nav_cache_key PRIVATE KENSHI_DATA="${KENSHI_DATA
 kdata_warnings(ksim_nav_cache_key)
 add_test(NAME ksim_nav_cache_key COMMAND ksim_nav_cache_key)
 set_tests_properties(ksim_nav_cache_key PROPERTIES SKIP_RETURN_CODE 77)
+
+# The whole-tree manifest: the key on a fake data dir, then one real zone through trusted, mismatched and planted-stale manifests (kenshi-k16.7.599.1).
+add_executable(ksim_nav_manifest tests/ksim_nav_manifest.cpp)
+target_link_libraries(ksim_nav_manifest PRIVATE ksim)
+target_compile_definitions(ksim_nav_manifest PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_nav_manifest)
+add_test(NAME ksim_nav_manifest COMMAND ksim_nav_manifest)
+set_tests_properties(ksim_nav_manifest PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME ksim_nav_cache_canary COMMAND ksim_nav_cache_canary)
 set_tests_properties(ksim_nav_cache_canary PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -4546,12 +4589,16 @@ add_test(NAME ksim_town_repopulate COMMAND ksim_town_repopulate)
 # long tests"). Workers run `ctest -LE slow` plus the slow tests their change touches; the sim lead runs the full suite on each ksim head
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
+	ksim_server_early_listen # two world builds (~6 s each) and a save (kenshi-k16.7.599.2)
 	ksim_hunting_smell_floor # 67..98 s in CI ksim 60ba228b..529a55c0 (kenshi-y5b9n)
 	ksim_turret_wall_seat # 72 / 105 s in CI ksim 0f5b0946 / 529a55c0 (kenshi-hjwfo, kenshi-y5b9n)
+	ksim_arena_strides # 76 / 90 s in CI ksim 60ba228b / 4b9da429 (199-235 s with the full turret-seat load cost; kenshi-k16.15.158)
 	ksim_chase_scen # 60 s+ on dev (CI final 41378f04, kenshi-czpg2)
 	ksim_gate_heft_hole # same
 	ksim_town_repopulate
 	ksim_nav_town_variants
+	ksim_nav_load_plan
+	ksim_server_menu_load
 	ksim_wilderness_gates
 	ksim_contained_place
 	knav_sidecar

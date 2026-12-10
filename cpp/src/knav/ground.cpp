@@ -4240,19 +4240,49 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 		else
 			parent[root(a)] = root(b);
 	};
-	for (const auto& [k, f] : owner)
+	const auto joinAll = [&]()
 	{
-		const auto o = owner.find(key((int)(k & 0xffffffffu), (int)(k >> 32)));
-		if (o != owner.end())
-			join(f, o->second);
+		for (size_t f = 0; f < poly.size(); ++f)
+			parent[f] = (int)f;
+		attached.clear();
+		for (const auto& [k, f] : owner)
+		{
+			const auto o = owner.find(key((int)(k & 0xffffffffu), (int)(k >> 32)));
+			if (o != owner.end())
+				join(f, o->second);
+		}
+		for (const Link& l : links)
+			join(l.fa, l.fb);
+		// Every pair of faces whose edges meet the matcher's rule is one component for the prune, linked or not: a stretch of an edge links once, so a
+		// face that meets an edge already linked to another gets no link there, and a deck hung on that one meeting was dropped whole (zone 41,54,
+		// kenshi-k16.7.212; before, the fragments of the cut left enough spare edges). nativeTiles pairs the edges still open.
+		for (const auto& [fa, fb] : touching)
+			join(fa, fb);
+	};
+	joinAll();
+	// A small plain patch hung on refined ground counts as refined: the prune would drop it whole and cut the pass it sits in, leaving the ground
+	// beyond as an island (45,46, kenshi-ffmi.113). Each flagged patch can free its neighbours, so repeat until none changes.
+	for (int pass = 0; pass < prm_.scrapPasses; ++pass)
+	{
+		std::unordered_map<int, double> area;
+		std::unordered_set<int> hung;
+		for (size_t f = 0; f < poly.size(); ++f)
+			if (!dead[f] && !isTop[f] && !refinedFace[f])
+				for (size_t k = 0; k < poly[f].size(); ++k)
+					area[root((int)f)] += cross2(P_[poly[f][0]], P_[poly[f][k]], P_[poly[f][(k + 1) % poly[f].size()]]) / 2;
+		for (const auto& [a, b] : attached)
+			if (!isTop[b])
+				hung.insert(root(b));
+		std::vector<int> scrap;
+		for (size_t f = 0; f < poly.size(); ++f)
+			if (!dead[f] && !isTop[f] && !refinedFace[f] && hung.count(root((int)f)) && area[root((int)f)] < prm_.scrapArea)
+				scrap.push_back((int)f);
+		if (scrap.empty())
+			break;
+		for (const int f : scrap)
+			refinedFace[f] = 1;
+		joinAll();
 	}
-	for (const Link& l : links)
-		join(l.fa, l.fb);
-	// Every pair of faces whose edges meet the matcher's rule is one component for the prune, linked or not: a stretch of an edge links once, so a
-	// face that meets an edge already linked to another gets no link there, and a deck hung on that one meeting was dropped whole (zone 41,54,
-	// kenshi-k16.7.212; before, the fragments of the cut left enough spare edges). nativeTiles pairs the edges still open.
-	for (const auto& [fa, fb] : touching)
-		join(fa, fb);
 	// A seed or a rim edge inside a feature or foliage solid keeps nothing: the band-only cut leaves the ground inside a sunk rock (its surface never
 	// crosses the band there), and an island there touching the window rim or holding a seed would pass the prune whole (zone 52,52,
 	// kenshi-k16.7.262). The span rule on the hits at the point, over ground height y.
@@ -6778,7 +6808,7 @@ std::vector<Cutter> cuttersOfArea(const kworld::AreaGeometry& area, const kworld
 			if (auto planes = kworld::interiorMaskHull(*b.mask); !planes.empty())
 			{
 				c.carve = std::make_shared<const std::vector<std::array<float, 4>>>(std::move(planes));
-				c.maskParts = std::make_shared<const kworld::InteriorMaskVolumes>(kworld::interiorMaskVolumes(*b.mask));
+				c.maskParts = std::make_shared<const kworld::InteriorMaskVolumes>(kworld::interiorMaskVolumes(*b.mask, b.maskMesh.get()));
 				cutters.push_back(std::move(c));
 			}
 		}

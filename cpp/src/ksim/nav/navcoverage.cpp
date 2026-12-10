@@ -29,6 +29,7 @@ void Simulation::syncNavCoverage(bool spread)
 		// The whole mesh is loaded (kenshi-k16.7.204): no zone comes or goes, only the doors and containers of the zones are furnished.
 		navCoverageNow_ = false;
 		promotionSaved_.nav = false;
+		navigation_->applyRecheckSwaps(); // zones the background key check rebaked (kenshi-k16.7.599.1)
 		furnishNavCoverage();
 		return;
 	}

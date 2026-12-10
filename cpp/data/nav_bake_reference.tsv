@@ -1,0 +1,3 @@
+# Navmesh bake reference table (kenshi-k16.7.599.5; ksim/nav/world_fill.hpp): the cold-cache game start's free-space check and estimate.
+# Written by ksim_navcache_bake beside the tree; copy with tools/navcache_reference.sh. Format: `recipe N`, `tree_bytes N`, `zone X Z SECONDS`, `zone_bytes X Z N`.
+# Until then (no rows) a zone costs 1 s and the tree 1 MiB a zone, so the estimate scales from the calibration sample alone.

@@ -120,16 +120,17 @@ int main(int argc, char** argv)
 		test::require(r.sim.constructionOrderCount() == 0, "a replacing order left the construction order running");
 
 		// 97 building 0 (kenshi-00zbd.6): the newest site this session placed by 91 since its last such 97; each use clears it
-		// a site near the first: the nearest free ground on a ring step outward
+		// a site near the first: the nearest free ground on a ring step outward (the headroom window refuses ground that
+		// varies more than ~20 u across the shack's footprint, so each ring is sampled at 48 angles, not 8, and every search starts at the first site)
 		const auto nearSite = [&](double from, int turn) -> std::optional<BuildOrder>
 		{
 			BuildOrder o = at;
-			for (double d = from; d < 600.0; d += 20.0)
+			for (double d = from; d < 1500.0; d += 10.0)
 			{
-				for (int k = 0; k < 8; ++k)
+				for (int k = 0; k < 48; ++k)
 				{
-					o.x = at.x + d * std::cos((k + turn) * 0.785398);
-					o.z = at.z + d * std::sin((k + turn) * 0.785398);
+					o.x = at.x + d * std::cos((k + turn * 6) * 0.1308997);
+					o.z = at.z + d * std::sin((k + turn * 6) * 0.1308997);
 					const std::optional<double> y = r.sim.groundHeight(o.x, o.z);
 					if (!y)
 						continue;
@@ -162,7 +163,7 @@ int main(int argc, char** argv)
 		test::require(r.send(97, workBody(squad, 0, 0, 0)) == "bad_target", "a failed 91 then 97 building 0: bad_target");
 
 		// the marker belongs to one run of 91s ended by the 97: 91 ok, no 97; then 91 refused + 97 0 -> bad_target (never message 1's site)
-		const std::optional<BuildOrder> fourth = nearSite(100.0, 3);
+		const std::optional<BuildOrder> fourth = nearSite(60.0, 3);
 		test::require(fourth.has_value(), "a fourth site");
 		test::require(r.place(*fourth).empty(), "message 1's 91 was refused");
 		test::require(!r.place(at).empty(), "message 2's 91 was not refused");
@@ -171,7 +172,7 @@ int main(int argc, char** argv)
 		test::require(r.send(97, workBody(squad, 0, 0, 0)) == "bad_target", "97 building 0 with no 91 of its own: bad_target");
 		r.tick(2);
 		// a 91 that passes the order check but fails when applied (the same spot twice in one frame): the 97 orders nobody
-		const std::optional<BuildOrder> fifth = nearSite(140.0, 5);
+		const std::optional<BuildOrder> fifth = nearSite(60.0, 5);
 		test::require(fifth.has_value(), "a fifth site");
 		const std::size_t tasks = r.sim.constructionOrderCount();
 		known = r.buildingIds();
@@ -186,7 +187,7 @@ int main(int argc, char** argv)
 		test::require(r.sim.constructionOrderCount() == tasks, "the 97 after a failed-at-apply 91 ordered somebody");
 
 		// the 91 and its 97 0 in different frames and ticks: the 97 still orders the site
-		const std::optional<BuildOrder> sixth = nearSite(180.0, 6);
+		const std::optional<BuildOrder> sixth = nearSite(60.0, 6);
 		test::require(sixth.has_value(), "a sixth site");
 		Buf stopAll; // clear the running tasks so a new one shows in the count
 		stopAll.put<std::uint16_t>(static_cast<std::uint16_t>(squad.size()));
@@ -204,7 +205,7 @@ int main(int argc, char** argv)
 		test::require(r.sim.constructionOrderCount() > before6, "the 97 building 0 a tick after its 91 ordered nobody");
 
 		// 91 ok, then another order: the run is broken, 97 building 0 is bad_target
-		const std::optional<BuildOrder> seventh = nearSite(220.0, 7);
+		const std::optional<BuildOrder> seventh = nearSite(60.0, 7);
 		test::require(seventh.has_value(), "a seventh site");
 		test::require(r.place(*seventh).empty(), "the 91 before a stop was refused");
 		r.send(4, stop);
@@ -253,7 +254,7 @@ int main(int argc, char** argv)
 		// kenshi-00zbd.19: the site holds nothing; the builder carries the cost in its pack. 91 + 97 building 0 in one go: it adds the
 		// materials from the pack (consumed), hp rises and the site completes.
 		{
-			const std::optional<BuildOrder> pk = nearSite(260.0, 8);
+			const std::optional<BuildOrder> pk = nearSite(60.0, 8);
 			test::require(pk.has_value(), "a pack site");
 			const std::set<std::uint64_t> knownBefore = r.buildingIds();
 			test::require(r.place(*pk).empty(), "the pack site's 91 was refused");

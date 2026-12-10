@@ -15,6 +15,7 @@
 #include <atomic>
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -174,6 +175,7 @@ int main()
 			std::cerr << "ksim_bake_queue: order and prune ok; pool SKIPPED: no shipped navtiles in " << KENSHI_DATA << "\n";
 			return 77;
 		}
+		setenv("KENSHI_NAV_CACHE_SHARED", "", 1); // the cold passes convert and bake: a zone the shared tree holds is a cache skip, never queued work
 		const fs::path scratch = fs::path(KSIM_BINARY_DIR) / "bake_queue_test";
 		std::error_code error;
 		fs::remove_all(scratch, error);

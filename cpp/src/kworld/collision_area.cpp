@@ -126,13 +126,15 @@ struct AreaGatherer::State
 			library.addFurniture(placed, *layout, shapes, coverage);
 		if (nav)
 		{
-			std::shared_ptr<const std::vector<WorldShape>> maskShapes, localShapes, localMask;
+			std::shared_ptr<const std::vector<WorldShape>> maskShapes, localShapes, localMask, maskMesh;
 			if (nav->pathMode == PathMode::Walkable && !nav->interiorTerrain && !shapes.empty())
 			{
 				std::vector<WorldShape> mask;
 				if (library.addInteriorMask(placed, mask) && !mask.empty())
 				{
 					maskShapes = std::make_shared<const std::vector<WorldShape>>(std::move(mask));
+					if (std::vector<WorldShape> mesh; library.addInteriorMaskMesh(placed, mesh))
+						maskMesh = std::make_shared<const std::vector<WorldShape>>(std::move(mesh));
 					PlacedInstance local = placed;
 					local.x = local.y = local.z = 0.0;
 					local.qw = 1.0;
@@ -148,7 +150,7 @@ struct AreaGatherer::State
 				}
 			}
 			out.building = AreaBuilding{ placementId(placed), placed, *nav,
-				std::make_shared<const std::vector<WorldShape>>(std::move(shapes)), std::move(maskShapes), std::move(localShapes), std::move(localMask) };
+				std::make_shared<const std::vector<WorldShape>>(std::move(shapes)), std::move(maskShapes), std::move(localShapes), std::move(localMask), std::move(maskMesh) };
 		}
 		return out;
 	}
@@ -232,6 +234,11 @@ AreaSources AreaGatherer::sources() const
 {
 	const State& s = *state_;
 	return { s.gameData, s.layouts, s.terrain, s.biomes, s.features, s.towns };
+}
+
+std::vector<std::string> AreaGatherer::usedModelFiles() const
+{
+	return state_->library.usedFiles();
 }
 
 void AreaGatherer::dropCaches()

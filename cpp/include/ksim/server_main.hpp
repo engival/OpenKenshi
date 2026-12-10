@@ -7,11 +7,14 @@
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace ksim {
+
+class ServerProgress;
 
 struct ServerConfig
 {
@@ -20,6 +23,9 @@ struct ServerConfig
 	std::string simData; // --sim-data DIR: behaviour/ + ksim_ai_behaviours.tsv; empty = simdata/ beside the executable, else a dev build's cpp/data
 	std::string scenario = "duel";
 	std::string scenarioFile; // --scenario-file
+	std::string loadSave; // --load-save NAME: a KSAV save of --save-dir is the game at launch (after the listen), like --import-save / --scenario
+	bool menu = false; // --menu: no game at launch; the navmesh and the AI load on the first game-start order (load_game, new_world, NEW_GAME, SCENARIO_LOAD)
+	std::shared_ptr<ServerProgress> progress; // null: the server keeps its own; a caller that passes one reads the start's stage and n / m from it
 	std::optional<bool> turretManning; // --turret-manning on|off: Simulation::setTurretManning, over a scenario header's
 	bool offscreenMedical = false; // --offscreen-medical on|off: Simulation::setOffscreenMedical (COMBAT_OPTIONS.md 8)
 	bool offscreenFights = false; // --offscreen-fights on|off: Simulation::setOffscreenFights (COMBAT_OPTIONS.md 9)
@@ -42,9 +48,13 @@ struct ServerConfig
 	int bakeThreads = 0; // --bake-threads N|auto: the bake thread budget (pool + bakeZone's threads); 0 = auto, half the usable CPUs
 	bool bakeLowPriority = true; // --bake-priority lowest|normal: the bake threads' priority (kutil/thread_priority.hpp)
 	bool simRaise = false; // --sim-priority normal|raise: ask the OS to raise the tick's thread (needs CAP_SYS_NICE / an RLIMIT_NICE grant on Linux); a refusal is logged once
-	// --nav-bake-world: a start with 10 % or more of the world's zones missing from the nav cache bakes them before it starts (warning, progress, ETA)
-	// instead of refusing; under 10 % it always does (ksim/nav/world_fill.hpp, kenshi-k16.24.19). KSIM_NAV_BAKE_WORLD=1 (ctest alone) skips the fill.
+	// --nav-bake-world: a no-op alias since kenshi-k16.7.599.5 (a cold start bakes by default; --nav-cold-bake no refuses). KSIM_NAV_BAKE_WORLD=1 (ctest alone) skips the fill.
 	bool navBakeWorld = false;
+	// A game start with the cache missing more than a handful of zones bakes them: free-space check, a calibrated estimate, progress with the path and
+	// ETA, abortable (kenshi-k16.7.599.5). --nav-cold-bake no: fails fast with the missing-zone count instead; tests and scripts that must never pay a cold bake.
+	bool coldBake = true;
+	std::string bakeReference; // --bake-reference FILE: the reference table (ksim/nav/world_fill.hpp); empty = nav_bake_reference.tsv in the sim data dir
+	std::optional<std::uint64_t> fillFreeBytes; // a test's fake free-space figure for the cache directory
 	bool navCache = true; // --no-nav-cache: no native patch cache on disk (docs/formats/NAVMESH_CACHE.md "Patch cache")
 	bool followHeadingFix = false; // squad.follow_heading_fix
 	bool sharedRoute = true; // squad.shared_route

@@ -126,6 +126,7 @@
 #include "ui/layout.hpp"
 #include "ui/prospecting.hpp"
 #include "ui/build.hpp"
+#include "host/uihost.hpp"
 #include "ui/style.hpp"
 #include "app/serverrows.hpp"
 #include "ui/trade.hpp"
@@ -198,10 +199,24 @@ static const dev::BuildHooks& build_hooks()
 		k.records = []
 		{
 			std::vector<dev::BuildHooks::Rec> r;
-			for (const auto& [sid, b] : app.buildRecs) { r.push_back({ sid, b.name, b.category, b.group.empty() ? b.name : b.group, b.materials, b.insideClass, b.outsideClass, b.createsTown, std::any_of(app.sim.decoder().unlocked.begin(), app.sim.decoder().unlocked.end(), [&](uint32_t u) { return app.sim.decoder().str(u) == sid; }) }); }
+			for (const auto& [sid, b] : app.buildRecs) { r.push_back({ sid, b.name, b.category, b.group.empty() ? b.name : b.group, b.materials, b.insideClass, b.outsideClass, b.createsTown, std::any_of(app.sim.decoder().unlocked.begin(), app.sim.decoder().unlocked.end(), [&](uint32_t u) { return app.sim.decoder().str(u) == sid; }), b.wall }); }
 			return r;
 		};
 		k.pick = [](const std::string& category, const std::string& group, int step) { app.buildCategory = category; app.buildGroup = group; app.buildStep = step; buildmode::want(); };
+		k.window = []
+		{
+			const std::string c0 = app.buildCategory, g0 = app.buildGroup; const int s0 = app.buildStep;
+			std::vector<std::string> out;
+			for (const auto& cat : build_state().categories)
+			{
+				app.buildCategory = cat.id;
+				std::string line = cat.id + " |";
+				for (const auto& b : build_state().buildings) { line += " " + b.id + " |"; }
+				out.push_back(line);
+			}
+			app.buildCategory = c0; app.buildGroup = g0; app.buildStep = s0;
+			return out;
+		};
 		k.setYaw = [](double deg) { buildmode::setYaw(deg); };
 		k.probe = []
 		{
@@ -430,6 +445,29 @@ void exec_cmd(const Cmd& c)
 		e.type = SAPP_EVENTTYPE_MOUSE_MOVE;
 		e.mouse_x = r.x + r.w * 0.5f;
 		e.mouse_y = r.y + r.h * 0.5f;
+		event(&e);
+	}
+	else if (c.op == "mouse" && a.size() == 2 && a[0] == "build" && app.build && (a[1] == "confirm" || a[1] == "undo"))	// mouse build confirm|undo: onto the centre of that build-window button (then `mouse down|up left` clicks it; kenshi-5awtn.27)
+	{
+		const ui::Widget* w = a[1] == "confirm" ? (const ui::Widget*)app.build->confirmButton() : (const ui::Widget*)app.build->undoButton();
+		if (!w) { fprintf(stderr, "kclient: script: no build button\n"); script_error(c); }
+		const ui::Rect r = w->screen();
+		e.type = SAPP_EVENTTYPE_MOUSE_MOVE;
+		e.mouse_x = r.x + r.w * 0.5f;
+		e.mouse_y = r.y + r.h * 0.5f;
+		event(&e);
+	}
+	else if (c.op == "mouse" && a.size() == 3 && a[0] == "tap" && a[1] == "build" && app.build && (a[2] == "confirm" || a[2] == "undo"))	// mouse tap build confirm|undo: a left press and release at that button's centre with NO move before them (the hover is whatever it was; kenshi-5awtn.27)
+	{
+		const ui::Widget* w = a[2] == "confirm" ? (const ui::Widget*)app.build->confirmButton() : (const ui::Widget*)app.build->undoButton();
+		if (!w) { fprintf(stderr, "kclient: script: no build button\n"); script_error(c); }
+		const ui::Rect r = w->screen();
+		e.mouse_button = SAPP_MOUSEBUTTON_LEFT;
+		e.mouse_x = r.x + r.w * 0.5f;
+		e.mouse_y = r.y + r.h * 0.5f;
+		e.type = SAPP_EVENTTYPE_MOUSE_DOWN;
+		event(&e);
+		e.type = SAPP_EVENTTYPE_MOUSE_UP;
 		event(&e);
 	}
 	else if (c.op == "camera" && a.size() == 7 && a[0] == "view")	// camera view X Y Z YAW PITCH DIST: the free camera DIST (world units) back from the point X,Y,Z along its look direction (yaw 0 looks toward -z; pitch in degrees, negative looks down), so the point lands mid-screen (kenshi-wsbz)
@@ -1180,6 +1218,29 @@ void exec_cmd(const Cmd& c)
 	{
 		app.devServerHold = std::max(0, atoi(a[0].c_str()));
 		printf("title: server held for %d frames\n", app.devServerHold);
+	}
+	else if (c.op == "serverearly")	// serverearly: a scripted run connects to the local server's early address (the loading box's shots; kenshi-b29fg.2; dev builds only)
+	{
+		app.devEarlyConnect = true;
+	}
+	else if (c.op == "loadfake")	// loadfake off | STATE STEP DONE TOTAL FLAGS ESTIMATE ETA ELAPSED [STAGE...]: a made-up server status for the loading box (dev builds only)
+	{
+		if (a.size() == 1 && a[0] == "off") { app.devLoadFakeOn = false; }
+		else if (a.size() >= 8)
+		{
+			LoadStatus f;
+			f.valid = true;
+			f.serial = app.devLoadFake.serial + 1;
+			f.state = (uint8_t)atoi(a[0].c_str()); f.step = (uint8_t)atoi(a[1].c_str());
+			f.done = (uint64_t)atoll(a[2].c_str()); f.total = (uint64_t)atoll(a[3].c_str()); f.flags = (uint8_t)atoi(a[4].c_str());
+			f.estimateSeconds = (float)atof(a[5].c_str()); f.etaSeconds = (float)atof(a[6].c_str()); f.elapsedSeconds = (float)atof(a[7].c_str());
+			for (size_t i = 8; i < a.size(); i++) { f.stage += (i > 8 ? " " : "") + a[i]; }
+			if (f.state == LoadStatus::kFailed) { f.reason = f.stage; f.reasonKind = 2; }
+			else if (f.step == LoadStatus::kBaking || f.step == LoadStatus::kCalibrating) { f.cachePath = "~/.cache/kenshi/navmesh"; }
+			app.devLoadFake = f;
+			app.devLoadFakeOn = true;
+		}
+		else { script_error(c); }
 	}
 	else if (c.op == "serverfail")	// serverfail: the local server's start fails now, as a refused launch does (kenshi-k16.2.210.6; dev builds only)
 	{

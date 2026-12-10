@@ -196,6 +196,10 @@ public:
 	// Tiles added from here on (replaceTiles) are handed to Detour as they are: one copy of their bytes, not two (the whole-world mesh holds
 	// 4 GB of them, kenshi-k16.7.331). BakedTile::data then carries Detour's links and door paint; tileBlob() and the door paint do not mind.
 	void shareTileData(bool on) noexcept { shareTileData_ = on; }
+	// Bulk load (kenshi-k16.7.602): between beginBulk and endBulk replaceTiles only adds; the sort, link regrow, polygon count and door index
+	// run once at endBulk (or at a tile() lookup that needs the order). Single thread.
+	void beginBulk() noexcept { bulk_ = true; }
+	void endBulk();
 
 	const NavConfig& config() const noexcept { return config_; }
 	const std::vector<BakedTile>& tiles() const noexcept { return tiles_; }
@@ -319,6 +323,9 @@ private:
 	std::size_t polyCount_ = 0;
 	void regrowLinks(const std::vector<TileCoord>& touched);
 	bool shareTileData_ = false;
+	bool bulk_ = false;
+	bool bulkDirty_ = false;
+	void settleBulk();
 	std::uint64_t revision_ = nextRevision();
 	std::uint64_t geometryRevision_ = nextRevision();
 	static std::uint64_t nextRevision() noexcept;

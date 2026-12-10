@@ -303,6 +303,7 @@ set(KC_SRC_FRAME
 )
 set(KC_SRC_HOST
 	src/host/buildmode.cpp
+	src/host/loadbox.cpp
 	src/host/buildlimits.cpp
 	src/host/orders.cpp
 	src/host/panels.cpp
@@ -474,7 +475,7 @@ endif()
 kc_layer(kc_app DIR app SOURCES ${KC_SRC_APP} ${KCLIENT_GITHASH_CPP})
 add_dependencies(kc_app kclient_githash)
 kc_layer(kc_knobs DIR knobs SOURCES ${KC_SRC_KNOBS})
-kc_layer(kc_net DIR net SOURCES ${KC_SRC_NET} ${KCLIENT_AI_TASK_NAMES_CPP})
+kc_layer(kc_net DIR net SOURCES ${KC_SRC_NET} ${KCLIENT_AI_TASK_NAMES_CPP} DEPS kc_app)
 kc_layer(kc_platform DIR platform SOURCES ${KC_SRC_PLATFORM} DEPS kc_app)
 kc_layer(kc_assets DIR assets SOURCES ${KC_SRC_ASSETS} DEPS kc_app)
 # Lossless WebP for the shots (F12, scene_test, captures; kenshi-k16.2.470.1): Linux only, our own dev tooling; Windows and macOS keep PNG and

@@ -530,9 +530,27 @@ void event(const sapp_event* e)
 	// Mid-drag a right press is ignored, as the original's (kenshi-rwh.134): no camera grip, no hold menu, no window, no order on its release; the
 	// box keeps going. Before ui::event and the switch, so the press never reaches either.
 	if (app.boxDown && e->type == SAPP_EVENTTYPE_MOUSE_DOWN && e->mouse_button == SAPP_MOUSEBUTTON_RIGHT) { return; }
-	if (app.uiOn && !app.hideUi && buildmode::event(*e)) { return; }	// build mode's keys and clicks while its window is up (kenshi-oatsn)
+	// A button press or release the UI used never reaches the world or build mode (kenshi-5awtn.27: a click on the build window's CONFIRM also placed a ghost
+	// under the button). The UI hit-tests the event's own point, so the buttons go to it first; build mode's keys still go ahead of it. A press the UI
+	// consumed keeps its release out of the world too, even when the widget acted on the press and closed its window, or took no press at all.
+	static bool uiDown[3] = {};	// left, right, middle: the UI consumed that button's press
+	const bool btnEvent = (e->type == SAPP_EVENTTYPE_MOUSE_DOWN || e->type == SAPP_EVENTTYPE_MOUSE_UP) && (int)e->mouse_button >= 0 && (int)e->mouse_button < 3;
+	if (app.uiOn && !app.hideUi && !btnEvent && buildmode::event(*e)) { return; }	// build mode's keys and clicks while its window is up (kenshi-oatsn)
 	if (!app.uiOn || app.hideUi) { ui::keys::track(*e); }	// ui::event tracks the held keys itself
-	if (app.uiOn && !app.hideUi && ui::event(*e)) { return; }
+	if (btnEvent && e->type == SAPP_EVENTTYPE_MOUSE_UP && uiDown[e->mouse_button])
+	{
+		uiDown[e->mouse_button] = false;
+		if (app.uiOn && !app.hideUi) { ui::event(*e); }	// the widget's own release
+		buildmode::dropPress(e->mouse_button == SAPP_MOUSEBUTTON_LEFT);
+		return;
+	}
+	if (app.uiOn && !app.hideUi && ui::event(*e))
+	{
+		if (btnEvent && e->type == SAPP_EVENTTYPE_MOUSE_DOWN) { uiDown[e->mouse_button] = true; }
+		else if (btnEvent) { buildmode::dropPress(e->mouse_button == SAPP_MOUSEBUTTON_LEFT); }	// a release the UI used (a press the world began)
+		return;
+	}
+	if (btnEvent && app.uiOn && !app.hideUi && buildmode::event(*e)) { return; }
 	switch (e->type)
 	{
 		case SAPP_EVENTTYPE_KEY_DOWN:

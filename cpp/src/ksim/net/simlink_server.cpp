@@ -2,6 +2,7 @@
 // order frames, ticks the simulation in real time and writes snapshots. Sockets through kutil/platform/socket.hpp (POSIX or Winsock).
 
 #include "ksim/net/simlink.hpp"
+#include "ksim/net/simlink_status.hpp"
 #include "kutil/crashlog.hpp"
 
 #include <cerrno>
@@ -33,12 +34,14 @@ constexpr int kFlushGraceMs = 2000; // after ERROR: time the client gets to read
 struct Client
 {
 	kutil::net::Socket fd = kutil::net::kNoSocket;
+	std::vector<std::uint8_t> held; // read by a game start's pump while the loop was held: joins `in` at the next pass
 	std::vector<std::uint8_t> in;
 	std::vector<std::uint8_t> out;
 	std::size_t outSent = 0;
 	std::unique_ptr<Session> session;
 	bool closeAfterFlush = false;
 	bool initialSent = false;
+	StatusPacer pacer{true}; // SERVER_STATUS frames (kenshi-k16.7.599.10); a failed start is followed by the menu
 	Clock::time_point lastFrame;    // last complete frame of any type (HELLO or PING included)
 	Clock::time_point frameStarted; // when the oldest unfinished frame's first byte arrived
 	Clock::time_point rateWindow;
@@ -62,10 +65,16 @@ SimLinkServer::~SimLinkServer()
 int SimLinkServer::listen()
 {
 	std::string err;
-	int port = 0;
-	listenFd_ = kutil::net::tcpListen(options_.host, options_.port, 1, port, err);
-	if (listenFd_ == kutil::net::kNoSocket)
-		throw std::runtime_error("simlink: " + err);
+	int port = options_.adoptPort;
+	if (options_.adoptSocket != kutil::net::kNoSocket)
+	{
+		listenFd_ = options_.adoptSocket;
+		options_.adoptSocket = kutil::net::kNoSocket;
+	} else {
+		listenFd_ = kutil::net::tcpListen(options_.host, options_.port, 1, port, err);
+		if (listenFd_ == kutil::net::kNoSocket)
+			throw std::runtime_error("simlink: " + err);
+	}
 	if (options_.onListening)
 		options_.onListening(port);
 	return port;
@@ -206,9 +215,139 @@ void SimLinkServer::run(const std::atomic<bool>& stop)
 				"end_talk id=" + std::to_string(menu.target) + " speaker=" + std::to_string(menu.speaker) + " reason=5 (no client)"});
 		}
 	};
+		// SERVER_STATUS (kenshi-k16.7.599.10): the start's status to the connected client, paced (simlink_status.hpp). Before its HELLO is answered it
+	// is just queued behind the server HELLO; the frames are whole, so a later ERROR still lands on a frame boundary.
+	const auto sendStatus = [&]()
+	{
+		if (!ctx_.progress || client.fd == kutil::net::kNoSocket || client.closeAfterFlush)
+			return;
+		for (const ServerProgress::Snapshot& snapshot : client.pacer.due(ctx_.progress->get(), Clock::now()))
+		{
+			std::vector<std::uint8_t> bytes;
+			BinaryWriter writer(bytes);
+			encodeServerStatus(writer, snapshot);
+			queue(bytes);
+		}
+	};
+	// What a game start that holds this thread calls (ServerContext::pump): status out, START_ABORT in. Input is only read and scanned here,
+	// never answered: the loop parses it when the start returns.
+	Clock::time_point pumped{};
+	ctx_.pump = [&]()
+	{
+		const auto t = Clock::now();
+		if (client.fd == kutil::net::kNoSocket || client.closeAfterFlush || t - pumped < std::chrono::milliseconds(50))
+			return;
+		pumped = t;
+		sendStatus();
+		if (!flush())
+		{
+			// Not dropped here: the session is inside a frame handler. The loop sees the close when the start returns.
+			client.closeAfterFlush = true;
+			client.closeAt = t;
+			return;
+		}
+		kutil::net::PollEntry entry{client.fd, true, false, false, false};
+		std::string pollError;
+		if (kutil::net::pollSockets(&entry, 1, 0, pollError) <= 0 || !entry.readable)
+			return;
+		std::uint8_t buffer[4096];
+		std::size_t n = 0;
+		std::string recvError;
+		const kutil::net::Io io = kutil::net::tcpRecv(client.fd, buffer, sizeof(buffer), n, recvError);
+		if (io == kutil::net::Io::Closed || io == kutil::net::Io::Error)
+		{
+			client.closeAfterFlush = true;
+			client.closeAt = t;
+			return;
+		}
+		if (io != kutil::net::Io::Ok || client.held.size() + n > 4 * kMaxClientFrame)
+			return;
+		client.held.insert(client.held.end(), buffer, buffer + n);
+		client.lastFrame = client.frameStarted = t; // the client is alive: its keepalive frames wait in the buffer
+		std::size_t at = 0;
+		while (client.held.size() - at >= 6)
+		{
+			std::uint32_t len;
+			std::memcpy(&len, &client.held[at], 4);
+			if (len < 2 || len > kMaxClientFrame || client.held.size() - at - 4 < len)
+				break;
+			std::uint16_t type;
+			std::memcpy(&type, &client.held[at + 4], 2);
+			if (type == kStartAbort && ctx_.progress)
+			{
+				const ServerProgress::Snapshot status = ctx_.progress->get();
+				if (status.abortAllowed)
+					ctx_.progress->requestAbort();
+			}
+			at += 4 + len;
+		}
+	};
+	struct PumpReset
+	{
+		ServerContext& context;
+		~PumpReset() { context.pump = nullptr; }
+	} pumpReset{ctx_};
+	// Whole frames in client.in: answered in order; a partial one waits (the frame timeout below). Also run at the top of a pass, for what a
+	// game start's pump read while the loop was held.
+	const auto processInput = [&]()
+	{
+		std::size_t at = 0;
+		while (!client.closeAfterFlush && client.in.size() - at >= 6)
+		{
+			std::uint32_t len;
+			std::memcpy(&len, &client.in[at], 4);
+			if (len < 2 || len > kMaxClientFrame)
+			{
+				end("bad frame length " + std::to_string(len) + " (client frames are at most "
+					+ std::to_string(kMaxClientFrame) + " bytes)", true);
+				break;
+			}
+			if (client.in.size() - at - 4 < len)
+				break;
+			std::uint16_t type;
+			std::memcpy(&type, &client.in[at + 4], 2);
+			const std::uint8_t* payload = &client.in[at + 6];
+			const std::size_t size = len - 2;
+			at += 4 + len;
+			client.lastFrame = client.frameStarted = Clock::now();
+			try
+			{
+				std::vector<std::uint8_t> bytes;
+				BinaryWriter writer(bytes);
+				const bool wasReady = client.session->ready();
+				bool alive = client.session->onFrame(type, payload, size, writer);
+				if (alive && !wasReady && client.session->ready())
+				{
+					// Both hellos are in: the full snapshot follows, and the sim resumes (CLOCK in it says running).
+					updateIdle();
+					client.session->sendTick(writer, true);
+					client.initialSent = true;
+				}
+				queue(bytes);
+				if (!alive)
+				{
+					client.closeAfterFlush = true;
+					client.closeAt = Clock::now() + std::chrono::milliseconds(kFlushGraceMs);
+				}
+			} catch (...) {
+				fault("frame");
+			}
+		}
+		if (client.closeAfterFlush)
+			client.in.clear();
+		else
+			client.in.erase(client.in.begin(), client.in.begin() + static_cast<std::ptrdiff_t>(at));
+	};
 	while (!stop.load())
 	{
 		drainCalls();
+		if (!client.held.empty())
+		{
+			client.in.insert(client.in.end(), client.held.begin(), client.held.end());
+			client.held.clear();
+		}
+		if (client.fd != kutil::net::kNoSocket && !client.in.empty() && !client.closeAfterFlush)
+			processInput();
 		updateIdle();
 		checkGrace();
 		const auto now = Clock::now();
@@ -272,52 +411,7 @@ void SimLinkServer::run(const std::atomic<bool>& stop)
 				if (client.in.empty())
 					client.frameStarted = Clock::now();
 				client.in.insert(client.in.end(), buffer, buffer + n);
-				std::size_t at = 0;
-				while (!client.closeAfterFlush && client.in.size() - at >= 6)
-				{
-					std::uint32_t len;
-					std::memcpy(&len, &client.in[at], 4);
-					if (len < 2 || len > kMaxClientFrame)
-					{
-						end("bad frame length " + std::to_string(len) + " (client frames are at most "
-							+ std::to_string(kMaxClientFrame) + " bytes)", true);
-						break;
-					}
-					if (client.in.size() - at - 4 < len)
-						break;
-					std::uint16_t type;
-					std::memcpy(&type, &client.in[at + 4], 2);
-					const std::uint8_t* payload = &client.in[at + 6];
-					const std::size_t size = len - 2;
-					at += 4 + len;
-					client.lastFrame = client.frameStarted = Clock::now();
-					try
-					{
-						std::vector<std::uint8_t> bytes;
-						BinaryWriter writer(bytes);
-						const bool wasReady = client.session->ready();
-						bool alive = client.session->onFrame(type, payload, size, writer);
-						if (alive && !wasReady && client.session->ready())
-						{
-							// Both hellos are in: the full snapshot follows, and the sim resumes (CLOCK in it says running).
-							updateIdle();
-							client.session->sendTick(writer, true);
-							client.initialSent = true;
-						}
-						queue(bytes);
-						if (!alive)
-						{
-							client.closeAfterFlush = true;
-							client.closeAt = Clock::now() + std::chrono::milliseconds(kFlushGraceMs);
-						}
-					} catch (...) {
-						fault("frame");
-					}
-				}
-				if (client.closeAfterFlush)
-					client.in.clear();
-				else
-					client.in.erase(client.in.begin(), client.in.begin() + static_cast<std::ptrdiff_t>(at));
+				processInput();
 			}
 		}
 
@@ -338,6 +432,8 @@ void SimLinkServer::run(const std::atomic<bool>& stop)
 				client.session->resetRateWindow();
 			}
 		}
+
+		sendStatus();
 
 		// Ticks that are due. Paused: none. A long stall resyncs instead of catching up. The pause is checked again before every tick of
 		// the catch-up batch: a reply menu opening in one of them must stop the world at once (DIALOGUE.md 13.2), not after the batch.

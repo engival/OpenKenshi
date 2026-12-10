@@ -765,6 +765,7 @@ const CollisionModel* CollisionLibrary::model(const std::string& recordPath, boo
 		return nullptr;
 	}
 	const std::lock_guard<std::mutex> lock(modelMutex_); // a parse holds it: the first use of a file only
+	usedFiles_.insert(file->second);
 	auto cached = models_.find(file->second);
 	if (cached == models_.end())
 	{
@@ -811,6 +812,30 @@ bool CollisionLibrary::addInteriorMask(const PlacedInstance& placed, std::vector
 		}
 	}
 	return added;
+}
+
+bool CollisionLibrary::addInteriorMaskMesh(const PlacedInstance& placed, std::vector<WorldShape>& out)
+{
+	const kdata::Record* building = gameData_.find(placed.buildingID);
+	if (building == nullptr || building->type != itemTypeByName("BUILDING"))
+		return false;
+	std::vector<WorldShape> got;
+	for (const std::string& partID : selectBuildingParts(gameData_, *building, static_cast<float>(placed.x),
+		static_cast<float>(placed.z), PartStage::InteriorMask))
+	{
+		const kdata::Record* part = gameData_.find(partID);
+		bool unreadable = false;
+		if (part == nullptr || !normalisePath(part->fileOr("phs or mesh")).ends_with(".mesh"))
+			return false;
+		const CollisionModel* mesh = model(part->fileOr("phs or mesh"), unreadable);
+		if (mesh == nullptr)
+			return false;
+		placeModel(*mesh, { placed.x, placed.y, placed.z }, { placed.qw, placed.qx, placed.qy, placed.qz }, placed.scale, NavUse::Obstacle, false, got);
+	}
+	if (got.empty())
+		return false;
+	out.insert(out.end(), std::make_move_iterator(got.begin()), std::make_move_iterator(got.end()));
+	return true;
 }
 
 std::size_t CollisionLibrary::addFurniture(const PlacedInstance& building, const InteriorLayout& layout,
@@ -1261,22 +1286,93 @@ std::vector<std::array<float, 4>> interiorMaskHull(const std::vector<WorldShape>
 	return hullPlanes(mask);
 }
 
-InteriorMaskVolumes interiorMaskVolumes(const std::vector<WorldShape>& mask)
+double meshShapeNonConvexity(const WorldShape& s)
+{
+	double worst = 0;
+	for (std::size_t t = 0; t + 2 < s.indices.size(); t += 3)
+	{
+		const float* a = &s.vertices[s.indices[t] * 3];
+		const float* b = &s.vertices[s.indices[t + 1] * 3];
+		const float* c = &s.vertices[s.indices[t + 2] * 3];
+		const double u[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, w[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+		const double n[3] = { u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0] };
+		const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+		if (len < 1e-9)
+			continue;
+		double lo = 1e30, hi = -1e30;
+		for (std::size_t i = 0; i + 2 < s.vertices.size(); i += 3)
+		{
+			const double d = (n[0] * (s.vertices[i] - a[0]) + n[1] * (s.vertices[i + 1] - a[1]) + n[2] * (s.vertices[i + 2] - a[2])) / len;
+			lo = std::min(lo, d);
+			hi = std::max(hi, d);
+		}
+		worst = std::max(worst, std::min(-lo, hi));
+	}
+	return worst;
+}
+
+InteriorMaskVolumes interiorMaskVolumes(const std::vector<WorldShape>& mask, const std::vector<WorldShape>* mesh)
 {
 	InteriorMaskVolumes out;
+	if (mesh != nullptr)
+		for (const WorldShape& shape : *mesh)
+		{
+			if (shape.indices.size() < 3)
+				continue;
+			InteriorMaskMesh m;
+			m.min = { 1e30f, 1e30f, 1e30f };
+			m.max = { -1e30f, -1e30f, -1e30f };
+			for (std::uint32_t index : shape.indices)
+				for (int k = 0; k < 3; ++k)
+				{
+					const float v = shape.vertices[index * 3ull + k];
+					m.triangles.push_back(v);
+					m.min[k] = std::min(m.min[k], v);
+					m.max[k] = std::max(m.max[k], v);
+				}
+			out.meshes.push_back(std::move(m));
+		}
+	if (!out.meshes.empty())
+		return out;
 	for (const WorldShape& shape : mask)
+	{
+		if (shape.half == std::array<float, 3>{} && meshShapeNonConvexity(shape) > kMaxMaskNonConvexity)
+			continue;
 		if (auto planes = hullPlanes({ shape }); !planes.empty())
 			out.parts.push_back(std::move(planes));
+	}
 	return out;
 }
 
-bool insideInteriorMask(const InteriorMaskVolumes& volumes, const std::array<double, 3>& point, double margin)
+namespace {
+
+// The generalized winding number of the mesh's triangles about p (1 inside a closed solid whatever its winding's sign, 0 outside): Van Oosterom and
+// Strakhov's solid angle per triangle, over 4 pi.
+double windingAbout(const InteriorMaskMesh& mesh, const std::array<double, 3>& p)
 {
+	double sum = 0;
+	for (std::size_t t = 0; t + 8 < mesh.triangles.size(); t += 9)
+	{
+		const float* f = &mesh.triangles[t];
+		const double a[3] = { f[0] - p[0], f[1] - p[1], f[2] - p[2] }, b[3] = { f[3] - p[0], f[4] - p[1], f[5] - p[2] }, c[3] = { f[6] - p[0], f[7] - p[1], f[8] - p[2] };
+		const double la = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), lb = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]), lc = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+		const double det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+		const double den = la * lb * lc + (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) * lc + (b[0] * c[0] + b[1] * c[1] + b[2] * c[2]) * la + (c[0] * a[0] + c[1] * a[1] + c[2] * a[2]) * lb;
+		sum += 2 * std::atan2(det, den);
+	}
+	return std::abs(sum) / (4 * 3.14159265358979323846);
+}
+
+bool insidePoint(const InteriorMaskVolumes& volumes, const std::array<double, 3>& p)
+{
+	for (const InteriorMaskMesh& m : volumes.meshes)
+		if (p[0] >= m.min[0] && p[0] <= m.max[0] && p[1] >= m.min[1] && p[1] <= m.max[1] && p[2] >= m.min[2] && p[2] <= m.max[2] && windingAbout(m, p) > 0.5)
+			return true;
 	for (const auto& part : volumes.parts)
 	{
 		bool in = true;
 		for (const auto& pl : part)
-			if (pl[0] * point[0] + pl[1] * point[1] + pl[2] * point[2] - pl[3] > -margin)
+			if (pl[0] * p[0] + pl[1] * p[1] + pl[2] * p[2] - pl[3] > 0)
 			{
 				in = false;
 				break;
@@ -1287,9 +1383,83 @@ bool insideInteriorMask(const InteriorMaskVolumes& volumes, const std::array<dou
 	return false;
 }
 
+} // namespace
+
+bool insideInteriorMask(const InteriorMaskVolumes& volumes, const std::array<double, 3>& point, double margin)
+{
+	if (!volumes.parts.empty())
+		for (const auto& part : volumes.parts)
+		{
+			bool in = true;
+			for (const auto& pl : part)
+				if (pl[0] * point[0] + pl[1] * point[1] + pl[2] * point[2] - pl[3] > -margin)
+				{
+					in = false;
+					break;
+				}
+			if (in)
+				return true;
+		}
+	if (volumes.meshes.empty() || !insidePoint(volumes, point))
+		return false;
+	if (margin > 0)
+		for (int k = 0; k < 3; ++k)
+			for (const double d : { -margin, margin })
+			{
+				std::array<double, 3> q = point;
+				q[k] += d;
+				if (!insidePoint(volumes, q))
+					return false;
+			}
+	return true;
+}
+
+namespace {
+
+// A triangle against the mesh volumes by quarters: a piece whose corners and edge midpoints all lie outside is kept whole, all inside is dropped,
+// a mixed one splits (depth rounds), and at the last round its centroid decides.
+void cutByMesh(const InteriorMaskVolumes& volumes, const std::array<std::array<double, 3>, 3>& t, int depth, bool& entered, std::vector<std::array<double, 3>>& outside)
+{
+	const auto mid = [](const std::array<double, 3>& a, const std::array<double, 3>& b) { return std::array<double, 3>{ (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2 }; };
+	const std::array<double, 3> m01 = mid(t[0], t[1]), m12 = mid(t[1], t[2]), m20 = mid(t[2], t[0]);
+	const std::array<double, 3> centre{ (t[0][0] + t[1][0] + t[2][0]) / 3, (t[0][1] + t[1][1] + t[2][1]) / 3, (t[0][2] + t[1][2] + t[2][2]) / 3 };
+	int in = 0;
+	for (const auto* p : { &t[0], &t[1], &t[2], &m01, &m12, &m20, &centre })
+		in += insidePoint(volumes, *p);
+	if (in == 0)
+	{
+		outside.insert(outside.end(), t.begin(), t.end());
+		return;
+	}
+	entered = true;
+	if (in == 7)
+		return;
+	if (depth == 0)
+	{
+		if (!insidePoint(volumes, centre))
+			outside.insert(outside.end(), t.begin(), t.end());
+		return;
+	}
+	cutByMesh(volumes, { t[0], m01, m20 }, depth - 1, entered, outside);
+	cutByMesh(volumes, { m01, t[1], m12 }, depth - 1, entered, outside);
+	cutByMesh(volumes, { m20, m12, t[2] }, depth - 1, entered, outside);
+	cutByMesh(volumes, { m01, m12, m20 }, depth - 1, entered, outside);
+}
+
+} // namespace
+
 bool cutTriangleOutsideInteriorMask(const InteriorMaskVolumes& volumes, const std::array<std::array<double, 3>, 3>& triangle,
 	std::vector<std::array<double, 3>>& outside)
 {
+	if (!volumes.meshes.empty())
+	{
+		std::vector<std::array<double, 3>> kept;
+		bool inside = false;
+		cutByMesh(volumes, triangle, 4, inside, kept);
+		if (inside)
+			outside.insert(outside.end(), kept.begin(), kept.end());
+		return inside;
+	}
 	// part by part: what lies outside a part's planes goes on to the next part; what is left after the last is outside all
 	std::vector<std::array<double, 3>> remainder(triangle.begin(), triangle.end()), pieces;
 	bool entered = false;
