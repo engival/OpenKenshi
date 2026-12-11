@@ -11,6 +11,7 @@
 #include "kworld/coords.hpp"
 #include "kworld/gamedata.hpp"
 #include "kworld/loadorder.hpp"
+#include "build_altitude.hpp"
 #include "test_util.hpp"
 
 #include <cmath>
@@ -79,8 +80,10 @@ int main()
 		build.x = bx;
 		build.z = bz;
 		build.y = game.groundHeight(bx, bz).value_or(0.0);
+		test::require(test::settleBuildAltitude(game, build).empty(), "the order is placeable at an altitude inside the window");
 		game.enqueue(Command::buildPlace(build));
 		game.run(3);
+		test::require(test::waitStandBake(game), "the construction's zone bake landed");
 		game.saveGame(path);
 		test::require(std::filesystem::is_regular_file(sidecar), "a save with a stood player building writes the sidecar");
 		std::remove(sidecar.c_str()); // the first load of a save that never had one

@@ -139,6 +139,9 @@ enum class CommandType : std::uint8_t
 	// Order 97 build_work mode 0 (BUILDINGS_SLICE.md section 10): subject the character, object the building. A replacing order
 	// (Simulation::runBuildWork): BUILD on an unbuilt site, REPAIR on a damaged built one. Checked again when it applies; a failure drops it.
 	BuildWork = 36,
+	// Order 41 set_speed: x the game speed. It sets the decision cadences (Simulation::setGameSpeed, k16.6.633), which change the sim's state, so it is
+	// a logged command: applied from the order log, a replay or a second peer walks the same cadence at the same tick (k16.5.48).
+	SetGameSpeed = 37,
 };
 
 // A building placement (SIMLINK orders 90 build_check and 91 build_place). Rotation is W first.
@@ -280,6 +283,7 @@ struct Command
 	static Command setView(double x, double z);
 	static Command setCameraFollow(std::uint64_t session, std::uint64_t id);
 	static Command setGameOption(std::uint8_t option, bool on);
+	static Command setGameSpeed(double speed);
 	// `specs`: the creator's Specs encoded by encodeSpecs (creator.hpp), "" for n = 0. `options`: the new-game advanced
 	// options as "cod=1.5;gdm=1;ht=4" (ADVANCED_OPTIONS_STATIC.md; SIMLINK NEW_GAME's optional trailing block), "" for none.
 	static Command newGame(const std::string& startoff, const std::string& name, std::uint64_t ticket,

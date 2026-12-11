@@ -8,6 +8,7 @@
 #include "kworld/collision_area.hpp"
 #include "kworld/loadorder.hpp"
 #include "test_util.hpp"
+#include "test_env.hpp"
 
 #include <cstdio>
 #include <cstdlib>

@@ -1981,17 +1981,18 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 		const float speed = r.f32();
 		if (r.bad)
 			break;
-		simulated = false;
 		text = "speed speed=" + std::to_string(speed);
 		if (!finite(speed) || speed <= 0.0f || speed > kMaxSpeed)
 		{
 			reject = "bad_value";
 			break;
 		}
+		// The decision cadences (k16.6.633) read the speed, so it is a logged sim command (a replay applies it at the same tick, k16.5.48);
+		// the pacing (ctx_.speed) and the pause release are the session's, applied now.
+		commands.push_back(Command::setGameSpeed(speed));
 		apply = [this, speed]()
 		{
 			ctx_.speed = speed;
-			sim_.setGameSpeed(speed); // the decision cadences (k16.6.633); a load keeps it: speed is a session setting
 			if (ctx_.pausedUntilOrder)
 			{
 				ctx_.paused = false; // a --paused start ends at the client's first speed order
@@ -2306,6 +2307,8 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 			}
 		}
 		ackApplied(out, seq, next);
+		if (kind == 41)
+			writeClock(out, now); // "on change"
 		if (applyNow)
 		{
 			// No tick will run: the frames that changed go out now (the money, both inventories, TRADE, and CHAR_STATS' encumbrance,
@@ -3581,6 +3584,15 @@ void Session::writeDynamic(RecordWriter& out, std::uint64_t tick, const CombatAr
 			action = strings_.intern(3, capture->clip);
 			actionStart = capture->start;
 			actionFlags = capture->loop ? 1 : 0;
+		}
+	}
+	if (action == 0 && !lowDetail && !fighter.dead && !fighter.unconscious)
+	{
+		if (const std::optional<Simulation::CaptureAction> build = sim_.buildAction(m.id))
+		{
+			action = strings_.intern(3, build->clip);
+			actionStart = build->start;
+			actionFlags = 1;
 		}
 	}
 	if (aimTail)

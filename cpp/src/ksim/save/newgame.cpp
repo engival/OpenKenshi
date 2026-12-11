@@ -307,6 +307,11 @@ std::string checkFactionName(const std::string& name)
 	return visible ? "" : "bad_name";
 }
 
+bool menuStartReady(const StartOff& start, std::size_t members, std::size_t racesAllowed)
+{
+	return !start.places.empty() && members > 0 && racesAllowed > 0;
+}
+
 // ---- the Simulation half ----
 
 const StartCatalog* Simulation::startCatalog() const
@@ -335,8 +340,11 @@ std::vector<Simulation::StartReady> Simulation::startStatuses() const
 		for (const StartMember& member : startSquad(start))
 			status.members.push_back({member.race, member.female, member.name, static_cast<std::uint8_t>(member.editable ? 1 : 0),
 				member.character, member.armour, member.weapon});
-		if (navigation_ != nullptr)
+		if (navigation_ == nullptr)
 		{
+			// A --menu server before any world load: ready is what the later load can attempt (a place, a squad that resolves).
+			status.ready = menuStartReady(start, status.members.size(), allowed.size());
+		} else {
 			if (!terrain)
 				terrain = kworld::Heightmap::open(world_.dataDir() + "/newland/land/fullmap.tif");
 			// A streaming mesh does not hold the start's zone yet: ready when a place has a bake to load (UNSURE that it is on the mesh).

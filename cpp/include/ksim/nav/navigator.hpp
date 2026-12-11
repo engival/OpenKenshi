@@ -687,6 +687,11 @@ public:
 	// standBuildings; its stood tiles stay the shipped ones until the bake pool's result is taken by pollStood (a tick, main thread), nearest
 	// the focus first. An empty focus (the default, and after the import) bakes inline as before.
 	void setStandFocus(std::vector<kworld::ZoneCell> zones) const { standFocus_ = std::move(zones); }
+	// A runtime construction (kenshi-00zbd.39): while set, every stood zone bakes on the pool whatever its distance (nearest first), so the BUILD tick
+	// does no bake. The building is not on the mesh until pollStood patches it in. Set only around the one call.
+	void setStandAsync(bool on) const { standAsync_ = on; }
+	// Keeps the game data the pool's bake jobs read alive until the pool has joined (the pool is the last member): the Simulation hands its own.
+	void holdGameData(std::shared_ptr<const kdata::GameData> data) const { heldGameData_ = std::move(data); }
 	// Takes the finished deferred bakes and patches their zones in. Returns how many zones it patched. Main thread.
 	std::size_t pollStood() const;
 	std::size_t standPending() const noexcept { return standPending_; }
@@ -720,6 +725,7 @@ private:
 		std::vector<knav::BakedTile> tiles;
 	};
 	mutable std::vector<kworld::ZoneCell> standFocus_;
+	mutable bool standAsync_ = false;
 	mutable std::size_t standPending_ = 0, standDeferred_ = 0;
 	mutable std::mutex standMutex_;
 	mutable std::vector<StandDone> standDone_; // guarded by standMutex_
@@ -816,6 +822,7 @@ private:
 	mutable std::mutex windowsMutex_; // bakeNativeZoneFresh with cacheOptions_.shareGroundWindows: one zone at a time
 	mutable knav::GroundWindows groundWindows_;
 	mutable std::mutex bakeMemoMutex_;
+	mutable std::uint64_t bakeMemoEpoch_ = 0; // bumped (under the mutex) by every placement that purges the memo
 	mutable std::vector<std::pair<kworld::ZoneCell, std::vector<knav::BakedTile>>> bakeMemo_; // the last bakeNativeZone results
 	mutable std::map<int, std::vector<knav::BakedTile>> nativeRegions_; // openNative: the converted tiles of each region held now
 	mutable std::vector<int> nativeRecent_; // ... in use order, most recent first (the small LRU beside the resident regions)
@@ -875,6 +882,7 @@ private:
 	mutable knav::RouteSets routeSets_;
 	knav::Walker walker_;
 	knav::NavQuery query_;
+	mutable std::shared_ptr<const kdata::GameData> heldGameData_; // before pool_: destroyed after the pool's threads have joined
 	mutable std::unique_ptr<BakePool> pool_; // last: the threads stop before anything they read goes
 };
 

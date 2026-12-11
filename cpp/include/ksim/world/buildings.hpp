@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,9 @@ inline constexpr double kBuilderDamping = 0.75;
 inline constexpr unsigned kBuilderMax = 16;
 // build20 Q6: the terrain height may differ from the part's expected base by up to 40.0.
 inline constexpr double kHeightTolerance = 40.0;
+// kenshi-00zbd.34: the exe's client pulls the ghost's altitude into the headroom window [L, U] (1404d1680); an order this far outside it is a stale
+// or bad one. UNSURE: the slack is ours (float noise of the client's pull), not a shipped number.
+inline constexpr double kWindowSlack = 1.0;
 inline constexpr std::uint8_t kMaxFloor = 3;
 // A quaternion off unit length by more than this is `bad_value`.
 inline constexpr double kQuatTolerance = 0.05;
@@ -218,26 +222,41 @@ int townLevelOf(const TownCounters& counters) noexcept;
 // The level of the town the buildings `members` make: finished (built, not a ruin, not dismantled) buildings only.
 int townLevel(const kdata::GameData& data, const std::vector<const state::PlayerBuilding*>& members);
 
-// Q4: whether the ground refuses a site: any part with ground type LAND and `centreY` below kLandMinY.
-bool groundBlocked(const std::vector<int>& partGroundTypes, double centreY) noexcept;
+// Q4: whether the ground refuses one footprint part: ground type LAND and its placed box-centre world Y `centreY` below kLandMinY.
+bool groundBlocked(int groundType, double centreY) noexcept;
 // Q5: whether the slope refuses a site (every failure says "Ground needs to be more level"). The terrain normal is the cross product of the
 // footprint's two diagonals from its four corner heights, taken in the order (-a, -b), (+a, -b), (+a, +b), (-a, +b) about the centre; it is
 // refused when normal.y < kMinNormalY, or when `matchSlope` and the tilt from up exceeds `maxSlopeDeg`. With `matchSlope` false the tilt is
 // clamped to `maxSlopeDeg` instead (never refused). The slope factor is 1.0 (terrain-aligned, the exe's default).
 bool slopeBlocked(const double cornerHeights[4], double halfA, double halfB, bool matchSlope, double maxSlopeDeg) noexcept;
-// One footprint-bearing part (`affects footprint`) of a BUILDING for the headroom window: its `above ground` flag and `footprint vertical`.
+// One footprint-bearing part (`affects footprint`) of a BUILDING: the exe builds one Footprint per such part (1407e5f80), boxed by the part's own collision
+// shapes (the box in the building's frame at yaw 0, scaled), with its `above ground`, `footprint vertical` and `ground type`.
 struct HeadroomPart
 {
 	bool above = false;
 	double footprintVertical = 0.0;
+	int groundType = 0;
+	double minX = 0.0;
+	double maxX = 0.0;
+	double minY = 0.0;
+	double maxY = 0.0;
+	double minZ = 0.0;
+	double maxZ = 0.0;
 };
-// The parts of `record` that have `affects footprint`, read from the part records.
-std::vector<HeadroomPart> headroomParts(const kdata::GameData& data, const kdata::Record& record);
-// The headroom window (kenshi-l40al "Port formulas"): true when it is empty, L > U. `ground` and `plane` are the four footprint corners' terrain
-// height and the ghost-origin plane height there (the tilted placement); the terrain is floored at the sea plane 100. `scale` is the BUILDING's
-// `scale`, `tolerance` its signed `vertical position tolerance`, the fallback for the side no part limits (only when |tolerance| > 0).
-// L = max over above-ground parts of (g - p - fv*s), else max(g - p) - tol*s; U = min over below-ground parts of (g - p - fv*s), else min(g - p) + |tol|*s.
-bool headroomBlocked(const std::vector<HeadroomPart>& parts, const double ground[4], const double plane[4], double scale, double tolerance) noexcept;
+// The headroom window of the ghost's altitude (kenshi-l40al "Port formulas"): the altitude offsets A with the ghost valid are [lower, upper]; the
+// placement as ordered is A = 0. `origin` and `rot` (the three rows of the rotation matrix) place the ghost; `groundAt(x, z)` is the terrain height
+// floored at the sea plane 100 (the caller turns a missing height into its own refusal). Each part's four corners (x, z from its own box) sit at local
+// Y = footprint vertical x scale along the tilted up axis, and the ground is read under the corner there.
+// lower = max over above-ground parts' corners of (g - cornerY), else, with |tolerance| > 0, over the first part's corners lifted by `tolerance` x scale;
+// upper = min over below-ground parts' corners of (g - cornerY), else, with |tolerance| > 0, over the first part's corners lowered by |tolerance| x scale.
+struct HeadroomWindow
+{
+	double lower = -1e18;
+	double upper = 1e18;
+};
+HeadroomWindow headroomWindow(const std::vector<HeadroomPart>& parts, const double origin[3], const double rot[3][3], const std::function<double(double, double)>& groundAt, double scale, double tolerance);
+// True when the window is empty, lower > upper.
+bool headroomBlocked(const HeadroomWindow& window) noexcept;
 // Σ 0.75^k for the k-th builder, k < 16.
 double builderFactor(unsigned builders) noexcept;
 // Q6 with the skill term: w = 0.3 + 1.7 x clamp(stat, 0, 100) / 100 per builder (the Engineering stat), summed as Sum w_k x 0.75^k in the given
@@ -271,6 +290,7 @@ struct Footprint
 	double maxZ = 0.0;
 	double minY = 0.0;
 	double maxY = 0.0;
+	std::vector<HeadroomPart> parts; // the `affects footprint` parts that have collision, each boxed on its own (kenshi-00zbd.36)
 };
 inline constexpr double kNoFootprintHalf = 1.0;
 

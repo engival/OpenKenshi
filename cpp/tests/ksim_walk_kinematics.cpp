@@ -277,7 +277,7 @@ int main(int argc, char** argv)
 				double top = 0.0;
 				int ticks = 0;
 			};
-			const auto cornerRun = [&](Pt start, Pt goal, double startY, const std::vector<Pt>& vias, double vertexX, double vertexZ, bool assertThreePoints)
+			const auto cornerRun = [&](Pt start, Pt goal, double startY, const std::vector<Pt>& vias, double vertexX, double vertexZ, bool assertThreePoints, bool vertexIsWall = false)
 			{
 				Rig rig(data, gd, nav);
 				state::Fighter* mover = fighterOf(rig.sim, rig.id);
@@ -317,6 +317,8 @@ int main(int argc, char** argv)
 				double px = mover->x, pz = mover->z, prev = 0.0;
 				bool atSpeed = false;
 				std::vector<Pt> walls;
+				if (vertexIsWall)
+					walls.push_back({ vertexX, vertexZ });
 				for (int n = 0; n < 900; ++n)
 				{
 					rig.sim.tick();
@@ -340,7 +342,7 @@ int main(int argc, char** argv)
 					for (const Pt& wall : walls)
 						out.closest = std::min(out.closest, std::hypot(f.x - wall.x, f.z - wall.z));
 					if (std::getenv("WALK_TRACE") != nullptr)
-						std::cout << "t" << n << " v " << speed << " pos " << f.x << " " << f.z << " dVertex " << std::hypot(f.x - vertexX, f.z - vertexZ) << "\n";
+						std::cout << "t" << n << " v " << speed << " fwd " << f.forwardSpeed << " pos " << f.x << " " << f.z << " dVertex " << std::hypot(f.x - vertexX, f.z - vertexZ) << "\n";
 					atSpeed = atSpeed || speed > 69.0;
 					if (atSpeed && std::hypot(f.x - goalX, f.z - goalZ) > 60.0)
 					{
@@ -359,10 +361,18 @@ int main(int argc, char** argv)
 			test::require(oracle.minSpeed >= 0.4 * 70.0, "the oracle corner slowed to " + std::to_string(oracle.minSpeed) + " u/s (exe 46-94 % of run, rwh.308)");
 			test::require(oracle.closest >= 5.0, "the oracle corner's closest approach was " + std::to_string(oracle.closest) + " u (exe 5.4-7.0)");
 			test::require(oracle.worstLoss <= 200.0 * kDt + 1.0, "the oracle corner lost " + std::to_string(oracle.worstLoss) + " u/s in a tick (exe max 6.73)");
+			const CornerRun hubWest = cornerRun({ -49729.2, 4882.8 }, { -49868.6, 5181.9 }, 1519.0, {}, -49968.0, 4860.0, false);
+			std::cout << "rwh.308 corner: min " << hubWest.minSpeed << " u/s, closest " << hubWest.closest << " u, worst loss " << hubWest.worstLoss << " u/s per tick, " << hubWest.ticks << " ticks\n";
+			// The oracle's own corner (rwh.308 A -> B, the original's corridor west round the vertex (-49968, 4860)), kenshi-e9s9.42: the exe holds 5.4-7.0 u from the
+			// vertex, never loses more than 6.73 u/s a tick and keeps 74-94 % of cruise.
+			test::require(hubWest.minSpeed >= 0.4 * 70.0, "the rwh.308 corner slowed to " + std::to_string(hubWest.minSpeed) + " u/s (exe 46-94 % of run)");
+			test::require(hubWest.closest >= 5.0, "the rwh.308 corner's closest approach was " + std::to_string(hubWest.closest) + " u (exe 5.4-7.0)");
+			test::require(hubWest.worstLoss <= 200.0 * kDt + 1.0, "the rwh.308 corner lost " + std::to_string(hubWest.worstLoss) + " u/s in a tick (exe max 6.73)");
 			const CornerRun gap = cornerRun({ -50878.8, 1782.5 }, { -50558.8, 1762.5 }, 1562.0, {}, -50688.0, 1836.0, true);
 			std::cout << "gap corner: min " << gap.minSpeed << " u/s, closest " << gap.closest << " u, " << gap.ticks << " ticks\n";
 			// Pinned: no stop (the corner passes close to a wall vertex, see B above).
 			test::require(gap.minSpeed > 5.0, "the wall corner stopped the walker (" + std::to_string(gap.minSpeed) + " u/s)");
+			test::require(gap.closest >= 5.0, "the gap corner passed " + std::to_string(gap.closest) + " u from a wall vertex (exe holds 5.4)");
 		}
 
 		// ---- turn in place: drive 0 in the drive hold turns towards the heading with no translation ----

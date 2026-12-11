@@ -18,6 +18,7 @@
 #include "kworld/gamedata.hpp"
 #include "kworld/loadorder.hpp"
 
+#include "test_env.hpp"
 #include "test_util.hpp"
 #include "ksim/dev/build_paths.hpp"
 
@@ -32,11 +33,6 @@
 #include <sstream>
 #include <string>
 #include <vector>
-
-#ifdef _WIN32
-static int setenv(const char* name, const char* value, int) { return _putenv_s(name, value); }
-static int unsetenv(const char* name) { return _putenv_s(name, ""); }
-#endif
 
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined

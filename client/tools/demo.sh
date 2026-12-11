@@ -1,7 +1,7 @@
 #!/bin/bash
 # One-command SIMLINK demo: starts OpenKenshi-server, then kclient connected to it.
 # Usage: client/tools/demo.sh [--scenario newgame|duel|squad] [--port N] [--navworld DIR|none] [--ai DIR|none]
-#          [--bandits] [--scenario-file FILE.kscen] [--server-arg ARG]... [--world-nav] [--dry-run] [--build] [-- KCLIENT_ARGS...]
+#          [--bandits] [--scenario-file FILE.kscen] [--server-arg ARG]... [--world-nav] [--dry-run] [--build] [--early] [-- KCLIENT_ARGS...]
 #   --scenario    server scenario (default newgame: a new game of the Wanderer start at the Hub, fresh stats;
 #                 squad = the old test squad with the duel-log Engival next to bandits)
 #   --navworld    world bake for the streamed navmesh, opt-in; default none = no nav args: the server's runtime mesh (shipped navtiles +
@@ -14,8 +14,11 @@
 #   KENSHI_NAV_CACHE_SHARED=<dir>  every run gives the server this shared world nav cache (read-through: baked zones are read, not rebuilt
 #                 live; default $HOME/.cache/kenshi/navcache_shared, a set value wins; a missing dir is one stderr note) (kenshi-udal).
 #   --world-nav   deprecated no-op (prints a note): the server always holds the whole world's navmesh resident (ksim k16.24.26, user 2026-12-01),
-#                 so a run takes about a minute to listen-ready (~63 s warm cache) and ~5.3 GB RAM, each server its own copy. A missing
+#                 so a run holds ~5.3 GB RAM per server (each its own copy); the client opens at once and its loading box shows the progress (warm ~9 s). A missing
 #                 navmesh cache dir is an error and nothing starts (every run). --server-arg --nav-zones SET restricts it for dev (seconds).
+#   --early       start the client at the server's bind ('accepting', the loading box shows its progress) even when the client args carry --script or
+#                 --screenshot; those otherwise wait for 'listening' (game ready), as frame numbers count from a ready game. An interactive run
+#                 (no --script / --screenshot) always starts the client at once (kenshi-b29fg.8.1; user 2026-12-11).
 #   --dry-run     print the server command line and its extra environment, start nothing
 #   --port        TCP port on 127.0.0.1 (default: a free port)
 #   --build       build kclient, and OpenKenshi-server when this tree must build it, first (under flock client/build/.build.lock)
@@ -45,6 +48,7 @@ AI=none
 EXTRA=()
 WORLDNAV=0
 DRYRUN=0
+EARLY=0
 SRVENV=()	# extra environment for the server alone (KENSHI_NAV_CACHE_SHARED)
 STALL=150 OVERALL=600
 SCENFILE=
@@ -63,6 +67,7 @@ do
 		--world-nav) WORLDNAV=1; shift ;;
 		--dry-run) DRYRUN=1; shift ;;
 		--build) BUILD=1; shift ;;
+		--early) EARLY=1; shift ;;
 		--) shift; break ;;
 		-h|--help) sed -n '2,25p' "$0"; exit 0 ;;
 		*) echo "demo.sh: unknown option '$1' (kclient args go after --)" >&2; exit 2 ;;
@@ -82,7 +87,7 @@ then
 	echo "demo.sh: missing navmesh cache dir $NAVCACHE (the baked world navmesh, kenshi-k16.7.209; set KENSHI_NAV_CACHE_SHARED): nothing started" >&2
 	exit 1
 fi
-echo "world navmesh: always resident, ~1 min to start (listen-ready ~63 s warm), ~5.3 GB RAM per server"
+echo "world navmesh: always resident, ~5.3 GB RAM per server; the client opens at once and its loading box shows the server's progress"
 # Every run: the server reads the baked zones from the shared tree (read-through) and loads all of it resident, kenshi-udal.
 [ -z "$NAVCACHE" ] || SRVENV=("KENSHI_NAV_CACHE_SHARED=$NAVCACHE")
 _NAV_CACHE_DONE=1	# decided above (and noted once); launch_server's nav_cache_shared (ports.sh) must not repeat it
@@ -217,18 +222,28 @@ then
 	exit 0
 fi
 
+# When the client starts: at the server's bind ('accepting', the box shows the loading) unless its args are scripted (--script / --screenshot count
+# frames from a ready game): those wait for 'listening' unless --early. An older server without 'accepting' prints only 'listening'.
+READY='^listening '
+UP='client at the bind'
+if [ "$EARLY" = 1 ] || ! printf '%s\n' "$@" | grep -qx -e '--script' -e '--screenshot'
+then
+	READY='^(accepting|listening) '
+else
+	UP='game ready'
+fi
 for try in 1 2 3
 do
 	# from the repo root, as it is run in development
 	launch_server "$LOG" "$WANT_PORT" env -C "$ROOT" ${SRVENV[@]+"${SRVENV[@]}"} "$SERVER" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen "127.0.0.1:@PORT@" --debug-view "${SCENARGS[@]}" "${NAVARGS[@]}" ${EXTRA[@]+"${EXTRA[@]}"}
 	SPID=$SERVER_PID; PORT=$SERVER_PORT
-	echo "demo.sh: server pid $SPID (${SCENFILE:-$SCENARIO}, port $PORT, navworld $NAVWORLD, AI bake $AI), waiting for world + navmesh bake..."
-	# A cold nav cache makes the start slow (one zone's ground takes 10-100 s; kenshi-oi32): keep waiting while the server is alive and still printing.
+	echo "demo.sh: server pid $SPID (${SCENFILE:-$SCENARIO}, port $PORT, navworld $NAVWORLD, AI bake $AI), waiting for the server's bind ($UP)..."
+	# Waiting for the game ready ('listening', scripted clients): a cold nav cache makes the start slow (one zone's ground takes 10-100 s; kenshi-oi32): keep waiting while the server is alive and still printing.
 	# Any new log output (a `nav zone` or stage line) resets the stall timer (150 s: a zone's line comes only when it finishes, and one took 102 s); 600 s is the overall bound (the 63 s silent resident load fits).
 	WAIT_START=$SECONDS WAIT_PROGRESS=$SECONDS WAIT_SIZE=0 WAIT_WHY=
 	while :
 	do
-		grep -q '^listening ' "$LOG" && break
+		grep -Eq "$READY" "$LOG" && break
 		kill -0 "$SPID" 2>/dev/null || break
 		size=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
 		if [ "$size" != "$WAIT_SIZE" ]; then WAIT_SIZE=$size WAIT_PROGRESS=$SECONDS; fi
@@ -236,7 +251,7 @@ do
 		if [ $((SECONDS - WAIT_START)) -ge $OVERALL ]; then WAIT_WHY="not up after the overall bound of $OVERALL s"; break; fi
 		sleep 0.5
 	done
-	grep -q '^listening ' "$LOG" && break
+	grep -Eq "$READY" "$LOG" && break
 	if ! kill -0 "$SPID" 2>/dev/null
 	then
 		if bind_retry "$LOG" "$WANT_PORT" "$try"; then SPID=; continue; fi
@@ -250,7 +265,7 @@ do
 	exit 1
 done
 
-echo "demo.sh: server up, starting client"
+if [ "$READY" = '^listening ' ]; then echo "demo.sh: server ready, starting the client"; else echo "demo.sh: starting the client; the loading box shows the server's progress"; fi
 CSTATUS=0
 "${CLIENT_CMD[@]}" --debug --simlink "127.0.0.1:$PORT" ${CAMARGS[@]+"${CAMARGS[@]}"} "$@" || CSTATUS=$?	# --debug: the development windows and keys
 exit "$CSTATUS"

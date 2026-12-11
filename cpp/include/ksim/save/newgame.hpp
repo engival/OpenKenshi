@@ -53,6 +53,9 @@ private:
 	std::vector<StartOff> starts_;
 };
 
+// STARTS ready before any world load (no navigation yet): what the later load can attempt: a place, a squad that resolves, a race allowed.
+bool menuStartReady(const StartOff& start, std::size_t members, std::size_t racesAllowed);
+
 // What a NewGame command did when it applied (the observers hear it inside Simulation::tick). reason empty = ok.
 struct NewGameOutcome
 {

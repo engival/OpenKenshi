@@ -78,9 +78,9 @@ constexpr double kDoorReach = 12.0;
 // A sleeper arrives at its bed within this (xz) or, when the walk ended short of an unreachable bed (a storm house has no inside), after kBedSettleTicks.
 constexpr double kBedArrive = 12.0;
 constexpr std::uint64_t kBedSettleTicks = 600;
-// A real (layout) bed is reachable only when the route ends within kReach of its use node and within this of its floor (y): one whose walk
-// ends short, or on another storey, is blocked like a site with no route (OURS: the parked-in-a-doorway sleeper).
-constexpr double kFloorReach = 6.0;
+// A real (layout) bed is arrived at within kReach of a use node, or within twice the functionality's use range of the bed's origin
+// (object_node_rundown.md 3: a bed with its nodes walled in is slept in); a walk that ends short of both blocks it like a site with no route.
+constexpr double kNonPlayerRangeFactor = 2.0;
 // Shooing a stranger that does not leave: after this long (game ticks) the pair is rested for kShooRestTicks so the resident gets on with its
 // day (the trespass / crime path owns the real answer, 5.6); no layer waits for a stranger for ever.
 constexpr std::uint64_t kShooPatienceTicks = kTicksPerGameHour / 2;
@@ -604,6 +604,15 @@ void addLayoutFurniture(ResidentData& data, const World& world, flecs::world& ec
 			spec.pieces.push_back({kind, spec.yawCos * dx - spec.yawSin * dz, spec.yawSin * dx + spec.yawCos * dz, at[1],
 				spec.yawCos * fx - spec.yawSin * fz, spec.yawSin * fx + spec.yawCos * fz, piece.clip, piece.record, nodeY});
 			spec.pieces.back().piece = piece.piece;
+			if (piece.useRange > 0.0)
+			{
+				const std::array<double, 3> origin = world3(bestHand, piece.originX, piece.y, piece.originZ);
+				const double odx = origin[0] - building->cx;
+				const double odz = origin[2] - building->cz;
+				spec.pieces.back().originX = spec.yawCos * odx - spec.yawSin * odz;
+				spec.pieces.back().originZ = spec.yawSin * odx + spec.yawCos * odz;
+				spec.pieces.back().useRange = piece.useRange;
+			}
 			for (const routines::BedNode& node : piece.nodes)
 			{
 				// The same mapping as the piece itself: building-local, in the spec's frame.
@@ -2712,6 +2721,12 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 	// ---- move ----
 	const double toX = best->x;
 	const double toZ = best->z;
+	const routines::SiteEntry* const realBed = best->site.kind == routines::SiteKind::Bed && best->y && navigation_ != nullptr && residentData_ != nullptr
+		? residentData_->sites.siteAt(best->site) : nullptr;
+	const auto inUseRange = [&](double x, double z)
+	{
+		return realBed != nullptr && realBed->useRange > 0.0 && std::hypot(x - realBed->originX, z - realBed->originZ) <= kNonPlayerRangeFactor * realBed->useRange;
+	};
 	const bool atHome = goal == routines::task::StayInHome && !routines::isHomeSlot(best->site.kind) && std::hypot(f.x - anchorX, f.z - anchorZ) <= kHomeSettle;
 	if (placement)
 	{
@@ -2736,9 +2751,9 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 			} else {
 				ok = false; // off the mesh: it stays where promotion put it
 			}
-			// A real bed off the mesh (a slave cage) is blocked as the walk would block it, not slept in from the nearest polygon.
+			// A real bed neither at a node nor within use range of its origin (a slave cage) is blocked as the walk would block it.
 			if (best->site.kind == routines::SiteKind::Bed && best->y
-				&& (!ok || std::hypot(x - toX, z - toZ) > kReach || std::fabs(y - *best->y) > kFloorReach))
+				&& !((ok && std::hypot(x - toX, z - toZ) <= kReach) || inUseRange(ok ? x : f.x, ok ? z : f.z)))
 			{
 				++townStats_.blocked;
 				addBlock(r, goal, r.target, now + routines::kBlockTicks);
@@ -2790,10 +2805,10 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 		return;
 	}
 	// In the bed: arrived (or the walk ended short of a bed nobody can reach, after kBedSettleTicks) and not walking. On a navmesh a real
-	// (layout) bed is reached at its use node and floor or not at all: one the walk stalls short of is given up by the 12 h release.
+	// (layout) bed is reached at a use node or within use range of its origin or not at all: one the walk stalls short of is given up by the 12 h release.
 	// lastSleep follows the sleeper, so the moment it wakes is the last write.
 	if (bedGoal && best->site.kind == routines::SiteKind::Bed && !f.walking()
-		&& (best->y && navigation_ != nullptr ? std::hypot(f.x - toX, f.z - toZ) <= kReach && std::fabs(f.y - *best->y) <= kFloorReach
+		&& (best->y && navigation_ != nullptr ? std::hypot(f.x - toX, f.z - toZ) <= kReach || inUseRange(f.x, f.z)
 			: std::hypot(f.x - toX, f.z - toZ) <= kBedArrive || ticksSince(now, r.since) >= kBedSettleTicks))
 	{
 		if (!f.asleep)
@@ -2831,7 +2846,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 			{
 				const state::GroundPoint& end = route.points.back();
 				const bool shortOfBed = best->site.kind == routines::SiteKind::Bed && best->y && route.approach
-					&& (std::hypot(end.x - toX, end.z - toZ) > kReach || std::fabs(route.heights.back() - *best->y) > kFloorReach);
+					&& std::hypot(end.x - toX, end.z - toZ) > kReach && !inUseRange(end.x, end.z);
 				if (shortOfBed)
 				{
 					// a real bed it cannot reach: blocked below, not slept beside

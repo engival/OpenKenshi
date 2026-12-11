@@ -951,6 +951,8 @@ std::optional<BuildingNav> CollisionLibrary::addBuilding(const PlacedInstance& p
 			const std::size_t first = placedShapes.size();
 			placeModel(*shapes, { placed.x, placed.y, placed.z },
 				{ placed.qw, placed.qx, placed.qy, placed.qz }, placed.scale, use, fill, placedShapes);
+			for (std::size_t i = first; i < placedShapes.size(); ++i)
+				placedShapes[i].part = part;
 			const bool stairs = part->boolOr("is stairs", false);
 			if (part->intOr("building floor", 0) >= 1 || stairs)
 				for (std::size_t i = first; i < placedShapes.size(); ++i)

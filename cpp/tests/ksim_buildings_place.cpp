@@ -4,6 +4,7 @@
 // argv[1]: the Hub navmesh cache (`knav_bake`, ctest fixture knav_cache).
 
 #include "buildings_rig.hpp"
+#include "hub_point.hpp"
 
 #include <sstream>
 
@@ -145,7 +146,7 @@ int main(int argc, char** argv)
 			test::require(two.x == 1500.0 && two.radius == 1700.0, "the mean centre and max(dist) + 200");
 			test::require(bd::playerTownShape({{0.0, 0.0}, {100000.0, 0.0}}).radius == 20000.0 && bd::playerTownShape({}).radius == 2500.0, "radius clamps to 20000; no buildings reads 2500");
 			// Q4: only LAND parts are tested, at 98.0
-			test::require(bd::groundBlocked({1}, 97.9) && !bd::groundBlocked({1}, 98.0) && !bd::groundBlocked({0, 2}, -50.0) && bd::groundBlocked({0, 1}, 0.0) && !bd::groundBlocked({}, 0.0), "ground: LAND needs Y >= 98");
+			test::require(bd::groundBlocked(1, 97.9) && !bd::groundBlocked(1, 98.0) && !bd::groundBlocked(0, -50.0) && !bd::groundBlocked(2, -50.0) && bd::groundBlocked(1, 0.0), "ground: LAND needs Y >= 98");
 			// Q5: normal.y >= 0.2 always; with `match slope` a tilt above max slope refuses; without it the tilt is clamped
 			const double flat[4] = {5, 5, 5, 5};
 			const double mild[4] = {0, 0, 10, 10}; // tilt atan(10 / 20) = 26.6 degrees
@@ -160,37 +161,58 @@ int main(int argc, char** argv)
 
 
 		namespace bd = ksim::buildings;
-		// ---- the headroom window on planar slopes (kenshi-00zbd.3; kenshi-l40al): a Storm House, its parts' real fields ----
+		// ---- the headroom window on planar slopes (kenshi-00zbd.3, .32; kenshi-l40al): a Storm House, each part's own box ----
 		{
 			const kdata::Record* storm = gd->find("3384-TwoStorey.mod");
 			test::require(storm != nullptr, "the Storm House record 3384-TwoStorey.mod");
-			const std::vector<bd::HeadroomPart> parts = bd::headroomParts(*gd, *storm);
-			test::require(!parts.empty(), "the Storm House has parts with affects footprint");
-			const double half = r.sim.footprintHalf(*storm);
+			const std::vector<bd::HeadroomPart> parts = r.sim.footprintParts(*storm);
+			test::require(!parts.empty(), "the Storm House has parts with affects footprint and collision");
 			const double scale = storm->floatOr("scale", 1.0f);
 			const double tol = storm->floatOr("vertical position tolerance", 0.0f);
-			std::cout << "storm: parts " << parts.size() << " half " << half << " max slope " << storm->floatOr("max slope", 45.0f) << " match " << storm->boolOr("match slope", false)
-				<< " tol " << tol << "\n";
-			// A planar slope of `deg` along x; the ghost plane is tilted by min(deg, max slope) (the client's tilt, slope factor 1).
-			auto red = [&](const kdata::Record& rec, double deg, bool matchRed)
+			std::cout << "storm: parts " << parts.size() << " max slope " << storm->floatOr("max slope", 45.0f) << " match " << storm->boolOr("match slope", false) << " tol " << tol << " scale " << scale << "\n";
+			// The old reading: every part boxed by the record's union box.
+			std::vector<bd::HeadroomPart> unioned = parts;
+			for (bd::HeadroomPart& u : unioned)
 			{
-				const double slope = std::tan(deg * 3.14159265358979323846 / 180.0);
-				const double maxSlope = rec.floatOr("max slope", 45.0f);
-				const double phi = rec.boolOr("match slope", false) ? deg : std::min(deg, static_cast<double>(maxSlope));
-				const double tilt = std::tan(phi * 3.14159265358979323846 / 180.0);
-				const double xs[4] = {-half, half, half, -half};
-				double ground[4], plane[4], h[4];
-				for (int i = 0; i < 4; ++i)
+				u.minX = u.minZ = 1e9;
+				u.maxX = u.maxZ = -1e9;
+				for (const bd::HeadroomPart& p : parts)
 				{
-					ground[i] = 300.0 + slope * xs[i];
-					plane[i] = 300.0 + tilt * xs[i];
-					h[i] = ground[i];
+					u.minX = std::min(u.minX, p.minX);
+					u.maxX = std::max(u.maxX, p.maxX);
+					u.minZ = std::min(u.minZ, p.minZ);
+					u.maxZ = std::max(u.maxZ, p.maxZ);
 				}
-				const bool slopeRed = bd::slopeBlocked(h, half, half, rec.boolOr("match slope", false), maxSlope);
-				return slopeRed || (!matchRed && bd::headroomBlocked(parts, ground, plane, scale, rec.floatOr("vertical position tolerance", 0.0f)));
+			}
+			for (const bd::HeadroomPart& p : parts)
+				std::cout << "  part above " << p.above << " fv " << p.footprintVertical << " ground type " << p.groundType << " box x " << p.minX << ".." << p.maxX << " z " << p.minZ << ".." << p.maxZ << " y " << p.minY << ".." << p.maxY << "\n";
+			// A planar slope of `deg` along x; the ghost plane is tilted by min(deg, max slope) (the client's tilt, slope factor 1).
+			const auto windowOn = [&](const std::vector<bd::HeadroomPart>& boxes, const kdata::Record& rec, double deg)
+			{
+				const double rad = 3.14159265358979323846 / 180.0;
+				const double slope = std::tan(deg * rad);
+				const double phi = (rec.boolOr("match slope", false) ? deg : std::min(deg, static_cast<double>(rec.floatOr("max slope", 45.0f)))) * rad;
+				const double rot[3][3] = {{std::cos(phi), -std::sin(phi), 0.0}, {std::sin(phi), std::cos(phi), 0.0}, {0.0, 0.0, 1.0}};
+				const double origin[3] = {0.0, 300.0, 0.0};
+				return bd::headroomWindow(boxes, origin, rot, [&](double x, double) { return 300.0 + slope * x; }, rec.floatOr("scale", 1.0f), rec.floatOr("vertical position tolerance", 0.0f));
 			};
-			test::require(!red(*storm, 15.0, false) && red(*storm, 21.0, false), "Storm House: green at 15 degrees, red by 21 (the union footprint is about 245 long: tan 10 + 45 / 245 = 19.8 degrees)");
-			test::require(red(*storm, 35.0, false), "Storm House: not_level at 35 degrees");
+			const auto red = [&](const std::vector<bd::HeadroomPart>& boxes, const kdata::Record& rec, double deg) { return bd::headroomBlocked(windowOn(boxes, rec, deg)); };
+			const auto bound = [&](const std::vector<bd::HeadroomPart>& boxes)
+			{
+				double deg = 0.0;
+				while (deg < 60.0 && !red(boxes, *storm, deg))
+					deg += 0.05;
+				return deg;
+			};
+			const bd::HeadroomWindow flatWindow = windowOn(parts, *storm, 0.0);
+			const bd::HeadroomWindow flatUnion = windowOn(unioned, *storm, 0.0);
+			std::cout << "storm planar bound: per part " << bound(parts) << " deg, union box " << bound(unioned) << " deg; flat L " << flatWindow.lower << " U " << flatWindow.upper << " (union L " << flatUnion.lower << " U " << flatUnion.upper << ")\n";
+			test::require(bound(parts) > 22.0 && bound(parts) < 24.5 && bound(parts) > bound(unioned), "Storm House: the per-part boxes (23.3 degrees) bound the slope above the union box (21.8)");
+			for (const double deg : {15.0, 25.0, 35.0})
+			{
+				const bd::HeadroomWindow w = windowOn(parts, *storm, deg);
+				std::cout << "  slope " << deg << ": L " << w.lower << " U " << w.upper << "\n";
+			}
 			// max slope 9999 in the record copy: the ghost lies on the plane, green at 60 (S1 limit 78.5)
 			kdata::Record slopeless = *storm;
 			const float big = 9999.0f;
@@ -199,33 +221,248 @@ int main(int argc, char** argv)
 			std::memcpy(field.value.data(), &big, 4);
 			slopeless.floats.push_back(field);
 			test::require(slopeless.floatOr("max slope", 0.0f) == 9999.0f, "the record copy carries max slope 9999");
-			test::require(!red(slopeless, 60.0, false), "max slope 9999: green at 60 degrees");
-			test::require(red(slopeless, 80.0, false), "max slope 9999: S1 still refuses 80 degrees");
-			// match slope true: red above the max slope, whatever the window says
-			kdata::Record matching = *storm;
-			kdata::FieldBool mb;
-			mb.key = "match slope";
-			mb.value = true;
-			matching.bools.push_back(mb);
-			test::require(!red(matching, 8.0, false) && red(matching, 12.0, false), "match slope: red above max slope 10");
-			// one-sided records: the tolerance fallback decides (sign: signed tol first, -|tol| second)
-			const double g[4] = {300, 300, 300, 300};
-			const double lifted[4] = {290, 290, 290, 290}; // ground 10 above the plane
-			const double sunk[4] = {330, 330, 330, 330}; // ground 30 above the plane... plane below ground by 30 is rel 30
-			const std::vector<bd::HeadroomPart> belowOnly = {{false, -45.0}};
-			const std::vector<bd::HeadroomPart> aboveOnly = {{true, 0.0}};
-			// below-only: U = rel - fv*s = rel + 45; L = max rel - tol: rel = 10, tol 20: L = -10 <= 55 green; tol 80 and rel = 10: L = -70, still green;
-			// the fallback blocks when ground relief over the plane exceeds U + tol: rel = g - p varies over the corners
-			const double ramp[4] = {300, 300, 400, 400};
-			const double flatPlane[4] = {300, 300, 300, 300};
-			test::require(!bd::headroomBlocked(belowOnly, ramp, flatPlane, 1.0, 60.0) && bd::headroomBlocked(belowOnly, ramp, flatPlane, 1.0, 20.0),
-				"below-only: relief 100 over the plane: a tolerance of 60 passes (L = 100-60 <= U = 0+45), 20 does not");
-			test::require(bd::headroomBlocked(belowOnly, ramp, flatPlane, 1.0, 0.0) == false, "below-only: no tolerance, no fallback side: unbounded");
-			// above-only: L = rel - 0 = 100; U = min rel + |tol| = 0 + |tol|: |tol| 150 passes, 50 does not, sign dropped on the U side
-			test::require(!bd::headroomBlocked(aboveOnly, ramp, flatPlane, 1.0, -150.0) && bd::headroomBlocked(aboveOnly, ramp, flatPlane, 1.0, -50.0),
+			test::require(!red(parts, slopeless, 60.0), "max slope 9999: green at 60 degrees");
+			// one-sided records: the tolerance fallback decides (sign: signed tol first, -|tol| second); a flat origin, a ramp of ground
+			const std::vector<bd::HeadroomPart> belowOnly = {{false, -45.0, 0, -10, 10, 0, 1, -10, 10}};
+			const std::vector<bd::HeadroomPart> aboveOnly = {{true, 0.0, 0, -10, 10, 0, 1, -10, 10}};
+			const double flatRot[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+			const double zero[3] = {0.0, 300.0, 0.0};
+			const auto ramp = [](double, double z) { return z > 0.0 ? 400.0 : 300.0; }; // ground 100 above the plane on the +z corners
+			// below-only: U = min rel + 45 = 45; L = max rel - tol = 100 - tol: tol 60 passes, 20 does not
+			test::require(!bd::headroomBlocked(bd::headroomWindow(belowOnly, zero, flatRot, ramp, 1.0, 60.0)) && bd::headroomBlocked(bd::headroomWindow(belowOnly, zero, flatRot, ramp, 1.0, 20.0)),
+				"below-only: relief 100 over the plane: a tolerance of 60 passes (L = 100 - 60 <= U = 45), 20 does not");
+			test::require(!bd::headroomBlocked(bd::headroomWindow(belowOnly, zero, flatRot, ramp, 1.0, 0.0)), "below-only: no tolerance, no fallback side: unbounded");
+			// above-only: L = rel at fv 0 = 100; U = min rel + |tol| = 0 + |tol|: |tol| 150 passes, 50 does not, the sign is dropped on the U side
+			test::require(!bd::headroomBlocked(bd::headroomWindow(aboveOnly, zero, flatRot, ramp, 1.0, -150.0)) && bd::headroomBlocked(bd::headroomWindow(aboveOnly, zero, flatRot, ramp, 1.0, -50.0)),
 				"above-only: -|tol| widens the up side");
-			(void)g; (void)lifted; (void)sunk;
 			std::cout << "headroom ok\n";
+		}
+
+		// ---- a real slope, end to end (kenshi-00zbd.35, .34): a vanilla Storm House is not_level there, the same house with max slope 9999 is valid ----
+		{
+			r.unlockAll();
+			const kdata::Record* storm = gd->find("3384-TwoStorey.mod");
+			const std::vector<bd::HeadroomPart> parts = r.sim.footprintParts(*storm);
+			const std::vector<std::string> open = r.unlocked();
+			test::require(std::find(open.begin(), open.end(), storm->stringID) != open.end(), "the Storm House is unlocked with every research");
+			// The same data with `max slope` 9999 on the Storm House, in a second simulation of the same world.
+			kdata::GameData patched = *gd;
+			kdata::Record& copy = const_cast<kdata::Record&>(*patched.find(storm->stringID));
+			const float big = 9999.0f;
+			kdata::FieldFloat field;
+			field.key = "max slope";
+			std::memcpy(field.value.data(), &big, 4);
+			copy.floats.push_back(field);
+			test::require(copy.floatOr("max slope", 0.0f) == 9999.0f, "the patched record carries max slope 9999");
+			const std::shared_ptr<const kdata::GameData> patchedData = std::make_shared<const kdata::GameData>(std::move(patched));
+			std::ostringstream saved;
+			r.sim.save(saved);
+			std::istringstream in(saved.str());
+			Simulation slopeless = Simulation::restore(World::load(KENSHI_DATA), in, {}, false, nullptr, patchedData);
+			slopeless.enableCombat(data, Rig::settings());
+			slopeless.enableNavigation(nav);
+			double ux0 = 1e9, ux1 = -1e9, uz0 = 1e9, uz1 = -1e9;
+			for (const bd::HeadroomPart& p : parts)
+			{
+				ux0 = std::min(ux0, p.minX);
+				ux1 = std::max(ux1, p.maxX);
+				uz0 = std::min(uz0, p.minZ);
+				uz1 = std::max(uz1, p.maxZ);
+			}
+			const double rad = 3.14159265358979323846 / 180.0;
+			struct Ghost
+			{
+				BuildOrder order;
+				bd::HeadroomWindow window;
+				double theta = 0.0;
+				double ground = 0.0;
+			};
+			// The client's ghost at (x, z): tilted from up toward the terrain normal (the four corner heights of the union box) by at most `maxSlope`
+			// degrees, its altitude pulled into the headroom window (within the 40 u the terrain test allows).
+			const auto ghostAt = [&](double x, double z, double maxSlope) -> std::optional<Ghost>
+			{
+				double h[4];
+				const double cx[4] = {ux0, ux1, ux1, ux0};
+				const double cz[4] = {uz0, uz0, uz1, uz1};
+				for (int i = 0; i < 4; ++i)
+				{
+					const std::optional<double> g = r.sim.groundHeight(x + cx[i], z + cz[i]);
+					if (!g)
+						return std::nullopt;
+					h[i] = *g;
+				}
+				const double a = ux1 - ux0, b = uz1 - uz0;
+				const double d1[3] = {a, h[2] - h[0], b}, d2[3] = {-a, h[3] - h[1], b};
+				double n[3] = {d1[1] * d2[2] - d1[2] * d2[1], d1[2] * d2[0] - d1[0] * d2[2], d1[0] * d2[1] - d1[1] * d2[0]};
+				const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+				const double sign = n[1] < 0.0 ? -1.0 / len : 1.0 / len;
+				for (double& c : n)
+					c *= sign;
+				Ghost ghost;
+				ghost.theta = std::acos(std::min(n[1], 1.0));
+				const double tilt = std::min(ghost.theta, maxSlope * rad);
+				const double axisLen = std::hypot(n[2], n[0]);
+				BuildOrder& o = ghost.order;
+				o.record = storm->stringID;
+				o.x = x;
+				o.z = z;
+				if (axisLen > 1e-9 && tilt > 0.0)
+				{
+					o.qw = std::cos(tilt / 2.0);
+					o.qx = n[2] / axisLen * std::sin(tilt / 2.0);
+					o.qz = -n[0] / axisLen * std::sin(tilt / 2.0);
+				}
+				ghost.ground = *r.sim.groundHeight(x, z);
+				const double w = o.qw, qx = o.qx, qz = o.qz; // qy is 0: the tilt axis lies in the plane
+				const double rot[3][3] = {{1.0 - 2.0 * qz * qz, -2.0 * w * qz, 2.0 * qx * qz}, {2.0 * w * qz, 1.0 - 2.0 * (qx * qx + qz * qz), -2.0 * w * qx}, {2.0 * qx * qz, 2.0 * w * qx, 1.0 - 2.0 * qx * qx}};
+				const double origin[3] = {x, ghost.ground, z};
+				ghost.window = bd::headroomWindow(parts, origin, rot, [&](double px, double pz) { return std::max(100.0, r.sim.groundHeight(px, pz).value_or(0.0)); },
+					storm->floatOr("scale", 1.0f), storm->floatOr("vertical position tolerance", 0.0f));
+				const double lo = std::max(ghost.window.lower, -39.0), hi = std::min(ghost.window.upper, 39.0);
+				o.y = ghost.ground + (lo <= hi ? 0.5 * (lo + hi) : 0.0);
+				return ghost;
+			};
+			std::optional<Ghost> vanillaGhost, freeGhost;
+			for (double step : {1500.0, 500.0})
+			{
+				for (double z = -60000.0; z < 60000.0 && !freeGhost; z += step)
+				{
+					for (double x = -60000.0; x < 60000.0 && !freeGhost; x += step)
+					{
+						const std::optional<Ghost> v = ghostAt(x, z, storm->floatOr("max slope", 45.0f));
+						const std::optional<Ghost> f = ghostAt(x, z, 9999.0);
+						if (v && f && v->theta > 12.0 * rad && v->theta < 40.0 * rad && r.sim.checkBuildPlace(v->order) == "not_level" && slopeless.checkBuildPlace(f->order).empty())
+						{
+							vanillaGhost = v;
+							freeGhost = f;
+						}
+					}
+				}
+				if (freeGhost)
+					break;
+			}
+			test::require(freeGhost.has_value(), "a sloped spot where the vanilla Storm House is not_level and max slope 9999 is valid");
+			const BuildOrder& v = vanillaGhost->order;
+			const BuildOrder& f = freeGhost->order;
+			std::cout << "slope site " << f.x << " " << f.z << ": terrain tilt " << freeGhost->theta / rad << " deg; vanilla (tilt clamped to max slope) window L " << vanillaGhost->window.lower << " U " << vanillaGhost->window.upper
+				<< "; max slope 9999 window L " << freeGhost->window.lower << " U " << freeGhost->window.upper << "\n";
+			test::require(vanillaGhost->window.lower > vanillaGhost->window.upper, "the vanilla window is empty there (L > U)");
+			// The client's tilt follows `max slope`, so the two records send different orders for one spot; the sim judges the plane it is sent.
+			test::require(slopeless.checkBuildPlace(f).empty() && slopeless.checkBuildPlace(v) == "not_level", "max slope 9999: valid with the full-tilt order, the clamped-tilt order is still red");
+			// kenshi-00zbd.34: an order outside [L, U] by more than the slack is refused even within the terrain test's 40 u; inside it passes.
+			const bd::HeadroomWindow& w = freeGhost->window;
+			int outside = 0;
+			if (w.lower > -39.0 && w.lower < 1e17)
+			{
+				BuildOrder o = f;
+				o.y = freeGhost->ground + w.lower - 3.0;
+				test::require(slopeless.checkBuildPlace(o) == "bad_value", "an order 3 u below L: bad_value");
+				o.y = freeGhost->ground + w.lower + 0.5;
+				test::require(slopeless.checkBuildPlace(o).empty(), "an order 0.5 u above L is inside the window");
+				++outside;
+			}
+			if (w.upper < 39.0 && w.upper > -1e17)
+			{
+				BuildOrder o = f;
+				o.y = freeGhost->ground + w.upper + 3.0;
+				test::require(slopeless.checkBuildPlace(o) == "bad_value", "an order 3 u above U: bad_value");
+				++outside;
+			}
+			test::require(outside > 0, "the window has a bound inside the terrain tolerance to test against");
+			std::cout << "slope ok\n";
+		}
+
+		// ---- overlap with a doorless world building (kenshi-00zbd.40): the original's PhysX overlap covers every world building ----
+		{
+			const auto& sites = r.sim.world().buildingSites();
+			const auto& placements = r.sim.world().placements();
+			const auto doored = [&](const kworld::PlacedInstance& p)
+			{
+				return std::any_of(sites.begin(), sites.end(), [&](const BuildingSite& s) { return std::fabs(s.originX - p.x) < 1.0 && std::fabs(s.originZ - p.z) < 1.0; });
+			};
+			BuildOrder o = site;
+			bool found = false;
+			for (const kworld::PlacedInstance& p : placements)
+			{
+				if (doored(p) || std::fabs(p.x) > 55000.0 || std::fabs(p.z) > 55000.0)
+					continue;
+				const std::optional<double> y = r.sim.groundHeight(p.x, p.z);
+				if (!y)
+					continue;
+				o.x = p.x;
+				o.z = p.z;
+				o.y = *y;
+				if (r.check(o) != "overlap")
+					continue;
+				// walk east until clear: the first free spot must follow an overlapping one
+				bool clear = false;
+				for (double d = 5.0; d < 800.0 && !clear; d += 5.0)
+				{
+					BuildOrder q = o;
+					q.x += d;
+					const std::optional<double> qy = r.sim.groundHeight(q.x, q.z);
+					if (!qy)
+						break;
+					q.y = *qy;
+					if (r.check(q).empty())
+					{
+						clear = true;
+						std::cout << "doorless " << p.buildingID << " at " << p.x << " " << p.z << ": overlap at the origin, clear at +" << d << " east\n";
+					}
+				}
+				if (clear)
+				{
+					found = true;
+					break;
+				}
+			}
+			test::require(found, "a doorless world building refuses a shack on it and passes one beside it");
+			std::cout << "doorless overlap ok\n";
+		}
+
+		// ---- overlap with a wild deposit (kenshi-00zbd.46): a foliage mining node is a Building in the original ----
+		{
+			BuildOrder o = site;
+			bool found = false;
+			const kworld::ZoneCell hub = kworld::zoneCellOf(ks::kHubX, ks::kHubZ);
+			for (int cz = hub.z - 2; cz <= hub.z + 2 && !found; ++cz)
+			{
+				for (int cx = hub.x - 2; cx <= hub.x + 2 && !found; ++cx)
+				{
+					for (const ProducerSite& wild : r.sim.wildProducerSites(cx, cz))
+					{
+						if (wild.boxMaxX <= wild.boxMinX)
+							continue;
+						const double mx = 0.5 * (wild.boxMinX + wild.boxMaxX), mz = 0.5 * (wild.boxMinZ + wild.boxMaxZ);
+						const std::optional<double> y = r.sim.groundHeight(mx, mz);
+						if (!y)
+							continue;
+						o.x = mx;
+						o.z = mz;
+						o.y = *y;
+						if (r.check(o) != "overlap")
+							continue;
+						for (double d = 5.0; d < 300.0 && !found; d += 5.0)
+						{
+							BuildOrder q = o;
+							q.x += d;
+							const std::optional<double> qy = r.sim.groundHeight(q.x, q.z);
+							if (!qy)
+								break;
+							q.y = *qy;
+							if (r.check(q).empty())
+							{
+								found = true;
+								std::cout << "wild " << wild.recordSid << " at " << mx << " " << mz << ": overlap at the centre, clear at +" << d << " east\n";
+							}
+						}
+						if (found)
+							break;
+					}
+				}
+			}
+			test::require(found, "a wild deposit refuses a shack on it and passes one beside it");
+			std::cout << "wild overlap ok\n";
 		}
 
 		// ---- a character in the way, then the dry run, then the placement ----

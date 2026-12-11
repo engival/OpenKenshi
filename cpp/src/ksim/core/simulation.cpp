@@ -501,6 +501,14 @@ Command Command::setCameraFollow(std::uint64_t session, std::uint64_t id)
 	return command;
 }
 
+Command Command::setGameSpeed(double speed)
+{
+	Command command;
+	command.type = CommandType::SetGameSpeed;
+	command.x = speed;
+	return command;
+}
+
 Command Command::setGameOption(std::uint8_t option, bool on)
 {
 	Command command;
@@ -1591,6 +1599,8 @@ void Simulation::enableNavigation(std::shared_ptr<const MeshNavigator> navigatio
 {
 	pathRetries_.resetAll(); // invalidate (C57): a new navmesh zeroes every retry counter
 	navigation_ = std::move(navigation);
+	if (navigation_ != nullptr && gameData_ != nullptr)
+		navigation_->holdGameData(gameData_);
 	if (combat_ != nullptr)
 		combat_->setNavigation(navigation_);
 	syncNavCoverage(); // a streaming mesh follows the saved areas of a loaded game before anyone routes
@@ -1601,6 +1611,8 @@ void Simulation::enableNavigation(std::shared_ptr<const MeshNavigator> navigatio
 void Simulation::setGameData(std::shared_ptr<const kdata::GameData> gameData)
 {
 	gameData_ = std::move(gameData);
+	if (navigation_ != nullptr && gameData_ != nullptr)
+		navigation_->holdGameData(gameData_);
 	maybeEnableLineOfSight();
 }
 
@@ -2874,6 +2886,9 @@ void Simulation::apply(const Command& command)
 			cameraFollow_.erase(command.subject);
 		else
 			cameraFollow_[command.subject] = command.object;
+		break;
+	case CommandType::SetGameSpeed:
+		setGameSpeed(command.x);
 		break;
 	case CommandType::SetGameOption:
 		setGameOption(command.subject == 0 ? "feedAnimals" : "shareFood", command.value);

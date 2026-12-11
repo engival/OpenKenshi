@@ -14,6 +14,7 @@
 #include "kworld/coords.hpp"
 #include "kworld/gamedata.hpp"
 #include "kworld/loadorder.hpp"
+#include "build_altitude.hpp"
 #include "test_util.hpp"
 
 #include <cmath>
@@ -144,6 +145,7 @@ int main()
 			build.x = 29990.818;
 			build.z = -83488.695;
 			build.y = game.groundHeight(build.x, build.z).value_or(0.0);
+			test::require(test::settleBuildAltitude(game, build).empty(), "the order is placeable at an altitude inside the window");
 			game.enqueue(Command::buildPlace(build));
 			game.run(3);
 			std::string constructed;

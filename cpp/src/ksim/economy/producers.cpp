@@ -307,7 +307,7 @@ struct ProducerFoliage
 	}
 };
 
-const std::vector<ProducerSite>& Simulation::foliageProducers(int cellX, int cellZ)
+const std::vector<ProducerSite>& Simulation::foliageProducers(int cellX, int cellZ) const
 {
 	static const std::vector<ProducerSite> none;
 	if (producerFoliageFailed_ || gameData_ == nullptr || cellX < 0 || cellZ < 0 || cellX >= kworld::kZoneCellsPerAxis || cellZ >= kworld::kZoneCellsPerAxis)

@@ -20,6 +20,8 @@ Developer detail (flags, scripts, scenes, rendering) is in [`client/README.md`](
 | `play.sh scenario [NAME]` | A scenario fixture from `scenarios/`; no NAME lists them. |
 | `play.sh spectate [NAME]` | A player-less spectator fixture (the `spectate_*` files); no NAME lists them. |
 
+When a launcher starts a game server, the client opens at once and its loading box shows the server's progress (2.8); it does not wait for the world to load.
+
 Arguments after `--` go to the client (`play.sh fly --at Hub -- --alt 200`). Builds are not run by the launcher: if a
 program is missing it prints the command that builds it. To get the debug tools with the normal game (title and its own server), start the client with `--debug` (`OpenKenshi --debug`); `--debug` adds the tools and changes nothing else, and there is no in-game switch yet, so a restart is needed. `--fly` is the offline fly-around (no title, no server). `title` runs the plain client (no `--debug`, no direct server
 join); `fly` (with `--fly`), `game`, `scenario` and `spectate` pass `--debug`, so the development windows and keys in section 6 work

@@ -10,6 +10,7 @@
 #include "kworld/gamedata.hpp"
 #include "kworld/loadorder.hpp"
 #include "ksim/core/command.hpp"
+#include "build_altitude.hpp"
 #include "ksim/core/simulation.hpp"
 #include "ksim/nav/navigator.hpp"
 #include "ksim/net/server_progress.hpp"
@@ -17,6 +18,7 @@
 #include "ksim/net/simlink_saves.hpp"
 #include "ksim/net/simlink_scenario.hpp"
 #include "ksim/server_main.hpp"
+#include "test_env.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -305,8 +307,10 @@ int main()
 		build.x = bx;
 		build.z = bz;
 		build.y = game.groundHeight(bx, bz).value_or(0.0);
+		require(test::settleBuildAltitude(game, build).empty(), "the order is placeable at an altitude inside the window");
 		game.enqueue(Command::buildPlace(build));
 		game.run(3);
+		require(test::waitStandBake(game), "the construction's zone bake landed");
 		bool varied = false;
 		const_cast<flecs::world&>(game.world().ecs()).each([&](state::TownState& town)
 		{

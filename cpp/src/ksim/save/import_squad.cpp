@@ -333,7 +333,7 @@ bool Simulation::placeFurnitureCage(const kworld::PlacedInstance& instance)
 	return gameData_ != nullptr && world_.addFurnitureCage(*gameData_, instance);
 }
 
-Simulation::Stood Simulation::standBuildings(std::vector<kworld::PlacedInstance> placed)
+Simulation::Stood Simulation::standBuildings(std::vector<kworld::PlacedInstance> placed, bool background)
 {
 	Stood stood;
 	std::vector<kworld::PlacedInstance> added;
@@ -350,7 +350,11 @@ Simulation::Stood Simulation::standBuildings(std::vector<kworld::PlacedInstance>
 	}
 	stood.placed = added.size();
 	if (!added.empty() && navigation_ != nullptr)
+	{
+		navigation_->setStandAsync(background);
 		stood.nav = navigation_->standBuildings(added, &stood.navTiles);
+		navigation_->setStandAsync(false);
+	}
 	return stood;
 }
 

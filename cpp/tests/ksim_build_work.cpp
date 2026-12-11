@@ -78,16 +78,30 @@ int main(int argc, char** argv)
 		r.tick(2);
 		test::require(r.sim.constructionOrderCount() == 2, "both members hold a construction order");
 		bool rose = false;
+		bool medic = false; // kenshi-k16.6.900: a builder in reach plays "medic" looped from its arrival tick; none while walking
 		for (int i = 0; i < 4000 && !r.building(site)->built; ++i)
 		{
 			r.tick(1);
 			rose = rose || r.building(site)->hp > 0.0;
+			for (const std::uint64_t id : squad)
+			{
+				const std::optional<Simulation::CaptureAction> act = r.sim.buildAction(id);
+				if (act)
+				{
+					test::require(act->clip == "medic" && act->loop && act->start > 0, "the build clip is not medic, looped, from a tick");
+					test::require(std::hypot(r.fighter(id).x - at.x, r.fighter(id).z - at.z) < 45.0, "a build clip while walking");
+					medic = true;
+				}
+			}
 		}
+		test::require(medic, "no builder played the build clip");
 		test::require(rose && r.building(site)->built, "the squad did not walk to the site and build it");
 		for (const std::uint64_t id : squad)
 			test::require(std::hypot(r.fighter(id).x - at.x, r.fighter(id).z - at.z) < 45.0, "a builder stands away from the site");
 		r.tick(5);
 		test::require(r.sim.constructionOrderCount() == 0, "the orders did not end with the building");
+		for (const std::uint64_t id : squad)
+			test::require(!r.sim.buildAction(id), "the build clip outlived the order");
 
 		// a whole building: bad_target; a damaged one: REPAIR
 		test::require(r.send(97, workBody(squad, site, 0, 0)) == "bad_target", "a built, whole building: bad_target");

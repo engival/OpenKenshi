@@ -641,7 +641,20 @@ static void load_box_update()
 		fprintf(stderr, "kclient: server start failed (kind %u): %s\n", (unsigned)app.loadFail.reasonKind, app.loadFail.reason.c_str());
 	}
 	if (have && st.failed() && (!app.loadFailLatched || st.serial != app.loadFail.serial)) { app.loadFail = st; app.loadFailLatched = true; fprintf(stderr, "kclient: server start failed (kind %u): %s\n", (unsigned)st.reasonKind, st.reason.c_str()); }
-	if (have && (st.busy() || st.state == LoadStatus::kReady)) { app.loadFailLatched = false; }
+	// The link died while the server was still busy (killed or crashed before any state-5 frame, kenshi-b29fg.8.1): the box would sit on its last stage for good.
+	// Latch a failure that names the lost link and the stage it died in; it stays readable (the client is not closed by the server's death).
+	const bool linkLost = app.sim.active() && !app.sim.error().empty();
+	if (have && linkLost && st.busy() && !app.loadFailLatched)
+	{
+		app.loadFail = st;
+		app.loadFail.state = LoadStatus::kFailed;
+		app.loadFail.flags = 0;
+		app.loadFail.reasonKind = 4;
+		app.loadFail.reason = "Connection to the server lost while it was: " + (st.stage.empty() ? std::string("starting") : st.stage);
+		app.loadFailLatched = true;
+		fprintf(stderr, "kclient: server start failed (kind 4): %s\n", app.loadFail.reason.c_str());
+	}
+	if (have && !linkLost && (st.busy() || st.state == LoadStatus::kReady)) { app.loadFailLatched = false; }
 	if (have && st.state != app.loadPrevState)
 	{
 		static const char* const kNames[] = { "starting", "loading data", "menu ready", "loading game", "ready", "failed" };

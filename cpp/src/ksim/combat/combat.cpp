@@ -3775,7 +3775,38 @@ struct CombatArena::Ctx
 			while (f.portalNext == 0 && f.portals.size() > 1 && (f.portals[0].isPoint() ? f.portals[0].point == 0 : f.portals[0].side(f.x, f.z) > -4.0))
 				f.portalNext = 1;
 			const state::RoutePoint& goal = f.route.back();
-			const knav::FunnelCorner c = knav::firstCorner(f.portals, f.portalNext, f.x, f.z, goal.x, goal.z);
+			knav::FunnelCorner c = knav::firstCorner(f.portals, f.portalNext, f.x, f.z, goal.x, goal.z);
+			// Ours (kenshi-e9s9.42): the funnel is the taut line and ignores the body's radius, so a sight line that grazes a wall vertex between here and the corner (an
+			// end of a portal not yet passed, the line closer to it than the body's radius) runs the body into it (the gap corner passed 1.4 u from one; the exe holds 5.4). The
+			// nearest such vertex ahead becomes the corner, and the push below keeps the body off it.
+			if (!c.goal)
+			{
+				const double sx = c.x - f.x, sz = c.z - f.z;
+				const double sl2 = sx * sx + sz * sz;
+				double bestAlong = 2.0;
+				for (std::size_t i = f.portalNext; i < c.index && i < f.portals.size() && sl2 > 1.0e-6; ++i)
+				{
+					const state::RoutePortal& pt = f.portals[i];
+					if (pt.isPoint() || std::hypot(pt.rx - pt.lx, pt.rz - pt.lz) < 2.0 * gait.footprint) // a gap too narrow for the body to clear both ends: no vertex to keep off (the aim would swing between the two jambs)
+						continue;
+					for (int e = 0; e < 2; ++e)
+					{
+						const double ex = e == 0 ? pt.lx : pt.rx, ez = e == 0 ? pt.lz : pt.rz;
+						const double room = e == 0 ? pt.clearLeft : pt.clearRight;
+						const double t = ((ex - f.x) * sx + (ez - f.z) * sz) / sl2;
+						if (room >= gait.footprint + 5.0 || t <= 0.0 || t >= 1.0 || t >= bestAlong || t * std::sqrt(sl2) > 3.0 * gait.footprint + 6.0 || (e == 0) != c.left)
+							continue;
+						if (std::hypot(f.x + sx * t - ex, f.z + sz * t - ez) < gait.footprint - room)
+						{
+							bestAlong = t;
+							c.x = ex;
+							c.z = ez;
+							c.index = i;
+							c.left = e == 0;
+						}
+					}
+				}
+			}
 			cornerGoal = c.goal || c.index + 1 >= f.portals.size(); // the last portal is the route's end
 			cornerLegEnd = cornerGoal && f.routeMoreLegs; // a far order's leg end is a straight continuation: no gate, no arrival brake (the next leg follows)
 			cornerX = c.x;
@@ -3839,10 +3870,16 @@ struct CombatArena::Ctx
 			}
 			if (end != nullptr && (!end->isPoint() || pointSide != 0.0) && sight > 1.0e-6)
 			{
-				const double push = end->isPoint() ? std::max(0.0, gait.footprint + 5.0 - std::min(end->clearLeft, end->clearRight)) * std::min(1.0, sight / 12.0) : std::max(0.0, gait.footprint + 5.0 - (c.left ? end->clearLeft : end->clearRight));
+				double push = end->isPoint() ? std::max(0.0, gait.footprint + 5.0 - std::min(end->clearLeft, end->clearRight)) * std::min(1.0, sight / 12.0) : std::max(0.0, gait.footprint + 5.0 - (c.left ? end->clearLeft : end->clearRight));
 				const double side = end->isPoint() ? pointSide : c.left ? 1.0 : -1.0; // a left end is pushed to the right of the sight line, a right end to the left
-				const double px = side * brakeToZ / sight * push;
-				const double pz = -side * brakeToX / sight * push;
+				const double sideX = side * brakeToZ / sight;
+				const double sideZ = -side * brakeToX / sight;
+				// Ours (kenshi-e9s9.42): a point's push goes no further than the room on the outside of the corner (the body's radius off the far wall): in a narrow corridor the
+				// full r + 5 swung the aim into the opposite wall and the blocked step took the speed down to the slide.
+				if (end->isPoint() && push > 0.0)
+					push = std::min(push, n->roomAhead(c.x, end->point < f.route.size() ? f.route[end->point].y : f.y, c.z, sideX, sideZ, gait.footprint, push));
+				const double px = sideX * push;
+				const double pz = sideZ * push;
 				cornerX += px;
 				cornerZ += pz;
 				// The flip check (rwh.268 section 6): the brake's toCorner is the pushed vector unless the push cuts progress along v.
@@ -5468,6 +5505,14 @@ struct CombatArena::Ctx
 			// through it, instead of standing dead at the band and re-ramping while the target leaves (k16.6.153).
 			if (!chaseOver && f.state == CombatState::Hub && m.leadHold >= kLeadHold)
 				return;
+			// The frame a Between hands over to Approach has no steer yet: the body goes on at the movement's acceleration limit instead of standing dead from a run
+			// (rwh.323: nothing in the mover zeroes the velocity; ksim_chase_scen's overshooting chaser lost 110 u/s in one tick here).
+			if (!chaseOver && f.state == CombatState::Approach && std::fabs(f.forwardSpeed) > 0.0)
+			{
+				coast(f);
+				f.lateralSpeed = 0.0;
+				return;
+			}
 			f.forwardSpeed = 0.0;
 			f.lateralSpeed = 0.0;
 			return;
@@ -5568,14 +5613,11 @@ struct CombatArena::Ctx
 		if (leading)
 			desired = std::min(desired, m.steerSpeed);
 		// One acceleration-limited step moves the speed toward the desired one, whatever changed it (the band clamp, a facing slow-down, a route hand-off, a push):
-		// never all of it in one tick (rwh.323). Speeding up keeps the fitted 15 u/s^2 for a steer on the body; slowing down in Approach / Hub is the race's pathfind acceleration. Circle / Wait keep the fitted
-		// instant slow-down: ramping them broke ksim_siv_residents (a seated resident ended off its chair) in the full CI.
+		// never all of it in one tick (rwh.323). Speeding up keeps the fitted 15 u/s^2 for a steer on the body; slowing down is the race's pathfind acceleration in every state (rwh.323).
 		if (std::fabs(desired) > std::fabs(f.forwardSpeed))
 			f.forwardSpeed = knav::rampSpeed(f.forwardSpeed, desired, dt, leading ? gaitOf(f).acceleration : kFootworkAcceleration);
-		else if (f.state == CombatState::Approach || f.state == CombatState::Hub)
-			f.forwardSpeed = knav::rampSpeed(f.forwardSpeed, desired, dt, gaitOf(f).acceleration);
 		else
-			f.forwardSpeed = desired;
+			f.forwardSpeed = knav::rampSpeed(f.forwardSpeed, desired, dt, gaitOf(f).acceleration);
 		f.lateralSpeed = 0.0;
 		const double gx = dist > 1.0e-6 ? dx / dist * f.forwardSpeed : 0.0;
 		const double gz = dist > 1.0e-6 ? dz / dist * f.forwardSpeed : 0.0;

@@ -66,7 +66,9 @@ int main()
 	for (int dz = -1; dz <= 1; ++dz)
 		for (int dx = -1; dx <= 1; ++dx)
 			hub.push_back({ simlink::kHubZoneX + dx, simlink::kHubZoneZ + dz });
-	sim.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, hub, {}, context.gameData.get(), NativeCacheOptions{}));
+	NativeCacheOptions cache;
+	cache.worldKey = kworld::dataHash(order);
+	sim.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, hub, {}, context.gameData.get(), cache));
 	const scenario::File file = scenario::parseFile(std::string(KSIM_SCENARIOS_DIR) + "/slavers_downed.kscen");
 	const std::uint64_t firstId = sim.world().ecs().get<state::Ids>()->next;
 	const std::uint64_t kPlayer = firstId + 2;

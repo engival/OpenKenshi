@@ -12,6 +12,7 @@
 #include "kworld/coords.hpp"
 #include "kworld/gamedata.hpp"
 #include "kworld/loadorder.hpp"
+#include "build_altitude.hpp"
 #include "test_util.hpp"
 
 #include <cmath>
@@ -82,6 +83,7 @@ int main()
 		build.x = bx;
 		build.z = bz;
 		build.y = game.groundHeight(bx, bz).value_or(0.0);
+		test::require(test::settleBuildAltitude(game, build).empty(), "the order is placeable at an altitude inside the window");
 		game.enqueue(Command::buildPlace(build));
 		game.run(3);
 		game.saveGame(path);

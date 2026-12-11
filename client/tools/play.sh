@@ -46,7 +46,7 @@ play.sh: the named launch modes for kclient (the Kenshi runtime rewrite client)
   play.sh fly [--at PLACE|x,z]  the debug free camera over a place, no title screen (default: the Hub)   e.g. play.sh fly --at Squin
     --server                    with an OpenKenshi-server (demo.sh newgame): Ctrl+F5 draws its navmesh (start area only until kenshi-gm64)
                                 e.g. play.sh fly --server --at -77686,-83856
-    --world-nav                 (with --server) the whole-world navmesh resident in the server: Ctrl+F5 shows it anywhere; now a no-op: the world navmesh is always resident (~1 min start, ~5.3 GB RAM)
+    --world-nav                 (with --server) the whole-world navmesh resident in the server: Ctrl+F5 shows it anywhere; now a no-op: the world navmesh is always resident (~5.3 GB RAM; the client opens at once with the loading box)
   play.sh title [--playtest]    the title screen with its own OpenKenshi-server (New Game starts a game)       e.g. play.sh title
                                 --bead ID: pinned to the item's playtest (the item or a parent is the bead: of a playtests/*/versions.md,
                                 else an error and no run): no SCENARIOS button, the playtest's window and Notes dock up at once; notes, verdict and shots also as comments there

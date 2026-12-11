@@ -784,6 +784,7 @@ starts a different tree and never reads a neighbour's. The key is `NativeCacheOp
 a test or a tool) means no tree and no cache at all.
 
 **Shared tree (MINE, kenshi-k16.7.214).** A read-only second root (`KENSHI_NAV_CACHE_SHARED`, `NativeCacheOptions::sharedDir`) is searched for `w<recipeVersion>_<dataHash>/` (no `srcHash`): a bake from another build, compiler or machine is the same mesh while the recipe and the game data stand, so a source edit does not miss the 9 h world bake. The own tree keeps the source hash. `ksim_navcache_bake` writes its tree under that lookup name (`NativeCacheOptions::lookupName`, kenshi-k16.7.215).
+Pruning the shared root (kenshi-k16.7.605): `tools/navcache_shared_prune.sh ROOT [keep=4] [GIT_DIR]` keeps the trees of master's and ksim's recipe (read from GIT_DIR) and the newest `keep` recipe numbers, and skips a tree written in the last 6 h; cron runs it hourly on each host that keeps a shared root.
 
 **The key (MINE; the three parts you named, split between the tree and the entry).**
 - Zone bake: `zone_<x>_<z>_<zoneKey>.knav`, `zoneKey = FNV(our recomputed zone hash, the zone's interior hashes)`. The

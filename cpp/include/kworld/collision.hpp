@@ -148,6 +148,9 @@ struct WorldShape
 	// A ruin's `destroyed boundary` mesh (kenshi-k16.7.294): an outline of walls through the floor. A cutter of the interior job only (surfgen; the ground skips it, kenshi-k16.7.373), and the surface
 	// generator keeps a ruin's interior floor inside the outline it closes.
 	bool boundary = false;
+	// The BUILDING_PART record this shape came from (addBuilding's exterior and interior parts; null for doors, masks, foliage, features): the build
+	// placement tests box each `affects footprint` part on its own (kenshi-00zbd.36).
+	const kdata::Record* part = nullptr;
 };
 
 // The BUILDING fields that decide how a placement affects the navmesh.

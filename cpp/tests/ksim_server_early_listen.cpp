@@ -11,6 +11,7 @@
 #include "ksim/net/simlink_saves.hpp"
 #include "ksim/net/simlink_status.hpp"
 #include "ksim/server_main.hpp"
+#include "test_env.hpp"
 
 #include <atomic>
 #include <chrono>

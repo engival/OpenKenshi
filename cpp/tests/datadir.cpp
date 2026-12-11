@@ -10,12 +10,7 @@
 
 #include "kdata/datadir.hpp"
 #include "kdata/steamvdf.hpp"
-
-#ifdef _WIN32
-// MinGW UCRT has no POSIX setenv/unsetenv (kenshi-k16.6.487); an empty value removes the variable.
-static int setenv(const char* name, const char* value, int) { return _putenv_s(name, value); }
-static int unsetenv(const char* name) { return _putenv_s(name, ""); }
-#endif
+#include "test_env.hpp"
 
 namespace
 {

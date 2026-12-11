@@ -24,6 +24,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <sstream>
 
 namespace ksim::buildings {
@@ -373,14 +374,9 @@ int townLevel(const kdata::GameData& data, const std::vector<const state::Player
 	return townLevelOf(counters);
 }
 
-bool groundBlocked(const std::vector<int>& partGroundTypes, double centreY) noexcept
+bool groundBlocked(int groundType, double centreY) noexcept
 {
-	for (const int type : partGroundTypes)
-	{
-		if (type == kGroundTypeLand && centreY < kLandMinY)
-			return true;
-	}
-	return false;
+	return groundType == kGroundTypeLand && centreY < kLandMinY;
 }
 
 bool slopeBlocked(const double h[4], double halfA, double halfB, bool matchSlope, double maxSlopeDeg) noexcept
@@ -398,57 +394,55 @@ bool slopeBlocked(const double h[4], double halfA, double halfB, bool matchSlope
 	return matchSlope && std::acos(std::min(ny, 1.0)) * 180.0 / 3.14159265358979323846 > maxSlopeDeg;
 }
 
-std::vector<HeadroomPart> headroomParts(const kdata::GameData& data, const kdata::Record& record)
+HeadroomWindow headroomWindow(const std::vector<HeadroomPart>& parts, const double origin[3], const double rot[3][3], const std::function<double(double, double)>& groundAt, double scale, double tolerance)
 {
-	std::vector<HeadroomPart> out;
-	if (const kdata::RefCategory* parts = record.findRefs("parts"))
-	{
-		for (const kdata::RefEntry& entry : parts->entries)
-		{
-			const kdata::Record* part = entry.opaqueEntry ? nullptr : data.find(entry.targetID);
-			if (part != nullptr && part->boolOr("affects footprint", false))
-				out.push_back({part->boolOr("above ground", false), static_cast<double>(part->floatOr("footprint vertical", 0.0f))});
-		}
-	}
-	return out;
-}
-
-bool headroomBlocked(const std::vector<HeadroomPart>& parts, const double ground[4], const double plane[4], double scale, double tolerance) noexcept
-{
+	HeadroomWindow window;
 	if (parts.empty())
-		return false;
-	constexpr double kInf = 1e18;
-	double lower = -kInf; // L
-	double upper = kInf; // U
+		return window;
+	// How far the corner (x, localY, z) of a part lies below the ground under it: g - cornerY, the altitude offset that puts it on the ground.
+	const auto relief = [&](double x, double localY, double z)
+	{
+		const double wx = origin[0] + rot[0][0] * x + rot[0][1] * localY + rot[0][2] * z;
+		const double wy = origin[1] + rot[1][0] * x + rot[1][1] * localY + rot[1][2] * z;
+		const double wz = origin[2] + rot[2][0] * x + rot[2][1] * localY + rot[2][2] * z;
+		return groundAt(wx, wz) - wy;
+	};
 	bool haveAbove = false;
 	bool haveBelow = false;
-	double maxRel = -kInf;
-	double minRel = kInf;
-	for (int c = 0; c < 4; ++c)
+	for (const HeadroomPart& part : parts)
 	{
-		const double rel = std::max(100.0, ground[c]) - plane[c];
-		maxRel = std::max(maxRel, rel);
-		minRel = std::min(minRel, rel);
-		for (const HeadroomPart& part : parts)
+		const double localY = part.footprintVertical * scale;
+		for (int c = 0; c < 4; ++c)
 		{
+			const double r = relief(c == 0 || c == 3 ? part.minX : part.maxX, localY, c < 2 ? part.minZ : part.maxZ);
 			if (part.above)
-			{
-				haveAbove = true;
-				lower = std::max(lower, rel - part.footprintVertical * scale);
-			} else {
-				haveBelow = true;
-				upper = std::min(upper, rel - part.footprintVertical * scale);
-			}
+				window.lower = std::max(window.lower, r);
+			else
+				window.upper = std::min(window.upper, r);
 		}
+		haveAbove = haveAbove || part.above;
+		haveBelow = haveBelow || !part.above;
 	}
+	// The tolerance reads the first footprint only, and only for the side no part limits.
 	if (std::fabs(tolerance) > 0.0)
 	{
-		if (!haveAbove)
-			lower = maxRel - tolerance * scale;
-		if (!haveBelow)
-			upper = minRel + std::fabs(tolerance) * scale;
+		const HeadroomPart& first = parts.front();
+		for (int c = 0; c < 4; ++c)
+		{
+			const double x = c == 0 || c == 3 ? first.minX : first.maxX;
+			const double z = c < 2 ? first.minZ : first.maxZ;
+			if (!haveAbove)
+				window.lower = std::max(window.lower, relief(x, tolerance * scale, z));
+			if (!haveBelow)
+				window.upper = std::min(window.upper, relief(x, -std::fabs(tolerance) * scale, z));
+		}
 	}
-	return lower > upper;
+	return window;
+}
+
+bool headroomBlocked(const HeadroomWindow& window) noexcept
+{
+	return window.lower > window.upper;
 }
 
 double builderFactor(unsigned builders) noexcept
@@ -572,6 +566,29 @@ struct BuildingGeometry
 	std::shared_ptr<const kdata::GameData> gameData;
 	kworld::CollisionLibrary library;
 	std::map<std::string, Footprint> footprints;
+	// The world placements' collision for the build overlap test (row 9), found by cell and kept per placement (cleared when it grows past a bound).
+	static constexpr double kCell = 1024.0;
+	std::unordered_map<std::int64_t, std::vector<std::uint32_t>> cells;
+	bool cellsBuilt = false;
+	std::map<std::uint32_t, std::vector<kworld::WorldShape>> placementShapes;
+
+	static std::int64_t cellKey(double x, double z)
+	{
+		return (static_cast<std::int64_t>(std::floor(x / kCell)) << 32) ^ (static_cast<std::int64_t>(std::floor(z / kCell)) & 0xffffffffLL);
+	}
+	const std::vector<kworld::WorldShape>& shapesOf(const std::vector<kworld::PlacedInstance>& placements, std::uint32_t index)
+	{
+		const auto found = placementShapes.find(index);
+		if (found != placementShapes.end())
+			return found->second;
+		if (placementShapes.size() > 512)
+			placementShapes.clear();
+		std::vector<kworld::WorldShape> shapes;
+		kworld::CollisionCoverage coverage;
+		library.addBuilding(placements[index], shapes, coverage);
+		std::erase_if(shapes, [](const kworld::WorldShape& shape) { return shape.use == kworld::NavUse::Door || shape.foliage; });
+		return placementShapes.emplace(index, std::move(shapes)).first->second;
+	}
 
 	// The union box of the record's collision shapes at the origin, yaw 0. The instance id feeds the part roll (select_parts), so it is
 	// the record's own sid: the same footprint every time, from the record alone.
@@ -581,6 +598,7 @@ struct BuildingGeometry
 		if (found != footprints.end())
 			return found->second;
 		Footprint footprint;
+		std::vector<const kdata::Record*> partOf; // footprint.parts[i]'s record
 		kworld::PlacedInstance placed;
 		placed.instanceID = "player/" + record.stringID;
 		placed.buildingID = record.stringID;
@@ -593,9 +611,36 @@ struct BuildingGeometry
 		{
 			if (shape.use == kworld::NavUse::Door)
 				continue;
+			// Each `affects footprint` part's own box (the exe's one Footprint per such part, 1407e5f80), in the order its shapes come.
+			if (shape.part != nullptr && shape.part->boolOr("affects footprint", false))
+			{
+				std::size_t at = 0;
+				while (at < partOf.size() && partOf[at] != shape.part)
+					++at;
+				if (at == partOf.size())
+				{
+					partOf.push_back(shape.part);
+					footprint.parts.push_back({shape.part->boolOr("above ground", false), static_cast<double>(shape.part->floatOr("footprint vertical", 0.0f)), shape.part->intOr("ground type", 0),
+						shape.min[0], shape.max[0], shape.min[1], shape.max[1], shape.min[2], shape.max[2]});
+				} else {
+					HeadroomPart& box = footprint.parts[at];
+					box.minX = std::min<double>(box.minX, shape.min[0]);
+					box.maxX = std::max<double>(box.maxX, shape.max[0]);
+					box.minY = std::min<double>(box.minY, shape.min[1]);
+					box.maxY = std::max<double>(box.maxY, shape.max[1]);
+					box.minZ = std::min<double>(box.minZ, shape.min[2]);
+					box.maxZ = std::max<double>(box.maxZ, shape.max[2]);
+				}
+			}
 			if (!footprint.valid)
 			{
-				footprint = {true, shape.min[0], shape.max[0], shape.min[2], shape.max[2], shape.min[1], shape.max[1]};
+				footprint.valid = true;
+				footprint.minX = shape.min[0];
+				footprint.maxX = shape.max[0];
+				footprint.minZ = shape.min[2];
+				footprint.maxZ = shape.max[2];
+				footprint.minY = shape.min[1];
+				footprint.maxY = shape.max[1];
 				continue;
 			}
 			footprint.minX = std::min<double>(footprint.minX, shape.min[0]);
@@ -608,6 +653,83 @@ struct BuildingGeometry
 		return footprints.emplace(record.stringID, footprint).first->second;
 	}
 };
+
+namespace {
+
+// A triangle against the box |p| <= h (separating axes: 3 box faces, the triangle's normal, 9 edge cross products), touching not counted.
+bool triangleHitsBox(const double v[3][3], const double h[3]) noexcept
+{
+	for (int axis = 0; axis < 3; ++axis)
+	{
+		const double lo = std::min({v[0][axis], v[1][axis], v[2][axis]}), hi = std::max({v[0][axis], v[1][axis], v[2][axis]});
+		if (lo >= h[axis] || hi <= -h[axis])
+			return false;
+	}
+	double e[3][3];
+	for (int i = 0; i < 3; ++i)
+		for (int k = 0; k < 3; ++k)
+			e[i][k] = v[(i + 1) % 3][k] - v[i][k];
+	const double n[3] = {e[0][1] * e[1][2] - e[0][2] * e[1][1], e[0][2] * e[1][0] - e[0][0] * e[1][2], e[0][0] * e[1][1] - e[0][1] * e[1][0]};
+	const double nd = n[0] * v[0][0] + n[1] * v[0][1] + n[2] * v[0][2];
+	if (std::fabs(nd) >= std::fabs(n[0]) * h[0] + std::fabs(n[1]) * h[1] + std::fabs(n[2]) * h[2])
+		return false;
+	for (int i = 0; i < 3; ++i)
+	{
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			// axis = e_i x unit(axis)
+			const int p = (axis + 1) % 3, q = (axis + 2) % 3;
+			double a[3] = {0, 0, 0};
+			a[p] = e[i][q];
+			a[q] = -e[i][p];
+			double lo = 1e300, hi = -1e300;
+			for (int j = 0; j < 3; ++j)
+			{
+				const double d = a[0] * v[j][0] + a[1] * v[j][1] + a[2] * v[j][2];
+				lo = std::min(lo, d);
+				hi = std::max(hi, d);
+			}
+			const double r = std::fabs(a[0]) * h[0] + std::fabs(a[1]) * h[1] + std::fabs(a[2]) * h[2];
+			if (lo >= r || hi <= -r)
+				return false;
+		}
+	}
+	return true;
+}
+
+constexpr double kTouch = 0.01; // a part box flush against a wall does not overlap it
+
+// Whether any triangle of the shape enters the oriented box.
+bool shapeHitsBox(const kworld::WorldShape& shape, const Box& box) noexcept
+{
+	const double halfY = 0.5 * (box.maxY - box.minY) - kTouch;
+	const double midY = 0.5 * (box.maxY + box.minY);
+	const double h[3] = {box.halfA - kTouch, halfY, box.halfB - kTouch};
+	if (h[0] <= 0.0 || h[1] <= 0.0 || h[2] <= 0.0)
+		return false;
+	const double reach = std::hypot(box.halfA, box.halfB);
+	if (shape.max[0] < box.cx - reach || shape.min[0] > box.cx + reach || shape.max[2] < box.cz - reach || shape.min[2] > box.cz + reach
+		|| shape.max[1] <= box.minY || shape.min[1] >= box.maxY)
+		return false;
+	const auto local = [&](std::uint32_t i, double out[3])
+	{
+		const double dx = shape.vertices[3 * i] - box.cx, dz = shape.vertices[3 * i + 2] - box.cz;
+		out[0] = dx * box.ax + dz * box.az;
+		out[1] = shape.vertices[3 * i + 1] - midY;
+		out[2] = -dx * box.az + dz * box.ax;
+	};
+	double v[3][3];
+	for (std::size_t t = 0; t + 2 < shape.indices.size(); t += 3)
+	{
+		for (int k = 0; k < 3; ++k)
+			local(shape.indices[t + k], v[k]);
+		if (triangleHitsBox(v, h))
+			return true;
+	}
+	return false;
+}
+
+} // namespace
 
 namespace {
 
@@ -698,6 +820,12 @@ double Simulation::footprintHalf(const kdata::Record& record) const
 		return 0.0;
 	const Footprint& footprint = geometry->of(record);
 	return footprint.valid ? 0.5 * std::max(footprint.maxX - footprint.minX, footprint.maxZ - footprint.minZ) : 0.0;
+}
+
+std::vector<HeadroomPart> Simulation::footprintParts(const kdata::Record& record) const
+{
+	const std::shared_ptr<BuildingGeometry> geometry = buildingGeometry();
+	return geometry != nullptr ? geometry->of(record).parts : std::vector<HeadroomPart>{};
 }
 
 void Simulation::setGameSpeed(double speed) noexcept
@@ -1008,19 +1136,20 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 		if (inWay)
 			return "characters_in_way";
 	}
-	// invalid_ground (Q4): a LAND part needs the footprint centre's Y at 98 or more; ANY and WATER parts are not tested.
-	std::vector<int> groundTypes;
-	if (const kdata::RefCategory* parts = record.findRefs("parts"))
+	// invalid_ground (Q4, build_place_tests_static section 4): each LAND footprint part needs its placed box centre's world Y at 98 or more (the exe's
+	// footprint +0x60: the ghost origin plus the rotated centre of the part's own box); ANY and WATER parts are not tested.
+	const Footprint& fp = geometry->of(record);
+	const double qs = 1.0 / qNorm;
+	const double qw = order.qw * qs, qx = order.qx * qs, qy = order.qy * qs, qz = order.qz * qs;
+	const double rot[3][3] = {{1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qw * qz), 2.0 * (qx * qz + qw * qy)},
+		{2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qw * qx)},
+		{2.0 * (qx * qz - qw * qy), 2.0 * (qy * qz + qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy)}};
+	for (const HeadroomPart& part : fp.parts)
 	{
-		for (const kdata::RefEntry& entry : parts->entries)
-		{
-			const kdata::Record* part = entry.opaqueEntry ? nullptr : gameData_->find(entry.targetID);
-			if (part != nullptr)
-				groundTypes.push_back(part->intOr("ground type", 0));
-		}
+		const double cx = 0.5 * (part.minX + part.maxX), cy = 0.5 * (part.minY + part.maxY), cz = 0.5 * (part.minZ + part.maxZ);
+		if (groundBlocked(part.groundType, order.y + rot[1][0] * cx + rot[1][1] * cy + rot[1][2] * cz))
+			return "invalid_ground";
 	}
-	if (groundBlocked(groundTypes, order.y))
-		return "invalid_ground";
 	if (judge.hasHost && order.floor != judge.hostFloor)
 		return "bad_floor"; // row 14: the order's floor is not the host's floor at the site
 	// not_level (Q5): the terrain normal from the footprint's four corner heights; the slope factor is the exe's default 1.0.
@@ -1038,33 +1167,28 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 	}
 	if (slopeBlocked(corners, box.halfA, box.halfB, record.boolOr("match slope", false), record.floatOr("max slope", 45.0f)))
 		return "not_level";
-	// Headroom: the part footprints' corners (the record's union box stands in for each part's own box), the ghost plane at the order's tilt.
-	const std::vector<HeadroomPart> headParts = headroomParts(*gameData_, record);
-	const Footprint& fp = geometry->of(record);
-	if (!order.scenario && !headParts.empty() && fp.valid) // a scenario line stands an existing building, not a player ghost
+	// Headroom (kenshi-l40al): each footprint part's own corners, the ghost plane at the order's tilt. A scenario line stands an existing building, not a player ghost.
+	// A piece on a host's floor is snapped (the exe runs the window only when ghost +0x48 == 0): its altitude is the floor's, not the terrain's.
+	if (!order.scenario && !judge.hasHost && !fp.parts.empty())
 	{
-		const double qs = 1.0 / qNorm;
-		const double w = order.qw * qs, qx = order.qx * qs, qy = order.qy * qs, qz = order.qz * qs;
-		const double r0[3] = {1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - w * qz), 2.0 * (qx * qz + w * qy)};
-		const double r1[3] = {2.0 * (qx * qy + w * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - w * qx)};
-		const double r2[3] = {2.0 * (qx * qz - w * qy), 2.0 * (qy * qz + w * qx), 1.0 - 2.0 * (qx * qx + qy * qy)};
-		const double lx[4] = {fp.minX, fp.maxX, fp.maxX, fp.minX};
-		const double lz[4] = {fp.minZ, fp.minZ, fp.maxZ, fp.maxZ};
-		double ground4[4];
-		double plane4[4];
-		for (int i = 0; i < 4; ++i)
+		bool noHeight = false;
+		const double origin[3] = {order.x, order.y, order.z};
+		const HeadroomWindow window = headroomWindow(fp.parts, origin, rot, [&](double x, double z)
 		{
-			const std::optional<double> h = groundHeight(order.x + r0[0] * lx[i] + r0[2] * lz[i], order.z + r2[0] * lx[i] + r2[2] * lz[i]);
-			if (!h)
-				return "bad_value";
-			ground4[i] = *h;
-			plane4[i] = order.y + r1[0] * lx[i] + r1[2] * lz[i];
-		}
-		if (headroomBlocked(headParts, ground4, plane4, record.floatOr("scale", 1.0f), record.floatOr("vertical position tolerance", 0.0f)))
+			const std::optional<double> h = groundHeight(x, z);
+			noHeight = noHeight || !h;
+			return std::max(100.0, h.value_or(0.0));
+		}, record.floatOr("scale", 1.0f), record.floatOr("vertical position tolerance", 0.0f));
+		if (noHeight)
+			return "bad_value";
+		if (headroomBlocked(window))
 			return "not_level";
+		// The client pulls the ghost into [L, U] (altitude offset 0 is the order's y): an order outside it is not one a client sends (kenshi-00zbd.34).
+		if (window.lower > kWindowSlack || window.upper < -kWindowSlack)
+			return "bad_value";
 	}
-	// overlap: the footprint boxes of other player buildings and of the placed buildings that have doors. UNSURE: the world's other
-	// static shapes (foliage, doorless buildings) are not kept by the sim, so a site on them passes.
+	// overlap: the footprint boxes of other player buildings and of the placed buildings that have doors, then every world building's collision
+	// (below). UNSURE: foliage, rocks and map features are not tested (the findings name building collision only).
 	bool overlaps = false;
 	world_.ecs().each([&](const state::Id& otherId, const state::PlayerBuilding& other)
 	{
@@ -1079,6 +1203,86 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 	{
 		if (!overlaps && site.key != judge.hostSite)
 			overlaps = boxesOverlap(box, Box{site.cx, site.cz, site.axisX, site.axisZ, site.halfA, site.halfB, site.minY, site.maxY});
+	}
+	// The original's PhysX overlap (Footprint::vf2): each `affects footprint` part's box against every world building's collision, doorless ones
+	// included (kenshi-00zbd.40). The shapes are the collision library's, kept per placement near the footprint.
+	if (!overlaps && !order.scenario)
+	{
+		const std::vector<kworld::PlacedInstance>& placements = world_.placements();
+		if (!geometry->cellsBuilt)
+		{
+			for (std::uint32_t i = 0; i < placements.size(); ++i)
+				geometry->cells[BuildingGeometry::cellKey(placements[i].x, placements[i].z)].push_back(i);
+			geometry->cellsBuilt = true;
+		}
+		std::vector<Box> partBoxes;
+		for (const HeadroomPart& part : fp.parts)
+		{
+			const double cx = 0.5 * (part.minX + part.maxX), cz = 0.5 * (part.minZ + part.maxZ);
+			Box partBox = box;
+			partBox.cx = order.x + cx * box.ax - cz * box.az;
+			partBox.cz = order.z + cx * box.az + cz * box.ax;
+			partBox.halfA = 0.5 * (part.maxX - part.minX);
+			partBox.halfB = 0.5 * (part.maxZ - part.minZ);
+			partBox.minY = order.y + part.minY;
+			partBox.maxY = order.y + part.maxY;
+			partBoxes.push_back(partBox);
+		}
+		if (partBoxes.empty())
+			partBoxes.push_back(box);
+		const BuildingSite* host = nullptr;
+		for (const BuildingSite& site : world_.buildingSites())
+			if (site.key == judge.hostSite)
+				host = &site;
+		for (int dz = -1; dz <= 1 && !overlaps; ++dz)
+		{
+			for (int dx = -1; dx <= 1 && !overlaps; ++dx)
+			{
+				const auto found = geometry->cells.find(BuildingGeometry::cellKey(box.cx + dx * BuildingGeometry::kCell, box.cz + dz * BuildingGeometry::kCell));
+				if (found == geometry->cells.end())
+					continue;
+				for (const std::uint32_t index : found->second)
+				{
+					if (host != nullptr && host->originX == placements[index].x && host->originZ == placements[index].z)
+						continue;
+					for (const kworld::WorldShape& shape : geometry->shapesOf(placements, index))
+					{
+						for (const Box& partBox : partBoxes)
+							overlaps = overlaps || shapeHitsBox(shape, partBox);
+						if (overlaps)
+							break;
+					}
+					if (overlaps)
+						break;
+				}
+			}
+		}
+	}
+	// A wild deposit (foliage with a `building type`) is a Building in the original too: the xz bounds of its collision, as foliageProducers
+	// keeps them per zone cell (no second copy of the shapes; a cached lookup per judge call, the first call of a cell generates its foliage).
+	// The deposit's bound is one xz box with no height: tested against the union footprint, over the footprint's own height.
+	if (!overlaps && !order.scenario)
+	{
+		const double reach = box.halfA + box.halfB + 100.0; // the box's radius and a deposit's own extent
+		const kworld::ZoneCell lo = kworld::zoneCellOf(box.cx - reach, box.cz - reach), hi = kworld::zoneCellOf(box.cx + reach, box.cz + reach);
+		for (int cz = lo.z; cz <= hi.z && !overlaps; ++cz)
+		{
+			for (int cx = lo.x; cx <= hi.x && !overlaps; ++cx)
+			{
+				for (const ProducerSite& wild : foliageProducers(cx, cz))
+				{
+					if (wild.boxMaxX <= wild.boxMinX)
+						continue;
+					const Box deposit{0.5 * (wild.boxMinX + wild.boxMaxX), 0.5 * (wild.boxMinZ + wild.boxMaxZ), 1.0, 0.0,
+						0.5 * (wild.boxMaxX - wild.boxMinX), 0.5 * (wild.boxMaxZ - wild.boxMinZ), box.minY, box.maxY};
+					if (boxesOverlap(box, deposit))
+					{
+						overlaps = true;
+						break;
+					}
+				}
+			}
+		}
 	}
 	if (overlaps && !order.scenario)
 		return "overlap";
@@ -1195,8 +1399,20 @@ std::string Simulation::runBuildPlace(const BuildOrder& order, bool commit)
 		placed.qy = order.qy;
 		placed.qz = order.qz;
 		placed.ownerFaction = playerFactionSid(); // its doors are the player's (a lock order and the door menu key on the owner)
-		standBuilding(std::move(placed));
-		rebuildLineOfSight();
+		standBuilding(std::move(placed), !order.scenario); // a player's Confirm: the zone bake runs on the pool, walkable through the site until it lands; a scenario line stands at once
+		if (!order.scenario && navigation_ != nullptr && navigation_->standPending() != 0)
+		{
+			// The sight trees of the regions the footprint reaches (a 60 u margin) are rebuilt one a tick once the bake has landed (syncNavCoverage).
+			if (los_ != nullptr)
+				for (const double dx : {-60.0, 60.0})
+					for (const double dz : {-60.0, 60.0})
+					{
+						const std::int32_t region = los_->regionOf(order.x + dx, order.z + dz);
+						if (std::find(losAfterStand_.begin(), losAfterStand_.end(), region) == losAfterStand_.end())
+							losAfterStand_.push_back(region);
+					}
+		} else
+			rebuildLineOfSight();
 	}
 	return "";
 }
@@ -1655,6 +1871,8 @@ Simulation::ConstructionStep Simulation::stepConstructionTask(std::uint64_t id, 
 		}
 		return ConstructionStep::Working;
 	}
+	if (order.reached == 0)
+		order.reached = clockTick();
 	f->clearRoute();
 	f->forwardSpeed = 0.0;
 	f->lateralSpeed = 0.0;
@@ -1801,6 +2019,24 @@ bool Simulation::constructionProgress(std::uint64_t id, TaskProgressRow& row) co
 	default:
 		return false;
 	}
+}
+
+std::optional<Simulation::CaptureAction> Simulation::buildAction(std::uint64_t id) const
+{
+	const auto order = buildOrders_.find(id);
+	const state::Fighter* f = combat_ != nullptr ? combat_->find(id) : nullptr;
+	if (order == buildOrders_.end() || f == nullptr || order->second.reached == 0)
+		return std::nullopt;
+	const std::uint16_t task = order->second.task;
+	if (task != routines::task::Build && task != routines::task::AddMaterials && task != routines::task::Repair)
+		return std::nullopt;
+	const flecs::entity site = findBuilding(world_.ecs(), order->second.building);
+	const state::PlayerBuilding* b = site.is_valid() ? site.get<state::PlayerBuilding>() : nullptr;
+	if (b == nullptr || b->dismantled || std::hypot(f->x - b->x, f->z - b->z) > kConstructionReach)
+		return std::nullopt;
+	if (task != routines::task::AddMaterials && whole(*b))
+		return std::nullopt;
+	return CaptureAction{"medic", order->second.reached, true};
 }
 
 void Simulation::stepConstructionOrders(const std::function<bool(std::uint64_t, double, double)>& walk)

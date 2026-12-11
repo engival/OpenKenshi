@@ -966,8 +966,9 @@ void Simulation::stepIntruders()
 				// 67 Running: the walk to the step's position - the body before the lift, the outside point after it.
 				const double tx = take.dropSet ? take.dropX : body->x;
 				const double tz = take.dropSet ? take.dropZ : body->z;
-				// The outside walk runs (274's mode 2) and the walker lands it up to 2 footprints short of its end (the stuck-arrival rule, 4.5 u here,
-				// over kDropArrive): its own arrival (kClearArrived, reset at the install) ends the step, or the guard stood there for ever.
+				// The outside point can lie off the walkable mesh (here 4.5 u past a gate wall): the route then ends at the nearest reachable point
+				// (route.approach) and the walker arrives there, normally (within 1 u of the route's end), over kDropArrive from the point. Its own
+				// arrival (kClearArrived, reset at the install) ends the step, or the guard stood there for ever (kenshi-e9s9.43).
 				const bool walkArrived = take.dropSet && f.clearWhy == state::Fighter::kClearArrived;
 				if (!f.walking() && (take.dropSet ? (walkArrived || std::hypot(f.x - tx, f.z - tz) <= kDropArrive) : reachesCharacter(f, *body)))
 				{

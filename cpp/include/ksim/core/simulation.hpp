@@ -83,6 +83,8 @@
 
 namespace ksim {
 
+namespace buildings { struct HeadroomPart; }
+
 // Also the RNG stream numbers (rng.hpp).
 enum class Subsystem : std::size_t
 {
@@ -281,6 +283,7 @@ struct WorldRuntime
 		std::uint64_t building = 0;
 		std::uint64_t since = 0; // the tick it was given: the walk gives up after kGiveUpSeconds
 		double elapsed = 0.0; // 71's warm-up progress (0..1)
+		std::uint64_t reached = 0; // the tick the builder first stood within reach (the clip's start); derived, not saved: 0 until the step runs
 	};
 	std::map<std::uint64_t, ConstructionOrder> buildOrders_; // actor -> its construction order (RunStates::buildOrders)
 	std::map<std::uint64_t, double> buildPower_; // building -> this tick's summed builder power (Sum skillMult x 0.75^k, stepConstruction reads it)
@@ -958,6 +961,9 @@ public:
 		bool loop = false;
 	};
 	std::optional<CaptureAction> captureAction(std::uint64_t id) const;
+	// The clip of a builder at work on its site (CHAR_DYNAMIC action, kenshi-k16.6.900): "medic", looped, from the tick it reached the site (Task_Build 14034a440,
+	// Task_AddMaterialsToBuilding 140348870). Not a held or operate action. Nothing while walking, once the site is whole, or when the order ends (a stall refuses it).
+	std::optional<CaptureAction> buildAction(std::uint64_t id) const;
 	// The wild deposits (foliage meshes with a `building type` that produce) of a zone cell, generated on first use. For tests and tools.
 	const std::vector<ProducerSite>& wildProducerSites(int cellX, int cellZ) { return foliageProducers(cellX, cellZ); }
 	// The first player faction's relations (SIMLINK FACTION_RELATIONS 38, kinspect 49): one row per listed faction, case-insensitively
@@ -1273,11 +1279,15 @@ public:
 		std::size_t nav = 0; // with collision and a patch bake done
 		std::size_t navTiles = 0; // tiles replaced
 	};
-	Stood standBuilding(kworld::PlacedInstance placed) { return standBuildings({std::move(placed)}); }
+	// `background`: the zone bake runs on the bake pool and the building joins the mesh when pollStood takes it (a construction, kenshi-00zbd.39).
+	Stood standBuilding(kworld::PlacedInstance placed, bool background = false) { return standBuildings({std::move(placed)}, background); }
 	// Several at once (one zone bake per zone, not per building).
-	Stood standBuildings(std::vector<kworld::PlacedInstance> placed);
+	Stood standBuildings(std::vector<kworld::PlacedInstance> placed, bool background = false);
 	// Stands every PlayerBuilding with a `placement` the world lacks (a load: the placements are derived, the buildings are saved; kenshi-k16.7.156). Returns the count stood. `navOnly`: a new navigator over a world that already holds the placements (enableNavigation).
 	std::size_t restandBuildings(bool navOnly = false);
+	// A construction's sight rebuild waits for its zone bake to land (kenshi-00zbd.39): an unbuilt site blocks no sight and costs no tick time.
+	// Regions whose sight tree to rebuild once the zone bake has landed (one per tick: a region's hull trees cost 20-80 ms).
+	std::vector<std::int32_t> losAfterStand_;
 	// A save's own player building (import): the PlayerBuilding entity for a placement `standBuildings` stood, from its GAMESTATE_BUILDING state. Returns its Id (0 = unknown record).
 	struct ImportBuildingState
 	{
@@ -2180,7 +2190,7 @@ private:
 	std::uint64_t lastPlaced_ = 0; // the id runBuildPlace made last (0: the last BuildPlace failed); read by BuildWork building 0, never saved
 	std::uint64_t scenarioProducers_ = 0; // placeScenarioBuilding: the next scenario producer's Id offset
 	// The foliage deposits of a zone cell (cached; empty when the foliage inputs cannot be read).
-	const std::vector<ProducerSite>& foliageProducers(int cellX, int cellZ);
+	const std::vector<ProducerSite>& foliageProducers(int cellX, int cellZ) const;
 	std::shared_ptr<const producers::Book> producerBook() const;
 	// After the crime step (prospect.cpp): counts the prospect tasks; the one that reaches kTicks computes its result and tells the observers.
 	void stepProspect();
@@ -2203,6 +2213,8 @@ private:
 public:
 	// The larger half extent (xz) of the BUILDING record's collision footprint, 0 = no collision or no geometry: how far a container's side lies from its origin (kenshi-k16.7.399).
 	double footprintHalf(const kdata::Record& record) const;
+	// The record's `affects footprint` parts with collision, each boxed on its own (buildings::HeadroomPart; kenshi-00zbd.36).
+	std::vector<buildings::HeadroomPart> footprintParts(const kdata::Record& record) const;
 private:
 	// Applies a NewGame command (newgame.cpp): checks it again, builds the faction and the squad, tells the observers.
 	void runNewGame(const Command& command);
@@ -2795,8 +2807,8 @@ private:
 	mutable std::shared_ptr<const trade::Book> tradeBook_;
 	std::shared_ptr<economy::Hooks> economyHooks_; // the T4e Lua hooks: process state, never saved
 	mutable std::uint64_t tradeBookSeed_ = 0;
-	std::shared_ptr<struct ProducerFoliage> producerFoliage_;
-	bool producerFoliageFailed_ = false;
+	mutable std::shared_ptr<struct ProducerFoliage> producerFoliage_; // lazy cache, filled by the const foliageProducers
+	mutable bool producerFoliageFailed_ = false;
 	// Whether a building (key) is a skin peeler: its BUILDING_FUNCTIONALITY record named "skin peeler" (function 8, like a cage). Derived cache.
 	mutable std::map<std::uint64_t, bool> peelerSites_;
 	std::set<std::uint64_t> scenarioLockedCages_;

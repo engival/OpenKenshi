@@ -151,6 +151,44 @@ int main(int argc, char** argv)
 			}
 		}
 		test::require(ended, "the Lock order on the gate door never ended in 60 s (routes blocked " + std::to_string(sim.combat()->routesBlocked()) + ")");
+		// The field walk (kenshi-k16.6.828): from the order point 67113.33,-72102.62 with nothing interfering, the Lock must reach the door and end with
+		// event 13 success, never unreachable (the field route detours west to 67037,-72177 and used to be cut short at routeNext 5).
+		{
+			bool fin = false;
+			std::uint8_t res = 255;
+			sim.setInteractObserver([&](const InteractEvent& e)
+			{
+				if (e.kind == InteractEvent::Kind::Done && e.who == who) { fin = true; res = e.result; }
+			});
+			ecsOf(sim).each([&](const state::Id& id, state::Door& d) { if (id.value == door) d.state = 1; });
+			fighterOf(sim, who)->x = 67113.33;
+			fighterOf(sim, who)->z = -72102.62;
+			std::vector<std::uint8_t> fr;
+			ks::BinaryWriter fw(fr);
+			fw.begin(ks::kOrder);
+			fw.u32("clientSeq", seq++);
+			fw.u16("kind", 60);
+			fw.u16("n", 1);
+			fw.u64("id", who);
+			fw.u64("target", door);
+			fw.u8("action", 21);
+			fw.u8("queue", 0);
+			fw.end();
+			std::vector<std::uint8_t> rr;
+			ks::BinaryWriter rw(rr);
+			test::require(session.onFrame(ks::kOrder, fr.data() + 6, fr.size() - 6, rw), "the field-walk order kicked the client");
+			int t = 0;
+			for (; t < 1200 && !fin; ++t)
+			{
+				sim.tick();
+				if (trace && t % 20 == 0)
+				{
+					const state::Fighter* f = fighterOf(sim, who);
+					std::cout << "fw " << t / 20 << " pos " << f->x << "," << f->z << " walking " << f->walking() << " route " << f->route.size() << " next " << f->routeNext << "\n";
+				}
+			}
+			test::require(fin && res == InteractEvent::kDone, "the field walk from the order point did not end with success (ended " + std::to_string(fin) + " result " + std::to_string(int(res)) + " after " + std::to_string(t) + " ticks)");
+		}
 		// The hardened stall stop (kenshi-k16.6.824): the same walk again, but the body is put back 3 u about its start every tick, so it never
 		// stands still by the 2 u rule and never gains ground on the route. It must end with event 13 kUnreachable after 15 s (300 ticks), not hang.
 		{

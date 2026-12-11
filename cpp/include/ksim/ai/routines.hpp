@@ -731,6 +731,11 @@ struct Piece
 	double inX = 0.0;
 	double inZ = 0.0;
 	std::uint16_t piece = 0xFFFF; // LayoutPiece::index of the layout piece (the machine tail's `piece`)
+	// A bed's object origin (layout frame; `x`, `z` are a use node) and the functionality's `use range` (0: none): the original counts a
+	// use as arrived within the range of the origin (x2 for a non-player), whatever became of the nodes (object_node_rundown.md 3).
+	double originX = 0.0;
+	double originZ = 0.0;
+	double useRange = 0.0;
 };
 
 // Classifies a layout's pieces against the BUILDING records (None are dropped).
@@ -808,6 +813,9 @@ struct SiteEntry
 	double inX = 0.0;
 	double inZ = 0.0;
 	std::uint16_t piece = 0xFFFF; // the layout piece (Piece::piece); 0xFFFF for a synthetic site
+	double originX = 0.0; // a real bed's object origin, world (Piece::originX)
+	double originZ = 0.0;
+	double useRange = 0.0; // a real bed's functionality `use range` (0: none, so the node alone is the arrival)
 	double occupantX() const noexcept { return hasIn ? inX : x; }
 	double occupantZ() const noexcept { return hasIn ? inZ : z; }
 };

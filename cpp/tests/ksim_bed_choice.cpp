@@ -577,6 +577,82 @@ void putInBed(const char* bake)
 	std::cout << "106 ok\n";
 }
 
+// ---- a bed whose use nodes are off the mesh is slept in all the same (k16.6.847; object_node_rundown.md 3) ----
+// Every real bed near Heft has its nodes moved to a point off the mesh (more than the node reach from any polygon) but within twice its use
+// range of its origin: the original counts the use as arrived there, so a resident still lies down in one.
+void walledBed(const char* bake)
+{
+	Game game(bake);
+	Simulation& sim = *game.sim;
+	sim.setClockTick(tickAt(2, 1, 0));
+	game.bringPlayer(kHeftX + 900.0, sim.groundHeight(kHeftX, kHeftZ).value_or(0.0), kHeftZ + 900.0);
+	centreOn(sim, {{kHeftX, kHeftZ}});
+	const knav::Walker& walker = game.mesh->walker();
+	std::map<std::pair<std::uint64_t, std::uint16_t>, std::array<double, 2>> moved; // the index is rebuilt when a building reloads: the move is re-applied
+	std::size_t seenBuildings = 0, seenBeds = 0, seenReal = 0, noSpot = 0;
+	const auto moveBeds = [&]
+	{
+		for (const BuildingSite& building : sim.world().buildingSites())
+		{
+			if (std::hypot(building.cx - kHeftX, building.cz - kHeftZ) > 2500.0)
+				continue;
+			++seenBuildings;
+			for (std::uint16_t slot = 0; slot < 16; ++slot)
+			{
+				const routines::SiteEntry* bed = sim.routineSite({static_cast<std::uint8_t>(routines::SiteKind::Bed), building.key, slot});
+				seenBeds += bed != nullptr;
+				seenReal += bed != nullptr && !bed->synthetic && bed->hasY && bed->useRange > 0.0;
+				if (bed == nullptr || bed->synthetic || !bed->hasY || bed->useRange <= 0.0 || (moved.count({building.key, slot}) != 0 && std::hypot(bed->x - moved[{building.key, slot}][0], bed->z - moved[{building.key, slot}][1]) < 0.01))
+					continue;
+				++noSpot;
+				for (int a = 0; a < 16; ++a)
+				{
+					const double angle = 0.39269908169872414 * a;
+					const double x = bed->originX + 1.6 * bed->useRange * std::cos(angle); // inside 2 x the use range, past the node reach of the floor
+					const double z = bed->originZ + 1.6 * bed->useRange * std::sin(angle);
+					double gap = 0.0;
+					const std::optional<knav::Position> spot = walker.snap({x, bed->y, z}, 100.0, &gap);
+					if (spot && gap > 3.0 * 4.0)
+					{
+						routines::SiteEntry& edit = const_cast<routines::SiteEntry&>(*bed);
+						edit.x = x;
+						edit.z = z;
+						edit.nodes = {{x, z, bed->hasNodeY ? bed->nodeY : bed->y, bed->faceX, bed->faceZ}};
+						moved[{building.key, slot}] = {x, z};
+						--noSpot;
+						break;
+					}
+				}
+			}
+		}
+	};
+	for (int i = 0; i < 3000 && moved.empty(); ++i)
+	{
+		sim.run(1);
+		if (i % 10 == 0)
+			moveBeds();
+	}
+	test::require(!moved.empty(), "beds were moved off the mesh (buildings " + std::to_string(seenBuildings) + ", beds " + std::to_string(seenBeds)
+		+ ", real " + std::to_string(seenReal) + ", no spot " + std::to_string(noSpot) + ")");
+	std::uint64_t sleeperId = 0;
+	for (int i = 0; i < 6000 && sleeperId == 0; ++i)
+	{
+		sim.run(1);
+		if (i % 20 == 0)
+			moveBeds();
+		ecsOf(sim).each([&](const state::Id& id, const state::Routine& r)
+		{
+			const state::Fighter* f = sim.combat()->find(id.value);
+			if (sleeperId == 0 && f != nullptr && f->asleep && !f->playerControlled && r.target.kind == static_cast<std::uint8_t>(routines::SiteKind::Bed)
+				&& moved.count({r.target.object, r.target.slot}) != 0)
+				sleeperId = id.value;
+		});
+	}
+	test::require(sleeperId != 0, "a resident sleeps in a bed whose nodes are off the mesh (" + std::to_string(moved.size()) + " moved, blocked "
+		+ std::to_string(sim.townScorerStats().blocked) + ", slept " + std::to_string(sim.townScorerStats().slept) + ")");
+	std::cout << "walled bed ok (" << moved.size() << " beds moved, sleeper " << sleeperId << ")\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -589,6 +665,7 @@ int main(int argc, char** argv)
 		const std::shared_ptr<const CombatData> combat = CombatData::build(*sim.gameData(), KENSHI_DATA);
 		bedChoice(order, combat);
 		putInBed(argv[1]);
+		walledBed(argv[1]);
 		std::cout << "ksim_bed_choice: ok\n";
 		return 0;
 	} catch (const std::exception& e) {

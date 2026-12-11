@@ -796,6 +796,8 @@ std::array<double, 3> rotate(const std::array<double, 4>& q, const std::array<do
 	return {v[0] + 2 * (y * cz - z * cy), v[1] + 2 * (z * cx - x * cz), v[2] + 2 * (x * cy - y * cx)};
 }
 
+constexpr double kBedUseRange = 15.0; // the bed functionality's `use range` when the record has none (object_node_rundown.md 3)
+
 std::string functionClip(const kdata::GameData& data, const kdata::Record& building, std::string_view fallback)
 {
 	const kdata::RefCategory* functionality = building.findRefs("functionality");
@@ -813,6 +815,15 @@ std::string functionClip(const kdata::GameData& data, const kdata::Record& build
 		}
 	}
 	return std::string(fallback);
+}
+
+double functionUseRange(const kdata::GameData& data, const kdata::Record& building, double fallback)
+{
+	const kdata::RefCategory* functionality = building.findRefs("functionality");
+	for (std::size_t i = 0; functionality != nullptr && i < functionality->entries.size(); ++i)
+		if (const kdata::Record* function = data.find(functionality->entries[i].targetID); function != nullptr && function->floatOr("use range", -1.0f) > 0.0f)
+			return function->floatOr("use range", -1.0f);
+	return fallback;
 }
 
 std::array<double, 2> pieceToLayout(const LayoutPiece& piece, const std::array<double, 3>& local) noexcept
@@ -895,6 +906,9 @@ std::vector<Piece> bedPieces(const kdata::GameData& data, const Layout& layout)
 		out.push_back({SiteKind::Bed, at[0], at[1], piece->y, length > 0.0 ? face[0] / length : 0.0, length > 0.0 ? face[2] / length : 1.0,
 			functionClip(data, *record, kClipSleepInBed), record->stringID, nodeY, std::move(nodes)});
 		out.back().piece = piece->index;
+		out.back().originX = piece->x;
+		out.back().originZ = piece->z;
+		out.back().useRange = functionUseRange(data, *record, kBedUseRange);
 	}
 	return out;
 }
@@ -949,6 +963,9 @@ void SiteIndex::add(const BuildingSpec& spec)
 			site.hasNodeY = kind == SiteKind::Bed && spec.hasHeight;
 			site.nodeY = spec.originY + piece->nodeY;
 			site.piece = piece->piece;
+			site.originX = spec.cx + spec.yawCos * piece->originX + spec.yawSin * piece->originZ;
+			site.originZ = spec.cz - spec.yawSin * piece->originX + spec.yawCos * piece->originZ;
+			site.useRange = piece->useRange;
 			for (const BedNode& node : piece->nodes)
 				site.nodes.push_back({spec.cx + spec.yawCos * node.x + spec.yawSin * node.z, spec.cz - spec.yawSin * node.x + spec.yawCos * node.z,
 					spec.originY + node.y, spec.yawCos * node.faceX + spec.yawSin * node.faceZ, -spec.yawSin * node.faceX + spec.yawCos * node.faceZ});

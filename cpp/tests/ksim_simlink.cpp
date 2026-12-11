@@ -3707,6 +3707,8 @@ int main()
 		}
 
 		World live = makeWorld(order, data, gd, nav);
+		std::optional<knav::Position> servantPark; // where the direct-drive block parked the duel's servant, and after which tick: the replay does the same
+		std::uint64_t servantParkTick = 0;
 		const_cast<ksim::CombatArena*>(live.sim->combat())->find(live.duel.enemy)->faction = 9999; // the duel's factions are equal, which sensor::ally counts as allied: the servant stays a hostile observer
 		live.context.paused = true;
 		live.context.debugView = true; // the debug view is on; the loopback client is its peer (--debug-view on the server)
@@ -4165,6 +4167,37 @@ int main()
 		setSpeed(1030, 1.0f);
 		const std::uint64_t routesBeforeDrive = c.extras.routes.size();
 		const simlink::Dynamic driveFrom = c.dec.chars.at(player).cur;
+		// The duel's servant stands a few units off the drive's line. The drive and the strafe after it are the player's alone, but
+		// every body in the arena pushes (separate()): where the late stop left the player decided whether the strafer sat in the servant's reach, and
+		// then the push moved it along the heading (k16.8.57: a servant 4 u to the strafe side gives fwd -8 / lat 12 for the first steps and the same
+		// failure as the dev flake). So the servant is parked off the whole line first: the first mesh point of a ring round the start that is
+		// behind it or 60 u or more to the side. The replay repeats the move at the same tick.
+		{
+			const double hx = std::sin(1.5);
+			const double hz = std::cos(1.5);
+			std::optional<knav::Position> park;
+			for (int i = 0; i < 24 && !park; ++i)
+			{
+				const double a = i * 0.261799;
+				const double qx = driveFrom.pos[0] + std::cos(a) * 80.0;
+				const double qz = driveFrom.pos[2] + std::sin(a) * 80.0;
+				const double along = (qx - driveFrom.pos[0]) * hx + (qz - driveFrom.pos[2]) * hz;
+				const double across = std::fabs((qx - driveFrom.pos[0]) * hz - (qz - driveFrom.pos[2]) * hx);
+				const auto spot = nav->walker().snap({qx, driveFrom.pos[1], qz}, 10.0);
+				if (spot && (along < -40.0 || across > 60.0) && std::hypot(spot->x - qx, spot->z - qz) < 4.0)
+					park = spot;
+			}
+			test::require(park.has_value(), "no mesh point off the drive's line to park the servant on");
+			server.call([&]()
+			{
+				ksim::state::Fighter* servant = const_cast<ksim::CombatArena*>(live.sim->combat())->find(enemy);
+				servant->x = park->x;
+				servant->y = park->y;
+				servant->z = park->z;
+				servantParkTick = live.sim->clockTick();
+			});
+			servantPark = *park;
+		}
 		out = rawOrder(1010, 20, [&](auto& v) { put<std::uint64_t>(v, player); put<std::uint8_t>(v, 1); put<float>(v, 1.5f); });
 		c.send(out);
 		out = rawOrder(1011, 20, [&](auto& v) { put<std::uint64_t>(v, player); put<std::uint8_t>(v, 9); put<float>(v, 0.0f); });
@@ -4488,6 +4521,13 @@ int main()
 		test::require(replay.duel.player == player && replay.duel.enemy == enemy, "same ids in the replay");
 		for (std::uint64_t t = replay.sim->clockTick() + 1; t <= endTick; ++t)
 		{
+			if (servantPark && t == servantParkTick + 1)
+			{
+				ksim::state::Fighter* servant = const_cast<ksim::CombatArena*>(replay.sim->combat())->find(enemy);
+				servant->x = servantPark->x;
+				servant->y = servantPark->y;
+				servant->z = servantPark->z;
+			}
 			for (const ks::OrderLogEntry& entry : live.context.orderLog)
 			{
 				if (entry.sim && entry.tick == t)

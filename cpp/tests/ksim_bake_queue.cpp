@@ -11,6 +11,7 @@
 
 #include "test_util.hpp"
 #include "ksim/dev/build_paths.hpp"
+#include "test_env.hpp"
 
 #include <atomic>
 #include <algorithm>

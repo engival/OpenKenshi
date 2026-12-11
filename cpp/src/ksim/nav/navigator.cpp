@@ -1017,6 +1017,7 @@ public:
 				if (queued.key == key)
 				{
 					queued.priority = std::max(queued.priority, priority);
+					queued.fn = std::move(job); // the newer job carries the newer generation: a queued stand job that kept its old closure would land stale and be dropped, leaving the zone pending
 					return;
 				}
 			}
@@ -1173,14 +1174,18 @@ const MeshNavigator::NativeTileReport* MeshNavigator::nativeReport(kworld::ZoneC
 std::vector<knav::BakedTile> MeshNavigator::bakeNativeZone(kworld::ZoneCell zone) const
 {
 	constexpr std::size_t kKeptBakes = 6;
+	std::uint64_t epoch = 0;
 	{
 		const std::lock_guard<std::mutex> lock(bakeMemoMutex_);
 		for (const auto& [kept, tiles] : bakeMemo_)
 			if (kept.x == zone.x && kept.z == zone.z)
 				return tiles;
+		epoch = bakeMemoEpoch_;
 	}
 	std::vector<knav::BakedTile> tiles = bakeNativeZoneFresh(zone);
 	const std::lock_guard<std::mutex> lock(bakeMemoMutex_);
+	if (epoch != bakeMemoEpoch_)
+		return tiles; // a placement joined while this bake ran: it may predate it, so it is not kept (a second Confirm's bake would read it)
 	if (bakeMemo_.size() >= kKeptBakes)
 		bakeMemo_.erase(bakeMemo_.begin());
 	bakeMemo_.emplace_back(zone, tiles);
@@ -1290,6 +1295,7 @@ std::size_t MeshNavigator::standBuildings(const std::vector<kworld::PlacedInstan
 			// the placement changes its zone's bake and the eight around it (a gather sees the buildings one cell outside): memoized results are stale (k16.7.145)
 			const std::lock_guard<std::mutex> lock(bakeMemoMutex_);
 			std::erase_if(bakeMemo_, [&](const auto& kept) { return std::abs(kept.first.x - one.positionCell.x) <= 1 && std::abs(kept.first.z - one.positionCell.z) <= 1; });
+			++bakeMemoEpoch_;
 		}
 		{
 			const std::lock_guard<std::mutex> lock(windowsMutex_);
@@ -1333,7 +1339,8 @@ std::size_t MeshNavigator::standBuildings(const std::vector<kworld::PlacedInstan
 		if (stood.rects.empty())
 			continue;
 		const auto keyStart = std::chrono::steady_clock::now();
-		stood.key = zoneCacheKey(zone, {});
+		if (!standAsync_) // an async stand takes no key (the BUILD tick pays no gather): saveSidecar takes it
+			stood.key = zoneCacheKey(zone, {});
 		keyMs += msSince(keyStart);
 		const std::uint64_t gen = ++standGen_[index];
 		const auto saved = stood.key == 0 ? sidecar_.end() : std::find_if(sidecar_.begin(), sidecar_.end(), [&](const SidecarEntry& entry)
@@ -1347,7 +1354,7 @@ std::size_t MeshNavigator::standBuildings(const std::vector<kworld::PlacedInstan
 			std::vector<knav::BakedTile> candidates = saved->tiles;
 			stood_.push_back(std::move(stood));
 			fillStood(zone, &stood_.back(), candidates);
-		} else if (!standFocus_.empty() && ring > 1) {
+		} else if (standAsync_ || (!standFocus_.empty() && ring > 1)) {
 			stood.pending = true; // the shipped tiles serve until the pool's bake is polled in
 			stood_.push_back(std::move(stood));
 			++standPending_;
@@ -1490,9 +1497,13 @@ bool MeshNavigator::saveSidecar(const std::string& path) const
 {
 	std::error_code error;
 	std::vector<const StoodBuilding*> zones;
-	for (const StoodBuilding& stood : stood_)
+	for (StoodBuilding& stood : stood_)
+	{
+		if (stood.key == 0 && !stood.pending && !stood.tiles.empty())
+			stood.key = zoneCacheKey(stood.zone, {}); // an async stand skipped it (the save pays, the BUILD tick did not)
 		if (stood.key != 0 && !stood.tiles.empty())
 			zones.push_back(&stood);
+	}
 	if (zones.empty())
 	{
 		std::filesystem::remove(path, error); // no player building stands: no sidecar

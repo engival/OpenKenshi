@@ -21,7 +21,19 @@ namespace ksim {
 void Simulation::syncNavCoverage(bool spread)
 {
 	if (navigation_ != nullptr)
-		navigation_->pollStood(); // the deferred stood-zone bakes of a save import (kenshi-k16.24.29)
+	{
+		navigation_->pollStood(); // the deferred stood-zone bakes of a save import (kenshi-k16.24.29) and of a construction
+		if (!losAfterStand_.empty() && navigation_->standPending() == 0)
+		{
+			const std::int32_t region = losAfterStand_.back();
+			losAfterStand_.pop_back();
+			if (los_ != nullptr && los_->loaded(region))
+			{
+				los_->drop(region);
+				los_->ensure(region);
+			}
+		}
+	}
 	if (navigation_ == nullptr || !navigation_->streaming() || regions_ == nullptr)
 		return;
 	if (navigation_->resident())
