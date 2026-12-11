@@ -157,6 +157,7 @@ struct BuildOrder
 	double qz = 0.0;
 	std::uint8_t floor = 0;
 	bool stand = false; // with `scenario`: still stand it in the world as a real build does (placement, collision, nav, doors, cage sites)
+	bool checkOverlap = false; // with `scenario`: still run the overlap test (row 9), collision rows only: world building collision and wild deposits (checkBuildPlace only; ksim_progress_scen)
 	bool scenario = false; // Simulation::placeScenarioBuilding: the unlocked, town, overlap and characters-in-way tests are skipped
 };
 

@@ -344,7 +344,7 @@ void make_line(WallRun& run)
 	for (int e = 0; e < 2; e++)
 	{
 		PathNode& end = e ? run.stations.back() : run.stations.front();
-		if (!end.butt || run.stations.size() < 2) { continue; }
+		if (!end.butt || end.kind != "tower" || run.stations.size() < 2) { continue; }	// (a gate's end is square by construction: see build_wall_path())
 		const PathNode& next = e ? run.stations[run.stations.size() - 2] : run.stations[1];
 		// along the plane, as far as keeps each edge its half width from the centre line
 		double dir[2];
@@ -582,7 +582,7 @@ WallPath build_wall_path(const std::vector<WallSeg>& segs, const std::vector<Pin
 			{
 				double p[3];
 				for (int c = 0; c < 3; c++) { p[c] = entry(k)[c] + t * (exit(k)[c] - entry(k)[c]); }
-				add(p, pin->why.c_str(), true);
+				add(p, pin->why.c_str(), pin->why != "-");
 			}
 			if (k + 1 == run.segs.size())
 			{
@@ -658,27 +658,67 @@ WallPath build_wall_path(const std::vector<WallSeg>& segs, const std::vector<Pin
 				double off, side;
 				off_side(b, off, side);
 				if (!b.whole || b.passage || std::fabs(off) > kButtReach || side > kButtSide) { continue; }
-				// The game put this end where the gate stands at the wall's own height, further in than the gate's whole length (Heft: a
-				// wall arriving above the gate's awning, at its tower): it stays, cutting it back to the plane would open a gap.
-				bool there = false;
+				// The attachment point is where the gate ends at the wall's own height: the whole gate's end, or, where the gate is shorter
+				// at that height (Gate4's inset top, Heft's towers), that band's end. The end snaps to it: user rule 2026-12-11.
+				const Butt* to = &b;
+				double toOff = off;
 				for (const Butt& at : butts)
 				{
 					double o, s;
 					off_side(at, o, s);
-					there = there || (!at.whole && !at.passage && end.pos[1] >= at.yLo && end.pos[1] < at.yHi && std::fabs(o) < kButtThere && s <= kButtSide && std::fabs(off) > kButtThere);
+					// only a band of this same gate end (same plane direction, within 1.7 u of its axis: a sloped gate's bands drift): another gate's band turned the end 90 deg
+					const double axis = std::fabs(-(at.at[0] - b.at[0]) * b.normal[1] + (at.at[2] - b.at[2]) * b.normal[0]);
+					if (std::fabs(at.normal[0] * b.normal[0] + at.normal[1] * b.normal[1]) < 0.99 || axis > 1.7) { continue; }
+					if (!at.whole && !at.passage && end.pos[1] >= at.yLo && end.pos[1] < at.yHi && std::fabs(o) < kButtReach && s <= kButtSide && (to == &b || std::fabs(o) < std::fabs(toOff))) { to = &at; toOff = o; }
 				}
-				if (there) { continue; }
 				// How far the game's wall went on past the plane, into the gate: the built wall's collision goes as far (madewall.cpp), the
 				// walkway and the art stop in the plane.
 				const PathNode& before = e ? run.nodes[run.nodes.size() - 2] : run.nodes[1];
-				const double out = (end.pos[0] - before.pos[0]) * b.normal[0] + (end.pos[2] - before.pos[2]) * b.normal[1] > 0 ? 1.0 : -1.0;
-				end.buttPast = std::max(0.0, out * off);
-				end.pos[0] -= off * b.normal[0];
-				end.pos[2] -= off * b.normal[1];
+				const double out = (end.pos[0] - before.pos[0]) * to->normal[0] + (end.pos[2] - before.pos[2]) * to->normal[1] > 0 ? 1.0 : -1.0;
+				end.buttPast = std::max(0.0, out * toOff);
+				// A ramp pinned close to the end keeps it where it was along the plane (square, with its lead, not
+				// centred): centring would make an S-bend into the pin.
+				bool pinNear = false;
+				for (size_t k = 1; k < run.nodes.size() && !pinNear; k++)
+				{
+					const PathNode& q = e ? run.nodes[run.nodes.size() - 1 - k] : run.nodes[k];
+					if (plan_dist(q.pos, end.pos) > 2.5 * half) { break; }
+					pinNear = q.kind == "ramp";
+				}
+				if (pinNear)
+				{
+					end.pos[0] -= toOff * to->normal[0];
+					end.pos[2] -= toOff * to->normal[1];
+				} else {
+					end.pos[0] = to->at[0];
+					end.pos[2] = to->at[2];
+				}
 				end.kind = "gate";
 				end.butt = true;
-				end.buttNormal[0] = b.normal[0];
-				end.buttNormal[1] = b.normal[1];
+				end.buttNormal[0] = to->normal[0];
+				end.buttNormal[1] = to->normal[1];
+				const double ax = -out * to->normal[0], az = -out * to->normal[1];
+				// A free turret point within the lead (2 half widths of the end) goes: the lead stands in its place.
+				for (size_t k = 1; k + 1 < run.nodes.size();)
+				{
+					const size_t i = e ? run.nodes.size() - 1 - k : k;
+					if (run.nodes[i].kind == "-" && plan_dist(run.nodes[i].pos, end.pos) <= 2 * half) { run.nodes.erase(run.nodes.begin() + (long)i); }
+					else if (plan_dist(run.nodes[i].pos, end.pos) > 2 * half) { break; }
+					else { k++; }
+				}
+				// The run leaves square: one node on the gate's axis, a walkway's width out; never past the next fixed node (a ramp) along the
+				// axis (0.8 of the way to it), else the walkway would fan back; a free joint may lie behind the lead (it is not a point the
+				// game's line must keep).
+				const PathNode& next = e ? run.nodes[run.nodes.size() - 2] : run.nodes[1];
+				PathNode lead;
+				const double nextAlong = (next.pos[0] - end.pos[0]) * ax + (next.pos[2] - end.pos[2]) * az;
+				const double len = std::min(2 * half, 0.8 * (next.fixed ? std::min(plan_dist(end.pos, next.pos), std::max(nextAlong, 0.0)) : plan_dist(end.pos, next.pos)));
+				lead.pos[0] = end.pos[0] + len * ax;
+				lead.pos[2] = end.pos[2] + len * az;
+				lead.pos[1] = end.pos[1];
+				lead.kind = "lead";
+				if (len >= 1) { run.nodes.insert(run.nodes.begin() + (e ? (long)run.nodes.size() - 1 : 1), lead); }
+				break;
 			}
 		}
 		run.halfWidth = half;

@@ -1187,12 +1187,13 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 		if (window.lower > kWindowSlack || window.upper < -kWindowSlack)
 			return "bad_value";
 	}
-	// overlap: the footprint boxes of other player buildings and of the placed buildings that have doors, then every world building's collision
+	// overlap: the footprint boxes of other player buildings and of the placed buildings that have doors (not for a scenario order: collision only), then every world building's collision
 	// (below). UNSURE: foliage, rocks and map features are not tested (the findings name building collision only).
+	const bool testOverlap = !order.scenario || order.checkOverlap;
 	bool overlaps = false;
 	world_.ecs().each([&](const state::Id& otherId, const state::PlayerBuilding& other)
 	{
-		if (overlaps || otherId.value == judge.hostPlayer)
+		if (overlaps || order.scenario || otherId.value == judge.hostPlayer)
 			return;
 		const kdata::Record* otherRecord = gameData_->find(other.recordSid);
 		if (otherRecord == nullptr)
@@ -1201,12 +1202,12 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 	});
 	for (const BuildingSite& site : world_.buildingSites())
 	{
-		if (!overlaps && site.key != judge.hostSite)
+		if (!overlaps && !order.scenario && site.key != judge.hostSite)
 			overlaps = boxesOverlap(box, Box{site.cx, site.cz, site.axisX, site.axisZ, site.halfA, site.halfB, site.minY, site.maxY});
 	}
 	// The original's PhysX overlap (Footprint::vf2): each `affects footprint` part's box against every world building's collision, doorless ones
 	// included (kenshi-00zbd.40). The shapes are the collision library's, kept per placement near the footprint.
-	if (!overlaps && !order.scenario)
+	if (!overlaps && testOverlap)
 	{
 		const std::vector<kworld::PlacedInstance>& placements = world_.placements();
 		if (!geometry->cellsBuilt)
@@ -1261,7 +1262,7 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 	// A wild deposit (foliage with a `building type`) is a Building in the original too: the xz bounds of its collision, as foliageProducers
 	// keeps them per zone cell (no second copy of the shapes; a cached lookup per judge call, the first call of a cell generates its foliage).
 	// The deposit's bound is one xz box with no height: tested against the union footprint, over the footprint's own height.
-	if (!overlaps && !order.scenario)
+	if (!overlaps && testOverlap)
 	{
 		const double reach = box.halfA + box.halfB + 100.0; // the box's radius and a deposit's own extent
 		const kworld::ZoneCell lo = kworld::zoneCellOf(box.cx - reach, box.cz - reach), hi = kworld::zoneCellOf(box.cx + reach, box.cz + reach);
@@ -1284,7 +1285,7 @@ std::string Simulation::judgeBuild(const BuildOrder& order, BuildJudge& judge) c
 			}
 		}
 	}
-	if (overlaps && !order.scenario)
+	if (overlaps && testOverlap)
 		return "overlap";
 	return "";
 }

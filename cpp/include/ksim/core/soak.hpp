@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <iosfwd>
 
 namespace ksim {
@@ -32,6 +33,8 @@ struct SoakOptions
 	std::ostream* factionCsv = nullptr;
 	//   playerCsv: one row per (hour, member of a PlayerSquad), squad then member order (kSoakPlayerCsvHeader, the oracle's player.csv).
 	std::ostream* playerCsv = nullptr;
+	// Called at the start of every game-hour (a test's watchdog pet). Empty = off.
+	std::function<void()> onHour;
 };
 
 // Column names. deaths_offscreen_fight and deaths_bled_out count the bodies by CorpseDecay::cause (2 token fight, k16.6.46; 1 bled out off-screen,

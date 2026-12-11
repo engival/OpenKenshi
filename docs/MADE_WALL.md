@@ -38,7 +38,8 @@ The second rule, found on the way and independent of walls: **nothing from outsi
   tiny little extra that covers 'knee height' along the outer wall... and I would make it even with the first mesh, so you don't
   create any weird overhangs that navgen needs to deal with."
 - 2026-12-08: a turret never moves for the wall's sake (posts move); ramps and turrets keep their height; the number of light
-  mounts stays the game's. Makeshift Wall (level 1) and Swamp Fence are fences, not walkable: not rebuilt, left as placed.
+  mounts stays the game's. **Turrets replaced 2026-12-11:** "We accepted that turrets will NOT match 1:1 with the original
+  spots": the turret follows the wall, never the wall the turret (`WALL_GATE_ENDS.md` step 2). Makeshift Wall (level 1) and Swamp Fence are fences, not walkable: not rebuilt, left as placed.
 - 2026-12-08: a wall end that stops at a house is run on into the house by the smallest turn that takes its whole end face in,
   never across a door.
 - 2026-12-08, interiors: "Any outside building that tries to exist inside 'interrior space', should get chopped up and culled. No
@@ -115,7 +116,8 @@ generator's output does not: three cases were found, each fixed where the strip 
 
 At Heft the gate tower top (`46,16/433-Newwworld-INGAME`) the user saw walkable in the trial is not walkable now: with the true
 heights the wall's box stands 0.12 u over it (in the trial 0.05 u under) and removes it beside the strip's end. No rule was added
-either way; for the user to see (kenshi-ffmi.98).
+either way. Not walkable, as in the original: the shipped navworld has no polygon at the tower top's height over its footprint; the user agrees
+(2026-12-11, kenshi-ffmi.98).
 
 **Tests** (dev, branch `helper/made-wall`): `kworld_made_wall` new. `knav_cutover` passes with one check re-keyed: at the three
 Heft "stair" spots the one layer is now the strip (1413.85), where the stair's own top was over 1414.4; stair top and strip are
@@ -196,9 +198,20 @@ bent is subdivided uniformly; needed only at corners). The collision boxes are u
   dismantles or a faction change replaces: the made wall is one object, and what a partly destroyed wall is has no answer
   (kenshi-ffmi.94). Level 0 (Swamp Fence) and level 5 (player-built only) were never run.
 - A wall is generated in every process the first time a gather comes near it; nothing is cached (kenshi-ffmi.95).
-- Four run ends that meet their gate or turret very obliquely still fold the strip, 387 u2 in all (kenshi-ffmi.108); balcony floors
+- A run end at a gate snaps to the gate's attachment point (the whole gate's end, or the band's end where the gate is shorter at
+  the wall's height: Gate4's inset top) and leaves square: one lead-out node on the gate's axis, 2 x halfWidth out (at most 0.8
+  of the way to the next node), an ordinary corner after it; the plane cut stays for tower doorways only (kenshi-k16.7.607; user
+  rule 2026-12-11). The band must be the same gate's (same plane direction, within 1.7 u of its axis: 5 u moved the wall_39_16
+  ends, 1.0 u left wall_18_35's strip over a building). A ramp pinned within 2.5 half widths keeps the end where it was along
+  the plane (square, with its lead, not centred). A placed turret is no path node and no stretch anchor (step 2, kenshi-k16.7.614:
+  its seat is found on the built wall, then moved along it to the nearest turret node place; the slide of c2ea9d7cd and rule (b) for
+  turrets are gone). The
+  user's limit on how far that moves the line, and what to try instead: `WALL_GATE_ENDS.md` (kenshi-ffmi.120).
+  A sculpted side is laid from its gate ends (step 1, kenshi-k16.7.612): the stretch next to a gate is at its own length, the
+  slack goes to the far end, or to the middle between two gates (half the edge each); (a placed turret is no anchor any more, step 2). Run ends
+  at a ramp, the wall_34_7 hairpin and a ramp ending on a deck still fold the strip (kenshi-ffmi.118); balcony floors
   still give way to the strip in the bake only; dropped strip pieces at two towns are not located
-  (kenshi-ffmi.97); Heft's gate tower top (kenshi-ffmi.98).
+  (kenshi-ffmi.97).
 - Whether the interior cull should also apply to placements that are not walls: see "Interiors".
 - Doubled faces at stretch seams inside the drawn wall (lab: left in on purpose) could flicker where a seam shows.
 

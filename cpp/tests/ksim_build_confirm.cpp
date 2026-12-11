@@ -75,7 +75,7 @@ int main()
 		for (int dz = -1; dz <= 1; ++dz)
 			for (int dx = -1; dx <= 1; ++dx)
 				zones.push_back({centre.x + dx, centre.z + dz});
-		sim.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, zones, {}, context.gameData.get(), NativeCacheOptions{}));
+		{ NativeCacheOptions cache; cache.worldKey = kworld::dataHash(order); sim.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, zones, {}, context.gameData.get(), cache)); }
 		const scenario::Placed placed = scenario::apply(sim, *context.gameData, *data, context, file, 1);
 		const std::uint64_t player = placed.idOf.at(1);
 		ServerAiOptions ai;

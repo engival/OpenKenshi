@@ -440,7 +440,7 @@ bool load_piece(Piece& p, std::string& err)
 
 // The walls' walkways as segments, the points that must keep their height as pins, then the path.
 //   ramp:   a part of a wall (same position); the stretch of the wall it touches is pinned at both ends
-//   turret: stands on a wall; the point of the centreline below it is pinned
+//   turret: its centreline point stays a free path point ("-": not fixed, no anchor); the seat follows the wall (WALL_GATE_ENDS step 2)
 // A run's two ends are always fixed (wallpath.cpp): there the wall meets the mountain or a gate.
 // KENSHI SIDE. Where something the game put on a wall is, against that wall's control line: the wall block it stands beside gives its
 // point of the centre line; that point's distance along the run's control line, and how far left of and how high above it the thing
@@ -569,8 +569,7 @@ void derive_path()
 				const double off = std::hypot(p.pos[0] - w.a[0] - t * dx, p.pos[2] - w.a[2] - t * dz);
 				if (t >= 0 && t <= 1 && off < bestOff) { best = (int)s; bestT = t; bestOff = off; }
 			}
-			if (best >= 0 && bestOff < app.segs[best].halfWidth + 30.0) { app.pins.push_back({ best, bestT, "turret" }); }
-			else { printf("turret at %.1f %.1f %.1f stands on no wall of this site (nearest centreline %.1f u away): not pinned\n", p.pos[0], p.pos[1], p.pos[2], bestOff); }
+			if (best >= 0 && bestOff < app.segs[best].halfWidth + 30.0) { app.pins.push_back({ best, bestT, "-" }); }
 		}
 	}
 	// A gate's two ends (the planes across its own z axis at the ends of its mesh): a run that ends there butts against them.
@@ -653,8 +652,19 @@ void derive_path()
 		const WallRun& run = app.path.runs[r];
 		if (run.patch) { printf("one piece laid over another run at %.1f %.1f %.1f (a corner patch): left out\n", run.nodes[0].pos[0], run.nodes[0].pos[1], run.nodes[0].pos[2]); continue; }
 		printf("run of %zu pieces, the control line:\n", run.segs.size());
-		for (const PathNode& n : run.nodes)
+		for (size_t ni = 0; ni < run.nodes.size(); ni++)
 		{
+			const PathNode& n = run.nodes[ni];
+			// the plan distance from the original centreline (the run's own pieces); over 3 u is listed (WALL_GATE_ENDS step 3)
+			double dev = 1e30;
+			for (const int sg : run.segs)
+			{
+				const WallSeg& w = app.segs[(size_t)sg];
+				const double dx = w.b[0] - w.a[0], dz = w.b[2] - w.a[2];
+				const double t = std::clamp(((n.pos[0] - w.a[0]) * dx + (n.pos[2] - w.a[2]) * dz) / std::max(1e-9, dx * dx + dz * dz), 0.0, 1.0);
+				dev = std::min(dev, std::hypot(n.pos[0] - w.a[0] - t * dx, n.pos[2] - w.a[2] - t * dz));
+			}
+			if (dev > 3.0) { printf("DEVIATION run %zu node %zu (%s%s) %.1f u from the original centreline at %.1f %.1f\n", r, ni, n.kind.c_str(), ni == 0 || ni + 1 == run.nodes.size() ? ", end" : "", dev, n.pos[0], n.pos[2]); }
 			printf("   %-6s %8.1f %8.1f %8.1f", n.kind.c_str(), n.pos[0], n.pos[1], n.pos[2]);
 			if (n.joint >= 0)
 			{
@@ -1473,7 +1483,7 @@ void build_wall()
 		std::vector<std::array<float, 3>> turrets;
 		for (const App::Attachment& at : app.attachments)
 		{
-			if ((at.kind == "turret" || at.kind == "turretnode") && at.run == (int)r) { turrets.push_back({ at.now[0], at.now[1], at.now[2] }); }
+			if (at.kind == "turretnode" && at.run == (int)r) { turrets.push_back({ at.now[0], at.now[1], at.now[2] }); }
 		}
 		// A sculpted side's anchors: under every built turret one of the block's turret places (the turret never moves, the stretches
 		// do), and at every ramp a balcony (in the game the stairs go up to one).
@@ -1563,19 +1573,12 @@ void build_wall()
 		}
 		if (span[1] + 1 < run.stations.size() && span[1] > 0) { plug(span[1], span[1] - 1, span[1] + 1); }
 		std::vector<SideAnchor> anchors[2];
-		int atTurrets = 0;
 		const auto edge_point = [&](const PathNode& n, int side) { return (side == 1) == f.xIsLeft ? n.left : n.right; };
 		for (int side = 0; side < 2; side++)
 		{
-			const std::vector<StretchPlace> nodes = style_places(p, kit->second, side, "turretnode");
-			for (const App::Attachment& at : app.attachments)
-			{
-				if (nodes.empty() || at.kind != "turret" || at.run != (int)r) { continue; }
-				double off[2];
-				for (int k = 0; k < 2; k++) { edge_distance(f, fancy, k, at.now, &off[k]); }
-				if ((off[1] < off[0]) == (side == 1)) { anchors[side].push_back({ edge_distance(f, fancy, side, at.now), nodes[0].phase }); }
-			}
-			atTurrets += (int)anchors[side].size();
+			// a run end at a gate: the stretches are laid from it (WALL_GATE_ENDS step 1)
+			if (span[0] == 0 && run.stations.front().butt && run.stations.front().kind == "gate") { anchors[side].push_back({ 0, 0, false, 1 }); }
+			if (span[1] + 1 == run.stations.size() && run.stations.back().butt && run.stations.back().kind == "gate") { anchors[side].push_back({ 0, 0, false, 2 }); }
 			if (patch_phase(kit->second, side) < 0) { continue; }
 			for (size_t i = 0, open = fancy.size(); i < fancy.size(); i++)
 			{
@@ -1593,8 +1596,9 @@ void build_wall()
 		for (const auto& quad : extras.patches) { app.patches.push_back({ (int)r, quad }); }
 		if (kit->second.sculpted[0] || kit->second.sculpted[1])
 		{
-			printf("run %zu: %d stretches on its sculpted sides, stretched %.2f .. %.2f between anchors; %d anchors (%d under built turrets, %d at ramps), %d given up; %zu collision boxes ride along; %zu patch quads\n", r, n.skinTiles,
-				extras.stretch[0], extras.stretch[1], extras.anchors, atTurrets, extras.anchors - atTurrets, extras.dropped, extras.boxes.size(), extras.patches.size());
+			if (extras.dropped > 0) { printf("run %zu: anchors given up:%s\n", r, extras.why.c_str()); }
+			printf("run %zu: %d stretches on its sculpted sides, stretched %.2f .. %.2f between anchors; %d anchors (all at gates and ramps), %d given up; %zu collision boxes ride along; %zu patch quads\n", r, n.skinTiles,
+				extras.stretch[0], extras.stretch[1], extras.anchors, extras.dropped, extras.boxes.size(), extras.patches.size());
 		}
 		app.builtCount.postsMoved += n.postsMoved;
 		app.builtCount.skinTiles += n.skinTiles;
@@ -1610,19 +1614,37 @@ void build_wall()
 		// there: on the plain panel halfway between two grille boxes). Every mount keeps a seam of its own: the count stays the game's.
 		// On a sculpted side a light mount and a turret node go to the nearest of the places the stretches have for their kind (one per
 		// stretch, where the block has its own): a turret node belongs between two bastions, wherever the game's block had put it.
+		double nodeFromGate[2][2] = { { -1, -1 }, { -1, -1 } };	// [first, last end][side]: the plane to the nearest turret node place (WALL_GATE_ENDS step 1's measure)
 		for (int side = 0; side < 2; side++)
 		{
-			for (const std::string kind : { "lightmount", "turretnode" })
+			for (const std::string kind : { "lightmount", "turretnode", "turret" })
 			{
+				// a placed turret goes to the nearest turret node place of its face (WALL_GATE_ENDS step 2)
+				const std::string placeKind = kind == "turret" ? "turretnode" : kind;
 				const bool sculpted = kit->second.sculpted[side];
 				std::vector<std::array<float, 3>> places;
 				std::vector<double> where;	// the places, as distances along that side's edge
-				for (const StretchPlace& sp : sculpted ? style_places(p, kit->second, side, kind) : std::vector<StretchPlace>())
+				for (const StretchPlace& sp : sculpted ? style_places(p, kit->second, side, placeKind) : std::vector<StretchPlace>())
 				{
 					for (const auto& place : side_places(kit->second, f, fancy, side, (uint32_t)r + 1, anchors[side], sp.phase, sp.x, sp.y))
 					{
 						places.push_back(place);
 						where.push_back(edge_distance(f, fancy, side, place.data()));
+					}
+				}
+				if (kind == "turretnode" && !where.empty())
+				{
+					// along the side's edge from each run end: the nearest place
+					const double* tip = edge_point(fancy.back(), side);
+					const float tipAt[3] = { (float)tip[0], (float)tip[1], (float)tip[2] };
+					const double total = edge_distance(f, fancy, side, tipAt);
+					for (int e = 0; e < 2; e++)
+					{
+						for (const double w : where)
+						{
+							const double d = e ? total - w : w;
+							if (nodeFromGate[e][side] < 0 || d < nodeFromGate[e][side]) { nodeFromGate[e][side] = d; }
+						}
 					}
 				}
 				if (!sculpted && kind == "lightmount") { where = skin_seams(kit->second, f, fancy, side); }
@@ -1640,6 +1662,41 @@ void build_wall()
 						if (!taken[k] && (best < 0 || std::fabs(where[k] - d) < std::fabs(where[(size_t)best] - d))) { best = (int)k; }
 					}
 					if (best < 0) { continue; }
+					if (kind == "turret")
+					{
+						// over one stretch to the nearest node: the seat stays (the pitch is the median gap between the places)
+						std::vector<double> gaps;
+						std::vector<double> sorted = where;
+						std::sort(sorted.begin(), sorted.end());
+						for (size_t k = 1; k < sorted.size(); k++) { gaps.push_back(sorted[k] - sorted[k - 1]); }
+						std::sort(gaps.begin(), gaps.end());
+						const double pitch = gaps.empty() ? 1e30 : gaps[gaps.size() / 2];
+						const double moved = std::fabs(where[(size_t)best] - d);
+						const double seatFromGame = std::hypot(at.now[0] - at.was[0], at.now[2] - at.was[2]);
+						if (moved > pitch) { printf("turret at %.1f %.1f %.1f: nearest node %.1f u along, over one stretch (%.1f u): seat kept\n", at.was[0], at.was[1], at.was[2], moved, pitch); continue; }
+						const float seat[3] = { at.now[0], at.now[1], at.now[2] };
+						taken[(size_t)best] = true;
+						slide_to(f, fancy, side, where[(size_t)best], at.now);	// along the wall only: the seat keeps its place across and its height
+						bool onPatch = false;	// stands on one of the walkable patches beside the strip
+						for (const auto& pq : app.patches)
+						{
+							if (pq.run != (int)r) { continue; }
+							double cx = 0, cz = 0;
+							for (int k = 0; k < 4; k++) { cx += pq.at[(size_t)k * 3] / 4; cz += pq.at[(size_t)k * 3 + 2] / 4; }
+							std::array<int, 4> order = { 0, 1, 2, 3 };
+							std::sort(order.begin(), order.end(), [&](int a, int b) { return std::atan2(pq.at[(size_t)a * 3 + 2] - cz, pq.at[(size_t)a * 3] - cx) < std::atan2(pq.at[(size_t)b * 3 + 2] - cz, pq.at[(size_t)b * 3] - cx); });
+							bool in = true;
+							for (int k = 0; k < 4 && in; k++)
+							{
+								const int a = order[(size_t)k], b = order[(size_t)(k + 1) % 4];
+								in = (pq.at[(size_t)b * 3] - pq.at[(size_t)a * 3]) * (at.now[2] - pq.at[(size_t)a * 3 + 2]) - (pq.at[(size_t)b * 3 + 2] - pq.at[(size_t)a * 3 + 2]) * (at.now[0] - pq.at[(size_t)a * 3]) >= -0.01;
+							}
+							onPatch = onPatch || in;
+						}
+						printf("turret at %.1f %.1f %.1f: seat %s a walkable patch beside the strip\n", at.was[0], at.was[1], at.was[2], onPatch ? "stands on" : "is not on");
+						printf("turret at %.1f %.1f %.1f: seat %.1f u from the game's spot, seat plus node %.1f u, node move %.1f u\n", at.was[0], at.was[1], at.was[2], seatFromGame, std::hypot(at.now[0] - at.was[0], at.now[2] - at.was[2]), std::hypot(at.now[0] - seat[0], at.now[2] - seat[2]));
+						continue;
+					}
 					taken[(size_t)best] = true;
 					if (kind == "lightmount")
 					{
@@ -1650,6 +1707,12 @@ void build_wall()
 					else { slide_to(f, fancy, side, where[(size_t)best], at.now); }
 				}
 			}
+		}
+
+		for (int e = 0; e < 2; e++)
+		{
+			const PathNode& end = e ? run.stations.back() : run.stations.front();
+			if (end.butt && end.kind == "gate") { printf("  run %zu: gate end %s (mesh %s) at %.1f %.1f: nearest turret node place along the edge from the end %.1f u (side 0), %.1f u (side 1)\n", r, e ? "last" : "first", (e == 0) == f.xIsLeft ? "head" : "tail", end.pos[0], end.pos[2], nodeFromGate[e][0], nodeFromGate[e][1]); }
 		}
 
 		// Collision, walljoin's own (the user, 2026-12-08: skip the game's shipped collision): the wall as drawn, simplified. One solid

@@ -30,7 +30,7 @@ struct Pin
 {
 	int seg = -1;
 	double t = 0;
-	std::string why;	// "ramp", "turret"
+	std::string why;	// "ramp"; "-" a turret point, free
 };
 
 struct PathNode

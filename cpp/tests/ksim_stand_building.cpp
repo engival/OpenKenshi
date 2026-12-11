@@ -54,7 +54,7 @@ int main()
 		placed.qy = 0.8295;
 		placed.qz = -0.0214;
 		const kworld::ZoneCell zone = kworld::zoneCellOf(placed.x, placed.z);
-		sim.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, {zone}, {}, gameData.get(), NativeCacheOptions{}));
+		{ NativeCacheOptions cache; cache.worldKey = kworld::dataHash(order); sim.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, {zone}, {}, gameData.get(), cache)); }
 		const MeshNavigator& nav = *sim.navigation();
 		const auto heights = [&]()
 		{
@@ -130,7 +130,7 @@ int main()
 					faction = record;
 			test::require(faction != nullptr, "the Nameless faction record");
 			game.createPlayerFaction(faction->stringID);
-			game.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, {zone}, {}, gameData.get(), NativeCacheOptions{}));
+			{ NativeCacheOptions cache; cache.worldKey = kworld::dataHash(order); game.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, {zone}, {}, gameData.get(), cache)); }
 			BuildOrder build;
 			for (const std::string& sid : game.unlockedBuildings(game.completedResearch()))
 			{
@@ -174,7 +174,7 @@ int main()
 			test::require(site.interiorLayout == "TestLayout" && site.label == "TestLabel" && site.townHand == 77,
 				"the re-stand carries the interior layout, label and town hand");
 			loaded.setGameData(gameData);
-			loaded.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, {zone}, {}, gameData.get(), NativeCacheOptions{}));
+			{ NativeCacheOptions cache; cache.worldKey = kworld::dataHash(order); loaded.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, {zone}, {}, gameData.get(), cache)); }
 			const MeshNavigator& after = *loaded.navigation();
 			int under = 0;
 			for (double dx = -30; dx <= 30; dx += 5)

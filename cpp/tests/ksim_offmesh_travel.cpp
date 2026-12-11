@@ -63,7 +63,7 @@ int main()
 			for (int dx = -1; dx <= 1; ++dx)
 				hub.push_back({ simlink::kHubZoneX + dx, simlink::kHubZoneZ + dz });
 		// The server's default: the runtime mesh over the shipped navtiles (ksim_server without a nav argument).
-		sim.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, hub, {}, context.gameData.get(), NativeCacheOptions{}));
+		{ NativeCacheOptions cache; cache.worldKey = kworld::dataHash(order); sim.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, hub, {}, context.gameData.get(), cache)); }
 		const scenario::File file = scenario::parseFile(std::string(KSIM_SCENARIOS_DIR) + "/slavers_downed.kscen");
 		scenario::apply(sim, *context.gameData, *data, context, file, 1);
 		ServerAiOptions ai;

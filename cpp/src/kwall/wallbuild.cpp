@@ -579,6 +579,7 @@ struct SideLayout
 	bool forward = true;	// the mesh's z runs with the line
 	int count = 0;			// whole stretches between head and tail
 	int anchors = 0, dropped = 0;
+	std::string why;	// per anchor given up: the reason and its place
 	double stretch[2] = { 1, 1 };
 	double scale = 1;
 	std::vector<std::array<double, 2>> before;	// per tile: the stiff and the loose length (placed, unstretched) of all the tiles before it
@@ -629,9 +630,21 @@ SideLayout lay_out(const Layer& layer, const BayFrame& f, double total, uint32_t
 	const double pitch = layer.pitch * f.scale;
 	double head = layer.head.parts.empty() ? 0.0 : (layer.head.z1 - layer.head.z0) * f.scale, tail = layer.tail.parts.empty() ? 0.0 : (layer.tail.z1 - layer.tail.z0) * f.scale;
 	if (head + tail > 0.8 * total) { head = tail = 0; }	// a run too short for them
+	// The ends at a gates (SideAnchor::gate) are not places: the stretches next to a gate are laid at their own length from it, the
+	// slack going to the far end (one gate), or to the middle (two gates: each half laid from its own gate).
+	bool gateHead = false, gateTail = false;	// in the mesh's z: the head end, the tail end
+	for (const SideAnchor& a : anchors) { if (a.gate) { (((a.gate == 1) == out.forward) ? gateHead : gateTail) = true; } }
+	anchors.erase(std::remove_if(anchors.begin(), anchors.end(), [](const SideAnchor& a) { return a.gate != 0; }), anchors.end());
 	for (SideAnchor& a : anchors) { if (!out.forward) { a.d = total - a.d; } }
 	std::sort(anchors.begin(), anchors.end(), [](const SideAnchor& x, const SideAnchor& y) { return x.d < y.d; });
 	out.anchors = (int)anchors.size();
+	int nominalHead = 0, nominalTail = 0;	// whole stretches kept at their own length from a gate
+	if (gateHead || gateTail)
+	{
+		const double half = gateHead && gateTail ? 0.5 * total : total;
+		if (gateHead) { nominalHead = std::max(0, (int)std::floor((half - head - 0.5 * pitch) / pitch)); nominalHead = gateTail ? nominalHead : std::min(nominalHead, 1); }
+		if (gateTail) { nominalTail = std::max(0, (int)std::floor((half - tail - 0.5 * pitch) / pitch)); nominalTail = gateHead ? nominalTail : std::min(nominalTail, 1); }
+	}
 	const auto fits = [&](const std::pair<double, double>& from, double t, double d)	// the stretches from a knot to the count t at the distance d
 	{
 		const double stretch = (d - from.second) / std::max(1e-9, (t - from.first) * pitch);
@@ -643,16 +656,26 @@ SideLayout lay_out(const Layer& layer, const BayFrame& f, double total, uint32_t
 	{
 		out.knots.clear();
 		out.dropped = 0;
+		out.why.clear();
 		if (head > 0) { out.knots.emplace_back(-1.0, 0.0); }
 		out.knots.emplace_back(0.0, head);
+		if (nominalHead > 0) { out.knots.emplace_back((double)nominalHead, head + nominalHead * pitch); }
 		const size_t own = out.knots.size();
 		std::vector<bool> must(own, false);	// per knot: an anchor's that must hold
 		bool lostAtHead = false, lostAtTail = false;
+		const double far = total - tail - nominalTail * pitch;	// where the stretches that take the slack end
 		for (int pass = 0; pass < 2; pass++)
 		{
 			for (const SideAnchor& a : anchors)
 			{
 				if (a.first != (pass == 0)) { continue; }
+				// beside a gate the first whole stretch is the gate's: an anchor in it is given up (the turret stays where it stands)
+				if ((gateHead && a.d < head + pitch) || (gateTail && a.d > total - tail - pitch))
+				{
+					out.dropped++;
+					out.why += " [in the gate's first stretch, d " + std::to_string((int)a.d) + " of " + std::to_string((int)total) + (a.first ? ", RAMP" : "") + "]";
+					continue;
+				}
 				size_t j = own - 1;	// the knot before it
 				while (j + 1 < out.knots.size() && out.knots[j + 1].second < a.d) { j++; }
 				const double nearest = std::round(out.knots[j].first + (a.d - out.knots[j].second) / pitch - a.phase) + a.phase;
@@ -664,10 +687,11 @@ SideLayout lay_out(const Layer& layer, const BayFrame& f, double total, uint32_t
 					t = nearest + shift;
 					found = fits(out.knots[j], t, a.d) && (j + 1 == out.knots.size() || fits({ t, a.d }, out.knots[j + 1].first, out.knots[j + 1].second));
 				}
-				const bool late = a.d > total - tail - 0.4 * pitch;
+				const bool late = a.d > far - 0.4 * pitch;
 				if (!found || late)
 				{
 					out.dropped++;
+					out.why += std::string(late ? " [too near the far end" : " [does not fit between the knots") + ", d " + std::to_string((int)a.d) + " of " + std::to_string((int)total) + (a.first ? ", RAMP" : "") + "]";
 					lostAtHead = lostAtHead || (a.first && !late && j + 1 == own && head > 0);
 					lostAtTail = lostAtTail || (a.first && late && tail > 0);
 					continue;
@@ -681,8 +705,8 @@ SideLayout lay_out(const Layer& layer, const BayFrame& f, double total, uint32_t
 		{
 			const auto [tc, mc] = out.knots.back();
 			const int least = (int)std::ceil(tc + 0.3);
-			out.count = std::max(least, (int)std::lround(tc + (total - tail - mc) / pitch));
-			const auto stretch_at = [&, tc = tc, mc = mc](int count) { return (total - tail - mc) / std::max(1e-9, (count - tc) * pitch); };
+			out.count = std::max(least, (int)std::lround(tc + (far - mc) / pitch));
+			const auto stretch_at = [&, tc = tc, mc = mc](int count) { return (far - mc) / std::max(1e-9, (count - tc) * pitch); };
 			double stretch = stretch_at(out.count);
 			// one stretch more or fewer where the nearest count is out of range (an anchor half a stretch before the end)
 			for (const int other : { out.count + 1, out.count - 1 })
@@ -695,12 +719,14 @@ SideLayout lay_out(const Layer& layer, const BayFrame& f, double total, uint32_t
 			out.knots.pop_back();
 			must.pop_back();
 			out.dropped++;
+			out.why += " [too near the end for a whole count]";
 		}
 		if (!lostAtHead && !lostAtTail) { break; }
 		if (lostAtHead) { head = 0; }
 		if (lostAtTail) { tail = 0; }
 	}
-	out.knots.emplace_back((double)out.count, total - tail);
+	out.knots.emplace_back((double)out.count, total - tail - nominalTail * pitch);
+	if (nominalTail > 0) { out.knots.emplace_back((double)(out.count + nominalTail), total - tail); out.count += nominalTail; }
 	if (tail > 0) { out.knots.emplace_back(out.count + 1.0, total); }
 	for (size_t k = head > 0 ? 1 : 0; k + (tail > 0 ? 2 : 1) < out.knots.size(); k++)
 	{
@@ -1323,6 +1349,7 @@ BuildCount build_along_line(const WallKit& kit, const BayFrame& f, const std::ve
 			extras->stretch[1] = first ? layout.stretch[1] : std::max(extras->stretch[1], layout.stretch[1]);
 			extras->anchors += layout.anchors;
 			extras->dropped += layout.dropped;
+			extras->why += layout.why;
 		}
 	}
 	count.deckTiles = lay_layer(kit.deck, f, centre, random, false, vtx, idx);

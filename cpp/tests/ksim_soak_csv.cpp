@@ -51,6 +51,7 @@ std::uint64_t soakHash(const std::string& bake, std::ostream* csv, std::ostream*
 	soak.csv = csv;
 	soak.factionCsv = factionCsv;
 	soak.playerCsv = playerCsv;
+	soak.onHour = [] { test::petWatchdog(); };
 	runSoak(simulation, soak);
 	return simulation.stateHash();
 }
@@ -73,6 +74,7 @@ std::size_t columns(const std::string& line)
 
 int main(int argc, char** argv)
 {
+	test::Watchdog watchdog("ksim_soak_csv", 150);
 	try
 	{
 		if (argc < 2)

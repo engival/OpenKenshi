@@ -144,6 +144,7 @@ Walk run(const std::string& cacheDir, std::uint64_t worldKey, ksim::NavBakeMode 
 	for (int step = 0; step <= kSteps; ++step)
 	{
 		const std::vector<kworld::ZoneCell> wanted = window(kStartX + step);
+		test::petWatchdog();
 		const auto until = Clock::now() + std::chrono::milliseconds(kStepMs);
 		while (Clock::now() < until)
 		{
@@ -179,6 +180,7 @@ void report(const char* name, const Walk& walk)
 
 int main()
 {
+	test::Watchdog watchdog("ksim_nav_bake_pool", 780);
 	try
 	{
 		if (!fs::is_directory(knav::native::navtilesDir(KENSHI_DATA)))

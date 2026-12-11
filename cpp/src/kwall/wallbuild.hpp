@@ -150,6 +150,7 @@ struct SideAnchor
 {
 	double d = 0, phase = 0;
 	bool first = false;
+	int gate = 0;	// not a place but a run end at a gate: 1 = the line's start, 2 = its end (d, phase ignored). The stretches are laid from there.
 };
 
 // What a sculpted side gives besides the drawn wall.
@@ -157,6 +158,7 @@ struct SideExtras
 {
 	std::vector<std::array<float, 12>> patches;	// walkable quads beside the walkway: 2 points on the strip's edge, then the 2 far corners
 	std::vector<std::array<float, 24>> boxes;	// collision, 8 corners each (4 at one end, 4 at the other)
+	std::string why;								// the reasons, one per anchor given up
 	int anchors = 0, dropped = 0;				// anchors given; those given up (too close to another, or to an end)
 	double stretch[2] = { 1, 1 };				// the least and the most a stretch was stretched
 };

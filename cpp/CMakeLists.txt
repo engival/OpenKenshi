@@ -3394,6 +3394,16 @@ kdata_warnings(ksim_player_idle_sheathe)
 add_test(NAME ksim_player_idle_sheathe COMMAND ksim_player_idle_sheathe ${KSIM_NAVWORLD})
 set_tests_properties(ksim_player_idle_sheathe PROPERTIES SKIP_RETURN_CODE 77)
 
+add_executable(ksim_player_idle_stays tests/ksim_player_idle_stays.cpp)
+target_link_libraries(ksim_player_idle_stays PRIVATE ksim)
+target_compile_definitions(ksim_player_idle_stays PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+	KSIM_AI_TABLE="${KSIM_AI_TABLE}"
+)
+kdata_warnings(ksim_player_idle_stays)
+add_test(NAME ksim_player_idle_stays COMMAND ksim_player_idle_stays ${KSIM_NAVWORLD})
+set_tests_properties(ksim_player_idle_stays PROPERTIES SKIP_RETURN_CODE 77)
+
 # Task BV: the Hub's Bar thugs (SQUAD_TEMPLATE 66159, a `bar squads` entry) spawned inside the bar with no order, the player inside; no
 # terminal state, and any fight must have come from dialogue.
 add_executable(ksim_bar_thugs tests/ksim_bar_thugs.cpp)
@@ -4611,6 +4621,7 @@ add_test(NAME ksim_town_repopulate COMMAND ksim_town_repopulate)
 # long tests"). Workers run `ctest -LE slow` plus the slow tests their change touches; the sim lead runs the full suite on each ksim head
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
+	ksim_player_idle_stays # 135 s in the worker lane (kenshi-k16.6.18)
 	ksim_server_early_listen # two world builds (~6 s each) and a save (kenshi-k16.7.599.2)
 	ksim_capture_unreachable # 32 s in CI ksim 446b878b with its nav cache keyed (was 57-90 s rebaking; kenshi-k16.15.159, kenshi-g4xca)
 	ksim_hunting_smell_floor # 67..98 s in CI ksim 60ba228b..529a55c0 (kenshi-y5b9n)
@@ -5014,7 +5025,7 @@ if(KSIM_DEV)
 	add_test(NAME ksim_bar_brawl_thug_s12 COMMAND ksim_bar_brawl ${KSIM_NAVWORLD} Vagrants)
 	set_tests_properties(ksim_bar_brawl_thug_s12 PROPERTIES ENVIRONMENT KSIM_ARENA_STRIDES=1/2 SKIP_RETURN_CODE 77)
 	ksim_stride_test(ksim_town_guards ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
-	set_tests_properties(ksim_town_guards_s12 PROPERTIES FIXTURES_REQUIRED knav_cache)
+	set_tests_properties(ksim_town_guards_s12 PROPERTIES FIXTURES_REQUIRED knav_cache LABELS slow) # 55..105 s in CI ksim 4da1baa7..9b18b050, like its base (kenshi-r77zu)
 	foreach(stride_base ksim_town_fighters ksim_slavers_trading ksim_crowd_penalty)
 		ksim_stride_test(${stride_base})
 	endforeach()

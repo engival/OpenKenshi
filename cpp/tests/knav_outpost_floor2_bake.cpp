@@ -17,6 +17,7 @@
 
 int main()
 {
+	test::Watchdog watchdog("knav_outpost_floor2_bake", 120);
 	try
 	{
 		const std::string dataDir = KENSHI_DATA;

@@ -72,6 +72,7 @@ void townLife(const std::string& bake)
 
 	SoakOptions soak;
 	soak.days = 2.0;
+	soak.onHour = [] { test::petWatchdog(); };
 	const SoakReport report = runSoak(simulation, soak);
 
 	// The 5.7 numbers: the soak stays at 0 goal-less and 0 stuck.
@@ -144,6 +145,7 @@ void coverageSnapshot()
 
 int main(int argc, char** argv)
 {
+	test::Watchdog watchdog("ksim_town_soak", 240);
 	try
 	{
 		if (argc < 2)

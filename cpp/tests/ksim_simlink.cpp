@@ -2543,11 +2543,19 @@ int main()
 					n += t >= tick ? 1 : 0;
 				return n;
 			};
+			// Waits on server ticks, not wall time: until the flag state holds or 3 squad periods of ticks passed (the wall cap is a hang guard).
+			const auto waitLow = [&](bool low)
+			{
+				const std::uint64_t from = c.lastSnapshotEnd;
+				const auto holds = [&]() { return !c.extras.dynLog[other].empty() && ((lastFlags(other) & simlink::kLowDetail) != 0) == low; };
+				c.pump([&]() { return holds() || c.lastSnapshotEnd >= from + 60; }, 120000);
+				return holds();
+			};
 			// 2 s of ticks outside: low detail at about 1 Hz, while the player (inside) gets every tick.
-			test::require(c.pump([&]() { return !c.extras.dynLog[other].empty() && (lastFlags(other) & simlink::kLowDetail) != 0; }, 10000),
+			test::require(waitLow(true),
 				"low detail: an outside character never arrived with the low-detail flag");
 			const std::uint64_t t0 = c.lastSnapshotEnd;
-			test::require(c.pump([&]() { return c.lastSnapshotEnd >= t0 + 60; }, 20000), "low detail: ticks did not run");
+			test::require(c.pump([&]() { return c.lastSnapshotEnd >= t0 + 60; }, 120000), "low detail: ticks did not run");
 			const std::uint64_t span = c.lastSnapshotEnd - t0;
 			const std::size_t lowFrames = framesSince(other, t0);
 			test::require(lowFrames >= 1 && lowFrames <= span / 20 + 2, "low detail: the outside character is not at the squad rate");
@@ -2556,13 +2564,13 @@ int main()
 			test::require(framesSince(player, t0) >= span - 2 && (lastFlags(player) & simlink::kLowDetail) == 0, "low detail: the player is not at full detail");
 			// Into the bounds: full detail, every tick.
 			place(inX);
-			test::require(c.pump([&]() { return (lastFlags(other) & simlink::kLowDetail) == 0; }, 10000), "low detail: no switch to full detail");
+			test::require(waitLow(false), "low detail: no switch to full detail");
 			const std::uint64_t t1 = c.lastSnapshotEnd;
-			test::require(c.pump([&]() { return c.lastSnapshotEnd >= t1 + 20; }, 20000), "low detail: ticks did not run (2)");
+			test::require(c.pump([&]() { return c.lastSnapshotEnd >= t1 + 20; }, 120000), "low detail: ticks did not run (2)");
 			test::require(framesSince(other, t1 + 1) >= 18, "low detail: the inside character is not at full detail");
 			// And out again: low detail resumes.
 			place(outX);
-			test::require(c.pump([&]() { return (lastFlags(other) & simlink::kLowDetail) != 0; }, 10000), "low detail: no switch back to low detail");
+			test::require(waitLow(true), "low detail: no switch back to low detail");
 			std::cout << "low detail: outside " << lowFrames << " frames in " << span << " ticks; switches both ways\n";
 		}
 

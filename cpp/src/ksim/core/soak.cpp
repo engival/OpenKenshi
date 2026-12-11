@@ -187,6 +187,8 @@ SoakReport runSoak(Simulation& simulation, const SoakOptions& options)
 
 	for (std::uint64_t hour = 0; hour < hours; ++hour)
 	{
+		if (options.onHour)
+			options.onHour();
 		for (const Handback& back : handbacks)
 			if (back.hour == hour)
 				simulation.enqueue(Command::setTownOwner(state::Id{back.town}, state::Id{back.owner}));

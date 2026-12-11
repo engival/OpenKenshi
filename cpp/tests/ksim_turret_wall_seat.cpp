@@ -30,6 +30,7 @@ using namespace ksim;
 
 int main(int argc, char** argv)
 {
+	test::Watchdog watchdog("ksim_turret_wall_seat", 240);
 	try
 	{
 		test::require(argc == 2, "usage: ksim_turret_wall_seat NAVWORLD");
@@ -64,7 +65,9 @@ int main(int argc, char** argv)
 		for (int dz = -1; dz <= 1; ++dz)
 			for (int dx = -1; dx <= 1; ++dx)
 				zones.push_back({ 48 + dx, 30 + dz });
+		watchdog.pet(); // the wall and its seats are built; the zones load next
 		const auto nav = test::openWorldNav(argv[1], zones);
+		watchdog.pet();
 		for (const MachineSite* s : seats)
 		{
 			const auto on = nav->walker().snap({ s->x, s->y, s->z }, 1.0);

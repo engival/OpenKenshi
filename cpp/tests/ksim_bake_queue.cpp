@@ -99,6 +99,7 @@ void testPool(const fs::path& scratch, std::uint64_t worldKey)
 		const auto nav = MeshNavigator::openNative(KENSHI_DATA, { {40, 20} }, nullptr, nullptr, cache);
 		test::require(nav->queueWorld(zones), "the first queueWorld was refused");
 		test::require(!nav->queueWorld(zones), "a second queueWorld within a second was taken");
+		test::petWatchdog();
 		nav->waitBakeIdle();
 		const std::vector<int> done = nav->worldFinished();
 		test::require(done.size() == zones.size(), "the world pass did not finish every zone");
@@ -167,6 +168,7 @@ void testPool(const fs::path& scratch, std::uint64_t worldKey)
 
 int main()
 {
+	test::Watchdog watchdog("ksim_bake_queue", 450);
 	try
 	{
 		testOrder();

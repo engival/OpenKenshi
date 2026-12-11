@@ -223,10 +223,6 @@ const cfg::Bool kMinimap{ cfg::Group{ "HUD and labels" }, "ui.minimap", true, "M
 namespace host
 {
 
-// A server at its menu (SERVER_STATUS state 2) has no world, so it has no navigation mesh and marks every start '(not ready)': a start's readiness only says the
-// mesh can place it. A new_world from the menu loads the world first, so the title lists every start then (a failed start returns to state 2 with the reason).
-static bool server_at_menu() { return app.loadPrevState == LoadStatus::kMenu && app.sim.active() && app.sim.loadStatus().valid; }
-static bool start_usable(const simlink::SimLinkDecoder::Start& s) { return s.ready || server_at_menu(); }
 
 // The title screen, the Escape menu and their save panel (docs/UI.md "Menus"). Saving and loading wait for the server's orders (SIMLINK 80-83, planned);
 // NEW GAME / IMPORT GAME have no server side yet.
@@ -304,7 +300,7 @@ static void init_menus()
 		if (!live("Starting a new game")) { return; }
 		const simlink::SimLinkDecoder& d = app.sim.decoder();
 		const auto s = std::find_if(d.starts.begin(), d.starts.end(), [&](const auto& s) { return d.str(s.startoff) == id; });
-		if (s == d.starts.end() || !start_usable(*s)) { ui::message("That start is not available on this server yet."); return; }
+		if (s == d.starts.end() || !s->ready) { ui::message("That start is not available on this server yet."); return; }
 		app.newGameSpecs.clear();
 		if (std::none_of(s->members.begin(), s->members.end(), [](const auto& m) { return m.flags & 1; })) { ng_begin(id); return; }
 		// the squad editor first (no CANCEL: the original has none; Escape is the game menu)
@@ -734,8 +730,6 @@ void update_ui(double dt)
 		app.mainMenu->setContinue(can == 1 || can == 2, can == 3 ? "The game server is starting." : can == 0 ? "No game is running and nothing is saved." : "");
 	}
 	app.creatorUi->update(creator_state());
-	static bool startsAtMenu = false;
-	if (server_at_menu() != startsAtMenu) { startsAtMenu = server_at_menu(); app.seen.starts = ~0u; }	// the list follows the menu state too
 	if (app.sim.decoder().startsSerial != app.seen.starts)	// STARTS: the panel lists the start-offs this server can place now (MINE: the original has every start)
 	{
 		app.seen.starts = app.sim.decoder().startsSerial;
@@ -743,7 +737,7 @@ void update_ui(double dt)
 		std::vector<ui::StartEntry> v;
 		for (const ui::StartEntry& e : app.starts)
 		{
-			if (std::any_of(d.starts.begin(), d.starts.end(), [&](const auto& s) { return start_usable(s) && d.str(s.startoff) == e.id; })) { v.push_back(e); }
+			if (std::any_of(d.starts.begin(), d.starts.end(), [&](const auto& s) { return s.ready && d.str(s.startoff) == e.id; })) { v.push_back(e); }
 		}
 		app.newGame->setStarts(v);
 		if (app.scripted())	// the creator's CLOTHES source (k16.2.107): each member's drawn outfit, the WIRE's strids resolved to record names

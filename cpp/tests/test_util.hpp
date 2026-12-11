@@ -4,12 +4,18 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 namespace test {
 
@@ -73,6 +79,83 @@ inline bool wantPart(int argc, char** argv, int from, std::string_view name)
 		if (name == argv[i])
 			return true;
 	return false;
+}
+
+// The CI test watchdog lease (kenshi-vyr.265, docs/RUNBOOK.md "Test watchdog"): an alarm to ksim, never a kill. Arms
+// $KSIM_WATCHDOG/<pid>.<label> = "<seconds> <starttime>" on construction; the deadline is the file's mtime + seconds, so pet() at a
+// phase boundary pushes it, and the destructor removes the lease. Does nothing when KSIM_WATCHDOG is unset (worker lanes, queue,
+// shell) or off Linux. The label is the test's name; the budget is the longest quiet stretch, not the whole run.
+class Watchdog
+{
+public:
+	Watchdog(const std::string& label, unsigned seconds)
+	{
+		current() = this;
+#ifdef __linux__
+		const char* dir = std::getenv("KSIM_WATCHDOG");
+		if (dir == nullptr || *dir == '\0')
+			return;
+		try
+		{
+			std::string stat;
+			{
+				std::ifstream in("/proc/self/stat");
+				std::getline(in, stat);
+			}
+			std::string start; // field 22: the fields after the last ')' start at field 3
+			if (const auto close = stat.rfind(')'); close != std::string::npos)
+			{
+				std::size_t at = close + 1;
+				for (int field = 3; field < 22 && at != std::string::npos; ++field)
+					at = stat.find(' ', at + 1);
+				if (at != std::string::npos)
+					start = stat.substr(at + 1, stat.find(' ', at + 1) - at - 1);
+			}
+			std::filesystem::create_directories(dir);
+			const std::string name = std::to_string(getpid()) + "." + label;
+			const std::filesystem::path hidden = std::filesystem::path(dir) / ("." + name); // dot-files are ignored by the daemon
+			{
+				std::ofstream out(hidden);
+				out << seconds << (start.empty() ? "" : " " + start) << "\n";
+			}
+			path_ = std::filesystem::path(dir) / name;
+			std::filesystem::rename(hidden, path_);
+		}
+		catch (const std::exception&) { path_.clear(); } // the watchdog is opt-in help; never fail a test over it
+#else
+		(void)label;
+		(void)seconds;
+#endif
+	}
+	Watchdog(const Watchdog&) = delete;
+	Watchdog& operator=(const Watchdog&) = delete;
+	~Watchdog()
+	{
+		if (current() == this)
+			current() = nullptr;
+		std::error_code ec;
+		if (!path_.empty())
+			std::filesystem::remove(path_, ec);
+	}
+	// Progress: push the deadline to now + seconds.
+	void pet()
+	{
+		std::error_code ec;
+		if (!path_.empty())
+			std::filesystem::last_write_time(path_, std::filesystem::file_time_type::clock::now(), ec);
+	}
+
+	// The armed one of this process (the last constructed): lets a helper deep in a test pet without a reference.
+	static Watchdog*& current() { static Watchdog* armed = nullptr; return armed; }
+
+private:
+	std::filesystem::path path_;
+};
+
+inline void petWatchdog()
+{
+	if (Watchdog* armed = Watchdog::current())
+		armed->pet();
 }
 
 } // namespace test

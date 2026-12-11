@@ -381,6 +381,7 @@ struct Source
 
 int main(int argc, char** argv)
 {
+	test::Watchdog watchdog("ksim_nav_islands", 300); // 25 s in the k16.15.157 test queue run; the old 1200 s CI timeouts predate the cache
 	try
 	{
 		if (!std::filesystem::is_directory(knav::native::navtilesDir(KENSHI_DATA)))
@@ -481,6 +482,7 @@ int main(int argc, char** argv)
 					onBlock(walker.mesh(), zones);
 					++count;
 				}
+				test::petWatchdog();
 				const std::lock_guard<std::mutex> lock(outMutex);
 				std::cout << "row " << bz << ": " << graph.parent.size() << " polygons (its band), " << std::llround(msSince(start) / 1000.0) << " s, RSS "
 						  << statusKb("VmRSS") / 1024 << " MB" << std::endl;

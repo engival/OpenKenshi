@@ -63,7 +63,7 @@ int main()
 			Simulation sim = Simulation::newGame(KENSHI_DATA, order, spawn);
 			const auto gameData = sim.gameData();
 			sim.setGameData(gameData);
-			sim.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, {zone}, {}, gameData.get(), NativeCacheOptions{}));
+			{ NativeCacheOptions cache; cache.worldKey = kworld::dataHash(order); sim.enableNavigation(MeshNavigator::openNative(KENSHI_DATA, {zone}, {}, gameData.get(), cache)); }
 			const MeshNavigator& nav = *sim.navigation();
 			const int before = walkableSpots(nav, placed);
 			const std::uint64_t epoch = nav.tileEpoch();

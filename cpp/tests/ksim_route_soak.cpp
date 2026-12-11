@@ -92,6 +92,7 @@ double threadCpuMs()
 
 int main(int argc, char** argv)
 {
+	test::Watchdog watchdog("ksim_route_soak", 120);
 	try
 	{
 		if (argc < 2 || !test::worldRegionReady(std::string(argv[1]), ksim::simlink::kHubZoneX, ksim::simlink::kHubZoneZ))
@@ -127,6 +128,7 @@ int main(int argc, char** argv)
 		};
 		for (std::size_t i = 1; i < points.size(); ++i)
 		{
+			test::petWatchdog();
 			const Spot& from = points[i - 1];
 			const Spot& to = points[i];
 			const std::uint64_t nodes0 = nav->routeStats().routeClearanceNodes;

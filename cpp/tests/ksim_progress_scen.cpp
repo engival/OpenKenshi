@@ -17,6 +17,7 @@
 #include "kworld/loadorder.hpp"
 #include "test_util.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -118,6 +119,44 @@ int main(int argc, char** argv)
 		Simulation first = fresh();
 		context.gameData = gameData;
 		scenario::check(*gameData, file);
+		// Row 9 of the build judge: each unbuilt scenario building, judged at its place with every other scenario building standing, overlaps nothing
+		// (placeScenarioBuilding skips the overlap test, so a site inside a shop went unseen: user 2026-12-11, kenshi-h2v.16.12).
+		// A sim with every scenario building but `b` standing.
+		const auto standingWithout = [&](const scenario::Building& b)
+		{
+			scenario::File others = file;
+			std::erase_if(others.buildings, [&](const scenario::Building& o) { return o.id == b.id; });
+			for (scenario::Char& c : others.chars)
+				if (c.task == "build")
+					c.task.clear(); // its target is the building taken out
+			Simulation sim = fresh();
+			sim.newWorld();
+			sim.run(1);
+			scenario::apply(sim, *gameData, *combatData, context, others, 5);
+			return sim;
+		};
+		const auto siteVerdict = [&](const Simulation& sim, const scenario::Building& b, double x, double z)
+		{
+			BuildOrder order;
+			order.record = b.sid;
+			order.x = x;
+			order.z = z;
+			order.y = sim.groundHeight(x, z).value_or(0.0);
+			order.qw = std::cos(b.yaw * 0.5);
+			order.qy = std::sin(b.yaw * 0.5);
+			order.scenario = true;
+			order.stand = b.stand;
+			order.checkOverlap = true;
+			return sim.checkBuildPlace(order);
+		};
+		for (const scenario::Building& b : file.buildings)
+			if (!b.built)
+			{
+				const std::string verdict = siteVerdict(standingWithout(b), b, b.x, b.z);
+				std::cout << "building " << b.id << " " << b.sid << " at " << b.x << " " << b.z << ": judge '" << verdict << "'\n";
+				test::require(verdict == "", "unbuilt building " + std::to_string(b.id) + " overlaps at its place: " + verdict);
+			}
+
 		const Seen full = run(first, *gameData, *combatData, context, file, ids);
 		std::cout << "kinds seen (kind: characters, file ids):";
 		for (const auto& [kind, who] : full.by)
