@@ -5,6 +5,8 @@ case "${1:-}" in -h|--help) echo "usage: ${0##*/} [args]"; sed -n '2,10{/^#/s/^#
 # Keeps the trees of the recipe on master and on ksim (read from GIT_DIR's refs when given; a tree a deployed server
 # reads stays, kenshi-tf85) and the KEEP highest recipe numbers; deletes every other w<N>_* tree that nothing wrote to
 # in the last 6 hours (a bake may be filling it). Run from cron on dev and the desktop; prints what it deleted.
+# A tree is deleted whole, so its resident.knimg (the bake's navmesh image, about 2.1 GB: each kept tree is that much larger) goes with it;
+# check the host's free space for KEEP trees + their images (NAVMESH_CACHE.md "Linked navmesh image").
 root=${1:?usage: navcache_shared_prune.sh ROOT [KEEP] [GIT_DIR]}
 keep=${2:-4}
 gitdir=${3:-}

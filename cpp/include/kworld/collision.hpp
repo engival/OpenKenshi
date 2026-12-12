@@ -295,6 +295,19 @@ private:
 // (CollisionLibrary::addInteriorMask): the mask volume of NAVMESH_GENERATOR.md section 0. Empty with fewer than 4 points.
 std::vector<std::array<float, 4>> interiorMaskHull(const std::vector<WorldShape>& mask);
 
+// The hull memo on disk (kenshi-k16.7.633; docs/formats/NAVMESH_CACHE.md "Linked navmesh image" "Key and invalidation" is the same pattern). The stamp is
+// kHullPlanesVersion mixed with `dataKey` (the load order's kworld::dataHash). HAND-BUMP kHullPlanesVersion with any change to the hull scan
+// (tests/kworld_hull_planes pins hullPlanesCanaryDigest and says "bump kHullPlanesVersion"). A missing, mismatched or truncated file loads
+// nothing (note says why) and the scan runs: never a failed start.
+constexpr std::uint32_t kHullPlanesVersion = 1;
+std::size_t loadHullPlanesCache(const std::string& path, std::uint64_t dataKey, std::string& note); // entries added to the memo
+bool saveHullPlanesCache(const std::string& path, std::uint64_t dataKey, std::string& err); // every memo entry
+std::size_t hullPlanesLoaded(); // entries loaded from disk since start / clear
+std::size_t hullPlanesScanned(); // memoised-size scans run since start / clear
+std::size_t hullPlanesMemoSize();
+void clearHullPlanesMemo(); // tests
+std::uint64_t hullPlanesCanaryDigest(); // FNV over the plane bits of a fixed small point set
+
 // A building's interior space: the interior mask's drawn mesh when the building has one (CollisionLibrary::addInteriorMaskMesh: the game's terrain clip,
 // kenshi-k16.7.596, user 2026-12-09), else the mask's collision shapes as PARTS (one convex volume per shape: the hull of that shape's own points).
 // The ONE test of what lies inside a building (kenshi-k16.7.585): the bake's interior cull and the client's art clip both call it. The one hull of

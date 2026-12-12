@@ -442,6 +442,8 @@ public:
 		std::uint16_t task = 0;
 	};
 	FightGoal fightGoalOf(std::uint64_t id);
+	// Whether `attacker` has landed a hit on `id` in the fight it is in (SELF_PRESERVATION's hit memory; not pruned here).
+	bool hitBy(std::uint64_t id, std::uint64_t attacker) const;
 	// Commits a fight goal the selector chose: the personal hostile entry for a target that is no enemy, the engagement and the Goal
 	// event, exactly as pickTarget's tail does. False when either id is unknown.
 	bool orderFight(std::uint64_t id, std::uint64_t target, std::uint16_t task);

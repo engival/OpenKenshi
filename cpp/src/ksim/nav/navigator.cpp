@@ -209,9 +209,9 @@ struct KnavNavigator::Impl
 			for (int x = box.x0; x <= box.x1; ++x)
 			{
 				const auto region = meshes.find({x / kRegionTiles, z / kRegionTiles});
-				const knav::BakedTile* found = region == meshes.end() ? nullptr : region->second.tile(x, z);
-				if (found != nullptr)
-					gathered.push_back(*found);
+				const auto found = region == meshes.end() ? std::nullopt : region->second.tileView(x, z);
+				if (found)
+					gathered.push_back(found->copy());
 			}
 		}
 		knav::NavConfig windowConfig = config;
@@ -259,9 +259,9 @@ struct KnavNavigator::Impl
 				{
 					const RegionKey home{x / kRegionTiles, z / kRegionTiles};
 					const auto region = meshes.find(home);
-					const knav::BakedTile* tile = region == meshes.end() ? nullptr : region->second.tile(x, z);
-					if (tile != nullptr)
-						gathered.push_back(*tile);
+					const auto tile = region == meshes.end() ? std::nullopt : region->second.tileView(x, z);
+					if (tile)
+						gathered.push_back(tile->copy());
 				}
 			}
 			if (gathered.empty())
@@ -853,10 +853,13 @@ std::uint64_t MeshNavigator::fileContentDigest(const std::string& path)
 	constexpr std::uint64_t kMul = 0x9E3779B97F4A7C15ull;
 	std::uint64_t lane[4] = { 0x243F6A8885A308D3ull, 0x13198A2E03707344ull, 0xA4093822299F31D0ull, 0x082EFA98EC4E6C89ull };
 	std::uint64_t total = 0;
-	std::vector<std::uint64_t> buffer(1u << 19); // 4 MiB
+	// One 4 MiB read buffer per thread, never zero-filled (the manifest digests ~1,500 files on 8 threads).
+	constexpr std::size_t kBufferWords = 1u << 19;
+	thread_local const std::unique_ptr<std::uint64_t[]> storage = std::make_unique_for_overwrite<std::uint64_t[]>(kBufferWords);
+	std::uint64_t* const buffer = storage.get();
 	while (in)
 	{
-		in.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size() * 8));
+		in.read(reinterpret_cast<char*>(buffer), static_cast<std::streamsize>(kBufferWords * 8));
 		const std::size_t got = static_cast<std::size_t>(in.gcount());
 		if (got == 0)
 			break;
@@ -874,7 +877,7 @@ std::uint64_t MeshNavigator::fileContentDigest(const std::string& path)
 		if (got % 8 != 0)
 		{
 			std::uint64_t tail = 0;
-			std::memcpy(&tail, buffer.data() + words, got % 8);
+			std::memcpy(&tail, buffer + words, got % 8);
 			lane[1] = (lane[1] ^ tail) * kMul;
 		}
 	}
@@ -1121,7 +1124,9 @@ std::shared_ptr<MeshNavigator> MeshNavigator::openNative(const std::string& data
 		inner(line);
 	};
 	navigator->openNativeCache(cache);
-	navigator->openNativeData();
+	// The terrain opens now (the tick's outdoorMesh reads it); the gatherer, the hash source and the seeds open on first use (gatherer()): a start
+	// that maps the navmesh image reads none of them before it listens (kenshi-k16.7.622).
+	navigator->terrain_ = std::make_unique<kworld::Heightmap>(kworld::Heightmap::open(dataDir + "/newland/land/fullmap.tif"));
 	navigator->openManifest();
 	if (cache.bakeMode != NavBakeMode::Background && cache.bakeThreads > 0)
 		navigator->innerBakeThreads_ = cache.bakeThreads;
@@ -1137,7 +1142,13 @@ std::shared_ptr<MeshNavigator> MeshNavigator::openNative(const std::string& data
 		navigator->log_("nav bake: " + std::to_string(navigator->bakeThreads_) + " zone jobs x " + std::to_string(navigator->innerBakeThreads_)
 				+ " threads (budget " + std::to_string(budget) + (cache.bakeThreads > 0 ? ", set" : ", auto") + ")");
 	}
-	navigator->setCoverage(initial); // the open waits for its zones whatever the mode (on the pool, in Background)
+	// An image to restore needs an empty mesh, so the initial zones wait for makeResident then; with no image there the open loads them as always (the
+	// classic load's order, and so its tiles' link slack, stays what it was).
+	std::error_code imageProbe;
+	const bool imageThere = cache.deferInitial && navigator->manifestState_ == ManifestState::Trusted
+		&& (std::filesystem::exists(navigator->imagePath(false), imageProbe) || (!navigator->sharedTree_.empty() && std::filesystem::exists(navigator->imagePath(true), imageProbe)));
+	if (!imageThere)
+		navigator->setCoverage(initial); // the open waits for its zones whatever the mode (on the pool, in Background)
 	navigator->logNativeCache();
 	return navigator;
 }
@@ -1149,17 +1160,31 @@ MeshNavigator::~MeshNavigator()
 		recheckThread_.join();
 }
 
+kworld::AreaGatherer* MeshNavigator::gatherer() const
+{
+	if (!gathererReady_.load(std::memory_order_acquire))
+	{
+		if (nativeDir_.empty() || dataDir_.empty())
+			return nullptr; // a mesh with no game data behind it (a loaded cache)
+		openNativeData();
+	}
+	return gatherer_.get();
+}
+
 void MeshNavigator::openNativeData() const
 {
-	if (hashSource_)
+	const std::lock_guard<std::mutex> lock(gathererMutex_);
+	if (gathererReady_.load(std::memory_order_relaxed))
 		return;
-	terrain_ = std::make_unique<kworld::Heightmap>(kworld::Heightmap::open(dataDir_ + "/newland/land/fullmap.tif"));
+	if (!terrain_)
+		terrain_ = std::make_unique<kworld::Heightmap>(kworld::Heightmap::open(dataDir_ + "/newland/land/fullmap.tif"));
 	if (sharedGameData_ != nullptr)
 		gatherer_ = std::make_unique<kworld::AreaGatherer>(dataDir_, *terrain_, *sharedGameData_);
 	else
 		gatherer_ = std::make_unique<kworld::AreaGatherer>(dataDir_, *terrain_);
 	hashSource_ = std::make_unique<kworld::NavHashSource>(dataDir_, gatherer_->sources());
 	seedsDef_ = knav::readSeedsDef(nativeDir_); // read once here: the bake jobs only read it
+	gathererReady_.store(true, std::memory_order_release);
 }
 
 const MeshNavigator::NativeTileReport* MeshNavigator::nativeReport(kworld::ZoneCell zone) const
@@ -1206,7 +1231,7 @@ std::vector<knav::BakedTile> MeshNavigator::bakeNativeZoneFresh(kworld::ZoneCell
 			seedsDef_ = knav::readSeedsDef(nativeDir_);
 		seedsDef = seedsDef_;
 	}
-	area = gatherer_->gather(zone, zone, variant); // the gatherer takes parallel gathers
+	area = gatherer()->gather(zone, zone, variant); // the gatherer takes parallel gathers
 	const knav::NavConfig config = knav::configForWorldZones(zone, zone);
 	// The bake's seeds for this one zone: a pure function of the zone (zone probes or seeds.def, building origins).
 	const std::vector<std::array<double, 2>> seeds = knav::zoneBakeSeeds(*terrain_, area, seedsDef, zone, config.waterLevel);
@@ -1217,7 +1242,7 @@ std::vector<knav::BakedTile> MeshNavigator::bakeNativeZoneFresh(kworld::ZoneCell
 		const std::lock_guard<std::mutex> lock(windowsMutex_); // the shared windows are one cache: this offline path bakes one zone at a time
 		if (!groundWindows_.gather)
 		{
-			groundWindows_.gather = [this](kworld::ZoneCell cell) { return gatherer_->gather(cell, cell); };
+			groundWindows_.gather = [this](kworld::ZoneCell cell) { return gatherer()->gather(cell, cell); };
 			groundWindows_.seedsDef = seedsDef_;
 		}
 		if (groundWindows_.entries.size() > 8 * knav::kRegionZones + 8)
@@ -1227,7 +1252,7 @@ std::vector<knav::BakedTile> MeshNavigator::bakeNativeZoneFresh(kworld::ZoneCell
 		// A zone's file is a function of its key (kenshi-k16.15.138): the world cull reads the neighbours' own windows here as in the world bake,
 		// not stand-ins of this zone's data with the diagonals left undecided. The windows are this call's own and die with it.
 		knav::GroundWindows windows;
-		windows.gather = [this, variant](kworld::ZoneCell cell) { return gatherer_->gather(cell, cell, variant); };
+		windows.gather = [this, variant](kworld::ZoneCell cell) { return gatherer()->gather(cell, cell, variant); };
 		windows.seedsDef = seedsDef;
 		tiles = knav::bakeZone(config, *terrain_, area, seeds, innerBakeThreads_, &report, &windows, zone);
 	}
@@ -1260,12 +1285,8 @@ bool MeshNavigator::standBuilding(const kworld::PlacedInstance& placed, std::siz
 
 std::size_t MeshNavigator::standBuildings(const std::vector<kworld::PlacedInstance>& allPlaced, std::size_t* tiles) const
 {
-	if (!gatherer_)
-	{
-		if (nativeDir_.empty() || dataDir_.empty())
-			return 0; // a mesh with no game data behind it (a loaded cache) cannot stand a building
-		openNativeData();
-	}
+	if (gatherer() == nullptr)
+		return 0; // a mesh with no game data behind it (a loaded cache) cannot stand a building
 	// The ones planGame stood before the load are in the gatherer and the mesh already: each is taken once (a later load of another save stands them again).
 	std::vector<kworld::PlacedInstance> remaining;
 	std::size_t alreadyStood = 0;
@@ -1289,7 +1310,7 @@ std::size_t MeshNavigator::standBuildings(const std::vector<kworld::PlacedInstan
 	std::map<int, std::vector<const kworld::PlacedInstance*>> byZone;
 	for (const kworld::PlacedInstance& one : placed)
 	{
-		gatherer_->addPlacement(one);
+		gatherer()->addPlacement(one);
 		++placementsAdded_;
 		{
 			// the placement changes its zone's bake and the eight around it (a gather sees the buildings one cell outside): memoized results are stale (k16.7.145)
@@ -1313,7 +1334,7 @@ std::size_t MeshNavigator::standBuildings(const std::vector<kworld::PlacedInstan
 		StoodBuilding stood;
 		stood.zone = zone;
 		kworld::AreaGeometry area;
-		area = gatherer_->gather(zone, zone);
+		area = gatherer()->gather(zone, zone);
 		for (const kworld::PlacedInstance* one : members)
 		{
 			const std::string id = kworld::placementId(*one);
@@ -1559,7 +1580,7 @@ void MeshNavigator::applyStood(const std::vector<kworld::ZoneCell>& zones) const
 		for (const knav::TileRect& rect : stood.rects)
 			for (int z = rect.z0; z <= rect.z1; ++z)
 				for (int x = rect.x0; x <= rect.x1; ++x)
-					if (mesh_.tile(x, z) != nullptr)
+					if (mesh_.tileView(x, z))
 						spots.insert({x, z});
 		std::vector<knav::TileCoord> removed;
 		for (const auto& [x, z] : spots)
@@ -1578,12 +1599,20 @@ void MeshNavigator::planGame(const GamePlan& plan)
 {
 	if (!streaming() || resident_)
 		return;
-	if (!gatherer_)
+	// With a navmesh image in play the plan is edits on the base (docs/formats/NAVMESH_CACHE.md "Linked navmesh image" "Edits after the load"): makeResident runs it once
+	// the base is in (the image's, or a classic load that writes one). Otherwise it runs now, before the load, as it always did.
+	if (nativeSource_ && cacheOptions_.image != NavImageMode::Off && !cacheTree_.empty() && cacheOptions_.useManifest)
 	{
-		if (nativeDir_.empty() || dataDir_.empty())
-			return;
-		openNativeData();
+		deferredPlan_ = plan;
+		return;
 	}
+	planGameNow(plan, false);
+}
+
+void MeshNavigator::planGameNow(const GamePlan& plan, bool afterBase)
+{
+	if (gatherer() == nullptr)
+		return;
 	const auto cached = [&](const std::string& path)
 	{
 		std::error_code error;
@@ -1603,7 +1632,7 @@ void MeshNavigator::planGame(const GamePlan& plan)
 	// tick's swap, after the server listens) and no placement is near it (the key then would differ from the swap's, taken with the placements in).
 	std::map<std::string, std::string> usableVersions;
 	for (const auto& [root, sid] : plan.townVersions)
-		for (const kworld::TownVariant& variant : gatherer_->townVariants())
+		for (const kworld::TownVariant& variant : gatherer()->townVariants())
 			if (variant.root == root && variant.sid == sid)
 			{
 				bool usable = !cacheTree_.empty();
@@ -1613,6 +1642,14 @@ void MeshNavigator::planGame(const GamePlan& plan)
 					usableVersions[root] = sid;
 				break;
 			}
+	// On the base the versions swap in last, after the buildings: the order of today's load (base, stand, swap), so the tiles' slots and link tables agree.
+	const auto swapVersions = [&]
+	{
+		if (afterBase)
+			for (const auto& [root, sid] : usableVersions)
+				swapTownVariant(root, sid); // the zones of the version replace the base ones in the mesh
+	};
+	if (!afterBase)
 	{
 		const std::lock_guard<std::mutex> lock(townVersionMutex_);
 		for (const auto& [root, sid] : usableVersions)
@@ -1621,7 +1658,10 @@ void MeshNavigator::planGame(const GamePlan& plan)
 	if (!plan.sidecar.empty())
 		loadSidecar(plan.sidecar);
 	if (plan.placed.empty())
+	{
+		swapVersions();
 		return;
+	}
 	std::map<int, std::uint64_t> keys; // the base keys as they are before the placements join the gatherer: a zone key moves with them
 	for (const int index : around)
 	{
@@ -1634,6 +1674,7 @@ void MeshNavigator::planGame(const GamePlan& plan)
 		if (cached(path))
 			continue;
 		log_("nav plan: " + std::to_string(plan.placed.size()) + " saved buildings stand after the load (zone " + std::to_string(zone.x) + "," + std::to_string(zone.z) + " is not cached)");
+		swapVersions();
 		return;
 	}
 	{
@@ -1642,6 +1683,7 @@ void MeshNavigator::planGame(const GamePlan& plan)
 	}
 	standBuildings(plan.placed);
 	planned_ = plan.placed;
+	swapVersions();
 	log_("nav plan: " + std::to_string(plan.placed.size()) + " saved buildings stood before the load, " + std::to_string(sidecarHits_) + " zones from the sidecar");
 }
 
@@ -1649,26 +1691,22 @@ void MeshNavigator::planGame(const GamePlan& plan)
 
 const std::vector<kworld::TownVariant>& MeshNavigator::townVariants() const
 {
-	if (!gatherer_)
+	if (gatherer() == nullptr)
 	{
-		if (nativeDir_.empty() || dataDir_.empty())
-		{
-			static const std::vector<kworld::TownVariant> none;
-			return none;
-		}
-		openNativeData();
+		static const std::vector<kworld::TownVariant> none;
+		return none;
 	}
-	return gatherer_->townVariants();
+	return gatherer()->townVariants();
 }
 
 const kworld::TownVariant* MeshNavigator::variantAt(kworld::ZoneCell zone) const
 {
-	if (!gatherer_)
-		return nullptr;
+	if (!gathererReady_.load(std::memory_order_acquire))
+		return nullptr; // no town version without the gatherer (townVersions_ is set from its variants)
 	const std::lock_guard<std::mutex> lock(townVersionMutex_);
 	if (townVersions_.empty())
 		return nullptr;
-	for (const kworld::TownVariant& variant : gatherer_->townVariants())
+	for (const kworld::TownVariant& variant : gatherer()->townVariants())
 	{
 		const auto now = townVersions_.find(variant.root);
 		if (now != townVersions_.end() && now->second == variant.sid
@@ -1760,7 +1798,7 @@ bool MeshNavigator::swapTownVariant(const std::string& rootSid, const std::strin
 		std::vector<knav::TileCoord> removed;
 		for (int z = own.z0; z <= own.z1; ++z)
 			for (int x = own.x0; x <= own.x1; ++x)
-				if (mesh_.tile(x, z) != nullptr)
+				if (mesh_.tileView(x, z))
 					removed.push_back({x, z});
 		++tileEpoch_;
 		mesh_.replaceTiles(removed, tiles);
@@ -1776,8 +1814,8 @@ std::uint64_t MeshNavigator::residentZoneDigest(kworld::ZoneCell zone) const
 	for (int z = own.z0; z <= own.z1; ++z)
 		for (int x = own.x0; x <= own.x1; ++x)
 		{
-			const knav::BakedTile* tile = mesh_.tile(x, z);
-			if (tile == nullptr)
+			const auto tile = mesh_.tileView(x, z);
+			if (!tile)
 				continue;
 			any = true;
 			hash = cacheMix(hash, static_cast<std::uint64_t>(x));
@@ -1913,6 +1951,13 @@ std::vector<std::string> MeshNavigator::pruneCacheRoot(const std::string& root, 
 			trees.emplace_back(stamp, name);
 	}
 	std::sort(trees.begin(), trees.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+	// The 2 GB navmesh image is only worth its disk in the tree in use: the kept older trees lose theirs (the entries stay).
+	for (std::size_t i = 0; i < trees.size() && i < keep; ++i)
+	{
+		std::error_code gone;
+		if (trees[i].second != inUse && fs::remove(fs::path(root) / trees[i].second / "resident.knimg", gone) && log)
+			log("nav cache: pruned the navmesh image of " + root + "/" + trees[i].second);
+	}
 	for (std::size_t i = keep; i < trees.size(); ++i)
 	{
 		if (trees[i].second == inUse)
@@ -1998,7 +2043,7 @@ std::uint64_t MeshNavigator::regionCacheKey(int rx, int rz) const
 // entries; the zone hash folds neither the children nor the furniture, which is why the interiors are in it.
 std::uint64_t MeshNavigator::zoneCacheKey(kworld::ZoneCell zone, const std::vector<std::uint64_t>& interiorUids, const kworld::TownVariant* variant) const
 {
-	if (hashSource_ == nullptr)
+	if (gatherer() == nullptr)
 		return 0;
 #if KSIM_DEV
 	const auto keyStart = std::chrono::steady_clock::now();
@@ -2025,7 +2070,7 @@ std::uint64_t MeshNavigator::zoneCacheKey(kworld::ZoneCell zone, const std::vect
 #if KSIM_DEV
 	const auto gatherStart = std::chrono::steady_clock::now();
 #endif
-	const kworld::AreaGeometry gatheredArea = gatherer_->gather(zone, zone, variant);
+	const kworld::AreaGeometry gatheredArea = gatherer()->gather(zone, zone, variant);
 	hash = cacheMix(hash, kworld::areaDigest(gatheredArea));
 	if (variant != nullptr)
 	{
@@ -2189,6 +2234,7 @@ bool MeshNavigator::applyStaleCheck(std::vector<knav::BakedTile>& tiles, kworld:
 	report.zone = zone;
 	report.decision.choice = NativeChoice::Rebaked;
 	report.decision.reason = "generated";
+	report.fromCache = loaded;
 	for (knav::BakedTile& tile : bake)
 	{
 		report.rebaked.push_back({ tile.x, tile.z });
@@ -2215,7 +2261,7 @@ void MeshNavigator::openManifest()
 {
 	manifestState_ = ManifestState::None;
 	zoneKeys_.assign(static_cast<std::size_t>(kworld::kZoneCellsPerAxis) * kworld::kZoneCellsPerAxis, 0);
-	if (cacheTree_.empty() || !gatherer_ || !cacheOptions_.useManifest)
+	if (cacheTree_.empty() || !cacheOptions_.useManifest)
 		return;
 	std::optional<NavManifest> found = readNavManifest(manifestPath(false));
 	if (!found && !sharedTree_.empty())
@@ -2271,7 +2317,7 @@ std::uint64_t MeshNavigator::baseZoneKey(kworld::ZoneCell zone) const
 
 bool MeshNavigator::writeManifest(const std::vector<kworld::ZoneCell>& zones, int threads) const
 {
-	if (cacheTree_.empty() || !gatherer_)
+	if (cacheTree_.empty() || gatherer() == nullptr)
 		return false;
 	std::vector<kworld::ZoneCell> todo;
 	{
@@ -2313,7 +2359,7 @@ bool MeshNavigator::writeManifest(const std::vector<kworld::ZoneCell>& zones, in
 	}
 	std::set<std::string> models(manifestModels_.begin(), manifestModels_.end());
 	const std::filesystem::path root(dataDir_);
-	for (const std::string& file : gatherer_->usedModelFiles())
+	for (const std::string& file : gatherer()->usedModelFiles())
 	{
 		const std::string relative = std::filesystem::path(file).lexically_relative(root).generic_string();
 		if (!relative.empty() && relative.rfind("..", 0) != 0)
@@ -2332,9 +2378,22 @@ bool MeshNavigator::writeManifest(const std::vector<kworld::ZoneCell>& zones, in
 
 void MeshNavigator::startRecheck(const std::vector<kworld::ZoneCell>& zones)
 {
-	if (manifestState_ != ManifestState::Trusted || recheckThread_.joinable())
+	if (recheckThread_.joinable())
 		return;
-	recheckThread_ = std::thread([this, zones] { recheckRun(zones); });
+	const bool recheck = manifestState_ == ManifestState::Trusted;
+	if (!recheck && !imageVerifyPending_)
+		return;
+	recheckThread_ = std::thread([this, zones, recheck]
+	{
+		if (imageVerifyPending_)
+		{
+			lowerBakeThread();
+			imageVerifyPending_ = false;
+			verifyImageInBackground();
+		}
+		if (recheck)
+			recheckRun(zones);
+	});
 }
 
 void MeshNavigator::waitRecheck()
@@ -2405,7 +2464,7 @@ void MeshNavigator::recheckRun(std::vector<kworld::ZoneCell> zones)
 					if (hashSource_)
 						hashSource_->dropCaches();
 				}
-				gatherer_->dropCaches();
+				gatherer()->dropCaches();
 			}
 			const std::lock_guard<std::mutex> lock(recheckMutex_);
 			recheckStats_ = stats;
@@ -2440,7 +2499,7 @@ void MeshNavigator::applyRecheckSwaps() const
 		std::vector<knav::TileCoord> removed;
 		for (int z = own.z0; z <= own.z1; ++z)
 			for (int x = own.x0; x <= own.x1; ++x)
-				if (mesh_.tile(x, z) != nullptr)
+				if (mesh_.tileView(x, z))
 					removed.push_back({x, z});
 		++tileEpoch_;
 		mesh_.replaceTiles(removed, std::move(tiles));
@@ -3008,6 +3067,188 @@ std::string memLine()
 }
 }
 
+bool MeshNavigator::imageWanted(std::size_t zoneCount) const
+{
+	return nativeSource_ && cacheOptions_.image != NavImageMode::Off && !cacheTree_.empty() && cacheOptions_.useManifest
+		&& (zoneCount == worldZones().size() || cacheOptions_.imageAnyZones) && stood_.empty() && planned_.empty() && townVersions_.empty();
+}
+
+std::string MeshNavigator::imagePath(bool shared) const
+{
+	return (shared ? sharedTree_ : cacheTree_) + "/resident.knimg";
+}
+
+// The image of the tree (the private one, then the shared one) that holds exactly `target` and whose zone keys are the trusted manifest's, up to
+// 64 zones (those go in `differ`: they load as edits). The reason of the last refusal goes in imageStart_.reason.
+std::shared_ptr<knav::NavImage> MeshNavigator::openImageFor(const std::set<int>& target, std::vector<int>& differ)
+{
+	const bool trusted = manifestState_ == ManifestState::Trusted;
+	if (!trusted && !cacheOptions_.imageAnyZones)
+	{
+		imageStart_.reason = "no trusted manifest: the zone keys are not known";
+		return nullptr;
+	}
+	constexpr std::size_t kMaxEdits = 64;
+	std::vector<bool> shared = { false };
+	if (!sharedTree_.empty())
+		shared.push_back(true);
+	for (const bool useShared : shared)
+	{
+		const std::string path = imagePath(useShared);
+		std::error_code error;
+		if (!std::filesystem::is_regular_file(path, error))
+			continue;
+		std::string err;
+		const auto mode = cacheOptions_.image == NavImageMode::Read ? kutil::ImageFile::Mode::Read : kutil::ImageFile::Mode::CopyOnWrite;
+		std::shared_ptr<knav::NavImage> image = knav::NavImage::open(path, { kNativeCacheRecipe, cacheOptions_.worldKey }, mode, err);
+		if (!image)
+		{
+			imageStart_.reason = path + ": " + err;
+			log_("nav image: " + imageStart_.reason + "; not used");
+			continue;
+		}
+		std::set<int> covered;
+		for (const knav::NavImageZone& zone : image->info().zones)
+			covered.insert(static_cast<int>(zone.zone));
+		if (covered != target)
+		{
+			imageStart_.reason = path + ": covers " + std::to_string(covered.size()) + " zones, not the " + std::to_string(target.size()) + " wanted";
+			log_("nav image: " + imageStart_.reason + "; not used");
+			continue;
+		}
+		std::vector<int> moved;
+		for (const knav::NavImageZone& zone : image->info().zones)
+		{
+			const int index = static_cast<int>(zone.zone);
+			std::uint64_t want = 0;
+			{
+				const std::lock_guard<std::mutex> lock(statsMutex_);
+				want = static_cast<std::size_t>(index) < zoneKeys_.size() ? zoneKeys_[static_cast<std::size_t>(index)] : 0;
+			}
+			if (!trusted || want == 0)
+				want = baseZoneKey(kworld::zoneCellOfIndex(index));
+			if (want != zone.key)
+				moved.push_back(index);
+		}
+		if (moved.size() > kMaxEdits)
+		{
+			imageStart_.reason = path + ": " + std::to_string(moved.size()) + " zone keys differ (more than " + std::to_string(kMaxEdits) + ")";
+			log_("nav image: " + imageStart_.reason + "; not used");
+			continue;
+		}
+		differ = std::move(moved);
+		imageStart_.path = path;
+		return image;
+	}
+	if (imageStart_.reason.empty())
+		imageStart_.reason = "none in " + cacheTree_ + (sharedTree_.empty() ? "" : " or " + sharedTree_);
+	return nullptr;
+}
+
+// The stale check's totals and per-zone decisions as the image's ZONE records hold them (every zone is "generated": state bit 0 = read from the
+// cache, a = tiles our bake supplied); `skip`ped zones are decided again when their edit loads them. The rebaked tile lists stay empty.
+void MeshNavigator::restoreStaleFrom(const knav::NavImage& image, const std::set<int>& skip)
+{
+	const std::lock_guard<std::mutex> lock(statsMutex_);
+	for (const knav::NavImageZone& record : image.info().zones)
+	{
+		const int index = static_cast<int>(record.zone);
+		if (skip.count(index) != 0 || (record.state & 2u) != 0)
+			continue;
+		NativeTileReport report;
+		report.zone = kworld::zoneCellOfIndex(index);
+		report.decision.choice = NativeChoice::Rebaked;
+		report.decision.reason = "generated";
+		report.fromCache = (record.state & 1u) != 0;
+		++staleStats_.zonesScanned;
+		++(report.fromCache ? staleStats_.zonesCached : staleStats_.zonesRebaked);
+		staleStats_.tilesRebaked += static_cast<std::size_t>(record.a);
+		staleReports_[index] = std::move(report);
+	}
+}
+
+// Writes the image of the base mesh just loaded into the private tree (the mesh is still plain: no plan edits, no door paint).
+bool MeshNavigator::writeImage(const std::set<int>& target)
+{
+	knav::NavImageInfo info;
+	info.recipe = kNativeCacheRecipe;
+	info.worldKey = cacheOptions_.worldKey;
+	info.manifestKey = manifestKey_;
+	{
+		const std::lock_guard<std::mutex> lock(statsMutex_);
+		for (const int index : target)
+		{
+			const auto report = staleReports_.find(index);
+			const std::uint64_t key = static_cast<std::size_t>(index) < zoneKeys_.size() ? zoneKeys_[static_cast<std::size_t>(index)] : 0;
+			if (report == staleReports_.end())
+			{
+				info.zones.push_back({ static_cast<std::uint32_t>(index), 2, key, 0, 0 }); // no decision (a zone with no tiles): state bit 1
+				continue;
+			}
+			info.zones.push_back({ static_cast<std::uint32_t>(index), report->second.fromCache ? 1u : 0u, key, report->second.rebaked.size(), 0 });
+		}
+	}
+	const auto begun = std::chrono::steady_clock::now();
+	const std::string path = imagePath(false);
+	std::string err;
+	routeSets_.build(mesh_);
+	if (!knav::writeNavImage(path, mesh_, routeSets_, info, err))
+	{
+		log_("nav image: not written: " + err);
+		return false;
+	}
+	imageStart_.written = true;
+	imageStart_.path = path;
+	imageStart_.writeMs = msSince(begun);
+	std::error_code error;
+	char line[400];
+	std::snprintf(line, sizeof line, "nav image: written %s (%llu MB) in %.1f s", path.c_str(), static_cast<unsigned long long>(std::filesystem::file_size(path, error) >> 20), imageStart_.writeMs / 1000.0);
+	log_(line);
+	return true;
+}
+
+// The whole file against its CSUM, on a file of its own (the mapped copy-on-write pages differ from the file once an edit has run). A mismatch
+// is loud and deletes the file (the private one; a shared one is only reported): the next start loads classically and writes a new one.
+void MeshNavigator::verifyImageInBackground()
+{
+	std::string err;
+	const CacheClock::time_point start = CacheClock::now();
+	const std::shared_ptr<knav::NavImage> image = knav::NavImage::open(imageUsedPath_, { kNativeCacheRecipe, cacheOptions_.worldKey }, kutil::ImageFile::Mode::ReadOnly, err);
+	if (image && image->verifyDigest(err))
+	{
+		char line[200];
+		std::snprintf(line, sizeof line, "nav image: digest ok (%.1f s)", secondsSince(start));
+		log_(line);
+		return;
+	}
+	imageDigestOk_ = false;
+	log_("nav image: DAMAGED " + imageUsedPath_ + ": " + err + (imageUsedPath_.rfind(cacheTree_, 0) == 0 ? "; deleted, the next start loads classically" : "; shared, left alone"));
+	if (imageUsedPath_.rfind(cacheTree_, 0) == 0)
+	{
+		std::error_code error;
+		std::filesystem::remove(imageUsedPath_, error);
+	}
+}
+
+bool MeshNavigator::bakeImage(const std::string& dataDir, NativeCacheOptions cache, const std::vector<kworld::ZoneCell>& zones, const std::function<void(const std::string&)>& log, ImageStart* out)
+{
+	cache.useManifest = true; // the image's zone keys are the manifest's
+	cache.image = NavImageMode::Map;
+	cache.deferInitial = false;
+	const auto nav = openNative(dataDir, {}, log, nullptr, cache);
+	nav->makeResident(zones);
+	const ImageStart& start = nav->imageStart();
+	if (out)
+		*out = start;
+	if (!start.used && !start.written)
+	{
+		if (log)
+			log("nav image: none in the tree" + (start.reason.empty() ? std::string() : ": " + start.reason));
+		return false;
+	}
+	return true;
+}
+
 MeshNavigator::CoverageChange MeshNavigator::makeResident(const std::vector<kworld::ZoneCell>& zones, const std::function<void(std::size_t, std::size_t)>& progress)
 {
 	CoverageChange total;
@@ -3017,59 +3258,137 @@ MeshNavigator::CoverageChange MeshNavigator::makeResident(const std::vector<kwor
 	inLoad_ = true;
 	loadReplaced_ = 0;
 	loadAvoided_ = 0;
+	imageStart_ = {};
 	// One region of 4 x 4 zones a step, in region order: the native conversion works a region whole.
 	std::map<RegionKey, std::vector<kworld::ZoneCell>> byRegion;
+	std::set<int> target;
 	for (const kworld::ZoneCell zone : zones)
 	{
 		if (validZone(zone))
+		{
 			byRegion[{zone.x / knav::kRegionZones, zone.z / knav::kRegionZones}].push_back(zone);
+			target.insert(kworld::zoneIndexOf(zone));
+		}
 	}
-	std::vector<kworld::ZoneCell> held = coveredZones();
-	mesh_.shareTileData(true); // one copy of the tile bytes, not two (kenshi-k16.7.331)
-	mesh_.beginBulk(); // the mesh's whole-mesh passes run once, after the last region (kenshi-k16.7.602)
-	int stepNo = 0;
-	if (log_)
-		log_("resident mem start: " + memLine());
-	for (const auto& [region, regionZones] : byRegion)
+	// Drops the load's per-region caches (the converted tiles are in the mesh; a second copy would only hold memory).
+	const auto dropRegionCaches = [&]
 	{
-		held.insert(held.end(), regionZones.begin(), regionZones.end());
-		const CoverageChange step = applyCoverage(held, held.size(), false);
-		total.added += step.added;
-		total.removed += step.removed;
-		total.tilesAdded += step.tilesAdded;
-		total.tilesRemoved += step.tilesRemoved;
-		total.readMs += step.readMs;
-		total.applyMs += step.applyMs;
-		// The region's converted tiles are in the mesh now; the cache of them would hold every tile twice.
 		nativeRegions_.clear();
 		nativeRecent_.clear();
+		// Background: bgJoined keeps a region that has a resident zone, which here is every region, so the world's converted tiles would sit
+		// here a second time (kenshi-k16.7.331). Nothing asks for them again: the mesh has them. A job still in flight keeps its region.
+		const std::lock_guard<std::mutex> lock(bgMutex_);
+		for (auto it = bgRegions_.begin(); it != bgRegions_.end();)
 		{
-			// Background: bgJoined keeps a region that has a resident zone, which here is every region, so the world's converted tiles would sit
-			// here a second time (kenshi-k16.7.331). Nothing asks for them again: the mesh has them. A job still in flight keeps its region.
-			const std::lock_guard<std::mutex> lock(bgMutex_);
-			for (auto it = bgRegions_.begin(); it != bgRegions_.end();)
-			{
-				const int key = it->first;
-				++it;
-				if (bgRegions_.at(key)->active == 0)
-					bgRetireRegion(key);
-			}
-			bgRecent_.clear();
+			const int key = it->first;
+			++it;
+			if (bgRegions_.at(key)->active == 0)
+				bgRetireRegion(key);
 		}
-		if (progress)
-			progress(held.size(), zones.size());
-		if (log_ && ++stepNo % 32 == 0)
-			log_("resident mem after region " + std::to_string(stepNo) + ": " + memLine());
+		bgRecent_.clear();
+	};
+	mesh_.shareTileData(true); // one copy of the tile bytes, not two (kenshi-k16.7.331)
+	const bool wanted = imageWanted(target.size());
+	bool fromImage = false;
+	if (wanted)
+	{
+		imageStart_.tried = true;
+		const auto begun = std::chrono::steady_clock::now();
+		std::vector<int> differ;
+		std::shared_ptr<knav::NavImage> image;
+		try
+		{
+			image = openImageFor(target, differ);
+			if (image)
+				mesh_.restoreImage(image); // checks every tile before it changes the mesh
+		} catch (const std::exception& e) {
+			// The mesh is as it was: the classic load follows, and writes the image again.
+			imageStart_.reason = std::string("restore refused: ") + e.what();
+			log_("nav image: " + imageStart_.reason + "; classic load");
+			image.reset();
+		}
+		if (image)
+		{
+			fromImage = true;
+			zones_ = target;
+			const std::set<int> moved(differ.begin(), differ.end());
+			restoreStaleFrom(*image, moved);
+			if (!knav::restoreRouteSets(routeSets_, mesh_))
+				log_("nav image: the stored route sets are not usable; they are rebuilt");
+			imageStart_.used = true;
+			imageStart_.restoreMs = msSince(begun);
+			imageStart_.editZones = differ.size();
+			imageUsedPath_ = imageStart_.path;
+			imageVerifyPending_ = true;
+			char line[500];
+			std::snprintf(line, sizeof line, "nav image: %s: %zu tiles, %zu polys restored in %.0f ms (%s); %zu of %zu zone keys differ, loaded as edits",
+				imageStart_.path.c_str(), mesh_.tileCount(), mesh_.polyCount(), imageStart_.restoreMs, cacheOptions_.image == NavImageMode::Read ? "read" : "mapped", differ.size(), target.size());
+			log_(line);
+			char coverage[400];
+			std::snprintf(coverage, sizeof coverage, "native coverage: zones %zu shipped, %zu rebaked (stale hash), %zu shipped tile stale: our cached bake used, %zu rebaked (unverifiable); from the nav image",
+				staleStats_.zonesShipped, staleStats_.zonesRebaked, staleStats_.zonesCached, staleStats_.zonesNotComputable);
+			log_(coverage);
+			if (!differ.empty())
+			{
+				// A zone whose key moved: out of the mesh, then in again through the load path the classic start uses (the cache entry of its key).
+				const auto editStart = std::chrono::steady_clock::now();
+				std::vector<kworld::ZoneCell> keep, all;
+				for (const int index : target)
+				{
+					all.push_back(kworld::zoneCellOfIndex(index));
+					if (moved.count(index) == 0)
+						keep.push_back(all.back());
+				}
+				applyCoverage(keep, keep.size(), false);
+				applyCoverage(all, all.size(), false);
+				dropRegionCaches();
+				imageStart_.editMs = msSince(editStart);
+			}
+		}
+		if (!fromImage && imageStart_.reason.empty())
+			imageStart_.reason = "not used";
 	}
-	mesh_.endBulk();
+	if (deferredPlan_ && !wanted)
+	{
+		planGameNow(*deferredPlan_, false); // no image in play: the plan stands first, as before
+		deferredPlan_.reset();
+	}
+	std::vector<kworld::ZoneCell> held = coveredZones();
+	if (!fromImage)
+	{
+		mesh_.beginBulk(); // the mesh's whole-mesh passes run once, after the last region (kenshi-k16.7.602)
+		int stepNo = 0;
+		if (log_)
+			log_("resident mem start: " + memLine());
+		for (const auto& [region, regionZones] : byRegion)
+		{
+			held.insert(held.end(), regionZones.begin(), regionZones.end());
+			const CoverageChange step = applyCoverage(held, held.size(), false);
+			total.added += step.added;
+			total.removed += step.removed;
+			total.tilesAdded += step.tilesAdded;
+			total.tilesRemoved += step.tilesRemoved;
+			total.readMs += step.readMs;
+			total.applyMs += step.applyMs;
+			// The region's converted tiles are in the mesh now; the cache of them would hold every tile twice.
+			dropRegionCaches();
+			if (progress)
+				progress(held.size(), zones.size());
+			if (log_ && ++stepNo % 32 == 0)
+				log_("resident mem after region " + std::to_string(stepNo) + ": " + memLine());
+		}
+		mesh_.endBulk();
+	} else if (progress) {
+		progress(zones.size(), zones.size());
+	}
 	bakeMemo_.clear();
 	{
 		// The load's per-zone caches are not needed once every zone is in: a later gather or hash reads what it needs again.
 		const std::lock_guard<std::mutex> data(dataMutex_);
-		if (hashSource_)
+		if (gathererReady_.load(std::memory_order_acquire))
 			hashSource_->dropCaches();
 	}
-	if (gatherer_)
+	if (gathererReady_.load(std::memory_order_acquire))
 		gatherer_->dropCaches();
 #ifdef __GLIBC__
 	malloc_trim(0); // the load's frees sit in the allocator's arenas; hand them back
@@ -3078,6 +3397,18 @@ MeshNavigator::CoverageChange MeshNavigator::makeResident(const std::vector<kwor
 		log_("resident mem after tiles: " + memLine());
 	if (manifestState_ != ManifestState::Trusted && !cacheTree_.empty() && zones.size() == worldZones().size())
 		writeManifest(zones); // every key is known from the load: the next start checks one key
+	if (wanted && !fromImage)
+		writeImage(target); // the plain base: before the plan's edits and any door paint
+	if (deferredPlan_)
+	{
+		// The plan after the base (docs/formats/NAVMESH_CACHE.md "Linked navmesh image" "Edits after the load"): its buildings stand and its town versions swap in as edits.
+		const auto planStart = std::chrono::steady_clock::now();
+		mesh_.beginBulk();
+		planGameNow(*deferredPlan_, true);
+		mesh_.endBulk();
+		deferredPlan_.reset();
+		imageStart_.editMs += msSince(planStart);
+	}
 	inLoad_ = false;
 	{
 		const std::lock_guard<std::mutex> lock(statsMutex_);
@@ -3085,7 +3416,7 @@ MeshNavigator::CoverageChange MeshNavigator::makeResident(const std::vector<kwor
 	}
 	resident_ = true;
 	residentLoad_.zones = zones_.size();
-	residentLoad_.tiles = mesh_.tiles().size();
+	residentLoad_.tiles = mesh_.tileCount();
 	residentLoad_.polys = mesh_.polyCount();
 	residentLoad_.loadMs = msSince(start);
 	const auto setsStart = std::chrono::steady_clock::now();
@@ -3175,7 +3506,7 @@ MeshNavigator::CoverageChange MeshNavigator::applyCoverage(const std::vector<kwo
 			{
 				for (int x = rect.x0; x <= rect.x1; ++x)
 				{
-					if (mesh_.tile(x, z) != nullptr)
+					if (mesh_.tileView(x, z))
 						removedTiles.push_back({x, z});
 				}
 			}
@@ -3350,7 +3681,7 @@ bool MeshNavigator::zoneLoaded(kworld::ZoneCell zone) const
 	{
 		for (int x = rect.x0; x <= rect.x1; ++x)
 		{
-			if (mesh_.tile(x, z) != nullptr)
+			if (mesh_.tileView(x, z))
 				return true;
 		}
 	}
@@ -3448,7 +3779,7 @@ bool MeshNavigator::covers(double x, double z) const
 	const knav::NavConfig& config = mesh_.config();
 	const int tx = static_cast<int>(std::floor((x - config.originX) / config.tileSize));
 	const int tz = static_cast<int>(std::floor((z - config.originZ) / config.tileSize));
-	return mesh_.tile(tx, tz) != nullptr;
+	return mesh_.tileView(tx, tz).has_value();
 }
 
 Route MeshNavigator::route(double fromX, double fromZ, double toX, double toZ) const
@@ -3540,6 +3871,30 @@ void setRoute(state::Fighter& f, std::vector<state::RoutePoint> points, const Na
 	f.routeNext = next;
 	f.navEpoch = nav != nullptr ? nav->tileEpoch() : 0;
 	rebuildCorridor(f, nav, body);
+}
+
+void installRoute(state::Fighter& f, std::vector<state::RoutePoint> points, const Navigator* nav, Body body, const RouteInstall& o)
+{
+	setRoute(f, std::move(points), nav, body, o.next);
+	if (o.walkReset)
+	{
+		f.offPath = 0.0;
+		f.restartWalkWindow();
+	}
+	if (o.bumpVersion)
+		++f.routeVersion;
+	if (o.clearWhy)
+		f.clearWhy = *o.clearWhy;
+	if (o.seq)
+		f.routeSeq = *o.seq;
+	f.routeChase = o.chase;
+	f.routeApproach = o.approach;
+	if (o.moreLegs)
+		f.routeMoreLegs = *o.moreLegs;
+	if (o.source)
+		f.routeSource = *o.source;
+	if (o.resetTries)
+		f.routeTries = 0;
 }
 
 Route MeshNavigator::farRouteFor(const Traveller&, double fromX, double fromZ, double toX, double toZ) const

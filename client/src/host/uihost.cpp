@@ -1278,7 +1278,7 @@ void update_ui(double dt)
 				there = ch != app.sim.decoder().chars.end() && (ch->second.cur.flags & (simlink::kKO | simlink::kDead)) && app.sim.pose(pd.id, spot, yaw, route);
 			}
 			if (!there) { app.pending = {}; }
-			else if (!pd.body || app.sim.inventory(pd.id))	// a body opens only for a character given the loot order: anyone else would end the loot at once
+			else if (!(pd.body || pd.loot) || app.sim.inventory(pd.id))	// a body opens only for a character given the loot order: anyone else would end the loot at once
 			{
 				uint64_t user = 0;
 				for (uint64_t id : sel)
@@ -1287,7 +1287,7 @@ void update_ui(double dt)
 					const simlink::Route* route;
 					if (!app.sim.isPlayer(id) || !is_up(id) || !app.sim.pose(id, at, yaw, route)) { continue; }
 					if (std::hypot(at[0] - spot[0], at[2] - spot[2]) > (producer ? kProducerOpen : kContainerOpen)) { continue; }
-					if (pd.body && app.sim.taskOrder(id) != pd.lootTask) { continue; }
+					if ((pd.body || pd.loot) && app.sim.taskOrder(id) != pd.lootTask) { continue; }
 					user = id;
 					break;
 				}
@@ -1299,7 +1299,7 @@ void update_ui(double dt)
 					c.user = user;
 					c.view = false;
 					c.body = pd.body;
-					c.task = pd.body ? pd.lootTask : app.sim.taskOrder(user);
+					c.task = pd.body || pd.loot ? pd.lootTask : app.sim.taskOrder(user);
 					cont_add(c);
 					app.pending = {};
 					app.itemsShown = true;
@@ -1366,7 +1366,7 @@ void update_ui(double dt)
 			// a refused rename: the original's modal (faction29_static.md; our wording); the FACTION page puts the old name back itself
 			if (r.starts_with("loot ") && r.find(" REJECTED: ") != std::string::npos)	// the server refused the loot: no window (a5 2026-11-04: it opened anyway)
 			{
-				if (app.pending.body) { app.pending = {}; }
+				if (app.pending.body || app.pending.loot) { app.pending = {}; }
 				if (const char* text = container_refusal(r)) { ui::message(text); continue; }
 				const std::string why = r.substr(r.find(" REJECTED: ") + 11);
 				ui::message(why == "dead" ? "The dead can't loot." : "Can't loot: " + why);	// our wording

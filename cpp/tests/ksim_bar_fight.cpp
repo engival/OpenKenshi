@@ -727,7 +727,7 @@ void barFight(const std::string& bake, std::uint64_t banditSquad, bool engage)
 				continue;
 			r.vital = std::min(r.vital, part.health);
 			if (part.health < 0.0)
-				seconds = std::min(seconds, (part.maxHealth - part.wear + part.health) / perSecond);
+				seconds = std::min(seconds, (part.maxHealth - part.wear + part.health - part.stun) / perSecond); // death is h - s < -(max - wear) (ko_death_model.md): a stun at the KO is distance the sink need not cover (it only decays, so this stays a lower bound)
 		}
 		r.predictedHours = seconds >= 1.0e29 ? 0.0 : seconds / kGameDaySeconds * 24.0;
 	};

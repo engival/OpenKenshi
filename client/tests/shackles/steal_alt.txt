@@ -1,0 +1,15 @@
+# (alt) kenshi-k16.2.305.5: the real click path. The Wanderer, the camera on the Hub bar's foreign Large Basket, RMB with ALT held on its centre: open_container sends
+# the loot order (order 60 action 5, flags bit 0), the window opens on arrival with the steal tail, a cell's tooltip shows "Stealing chance: N%".
+# KSCEN=bar_lure. The basket is `@thing:Large Basket@` (resolved at run time). KSTEALLOG=1 prints each ITEM_GRID tail.
+300 select id=@char:Wanderer@
+320 camera thing id=@thing:Large Basket@
+400 mouse pos 640 360
+420 key ALT down
+440 mouse down right
+450 mouse up right
+460 key ALT up
+2600 dump windows
+2700 mouse gear @thing:Large Basket@ grid container 0 0
+2800 dump windows
+2900 screenshot OUTDIR/alt.png
+3000 quit

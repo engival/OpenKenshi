@@ -114,6 +114,7 @@ endif()
 add_library(kutil
 	src/kutil/platform/${KUTIL_PLATFORM}/crashlog.cpp
 	src/kutil/platform/${KUTIL_PLATFORM}/mapped_file.cpp
+	src/kutil/image_file.cpp
 	src/kutil/platform/${KUTIL_PLATFORM}/socket.cpp
 	src/kutil/platform/${KUTIL_PLATFORM}/thread_priority.cpp
 )
@@ -679,6 +680,10 @@ if(KSIM_DEV)
 	target_link_libraries(ksim_container_census PRIVATE ksim knav RecastNavigation::Detour)
 	target_compile_definitions(ksim_container_census PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 	kdata_warnings(ksim_container_census)
+	add_executable(ksim_nav_image_probe tools/ksim_nav_image_probe.cpp)
+	target_link_libraries(ksim_nav_image_probe PRIVATE ksim knav RecastNavigation::Detour)
+	target_compile_definitions(ksim_nav_image_probe PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+	kdata_warnings(ksim_nav_image_probe)
 	add_executable(ksim_navcache_bake tools/ksim_navcache_bake.cpp)
 	target_link_libraries(ksim_navcache_bake PRIVATE ksim knav RecastNavigation::Detour)
 	target_compile_definitions(ksim_navcache_bake PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -1472,7 +1477,7 @@ set_tests_properties(ksim_speed_modes PROPERTIES FIXTURES_REQUIRED knav_cache)
 # own decoder (client/src/net/simlink.cpp, compiled in unchanged), replay from the order log, and
 # the recorded sample stream. The sample is recorded at test time by ksim_simlink_sample into the build dir, never kept in the tree: it
 # carries game-data strings (kenshi-379.14.9, user 2026-11-18: "If it's not part of our running system, then no, we don't need a bin capture").
-add_executable(ksim_simlink tests/ksim_simlink.cpp ../client/src/net/simlink.cpp)
+add_executable(ksim_simlink tests/ksim_simlink.cpp tests/ksim_wire_alone.cpp ../client/src/net/simlink.cpp)
 target_include_directories(ksim_simlink PRIVATE ../client/src)
 target_link_libraries(ksim_simlink PRIVATE ksim)
 target_compile_definitions(ksim_simlink PRIVATE
@@ -1945,6 +1950,7 @@ target_include_directories(clipper2 SYSTEM PUBLIC third_party/clipper2-2.0.1/inc
 add_library(knav
 	src/knav/config.cpp
 	src/knav/navmesh.cpp
+	src/knav/nav_image.cpp
 	src/knav/tile_codec.cpp
 	src/knav/door.cpp
 	src/knav/coarse.cpp
@@ -1962,6 +1968,7 @@ add_library(knav
 	src/knav/route.cpp
 )
 target_include_directories(knav PUBLIC include)
+target_compile_definitions(knav PRIVATE KNAV_DETOUR_PIN="${RECAST_PIN}")
 target_link_libraries(knav PUBLIC kworld RecastNavigation::Detour PRIVATE
 	Threads::Threads clipper2)
 kdata_warnings(knav)
@@ -2299,6 +2306,12 @@ target_compile_definitions(kworld_interior_mask_mesh PRIVATE KENSHI_DATA="${KENS
 kdata_warnings(kworld_interior_mask_mesh)
 add_test(NAME kworld_interior_mask_mesh COMMAND kworld_interior_mask_mesh)
 set_tests_properties(kworld_interior_mask_mesh PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(kworld_hull_planes tests/kworld_hull_planes.cpp)
+target_link_libraries(kworld_hull_planes PRIVATE knav)
+target_compile_definitions(kworld_hull_planes PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(kworld_hull_planes)
+add_test(NAME kworld_hull_planes COMMAND kworld_hull_planes)
+set_tests_properties(kworld_hull_planes PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(knav_gate_interior_door tests/knav_gate_interior_door.cpp)
 target_link_libraries(knav_gate_interior_door PRIVATE knav)
@@ -2325,6 +2338,16 @@ target_link_libraries(knav_resident_trim PRIVATE knav RecastNavigation::Detour)
 kdata_warnings(knav_resident_trim)
 add_test(NAME knav_resident_trim COMMAND knav_resident_trim ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 set_tests_properties(knav_resident_trim PROPERTIES FIXTURES_REQUIRED knav_cache)
+add_executable(knav_tile_restore tests/knav_tile_restore.cpp)
+target_link_libraries(knav_tile_restore PRIVATE knav RecastNavigation::Detour)
+kdata_warnings(knav_tile_restore)
+add_test(NAME knav_tile_restore COMMAND knav_tile_restore ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
+set_tests_properties(knav_tile_restore PROPERTIES FIXTURES_REQUIRED knav_cache)
+add_executable(knav_nav_image tests/knav_nav_image.cpp)
+target_link_libraries(knav_nav_image PRIVATE knav RecastNavigation::Detour)
+kdata_warnings(knav_nav_image)
+add_test(NAME knav_nav_image COMMAND knav_nav_image ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
+set_tests_properties(knav_nav_image PROPERTIES FIXTURES_REQUIRED knav_cache)
 add_executable(knav_detail_boundary tests/knav_detail_boundary.cpp)
 target_link_libraries(knav_detail_boundary PRIVATE knav RecastNavigation::Detour)
 kdata_warnings(knav_detail_boundary)
@@ -2408,6 +2431,15 @@ target_compile_definitions(ksim_nav_load_plan PRIVATE KENSHI_DATA="${KENSHI_DATA
 kdata_warnings(ksim_nav_load_plan)
 add_test(NAME ksim_nav_load_plan COMMAND ksim_nav_load_plan)
 set_tests_properties(ksim_nav_load_plan PROPERTIES SKIP_RETURN_CODE 77)
+
+# The navmesh image in the start flow (kenshi-k16.7.622): first start writes, second maps, a moved zone key is an edit, a plan runs on the base, a damaged image
+# falls back. Not in nav_fenced.tsv, so the fence leaves it on.
+add_executable(ksim_nav_image_start tests/ksim_nav_image_start.cpp)
+target_link_libraries(ksim_nav_image_start PRIVATE ksim RecastNavigation::Detour)
+target_compile_definitions(ksim_nav_image_start PRIVATE KENSHI_DATA="${KENSHI_DATA}" KSIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+kdata_warnings(ksim_nav_image_start)
+add_test(NAME ksim_nav_image_start COMMAND ksim_nav_image_start)
+set_tests_properties(ksim_nav_image_start PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(knav_sidecar tests/knav_sidecar.cpp)
 target_link_libraries(knav_sidecar PRIVATE ksim)
 target_compile_definitions(knav_sidecar PRIVATE KENSHI_DATA="${KENSHI_DATA}" KSIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
@@ -2434,6 +2466,12 @@ target_compile_definitions(knav_components_incremental PRIVATE KENSHI_DATA="${KE
 kdata_warnings(knav_components_incremental)
 add_test(NAME knav_components_incremental COMMAND knav_components_incremental)
 set_tests_properties(knav_components_incremental PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(knav_route_sets_incremental tests/knav_route_sets_incremental.cpp)
+target_link_libraries(knav_route_sets_incremental PRIVATE ksim)
+target_compile_definitions(knav_route_sets_incremental PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_route_sets_incremental)
+add_test(NAME knav_route_sets_incremental COMMAND knav_route_sets_incremental)
+set_tests_properties(knav_route_sets_incremental PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(knav_components_sliced tests/knav_components_sliced.cpp)
 target_link_libraries(knav_components_sliced PRIVATE ksim)
 target_compile_definitions(knav_components_sliced PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -3952,6 +3990,11 @@ add_executable(kutil_thread_priority tests/kutil_thread_priority.cpp)
 target_link_libraries(kutil_thread_priority PRIVATE kutil Threads::Threads)
 kdata_warnings(kutil_thread_priority)
 add_test(NAME kutil_thread_priority COMMAND kutil_thread_priority)
+
+add_executable(kutil_image_file tests/kutil_image_file.cpp)
+target_link_libraries(kutil_image_file PRIVATE kutil)
+kdata_warnings(kutil_image_file)
+add_test(NAME kutil_image_file COMMAND kutil_image_file)
 # Task CG: 58 JOB_MEDIC as a package goal - a squadmate treats an injured one, within the 40 u distance cap (dt24_58 / dt16 section 6).
 add_executable(ksim_medic tests/ksim_medic.cpp)
 target_link_libraries(ksim_medic PRIVATE ksim)
@@ -4621,6 +4664,9 @@ add_test(NAME ksim_town_repopulate COMMAND ksim_town_repopulate)
 # long tests"). Workers run `ctest -LE slow` plus the slow tests their change touches; the sim lead runs the full suite on each ksim head
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
+	kworld_hull_planes # world-wide gather plus the brute-force reference (kenshi-k16.7.620)
+	ksim_road_route # 71..146 s in CI ksim 0ac5fb8e..a385c1d3 and final 0ac5fb8e (kenshi-oc59h); walk changes name it in tq
+	ksim_tile_swap_replan # 62..174 s in CI ksim 0ac5fb8e..a385c1d3 and final 0ac5fb8e (kenshi-oc59h)
 	ksim_player_idle_stays # 135 s in the worker lane (kenshi-k16.6.18)
 	ksim_server_early_listen # two world builds (~6 s each) and a save (kenshi-k16.7.599.2)
 	ksim_capture_unreachable # 32 s in CI ksim 446b878b with its nav cache keyed (was 57-90 s rebaking; kenshi-k16.15.159, kenshi-g4xca)
@@ -4633,6 +4679,7 @@ set(KSIM_SLOW_TESTS
 	ksim_town_repopulate
 	ksim_nav_town_variants
 	ksim_nav_load_plan
+	ksim_nav_image_start
 	ksim_server_menu_load
 	ksim_wilderness_gates
 	ksim_contained_place
@@ -5024,6 +5071,7 @@ if(KSIM_DEV)
 	endforeach()
 	add_test(NAME ksim_bar_brawl_thug_s12 COMMAND ksim_bar_brawl ${KSIM_NAVWORLD} Vagrants)
 	set_tests_properties(ksim_bar_brawl_thug_s12 PROPERTIES ENVIRONMENT KSIM_ARENA_STRIDES=1/2 SKIP_RETURN_CODE 77)
+	set_tests_properties(ksim_bar_brawl_s12 ksim_bar_brawl_thug_s12 PROPERTIES LABELS slow) # 171..174 s in CI ksim 294b8a53, like their bases (kenshi-natny)
 	ksim_stride_test(ksim_town_guards ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 	set_tests_properties(ksim_town_guards_s12 PROPERTIES FIXTURES_REQUIRED knav_cache LABELS slow) # 55..105 s in CI ksim 4da1baa7..9b18b050, like its base (kenshi-r77zu)
 	foreach(stride_base ksim_town_fighters ksim_slavers_trading ksim_crowd_penalty)

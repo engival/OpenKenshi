@@ -533,7 +533,7 @@ struct App
 	// The box or body asked for by a click, not open yet: the selection walks there, the window opens once a selected player character is in reach.
 	// A box's is superseded by the next order of its walker (lead): `task` is lead's task (SimView::tasked, bumped as an order is sent) once the open's
 	// own order went out; a different one later is another order, and the open is dropped (kenshi-k16.2.304.1).
-	struct PendingOpen { uint64_t id = 0; bool body = false; uint32_t lootTask = 0; uint64_t lead = 0; uint32_t task = 0; } pending;
+	struct PendingOpen { uint64_t id = 0; bool body = false; uint32_t lootTask = 0; uint64_t lead = 0; uint32_t task = 0; bool loot = false; } pending;	// loot: a foreign box opened by the loot order (as a body is), so its steal tail arrives (k16.2.305.5)
 	int splitQuiet = 0;	// no_room refusals the auto-split recovers from: their message is not shown
 	bool itemsShown = false;	// the character window (I)
 	bool charPinned = false;	// its pin

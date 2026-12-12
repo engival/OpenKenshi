@@ -18,11 +18,15 @@
 #include "ksim/economy/trader.hpp"
 
 #include "kdata/gamedata.hpp"
+#include "kworld/collision.hpp"
 #include "kworld/gamedata.hpp"
+#include "kworld/loadorder.hpp"
 #include "kworld/towns.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -59,7 +63,25 @@ World buildWorld(const kdata::GameData& gameData, std::string_view dataDir,
 	std::vector<std::string> names;
 	for (const kworld::LoadOrderEntry& entry : order.files)
 		names.push_back(entry.name);
-	return World::build(gameData, dataDir, std::move(names));
+	// The hull memo from disk, beside the nav cache (kenshi-k16.7.633): the layout's first hull of each placed mask is a lookup. A miss, a
+	// stale stamp or a damaged file is the scan, and the file is written again after the layout.
+	const std::string navRoot = nativeCacheRoot([](const char* name) { return std::getenv(name); });
+	const std::uint64_t dataKey = kworld::dataHash(order);
+	char hullName[40];
+	std::snprintf(hullName, sizeof hullName, "/hull_planes_%016llx.img", static_cast<unsigned long long>(dataKey));
+	const std::string hullPath = navRoot.empty() ? std::string() : navRoot + "-hull" + hullName;
+	std::string note;
+	const std::size_t loaded = hullPath.empty() ? 0 : kworld::loadHullPlanesCache(hullPath, dataKey, note);
+	World world = World::build(gameData, dataDir, std::move(names));
+	if (!hullPath.empty())
+	{
+		const std::size_t scanned = kworld::hullPlanesScanned();
+		std::string err;
+		const bool wrote = (scanned > 0 || loaded == 0) && kworld::saveHullPlanesCache(hullPath, dataKey, err);
+		std::fprintf(stderr, "ksim_server: hull planes cache: %zu entries loaded, %zu scanned%s%s%s%s\n", loaded, scanned,
+			wrote ? ", written" : "", note.empty() ? "" : "; ", note.c_str(), err.empty() ? "" : err.c_str());
+	}
+	return world;
 }
 
 // The FactionState instance with this Id; a null entity when there is none.
@@ -2773,13 +2795,9 @@ void Simulation::apply(const Command& command)
 					route.push_back({command.points[i].x, command.heights[i], command.points[i].z});
 				if (!f->route.empty())
 					f->clearWhy = state::Fighter::kClearNewOrder; // the order replaces a live route
-				setRoute(*f, std::move(route), navigation_.get(), body(*f));
-				++f->routeVersion;
-				f->routeSeq = static_cast<std::uint32_t>(command.object);
-				f->routeChase = false; // a move order replaces an attack chase's route; it must not inherit its flag
-				f->routeApproach = (command.value & 2) != 0;
-				f->routeSource = state::Fighter::PlanSource::Order;
-				f->routeTries = 0;
+				// chase false: a move order replaces an attack chase's route; it must not inherit its flag
+				installRoute(*f, std::move(route), navigation_.get(), body(*f), {.seq = static_cast<std::uint32_t>(command.object),
+					.approach = (command.value & 2) != 0, .source = state::Fighter::PlanSource::Order});
 			}
 			f->drive = state::DriveMode::Stop;
 			f->driveStrafe = 0;

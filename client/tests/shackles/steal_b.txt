@@ -1,0 +1,10 @@
+# (b) kenshi-k16.2.305.1: as steal_a (the foreign basket open, a take session running), but the hovered item is the Wanderer's own (weapon1 cell 0 0):
+# its tooltip has no stealing line. KSCEN=bar_lure
+300 select id=@char:Wanderer@
+420 interact id=@thing:Large Basket@ 5 1
+2200 open id=@thing:Large Basket@
+2400 dump windows
+2500 mouse gear grid weapon1 0 0
+2600 dump windows
+2700 screenshot OUTDIR/b.png
+2800 quit

@@ -209,14 +209,14 @@ const std::string& StringTable::text(std::uint32_t id) const
 void BinaryWriter::begin(std::uint16_t type)
 {
 	start_ = out_.size();
-	put<std::uint32_t>(0);
+	put<std::uint32_t>(0); // length, patched in end()
 	put(type);
 }
 
 void BinaryWriter::end()
 {
-	const auto len = static_cast<std::uint32_t>(out_.size() - start_ - 4);
-	std::memcpy(out_.data() + start_, &len, 4);
+	const auto len = static_cast<std::uint32_t>(out_.size() - start_ - kFrameLengthBytes);
+	std::memcpy(out_.data() + start_, &len, kFrameLengthBytes);
 }
 
 void BinaryWriter::str(const char*, const std::string& v)
@@ -2742,12 +2742,12 @@ std::uint32_t Session::navMeshId()
 		const knav::NavMesh& mesh = sim_.navigation()->mesh();
 		std::uint64_t h = 1469598103934665603ULL;
 		const auto mix = [&h](std::uint64_t v) { h = (h ^ v) * 1099511628211ULL; };
-		for (const knav::BakedTile& tile : mesh.tiles())
+		mesh.forEachTile([&](const knav::TileView& tile)
 		{
 			mix(static_cast<std::uint64_t>(static_cast<std::int64_t>(tile.x)));
 			mix(static_cast<std::uint64_t>(static_cast<std::int64_t>(tile.z)));
 			mix(tile.data.size());
-		}
+		});
 		navMeshId_ = static_cast<std::uint32_t>(h ^ (h >> 32));
 		if (navMeshId_ == 0)
 			navMeshId_ = 1;
@@ -5221,9 +5221,9 @@ void Session::sendTick(RecordWriter& out, bool initial)
 		const double cx = (sentBounds_[0].minX + sentBounds_[0].maxX) * 0.5;
 		const double cz = (sentBounds_[0].minZ + sentBounds_[0].maxZ) * 0.5;
 		std::set<std::pair<int, int>> wanted;
-		std::vector<std::pair<double, const knav::BakedTile*>> fresh;
-		std::vector<std::pair<double, const knav::BakedTile*>> stale; // held, but the server's tile moved on and the chain is cut
-		for (const knav::BakedTile& tile : mesh.tiles())
+		std::vector<std::pair<double, knav::TileCoord>> fresh;
+		std::vector<std::pair<double, knav::TileCoord>> stale; // held, but the server's tile moved on and the chain is cut
+		mesh.forEachTile([&](const knav::TileView& tile)
 		{
 			const double x0 = cfg.originX + tile.x * size;
 			const double z0 = cfg.originZ + tile.z * size;
@@ -5231,26 +5231,26 @@ void Session::sendTick(RecordWriter& out, bool initial)
 			for (const Box& b : sentBounds_)
 				inside = inside || (x0 < b.maxX && x0 + size > b.minX && z0 < b.maxZ && z0 + size > b.minZ);
 			if (!inside)
-				continue;
+				return;
 			wanted.insert({tile.x, tile.z});
 			const auto held = navSent_.find({tile.x, tile.z});
 			const double distance = std::hypot(x0 + size * 0.5 - cx, z0 + size * 0.5 - cz);
 			if (held == navSent_.end())
 			{
-				fresh.push_back({distance, &tile});
-				continue;
+				fresh.push_back({distance, {tile.x, tile.z}});
+				return;
 			}
 			const std::uint32_t current = mesh.tileVersion(tile.x, tile.z);
 			if (held->second == current)
-				continue;
+				return;
 			// The client holds `held->second`: it needs every patch up to the current version, in order, each applied on
 			// exactly version - 1. A cut chain (more than kMaxTilePatches steps behind, or a rebuild) is a whole tile again.
 			const std::vector<knav::NavMesh::TilePatch>& patches = mesh.tilePatches(tile.x, tile.z);
 			const bool chain = held->second < current && !patches.empty() && patches.front().version <= held->second + 1;
 			if (!chain)
 			{
-				stale.push_back({distance, &tile});
-				continue;
+				stale.push_back({distance, {tile.x, tile.z}});
+				return;
 			}
 			for (const knav::NavMesh::TilePatch& patch : patches)
 			{
@@ -5258,7 +5258,7 @@ void Session::sendTick(RecordWriter& out, bool initial)
 					navPatch.push_back({tile.x, tile.z, &patch});
 			}
 			held->second = current;
-		}
+		});
 		std::stable_sort(fresh.begin(), fresh.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 		std::stable_sort(stale.begin(), stale.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 		fresh.insert(fresh.begin(), stale.begin(), stale.end()); // updates of what the client holds go first
@@ -5266,14 +5266,14 @@ void Session::sendTick(RecordWriter& out, bool initial)
 		navPending_ = false;
 		for (const auto& [distance, tile] : fresh)
 		{
-			NavSend send{tile->x, tile->z, mesh.tileVersion(tile->x, tile->z), mesh.tileBlob(tile->x, tile->z)};
+			NavSend send{tile.x, tile.z, mesh.tileVersion(tile.x, tile.z), mesh.tileBlob(tile.x, tile.z)};
 			if (!navAdd.empty() && budget + send.blob.size() > kNavTileBudget)
 			{
 				navPending_ = true;
 				break;
 			}
 			budget += send.blob.size();
-			navSent_[{tile->x, tile->z}] = send.version;
+			navSent_[{tile.x, tile.z}] = send.version;
 			navAdd.push_back(std::move(send));
 		}
 		for (auto it = navSent_.begin(); it != navSent_.end();)
@@ -5310,7 +5310,7 @@ void Session::sendTick(RecordWriter& out, bool initial)
 	{
 		if (sim_.gameData() != nullptr)
 		{
-			const std::size_t key = sim_.navigation() != nullptr ? sim_.navigation()->mesh().tiles().size() : 0;
+			const std::size_t key = sim_.navigation() != nullptr ? sim_.navigation()->mesh().tileCount() : 0;
 			if (initial || startsDue_ || key != startsKey_)
 			{
 				starts = sim_.startStatuses();

@@ -62,6 +62,50 @@ int main(int argc, char** argv)
 		test::require(trimmed.tiles().size() == full.tiles().size(), "same tile count");
 		test::require(linksOf(trimmed) == linksOf(full), "the same links, polygon by polygon");
 
+		// The bookkeeping after an edit (kenshi-k16.7.628): the polygon count and the door index of the incremental replaceTiles equal a mesh built
+		// from the same tiles in one go. Edit: drop a few tiles, replace a few (re-added, with their pools regrown), re-add the dropped.
+		{
+			const auto sameBooks = [](const knav::NavMesh& a, const knav::NavMesh& b)
+			{
+				if (a.polyCount() != b.polyCount() || a.tileCount() != b.tileCount() || a.doorKeys() != b.doorKeys())
+					return false;
+				for (const knav::DoorKey door : a.doorKeys())
+				{
+					const auto pa = a.doorPolys(door), pb = b.doorPolys(door);
+					knav::Point ca{}, cb{};
+					if (pa.size() != pb.size() || a.doorCentre(door, ca) != b.doorCentre(door, cb) || ca != cb)
+						return false;
+					for (std::size_t i = 0; i < pa.size(); ++i)
+						if (pa[i].tileX != pb[i].tileX || pa[i].tileZ != pb[i].tileZ || pa[i].poly != pb[i].poly)
+							return false;
+				}
+				return true;
+			};
+			test::require(!trimmed.doorKeys().empty(), "the Hub has doors");
+			test::require(sameBooks(trimmed, full), "books after the batched load");
+			std::vector<knav::TileCoord> gone;
+			std::vector<knav::BakedTile> again, back;
+			for (std::size_t i = 0; i < hub.tiles().size(); i += 7)
+			{
+				const knav::BakedTile& t = hub.tiles()[i];
+				if (i % 14 == 0)
+				{
+					gone.push_back({ t.x, t.z });
+					back.push_back(t);
+				} else {
+					again.push_back(t);
+				}
+			}
+			gone.push_back({ 1 << 18, 1 << 18 }); // no such tile: not a change
+			trimmed.replaceTiles(gone, std::move(again));
+			test::require(trimmed.tileCount() + back.size() == full.tileCount(), "dropped tiles are gone");
+			test::require(trimmed.polyCount() < full.polyCount(), "the polygon count fell with the dropped tiles");
+			trimmed.replaceTiles({}, std::move(back));
+			test::require(sameBooks(trimmed, full), "books after an edit equal a mesh built from scratch");
+			knav::NavMesh scratch = knav::NavMesh::fromTiles(hub.config(), trimmed.tiles());
+			test::require(sameBooks(trimmed, scratch), "books equal a rebuild of the edited mesh's tiles");
+		}
+
 		std::size_t fullBytes = 0, trimmedBytes = 0;
 		for (const knav::BakedTile& t : full.tiles()) fullBytes += t.data.size();
 		for (const knav::BakedTile& t : trimmed.tiles()) trimmedBytes += t.data.size();

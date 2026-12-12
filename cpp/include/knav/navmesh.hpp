@@ -16,6 +16,9 @@
 #include <iosfwd>
 #include <map>
 #include <memory>
+#include <optional>
+#include <set>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -30,6 +33,7 @@ class Heightmap;
 
 namespace knav {
 
+class NavImage;
 using Point = std::array<float, 3>;
 
 // Clearance component labels (NavQuery::refusedByComponents) are built whole on the first query by default, which is deterministic: the
@@ -136,6 +140,20 @@ struct BakedTile
 	std::vector<std::uint8_t> data; // dtCreateNavMeshData output
 	std::vector<DoorPoly> doors; // ascending poly; the door polygons of `data`
 	int fullLinks = 0; // resident trim (shareTileData): the tile's link slots before the trim, 0 = not trimmed
+	std::uint32_t version = 1; // set by the mesh the tile joins (tileVersion of a tile with no log of its own: 2 for a bulk load's, else 1); ignored on the way in
+};
+
+// A read-only look at a mesh's tile, whatever holds its bytes (NavMesh::tileView / forEachTile). Valid until the mesh's tiles change.
+struct TileView
+{
+	int x = 0;
+	int z = 0;
+	std::span<const std::uint8_t> data;
+	std::span<const DoorPoly> doors;
+	int fullLinks = 0;
+	std::uint32_t version = 1; // NavMesh::tileVersion
+
+	BakedTile copy() const { return { x, z, std::vector<std::uint8_t>(data.begin(), data.end()), std::vector<DoorPoly>(doors.begin(), doors.end()), fullLinks, version }; }
 };
 
 struct TileCoord
@@ -173,6 +191,14 @@ public:
 	// maxTiles, maxPolys), with the tiles as received; config() then holds only what the params carry (origin, tile size, a
 	// window that bounds the tiles). Throws kworld::Error on a Detour version other than this build's, or a bad tile.
 	static NavMesh fromParams(const DetourParams& params, std::vector<BakedTile> tiles);
+	// The mesh of an open nav image (knav/nav_image.hpp): its grid and Detour parameters, its tiles put back as they were written, no linking.
+	// Throws kworld::Error on a refusal (the image is damaged or not the one this mesh would be). The mesh holds the image open.
+	static NavMesh fromImage(std::shared_ptr<NavImage> image);
+	// The same onto this empty mesh (the navigator's own, so its query keeps the pointer): its Detour parameters and config must be the image's.
+	void restoreImage(std::shared_ptr<NavImage> image);
+	const NavImage* image() const noexcept { return image_.get(); }
+	// True while the mesh is exactly the image (no tile changed since restoreImage): what the image's SETS describe.
+	bool imageUntouched() const noexcept { return image_ != nullptr && geometryRevision_ == imageRevision_; }
 	// Throws kworld::Error on a bad or mismatched file.
 	static NavMesh load(const std::string& path);
 	// Merges cache files of one grid (same parameters, any windows), keeping
@@ -202,10 +228,26 @@ public:
 	void endBulk();
 
 	const NavConfig& config() const noexcept { return config_; }
-	const std::vector<BakedTile>& tiles() const noexcept { return tiles_; }
+	// Test and tool access to the owned tiles. Production code reads the tile view layer (tileView / tileCount / forEachTile). Throws on a mesh
+	// with an image: its tiles are not all owned (a caller that walks tiles() would see only the edits).
+	const std::vector<BakedTile>& tiles() const;
+	// The tile view layer: the tiles in (z, x) order, whatever stores them (owned tiles, and the live tiles of a nav image).
+	std::size_t tileCount() const noexcept { settleIfBulk(); return tiles_.size() + imageLive_; }
+	std::optional<TileView> tileView(int x, int z) const noexcept;
+	template <class Fn> void forEachTile(Fn&& fn) const
+	{
+		settleIfBulk();
+		if (image_ != nullptr)
+		{
+			forEachTileMerged(std::function<void(const TileView&)>(std::ref(fn)));
+			return;
+		}
+		for (const BakedTile& t : tiles_)
+			fn(viewOf(t));
+	}
 	std::size_t polyCount() const noexcept { return polyCount_; }
 	const dtNavMesh& detour() const noexcept { return *mesh_; }
-	// The baked tile at (x, z), or null.
+	// The owned baked tile at (x, z), or null (a tile that lives in the image has none: tileView).
 	const BakedTile* tile(int x, int z) const noexcept;
 
 	// Doors (door.hpp). Paints the polygons of every door of this mesh from `book`: no tile is
@@ -302,13 +344,27 @@ private:
 	NavMesh() = default;
 	void countPolys();
 	void indexDoors();
+	void settleIfBulk() const noexcept { if (bulkDirty_) const_cast<NavMesh*>(this)->settleBulk(); }
+	TileView viewOf(const BakedTile& t) const noexcept;
+	void forEachTileMerged(const std::function<void(const TileView&)>& fn) const;
+	// The image slot of a Detour tile that still is the image's (its data pointer is the image block's), or -1.
+	long imageSlotOf(const dtMeshTile* tile) const noexcept;
+	// A tile's version: its log, else its own (owned tile or image record), else 1. `ownedScan`: find an owned tile by a scan (during a bulk load tiles_ is unsorted).
+	std::uint32_t versionOf(int x, int z, bool ownedScan) const noexcept;
+	// The image's live tile at (x, z) copied into an owned tile (a dry link pool regrows only on an owned one).
+	BakedTile& promoteImageTile(const dtMeshTile* tile, long slot);
+	// The incremental halves of indexDoors / countPolys: drop a loaded tile's door refs and polygon count before it leaves Detour, add a
+	// tile's after it joins. Doors whose refs changed are re-sorted into (tile z, x, poly) order, the order a full index gives.
+	void dropTileDoors(int x, int z, std::span<const DoorPoly> doors, std::set<DoorKey>& touchedDoors);
+	void addTileDoors(int x, int z, std::span<const DoorPoly> doors, std::vector<dtPolyRef>& fresh, std::set<DoorKey>& touchedDoors);
+	void orderDoors(const std::set<DoorKey>& touchedDoors);
 	struct TileLog
 	{
 		std::uint32_t version = 1;
 		std::vector<TilePatch> patches;
 	};
 	// Repaints every door polygon from book_; the polygons whose area or flags changed, by tile.
-	std::map<std::pair<int, int>, std::vector<PolyPaint>> paintDoors();
+	std::map<std::pair<int, int>, std::vector<PolyPaint>> paintDoors(const std::vector<dtPolyRef>* only = nullptr);
 
 	NavConfig config_;
 	std::vector<BakedTile> tiles_;
@@ -321,14 +377,17 @@ private:
 	std::uint64_t changeBase_ = 0; // steps trimmed off the front so far
 	void noteChange(TileCoord at);
 	std::size_t polyCount_ = 0;
-	void regrowLinks(const std::vector<TileCoord>& touched);
+	void regrowLinks(const std::vector<TileCoord>& touched, std::vector<dtPolyRef>* repainted = nullptr);
 	bool shareTileData_ = false;
-	bool bulk_ = false;
+	bool bulk_ = false; // an image mesh does its bookkeeping per call whatever bulk_ says: its tiles are not in tiles_
 	bool bulkDirty_ = false;
 	void settleBulk();
 	std::uint64_t revision_ = nextRevision();
 	std::uint64_t geometryRevision_ = nextRevision();
 	static std::uint64_t nextRevision() noexcept;
+	std::shared_ptr<NavImage> image_; // declared before mesh_: Detour's tiles point into it, so it is destroyed after the mesh
+	std::size_t imageLive_ = 0; // the image's tiles still in the mesh
+	std::uint64_t imageRevision_ = 0; // geometryRevision_ as restoreImage left it
 	std::unique_ptr<dtNavMesh, void (*)(dtNavMesh*)> mesh_{ nullptr, nullptr };
 };
 
@@ -342,6 +401,12 @@ public:
 
 	PolyComponents() = default;
 	PolyComponents(const NavMesh& mesh, std::uint16_t flags);
+	// A stored labelling (the nav image's SETS): `offset` per Detour tile slot (one entry per slot of the mesh; kNone for a free slot), `label` per polygon,
+	// `count` sets. The caller vouches that it is what the constructor above would build for the mesh as it stands.
+	PolyComponents(const NavMesh& mesh, std::vector<std::uint32_t> offset, std::vector<std::uint32_t> label, std::uint32_t count)
+		: mesh_(&mesh), offset_(std::move(offset)), label_(std::move(label)), count_(count) { snapshot(); }
+	const std::vector<std::uint32_t>& offsets() const noexcept { return offset_; }
+	const std::vector<std::uint32_t>& labels() const noexcept { return label_; }
 
 	std::uint32_t count() const noexcept { return count_; }
 	// The label of polygon `poly` of tile (tileX, tileZ); kNone when absent or not allowed.
@@ -353,9 +418,25 @@ public:
 	// The distinct labels (ascending, kNone left out) of the polygons that Detour links to any of
 	// `polys` (tile and index): what a door's polygons connect when the door itself is not allowed.
 	std::vector<std::uint32_t> around(const std::vector<PolyLoc>& polys) const;
+	// After a few tile slots changed (NavMesh::replaceTiles; kenshi-k16.7.631): relabels a window round the changed tiles, the way the clearance components do
+	// (kenshi-k16.7.203), and keeps `sizes` (polygons per label) in step. Labels stay unique per set but are no longer dense (a merged one is left empty).
+	// False when it cannot (many slots changed, the window's old set may have been cut, an off-mesh link): the object is then stale; build it anew.
+	bool update(std::vector<std::uint32_t>& sizes);
 
 private:
+	struct Slot
+	{
+		std::uint32_t salt = 0;
+		std::int16_t x = 0;
+		std::int16_t z = 0;
+		std::uint16_t polys = 0;
+		bool valid = false;
+		bool offMesh = false;
+	};
+	void snapshot();
 	const NavMesh* mesh_ = nullptr;
+	std::uint16_t flags_ = 0xffff;
+	std::vector<Slot> slots_; // the tiles the labels were computed on, per Detour slot
 	std::vector<std::uint32_t> offset_; // per Detour tile index: first polygon in label_
 	std::vector<std::uint32_t> label_;
 	std::uint32_t count_ = 0;

@@ -1377,13 +1377,7 @@ void Simulation::stepWorldSquads()
 			}
 		}
 		leader->clearRoute();
-		setRoute(*leader, std::move(points), navigation_.get(), body(*leader));
-		++leader->routeVersion;
-		leader->routeSeq = 0;
-		leader->routeChase = false;
-		leader->routeApproach = approach;
-		leader->routeSource = state::Fighter::PlanSource::Plan;
-		leader->routeTries = 0;
+		installRoute(*leader, std::move(points), navigation_.get(), body(*leader), {.approach = approach, .source = state::Fighter::PlanSource::Plan});
 		mirrorFighter(carried.leader);
 	}
 }

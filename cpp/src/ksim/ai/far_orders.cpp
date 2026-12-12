@@ -320,14 +320,8 @@ bool Simulation::startMoveOrder(std::uint64_t id, state::Fighter& f, double goal
 	std::vector<state::RoutePoint> points;
 	for (std::size_t i = 0; i < leg.points.size(); ++i)
 		points.push_back({leg.points[i].x, leg.heights[i], leg.points[i].z});
-	setRoute(f, std::move(points), navigation_.get(), body(f));
-	++f.routeVersion;
-	f.routeSeq = seq;
-	f.routeChase = false;
-	f.routeApproach = order.done && leg.approach;
-	f.routeMoreLegs = !order.done;
-	f.routeSource = state::Fighter::PlanSource::Order;
-	f.routeTries = 0;
+	installRoute(f, std::move(points), navigation_.get(), body(f), {.seq = seq, .approach = order.done && leg.approach, .moreLegs = !order.done,
+		.source = state::Fighter::PlanSource::Order});
 	if (!order.done)
 		farOrders_[id] = std::move(order);
 	mirrorFighter(id);
@@ -396,14 +390,8 @@ void Simulation::stepFarOrders()
 			std::vector<state::RoutePoint> points;
 			for (std::size_t p = 0; p < leg.points.size(); ++p)
 				points.push_back({leg.points[p].x, leg.heights[p], leg.points[p].z});
-			setRoute(*f, std::move(points), navigation_.get(), body(*f));
-			f->routeSeq = order.seq;
-			f->routeSource = state::Fighter::PlanSource::Order;
-			f->routeChase = false;
-			f->routeApproach = order.done && leg.approach;
-			f->routeMoreLegs = !order.done;
-			f->routeTries = 0;
-			++f->routeVersion;
+			installRoute(*f, std::move(points), navigation_.get(), body(*f), {.seq = order.seq, .approach = order.done && leg.approach,
+				.moreLegs = !order.done, .source = state::Fighter::PlanSource::Order});
 			mirrorFighter(it->first);
 			if (order.done)
 				it = farOrders_.erase(it);
@@ -448,12 +436,9 @@ void Simulation::stepFarOrders()
 					std::vector<state::RoutePoint> points;
 					for (std::size_t p = 0; p < leg.points.size(); ++p)
 						points.push_back({leg.points[p].x, leg.heights[p], leg.points[p].z});
-					setRoute(*f, std::move(points), navigation_.get(), body(*f));
-					f->routeSeq = order.seq;
-					f->routeSource = state::Fighter::PlanSource::Order;
-					f->routeChase = false;
-					f->routeApproach = order.done && leg.approach;
-					++f->routeVersion;
+					// Keeps routeMoreLegs and routeTries as they were (suspected drift: the other far installs set / reset both).
+					installRoute(*f, std::move(points), navigation_.get(), body(*f), {.seq = order.seq, .approach = order.done && leg.approach,
+						.source = state::Fighter::PlanSource::Order, .resetTries = false});
 					mirrorFighter(it->first);
 				}
 			}
@@ -475,12 +460,9 @@ void Simulation::stepFarOrders()
 			std::vector<state::RoutePoint> points = restart ? std::vector<state::RoutePoint>{} : f->route;
 			for (std::size_t p = restart ? 0 : 1; p < leg.points.size(); ++p)
 				points.push_back({leg.points[p].x, leg.heights[p], leg.points[p].z});
-			setRoute(*f, std::move(points), navigation_.get(), body(*f), restart ? 0 : f->routeNext);
-			f->routeSeq = order.seq;
-			f->routeSource = state::Fighter::PlanSource::Order;
-			f->routeChase = false;
-			f->routeApproach = order.done && leg.approach;
-			f->routeMoreLegs = !order.done;
+			// The version bumps once after the loop (`changed`); routeTries is not reset here (suspected drift: the other far installs reset it).
+			installRoute(*f, std::move(points), navigation_.get(), body(*f), {.seq = order.seq, .approach = order.done && leg.approach, .moreLegs = !order.done,
+				.source = state::Fighter::PlanSource::Order, .resetTries = false, .bumpVersion = false, .next = restart ? 0 : f->routeNext});
 			changed = true;
 			if (restart)
 				break; // the walker stands: it sets off, the rest are appended as it goes

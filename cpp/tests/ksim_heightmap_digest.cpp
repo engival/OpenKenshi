@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -38,6 +39,19 @@ int main()
 	if (a == ksim::MeshNavigator::fileContentDigest(dir + "/c.tif")) { std::cerr << "FAIL: a changed byte digests the same\n"; ++fails; }
 	if (a == ksim::MeshNavigator::fileContentDigest(dir + "/d.tif")) { std::cerr << "FAIL: a longer file digests the same\n"; ++fails; }
 	if (ksim::MeshNavigator::fileContentDigest(dir + "/none.tif") != 0) { std::cerr << "FAIL: a missing file is not 0\n"; ++fails; }
+	// Pins taken from the code before the per-thread read buffer (kenshi-k16.7.619): the digest of every size class must not move.
+	struct Pin { const char* name; std::size_t size; std::uint64_t digest; };
+	const Pin pins[] = { { "empty", 0, 0x420858f57ad6fa62ull }, { "small", 13, 0xe3e19969ca38116bull }, { "exact4", 4u << 20, 0xe6e932179ce820b8ull }, { "over4", (4u << 20) + 5, 0xa24ad872b69660acull }, { "twice4", 8u << 20, 0xed98364b04adc431ull } };
+	for (const Pin& pin : pins)
+	{
+		std::string data(pin.size, '\0');
+		for (std::size_t i = 0; i < data.size(); ++i)
+			data[i] = static_cast<char>(((i + pin.size) * 2654435761u) >> 11);
+		write(dir + "/pin.bin", data);
+		const std::uint64_t got = ksim::MeshNavigator::fileContentDigest(dir + "/pin.bin");
+		if (std::getenv("KSIM_DIGEST_PRINT")) std::cerr << pin.name << " 0x" << std::hex << got << std::dec << "\n";
+		else if (got != pin.digest) { std::cerr << "FAIL: pin " << pin.name << " moved\n"; ++fails; }
+	}
 	fs::remove_all(dir);
 	std::cout << (fails ? "ksim_heightmap_digest FAILED\n" : "ksim_heightmap_digest OK\n");
 	return fails ? 1 : 0;

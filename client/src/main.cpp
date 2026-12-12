@@ -949,6 +949,13 @@ bool open_container(uint64_t id, bool queue)
 {
 	const simlink::Interactable* t = app.sim.thing(id);
 	if (!t || (t->kind != simlink::Interactable::kContainer && t->kind != simlink::Interactable::kProducer)) { return false; }	// a producer's output is a one-slot container (always fed)
+	if (t->kind == simlink::Interactable::kContainer && app.sim.foreign(id))	// someone else's box: the loot open (order 60 action 5, flags bit 0) walks there and the server sends the steal tail (k16.2.305.5)
+	{
+		if (!app.sim.interact(id, 5, queue, 1)) { return false; }
+		app.pending = { id, false, app.sim.taskSerial(), 0, 0, true };
+		printf("open: loot order for foreign container %llu pending (task %u)\n", (unsigned long long)id, (unsigned)app.pending.lootTask);
+		return true;
+	}
 	const double at[3] = { t->use[0], t->use[1], t->use[2] };
 	if (!app.sim.moveTo(at, queue)) { return false; }
 	const auto& s = app.sim.selected();
@@ -1664,13 +1671,32 @@ bool load_script(const std::string& path)
 	std::string line;
 	for (int ln = 1; std::getline(in, line); ln++)
 	{
-		line = line.substr(0, line.find('#'));
+		{	// a '#' starts a comment except inside an @char:NAME#k@ / @thing:NAME#k@ token (kenshi-k16.2.581)
+			bool in = false;
+			size_t cut = line.size();
+			for (size_t i = 0; i < line.size(); i++)
+			{
+				if (line[i] == '@') { in = !in; }
+				else if (line[i] == '#' && !in) { cut = i; break; }
+			}
+			line.resize(cut);
+		}
 		std::istringstream ss(line);
 		Cmd c;
 		std::string w;
 		if (!(ss >> c.frame)) { if (line.find_first_not_of(" \t\r") != std::string::npos) { fprintf(stderr, "%s:%d: expected frame number\n", path.c_str(), ln); return false; } continue; }
 		if (!(ss >> c.op)) { fprintf(stderr, "%s:%d: missing command\n", path.c_str(), ln); return false; }
-		while (ss >> w) { c.args.push_back(w); }
+		while (ss >> w)
+		{
+			// an @...@ token may hold spaces (`@char:Dust bandit@`): read on to its closing '@'
+			while (std::count(w.begin(), w.end(), '@') % 2 == 1)
+			{
+				std::string more;
+				if (!(ss >> more)) { break; }
+				w += " " + more;
+			}
+			c.args.push_back(w);
+		}
 		app.cmds.push_back(c);
 	}
 	return true;

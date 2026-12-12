@@ -58,13 +58,15 @@ else echo "bed_pick_check: FAIL (case A: expected bed, ground, ground)"; exit 1;
 # piece origin in bedPiece's dump, which is not the sleeping spot); every click must pick that bed (kind 7), and debug.pick_mask=on must mask it (cells masked > 0).
 # The capture's click records n=4..9 are in bed_pick_roof.txt beside this script (text; `click replay` of each reproduces its recorded ground hit, MATCH, at
 # x -51160..-51187, z 2600..2685: floorboards beside and below the beds, not on the middle bed's mesh), so the assert aims at each bed itself.
-BEDS=(5115565543370603965:-51174.1:2602.7 5115562244835719332:-51196.2:2626.2 5115563344347347543:-51210.2:2638.9)	# id:x:z of the camera (the piece origin, +20 on z)
+# tx:tz:x:z: the bed's thing position (`dump things`), then the camera's x z (the piece origin, +20 on z). The ids are run-time tokens: `@thing:bed:~tx,tz@`, echoed into the log.
+BEDS=(-51166:2591:-51174.1:2602.7 -51187:2598:-51196.2:2626.2 -51219:2627:-51210.2:2638.9)
 {
-	f=1500
+	f=1500; n=0
 	for b in "${BEDS[@]}"; do
-		IFS=: read -r id x z <<< "$b"
+		IFS=: read -r tx tz x z <<< "$b"
+		n=$((n+1)); echo "$((f-50)) echo bed$n=@thing:bed:~$tx,$tz@"
 		echo "$f set pos $x,$z"; echo "$((f+1)) set alt 130"; echo "$((f+2)) set yaw 0"; echo "$((f+3)) set pitch -60"
-		f=$((f+30)); echo "$f mouse pos 640 360"; echo "$((f+1)) dump pick"; echo "$((f+700)) screenshot $OUT/mask_$id.png"; f=$((f+720))
+		f=$((f+30)); echo "$f mouse pos 640 360"; echo "$((f+1)) dump pick"; echo "$((f+700)) screenshot $OUT/mask_$n.png"; f=$((f+720))
 	done
 	echo "$f quit"
 } > "$OUT/script-roof.txt"
@@ -75,7 +77,8 @@ ok=1
 [ "$(wc -l < "$OUT/picks-roof.txt")" = 3 ] || ok=0
 i=0
 for b in "${BEDS[@]}"; do
-	i=$((i+1)); id=${b%%:*}
+	i=$((i+1)); id=$(sed -n "s/^script echo: bed$i=//p" "$OUT/run-roof.log" | head -1)
+	[ -n "$id" ] || { echo "bed_pick_check: case B: no bed $i id in run-roof.log"; ok=0; continue; }
 	sed -n ${i}p "$OUT/picks-roof.txt" | grep -q "kind 7 id $id" || { echo "bed_pick_check: case B: bed $id does not pick as a bed"; ok=0; }
 	m=$(grep "^pickmask thing $id: .* cells masked" "$OUT/run-roof.log" | sed -E 's/.* ([0-9]+) cells masked.*/\1/' | tail -1)
 	[ "${m:-0}" -gt 0 ] || { echo "bed_pick_check: case B: bed $id draws no pick mask"; ok=0; }

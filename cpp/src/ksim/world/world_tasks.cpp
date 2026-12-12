@@ -942,13 +942,7 @@ void Simulation::stepWorldTasks()
 		std::vector<state::RoutePoint> points;
 		for (std::size_t p = 0; p < route.points.size(); ++p)
 			points.push_back({route.points[p].x, p < route.heights.size() ? route.heights[p] : f.y, route.points[p].z});
-		setRoute(f, std::move(points), navigation_.get(), body(f));
-		++f.routeVersion;
-		f.routeSeq = 0;
-		f.routeChase = false;
-		f.routeApproach = route.approach;
-		f.routeSource = state::Fighter::PlanSource::Plan; // a world task's walk is a plan (task fight-goals)
-		f.routeTries = 0;
+		installRoute(f, std::move(points), navigation_.get(), body(f), {.approach = route.approach, .source = state::Fighter::PlanSource::Plan}); // a world task's walk is a plan (task fight-goals)
 		mirrorFighter(id);
 		return false;
 	};
@@ -970,13 +964,7 @@ void Simulation::stepWorldTasks()
 		std::vector<state::RoutePoint> points;
 		for (std::size_t p = 0; p < route.points.size(); ++p)
 			points.push_back({route.points[p].x, p < route.heights.size() ? route.heights[p] : f.y, route.points[p].z});
-		setRoute(f, std::move(points), navigation_.get(), body(f));
-		++f.routeVersion;
-		f.routeSeq = 0;
-		f.routeChase = false;
-		f.routeApproach = route.approach;
-		f.routeSource = state::Fighter::PlanSource::Plan; // a world task's walk is a plan (task fight-goals)
-		f.routeTries = 0;
+		installRoute(f, std::move(points), navigation_.get(), body(f), {.approach = route.approach, .source = state::Fighter::PlanSource::Plan}); // a world task's walk is a plan (task fight-goals)
 		mirrorFighter(id);
 		return true;
 	};
@@ -3449,6 +3437,10 @@ void Simulation::stepWorldTasks()
 			bool inPackage = false;
 			for (const routines::GoalRow& row : package->list(listRole))
 				inPackage = inPackage || (row.task == fight.task && goalsel::windowHolds(row.start, row.end, hour));
+			// SELF_PRESERVATION (32) is a code candidate for every character, whatever its package lists (rwh.426, FUN_140621b70): cond 39 is a
+			// hostile that targets me within 40 u (the scan's admission), and it competes with the package's tier-3 goals in the scan's score.
+			// A walker whose attacker closes in (a chaser swings from 33-41 u back, rwh.126) stops its walk; a shot from beyond 40 u does not.
+			inPackage = inPackage || fight.task == routines::task::SelfPreservation;
 			if (!inPackage)
 				return;
 			// Commit: the goal preempts the plan and the combat tick fights the target it handed over (whom, not whether).

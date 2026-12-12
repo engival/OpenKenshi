@@ -542,6 +542,28 @@ void testSelfPreservationAndTownGoals()
 	expectTrigger(rig.me(a), 2, bandit, "32");
 }
 
+// 32 as the exe's code candidate (kenshi-k16.6.904, rwh.426): cond 39 is a hostile that targets me within 40 u, with no 32 row in the
+// member's join goals (a walking NPC's package lists none). The selector's query (fightGoalOf) hands it over at 30 u and not at 60 u;
+// 41 u and 60 u (a ranged attacker) do not raise it.
+void testSelfPreservationCond39()
+{
+	const kdata::GameData gd = kworld::loadMergedGameData(KENSHI_DATA);
+	for (const double range : {30.0, 39.0, 41.0, 60.0})
+	{
+		Rig rig(gd, CombatData::build(gd, KENSHI_DATA), 45);
+		const std::uint64_t a = rig.spawn(0.0, 0.0, kMyFaction, 7, 0);
+		const std::uint64_t attacker = rig.spawn(range, 0.0, kFoeFaction, 9, 1);
+		rig.me(attacker).target = a;
+		seen(rig.me(a), attacker);
+		test::require(rig.arena.setJoinGoals(a, true, 0), "no member A");
+		const CombatArena::FightGoal goal = rig.arena.fightGoalOf(a);
+		if (range <= 40.0)
+			test::require(goal.target == attacker && goal.task == routines::task::SelfPreservation, "32: an attacker within 40 u was not offered");
+		else
+			test::require(goal.target == 0, "32: an attacker beyond 40 u was offered");
+	}
+}
+
 // 288 (kenshi-rwh.215): no town leash. A has no town; an ally's attacker within 150 u of the ally is taken as goal 288, one just
 // outside is not (task 13's bound, measured from the ally).
 void testProtectAlliesStayInTownBound()
@@ -662,6 +684,7 @@ int main()
 		testTroubleMakers();
 		testTerritorial();
 		testSelfPreservationAndTownGoals();
+		testSelfPreservationCond39();
 		testIdleRepickGate();
 		testIdleRepickAfterScan();
 		testProtectAlliesStayInTownBound();

@@ -1,0 +1,11 @@
+# The lock row's chance (kenshi-k16.2.305.1): Picker wears locked shackles; the held right click on them lists Pick Lock N%. Run: client/tests/shackles/run.sh lockmenu OUT
+200 dump chars
+250 select id=@Picker@
+300 key I down
+305 key I up
+400 dump windows
+500 mouse gear grid boots 0 0
+600 mouse down right
+660 dump windows
+670 screenshot OUTDIR/menu.png
+700 quit

@@ -81,6 +81,7 @@ int main(int argc, char** argv)
 	{
 		const kworld::LoadOrder order = kworld::resolveLoadOrder(KENSHI_DATA, "");
 		NativeCacheOptions cache;
+		cache.image = NavImageMode::Off;
 		cache.worldKey = kworld::dataHash(order);
 		cache.lookupName = true; // the tree name the shared cache holds
 		const std::shared_ptr<MeshNavigator> nav = MeshNavigator::openNative(KENSHI_DATA, {}, [](const std::string& line) { std::cerr << line << "\n"; }, nullptr, cache);

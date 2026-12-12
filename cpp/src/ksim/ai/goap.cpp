@@ -567,7 +567,7 @@ const std::vector<TaskRow>& table()
 			TaskRow row;
 			row.task = kAttackAttackersOf;
 			row.name = "ATTACK_ATTACKERS_OF";
-			row.utility = 4.0; // the registry's store +0x28
+			row.utility = 1.0; // the node hook (AI vf19, constant 1.0; rwh.257 item 1); the store +0x28 = 4.0 has no planner reader
 			row.goalState = {Sym::IsTargetDown, true};
 			row.hasGoalState = true;
 			row.eff[0] = {Sym::IsAggressionTowards, false};
@@ -577,18 +577,19 @@ const std::vector<TaskRow>& table()
 			out.push_back(row);
 		}
 		{
-			// 35 (dt34 / dt24_32 registry row): pre LOCATION_IS_ACCESSIBLE = 1, IS_CROUCHING_OR_LYING = 0; effect isAggressionTowardsMe = 0. Oracle
-			// rwh.257: the A* node cost is the TaskData+0x108 hook (13 = 1.0; 35 = 0 / 0.001 / 1.0 when down), not a store field; 1.5 is a
-			// stand-in like every utility here (k16.6.652 applies the cost). Only the order is relied on: 13 wins when it can plan. Not modelled
-			// yet: its effect sym6 (isEnemy = 1), which would make 35 a weak provider of 16 / 41 / 144 (k16.6.652).
+			// 35 (dt34 / dt24_32 registry row): pre LOCATION_IS_ACCESSIBLE = 1, IS_CROUCHING_OR_LYING = 0; effect isAggressionTowardsMe = 0
+			// (rwh.257 item 3 adds isEnemy = 1: held, below). Node cost = the TaskData+0x108 hook (AI vf55): 0 normally, 0.001 when eligible, 1.0 when down; the
+			// eligible value stands here (its own preconditions are the eligibility test; a down character plans nothing). Store +0x28 = 1.5 has no reader.
 			TaskRow row;
 			row.task = kRunAway;
 			row.name = "RUN_AWAY";
-			row.utility = 1.5;
+			row.utility = 0.001;
 			row.pre[0] = {Sym::AtLocation, true};
 			row.pre[1] = {Sym::IsCrouchingOrLying, false};
 			row.preCount = 2;
 			row.eff[0] = {Sym::IsAggressionTowardsMe, false};
+			// rwh.257's isEnemy = 1 effect waits for the live hook (kenshi-k16.6.916): the exe's 35 costs 0 (refused) unless eligible, while our
+			// static 0.001 would offer it to every 16 / 41 / 144 plan (a meleed crossbow hand planned [.., 35, 16], kenshi-jfj57).
 			row.effCount = 1;
 			out.push_back(row);
 		}
@@ -622,7 +623,7 @@ const std::vector<TaskRow>& table()
 		}
 		{
 			// 32 (dt35 / dt37 live): the plan is [13 ATTACK_ATTACKERS_OF, 32], our fight-back; 35 RUN_AWAY is the other provider (dt34), chosen
-			// only when 13's chain does not plan (node costs per oracle rwh.257: 13 = 1.0, 35 = 0 / 0.001 / 1.0 when down; stand-ins here, k16.6.652).
+			// only when 13's chain does not plan (node costs per oracle rwh.257: 13 = 1.0, 35 = 0.001 eligible; 32 = 1.0 / 0.7 / 0.0 by dt34, 1.0 here).
 			TaskRow row;
 			row.task = routines::task::SelfPreservation;
 			row.name = "SELF_PRESERVATION";

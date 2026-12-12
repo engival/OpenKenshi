@@ -31,6 +31,7 @@ charids_fill() {
 	local -a sedargs=(-e "s|OUTDIR|$outdir|g")
 	while IFS= read -r ph
 	do
+		case $ph in char:*|thing:*) continue ;; esac	# the client's run-time tokens (kenshi-k16.2.581), not placeholders of this probe
 		name=${ph%%#*} occ=1
 		case $ph in *'#'*) occ=${ph##*#} ;; esac
 		nid=$(char_id "$ids" "$name" "$occ") || return 1

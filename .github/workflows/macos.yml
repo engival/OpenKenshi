@@ -13,7 +13,7 @@ jobs:
         run: |
           brew update
           brew install cmake ninja pkg-config libvorbis libogg
-          brew install recastnavigation || echo "no Homebrew recastnavigation: cpp/cmake/recast.cmake fetches the engival fork pin ok-20260227-9f4ce64"
+          brew install recastnavigation || echo "no Homebrew recastnavigation: cpp/cmake/recast.cmake fetches the engival fork pin ok-20261211-cfc5a1e"
       - name: sokol-shdc
         run: client/tools/get_shdc.sh
       - name: Configure

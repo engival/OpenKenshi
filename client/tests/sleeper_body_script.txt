@@ -2,8 +2,8 @@
 # no run.sh and no scenario of its own, and it was run against the playtest world with the camera on a bed (the bed's object id in that world).
 # The select is a player character, named @Wanderer@ here: charids_fill (client/tests/charids.sh, k16.2.308) resolves it from the run's own `dump chars`; the bed's id
 # (a thing, not a character) is that world's and a re-run needs it from its own `dump things`. The shot lands in the run's working directory.
-150 select id=@Wanderer@
-200 camera thing id=5115562244835719332
+150 select id=@char:Wanderer@
+200 camera thing id=@thing:bed:~-51187,2598@
 201 key R down
 202 key R up
 203 key R down
@@ -14,7 +14,7 @@
 208 dump pick
 209 mouse down right
 210 mouse up right
-1500 camera thing id=5115562244835719332
+1500 camera thing id=@thing:bed:~-51187,2598@
 1501 key R down
 1502 key R up
 1503 key R down

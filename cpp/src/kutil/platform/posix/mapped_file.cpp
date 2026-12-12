@@ -10,7 +10,7 @@
 
 namespace kutil {
 
-bool MappedFile::open(const std::string& path, std::string& err)
+bool MappedFile::open(const std::string& path, std::string& err, Mode mode)
 {
 	close();
 	const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
@@ -32,7 +32,7 @@ bool MappedFile::open(const std::string& path, std::string& err)
 		::close(fd);
 		return false;
 	}
-	void* mapping = ::mmap(nullptr, static_cast<std::size_t>(info.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+	void* mapping = ::mmap(nullptr, static_cast<std::size_t>(info.st_size), mode == Mode::CopyOnWrite ? (PROT_READ | PROT_WRITE) : PROT_READ, MAP_PRIVATE, fd, 0);
 	const int mapErrno = errno;
 	::close(fd);
 	if (mapping == MAP_FAILED)
@@ -42,6 +42,7 @@ bool MappedFile::open(const std::string& path, std::string& err)
 	}
 	data_ = mapping;
 	size_ = static_cast<std::size_t>(info.st_size);
+	writable_ = mode == Mode::CopyOnWrite;
 	return true;
 }
 

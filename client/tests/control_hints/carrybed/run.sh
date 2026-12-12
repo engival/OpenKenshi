@@ -19,7 +19,7 @@ pick_server "$tree" "$build/cpp/OpenKenshi-server"
 server=$SERVER
 d=$out
 awk '!/^#/ && NF { $1 = $1 * 4 + 400 } { print }' "$here/script.txt" > "$d/script.in"
-"$server" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen 127.0.0.1:$port --scenario-file "$here/../../../../scenarios/container_body.kscen" --navworld "${KENSHI_NAVWORLD:-$HOME/git/kenshi/navworld}" > "$d/server.log" 2>&1 &
+"$server" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} --listen 127.0.0.1:$port --scenario-file "$here/../../../../scenarios/container_body.kscen" > "$d/server.log" 2>&1 &
 pid=$!
 for i in $(seq 240); do grep -q "^listening" "$d/server.log" && break; ps -p $pid > /dev/null || break; sleep 0.5; done
 server_listening "$d/server.log" "$pid" "$port"
@@ -28,6 +28,9 @@ charids_fill "$d/script.in" "$d/ids.txt" "$d" "$d/script.txt" || { kill "$pid" 2
 charids_fill "$here/expected.txt" "$d/ids.txt" "$d" "$d/expected.txt" || { kill "$pid" 2>/dev/null; exit 4; }
 (cd "$tree" && timeout 280 nice -n 10 client/tools/headless.sh -- stdbuf -oL "$build/kclient" --simlink 127.0.0.1:$port --debug --script "$d/script.txt" > "$d/client.log" 2>&1)
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+# the bed's wire id of this run (the script's `echo bed=@thing:bed:~...@`) into expected.txt's @thing:bed@
+bed=$(sed -n 's/^script echo: bed=//p' "$d/client.log" | head -1)
+[ -n "$bed" ] && sed "s|@thing:bed@|$bed|g" "$d/expected.txt" > "$d/expected.bed" && mv "$d/expected.bed" "$d/expected.txt"
 # the click coordinates are the pointer's, not a result
 grep -E "^(hints: |  [A-Z][A-Za-z+]*( [a-z]+)*  |click hint: |sim click )" "$d/client.log" | sed -E 's/^sim click \([^)]*\)/sim click/' > "$d/actual.txt"
 if diff -u "$d/expected.txt" "$d/actual.txt" > "$d/diff.txt"; then echo "PASS control_hints/carrybed"; exit 0; fi

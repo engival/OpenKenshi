@@ -1,0 +1,11 @@
+# (a) kenshi-k16.2.305.1: scenarios/bar_lure (KSCEN=bar_lure): the Wanderer loots the Hub bar's foreign Large Basket with order 60 action 5 (the take session the steal tail
+# is computed for), then the basket's window is shown and its first cell hovered: the tooltip's "Stealing chance: N%" line.
+# The basket is `@thing:Large Basket@` (resolved at run time). KSTEALLOG=1 prints each ITEM_GRID tail.
+300 select id=@char:Wanderer@
+420 interact id=@thing:Large Basket@ 5 1
+2200 open id=@thing:Large Basket@
+2400 dump windows
+2500 mouse gear @thing:Large Basket@ grid container 0 0
+2600 dump windows
+2700 screenshot OUTDIR/a.png
+2800 quit

@@ -48,7 +48,7 @@ constexpr const char* kName = "chase_intercept";
 
 namespace {
 
-// mode 0: the scenario's flee. 1: rwh.116 run L: a warm 99 u/s chaser beside the line of a 77.5 u/s runner. 2 / 3: the same set-up with the chaser's steer
+// mode 0: the scenario's flee. 1: rwh.116 run L: a warm 99 u/s chaser beside the line of a 77.5 u/s runner. 4: run L with the Berserker's own short lead (rwh.126). 2 / 3: the same set-up with the chaser's steer
 // accumulator cold (2: a character's first combat steer after a load ramps at 15 u/s^2) / warm (3: later chases start at the cap), read 1 s after the
 // lead steer takes over (1.5 s).
 int play(int argc, char** argv, int mode)
@@ -124,6 +124,7 @@ int play(int argc, char** argv, int mode)
 			f->skills.athletics = pick;
 		};
 		const bool runL = mode != 0;
+		const bool shortLead = mode == 4;
 		if (runL)
 		{
 			setRunSpeed(player, 77.5);
@@ -136,8 +137,11 @@ int play(int argc, char** argv, int mode)
 			fs->z = ps->z + 25.0; // beside the line: dead behind the runner it is the shove case (rwh.116 runs G / H), not run L
 			fs->yaw = ps->yaw;
 			arena->find(slow)->x = ps->x + 700.0;
-			fs->skills.dexterity = 1.0; // the oracle chaser's attack animation mult is 0.766 (a lead of 1.668 s); a Berserker's is higher, i.e. a shorter lead
-			fs->skills.attack = 1.0;
+			if (mode != 4) // mode 4 keeps the Berserker's own skills (attack anim mult 0.93, lead ~1.34 s): rwh.126 run C
+			{
+				fs->skills.dexterity = 1.0; // the oracle chaser's attack animation mult is 0.766 (a lead of 1.668 s); a Berserker's is higher, i.e. a shorter lead
+				fs->skills.attack = 1.0;
+			}
 		}
 		// the chasers have fought before (the original's accumulator is 0 only for a character's first combat steer after a load)
 		if (mode != 2)
@@ -180,7 +184,7 @@ int play(int argc, char** argv, int mode)
 		{
 			sim.enqueue(Command::fighterDrive(state::Id{player}, 1, -kPi / 2.0, ++seq));
 			sim.tick();
-			if (mode >= 2)
+			if (mode == 2 || mode == 3)
 			{
 				if (tick == 49)
 					halfSecond = fighterOf(fast)->forwardSpeed;
@@ -203,7 +207,7 @@ int play(int argc, char** argv, int mode)
 				if (firstSwing[0] < 0.0)
 					maxAhead = std::max(maxAhead, ahead);
 			}
-			if (const state::Fighter* ff = fighterOf(fast); ff->forwardSpeed > 100.0)
+			if (const state::Fighter* ff = fighterOf(fast); ff->forwardSpeed > 90.0)
 				fastRan = true;
 			else if (fastRan && firstSwing[0] < 0.0)
 				fastSlowest = std::min(fastSlowest, ff->forwardSpeed);
@@ -232,13 +236,23 @@ int play(int argc, char** argv, int mode)
 			firstSwing[0], firstSwing[1], hits, slowMin, static_cast<unsigned long long>(scenario::fileHash(info.path)));
 		std::printf("the fast chaser's closest approach in 20 s: %.1f u at %.0f s\n", fastClosest, fastClosestAt);
 		std::printf("the fast chaser's lowest speed between its run and its first swing: %.1f u/s\n", fastSlowest);
-		if (mode >= 2)
+		if (mode == 2 || mode == 3)
 		{
 			std::printf("%s accumulator: speed 1 s into the lead steer %.1f u/s\n", mode == 2 ? "cold" : "warm", halfSecond);
 			if (mode == 2)
 				test::require(halfSecond > 8.0 && halfSecond < 25.0, "a cold steer ramps at 15 u/s^2: 8-25 u/s one second into the lead steer (rwh.116 run F: 79.26 in 5.7 s)");
 			else
 				test::require(halfSecond > 90.0, "a warm steer (a second chase by the same character) is at the cap from the first frames: over 90 u/s one second into the lead steer");
+			return 0;
+		}
+		if (shortLead)
+		{
+			const double after = firstSwing[0] - levelAt;
+			std::printf("short lead (rwh.126): level at %.2f s, swing at %.2f s (%.2f s after level), %.1f u ahead at the swing, slowest while ahead %.1f u/s\n", levelAt, firstSwing[0], after, maxAhead, fastSlowest);
+			test::require(levelAt > 0.0 && firstSwing[0] > 0.0, "short lead: the 99 u/s chaser draws level and swings at the 77.5 u/s runner");
+			test::require(after > 1.5 && after < 2.5, "short lead: the swing starts 1.5-2.5 s after drawing level (the oracle 1.9-2.0 s)");
+			test::require(maxAhead > 33.0 && maxAhead < 48.0, "short lead: it is 33-48 u ahead at the swing (the oracle 39.7-41.1 u, 33.3 on a slowed runner)");
+			test::require(fastSlowest > 60.0, "short lead: no crawl while ahead of the runner (the oracle 98.8 u/s)");
 			return 0;
 		}
 		if (runL)
@@ -251,9 +265,7 @@ int play(int argc, char** argv, int mode)
 			return 0;
 		}
 		test::require(fastClosest < 60.0, "the fast chaser closes to within 60 u of the fleeing player in 20 s");
-		// k16.6.172: no swing pin here. With the literal far flag (set > 90, cleared < 70 to the aim) the Berserker's lead is 1.35 s (attack anim mult 0.93: dexterity
-		// 100) and its aim ~102 u ahead of the player, so it crawls ~20 u ahead, where the 1.2 s point is still ~70 u away: no swing. Run L's chaser (mult 0.766, lead 1.668 s)
-		// swings: that is the pin above. deferred: playtesting (ENGAGEMENT 16).
+		// No swing pin here: mode 4 pins the Berserker-class swing (k16.6.188, rwh.126) on the straight line of run L.
 		test::require(fastSlowest > 15.0, "the fast chaser never stops at the band while the player runs (the 18 u/s crawl is the floor)");
 		test::require(slowMin > 5.0, "the slow chaser never stalls while closing");
 		return 0;
@@ -268,7 +280,7 @@ int play(int argc, char** argv, int mode)
 
 int main(int argc, char** argv)
 {
-	for (const int mode : {1, 2, 3, 0})
+	for (const int mode : {1, 4, 2, 3, 0})
 		if (const int rc = play(argc, argv, mode); rc != 0)
 			return rc;
 	return 0;

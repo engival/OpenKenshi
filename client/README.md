@@ -326,6 +326,15 @@ Each screenshot prints one line: frame, camera pos, ground height, yaw, pitch.
 <f> quit
 ```
 
+**Id tokens (kenshi-k16.2.581).** Never write a character or thing id in a script: ids are per scenario and build. In any argument of any op,
+`@char:NAME@` is the wire id of the character named NAME and `@thing:NAME@` the id of the interactable (door, box, bed, item, producer) named NAME, filled in at the frame
+the line runs (e.g. `300 select id=@char:Wanderer@`, `420 interact id=@thing:Large Basket@ 5 1`, `hints thing @thing:Bed@`). NAME is the kscen name with `%20` or a plain
+space for a space (a `#` inside a token is not a comment). `#k` after NAME (1-based, id order) picks among equal names: `@char:Dust bandit#2@`. `~X,Z` after NAME (before `#k`) picks the one nearest that point; a `door:` / `item:` / `container:` / `producer:` / `bed:` / `machine:` prefix selects by kind (a door has no name: `@thing:door:@`, `@thing:door:~-50619,-1156@`). A character name must be
+unique or carry `#k`; a thing name several share and without `#k` is the one nearest the first selected player character (else the first player character). A token
+that finds nothing, or an ambiguous character, prints `script: unresolved @...@ at frame N` to stderr and exits 2. `<f> echo TEXT...` prints `script echo: TEXT` (tokens
+resolved), for a check script that must grep an id from the log. (The older `@Name@` / `@T:KIND:NAME@` forms are filled in by the test runners' charids.sh / thingids.sh
+before the run; they are not tokens of this kind.)
+
 Sample: `scripts/smoke.txt` (replace `SHOTDIR` with a directory before running).
 
 ## Scenes and the scene test

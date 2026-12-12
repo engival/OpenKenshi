@@ -160,8 +160,21 @@ int main()
 						// Straight up: 600 u over the ground, past the click reach of the mesh (move_unreachable.md: refused above ~340 u), within the
 						// sight (xz) of the hunters. The route has no goal ground.
 						capturer = id;
-						offX = homeX + 55.0;
-						offZ = homeZ;
+						// The side is the one farthest from every member: a member within the stopped reach (30.6 u, rwh.317) of the spot would
+						// strip the body with no walk, and the test would pin the seed's geometry instead of an unreachable body.
+						double bestClear = -1.0;
+						for (int a = 0; a < 16; ++a)
+						{
+							const double cx = homeX + 55.0 * std::cos(a * 0.3926990817);
+							const double cz = homeZ + 55.0 * std::sin(a * 0.3926990817);
+							double clear = 1e9;
+							for (std::uint64_t other = kBoss; other < kBoss + 8; ++other)
+							{
+								const state::Fighter* o = sim.combat()->find(other);
+								clear = std::min(clear, std::hypot(o->x - cx, o->z - cz));
+							}
+							if (clear > bestClear) { bestClear = clear; offX = cx; offZ = cz; }
+						}
 						offY = homeY + 600.0;
 						test::require(unreachable(offX, offZ, offY), "the spot over the body has no route for the capturer");
 						setBody(offX, offY, offZ);

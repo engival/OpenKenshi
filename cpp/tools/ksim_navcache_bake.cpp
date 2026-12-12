@@ -1,5 +1,6 @@
 // ksim_navcache_bake: fills the native nav cache tree (docs/formats/NAVMESH_CACHE.md "Patch cache") for a range of world regions.
-//   ksim_navcache_bake [--jobs N] CACHEDIR [RX0 RZ0 RX1 RZ1]      (default: the whole world, one job)
+//   ksim_navcache_bake [--jobs N] [--no-image] CACHEDIR [RX0 RZ0 RX1 RZ1]      (default: the whole world, one job)
+// A whole-world run writes the manifest, then the tree's resident.knimg (the build round, NAVMESH_CACHE.md); --no-image skips the image.
 // --jobs N: N processes, each baking every Nth region of the range (a region's bake runs mostly on one core; an entry is written under a
 // temp name of its process and renamed, so the jobs share CACHEDIR). A heavy region holds several GB: size N to the memory (kenshi-k16.7.212).
 // One region per open (its 16 zones), so each zone is read from CACHEDIR or baked and written there (kenshi-k16.7.190). Prints
@@ -31,17 +32,27 @@
 
 int main(int argc, char** argv)
 {
-	tool_args(argc, argv, "ksim_navcache_bake [--jobs N] [CACHEDIR]", { "--jobs" });
+	tool_args(argc, argv, "ksim_navcache_bake [--jobs N] [--no-image] [CACHEDIR]", { "--jobs", "--no-image" });
 	int jobs = 1;
-	if (argc >= 3 && std::string(argv[1]) == "--jobs")
+	bool writeImage = true;
+	while (argc >= 2 && std::string(argv[1]).rfind("--", 0) == 0)
 	{
-		jobs = std::max(1, std::atoi(argv[2]));
-		argv += 2;
-		argc -= 2;
+		if (std::string(argv[1]) == "--no-image")
+		{
+			writeImage = false;
+			argv += 1;
+			argc -= 1;
+		} else if (std::string(argv[1]) == "--jobs" && argc >= 3) {
+			jobs = std::max(1, std::atoi(argv[2]));
+			argv += 2;
+			argc -= 2;
+		} else {
+			break;
+		}
 	}
 	if (argc != 2 && argc != 6)
 	{
-		std::cerr << "usage: ksim_navcache_bake [--jobs N] CACHEDIR [RX0 RZ0 RX1 RZ1]\n";
+		std::cerr << "usage: ksim_navcache_bake [--jobs N] [--no-image] CACHEDIR [RX0 RZ0 RX1 RZ1]\n";
 		return 2;
 	}
 	const int regionsPerAxis = kworld::kZoneCellsPerAxis / knav::kRegionZones;
@@ -186,6 +197,20 @@ int main(int argc, char** argv)
 		} catch (const std::exception& e) {
 			++failed;
 			std::cout << "[manifest] FAILED: " << e.what() << "\n" << std::flush;
+		}
+		// The image (NAVMESH_CACHE.md "The build round"): a resident base load of the tree just baked, written beside the manifest.
+		if (writeImage && failed == 0)
+		{
+			try
+			{
+				const auto start = std::chrono::steady_clock::now();
+				if (!ksim::MeshNavigator::bakeImage(KENSHI_DATA, cache, ksim::MeshNavigator::worldZones(), [](const std::string& line) { std::cout << "[image] " + line + "\n" << std::flush; }))
+					++failed;
+				std::cout << "[image] " << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() << " s\n" << std::flush;
+			} catch (const std::exception& e) {
+				++failed;
+				std::cout << "[image] FAILED: " << e.what() << "\n" << std::flush;
+			}
 		}
 	}
 	return failed != 0 ? 1 : 0;

@@ -1,4 +1,5 @@
 #include "knav/navmesh.hpp"
+#include "knav/nav_image.hpp"
 #include "knav/tile_codec.hpp"
 #include "knav/query_filter.hpp"
 
@@ -11,6 +12,7 @@
 #include <DetourNode.h>
 
 #include <algorithm>
+#include <deque>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -365,7 +367,10 @@ NavMesh NavMesh::fromTiles(const NavConfig& config, std::vector<BakedTile> tiles
 		throw kworld::Error("dtNavMesh::init failed");
 
 	for (BakedTile& tile : nav.tiles_)
+	{
+		tile.version = 1;
 		addToDetour(*nav.mesh_, tile, false);
+	}
 	nav.countPolys();
 	nav.indexDoors();
 	return nav;
@@ -402,10 +407,122 @@ NavMesh NavMesh::fromParams(const DetourParams& params, std::vector<BakedTile> t
 	if (dtStatusFailed(nav.mesh_->init(&p)))
 		throw kworld::Error("dtNavMesh::init failed");
 	for (BakedTile& tile : nav.tiles_)
+	{
+		tile.version = 1;
 		addToDetour(*nav.mesh_, tile, false);
+	}
 	nav.countPolys();
 	nav.indexDoors();
 	return nav;
+}
+
+NavMesh NavMesh::fromImage(std::shared_ptr<NavImage> image)
+{
+	if (image == nullptr)
+		throw kworld::Error("navmesh image: none given");
+	NavMesh nav;
+	nav.config_ = image->config();
+	nav.mesh_ = { dtAllocNavMesh(), dtFreeNavMesh };
+	dtNavMeshParams params = image->params();
+	if (dtStatusFailed(nav.mesh_->init(&params)))
+		throw kworld::Error("dtNavMesh::init failed");
+	nav.restoreImage(std::move(image));
+	return nav;
+}
+
+void NavMesh::restoreImage(std::shared_ptr<NavImage> image)
+{
+	const auto refuse = [](const std::string& why) { throw kworld::Error("navmesh image: " + why); };
+	if (image == nullptr)
+		refuse("none given");
+	if (image_ != nullptr || !tiles_.empty() || bulkDirty_ || polyCount_ != 0)
+		refuse("the mesh is not empty");
+	if (image->blocks() == nullptr)
+		refuse("the image was opened read-only");
+	const dtNavMeshParams& have = *std::as_const(*mesh_).getParams();
+	const dtNavMeshParams& want = image->params();
+	if (std::memcmp(have.orig, want.orig, sizeof have.orig) != 0 || have.tileWidth != want.tileWidth || have.tileHeight != want.tileHeight
+		|| have.maxTiles != want.maxTiles || have.maxPolys != want.maxPolys)
+		refuse("the mesh's Detour parameters (origin, tile size, maxTiles, maxPolys) are not the image's");
+	if (!(config_ == image->config()))
+		refuse("the mesh's config is not the image's");
+	const std::uint32_t slots = image->slotCount();
+	if (slots > static_cast<std::uint32_t>(have.maxTiles))
+		refuse("more tiles than the mesh has slots");
+
+	// Check every tile before Detour sees one: the block lies inside DATA, its header is Detour's, its sections add up to its size, and the
+	// polygon offsets of SETS follow from the polygon counts (a damaged file fails here, not in a query).
+	std::vector<dtTileRestore> restore(slots);
+	std::uint64_t polySum = 0;
+	const std::span<const std::uint32_t> setOffsets = image->setOffsets();
+	for (std::uint32_t slot = 0; slot < slots; ++slot)
+	{
+		const NavImageTile& rec = image->tiles()[slot];
+		const std::string at = "tile slot " + std::to_string(slot) + " (" + std::to_string(rec.x) + ", " + std::to_string(rec.z) + "): ";
+		const std::uint64_t offset = static_cast<std::uint64_t>(rec.dataOffset8) * 8;
+		if (rec.dataSize < sizeof(dtMeshHeader) || offset + rec.dataSize > image->blocksSize())
+			refuse(at + "its block lies outside DATA");
+		unsigned char* data = image->block(slot);
+		const auto* header = reinterpret_cast<const dtMeshHeader*>(data);
+		if (header->magic != DT_NAVMESH_MAGIC)
+			refuse(at + "bad tile magic (a zeroed or damaged header)");
+		if (header->version != DT_NAVMESH_VERSION)
+			refuse(at + "tile version " + std::to_string(header->version));
+		if (header->x != rec.x || header->y != rec.z || header->layer != 0)
+			refuse(at + "the header's coordinates differ from the record");
+		constexpr int kMaxCount = 1 << 24;
+		for (const int count : { header->vertCount, header->polyCount, header->maxLinkCount, header->detailMeshCount, header->detailVertCount,
+			header->detailTriCount, header->bvNodeCount, header->offMeshConCount })
+			if (count < 0 || count > kMaxCount)
+				refuse(at + "a section count is out of range");
+		if (header->polyCount > kMaxPolysPerTile)
+			refuse(at + "more polygons than the poly id allows");
+		std::size_t polysAt, links, detail, bv, off;
+		layoutOf(header, polysAt, links, detail, bv, off);
+		if (off + dtAlign4(sizeof(dtOffMeshConnection) * static_cast<std::size_t>(header->offMeshConCount)) != rec.dataSize)
+			refuse(at + "its sections do not add up to its " + std::to_string(rec.dataSize) + " bytes");
+		if (setOffsets[slot] != polySum)
+			refuse(at + "SETS offset differs from the polygon count so far");
+		polySum += static_cast<std::uint64_t>(header->polyCount);
+		restore[slot] = { data, static_cast<int>(rec.dataSize), 0, slot, rec.salt, rec.linksFreeList };
+	}
+	if (polySum != image->polyTotal())
+		refuse("the polygon total in STMP is not the tiles'");
+	for (const NavImageDoorTile& doorTile : image->doorTiles())
+	{
+		if (doorTile.slot >= slots || static_cast<std::uint64_t>(doorTile.first) + doorTile.count > image->doorTotal())
+			refuse("DOOR names a tile or a run that is not there");
+		const auto* header = reinterpret_cast<const dtMeshHeader*>(image->block(doorTile.slot));
+		for (const DoorPoly& door : image->doorPolys().subspan(doorTile.first, doorTile.count))
+			if (door.poly >= header->polyCount)
+				refuse("DOOR names a polygon past its tile's");
+	}
+	if (const dtStatus status = mesh_->restoreTiles(restore.data(), static_cast<int>(slots)); dtStatusFailed(status))
+		refuse("Detour refused the tiles (status " + std::to_string(status) + ")");
+
+	image_ = std::move(image);
+	imageLive_ = slots;
+	polyCount_ = static_cast<std::size_t>(polySum);
+	doorRefs_.clear();
+	doorOfRef_.clear();
+	std::set<DoorKey> doorsSeen;
+	const dtNavMesh& nav = *mesh_;
+	for (const NavImageDoorTile& doorTile : image_->doorTiles())
+	{
+		const dtPolyRef base = nav.getPolyRefBase(nav.getTile(static_cast<int>(doorTile.slot)));
+		for (const DoorPoly& door : image_->doorPolys().subspan(doorTile.first, doorTile.count))
+		{
+			const dtPolyRef ref = base | door.poly;
+			doorRefs_[door.door].push_back(ref);
+			doorOfRef_[ref] = door.door;
+			doorsSeen.insert(door.door);
+		}
+	}
+	orderDoors(doorsSeen);
+	paintDoors(); // the image carries the default paint: compares and finds nothing to write
+	revision_ = nextRevision();
+	geometryRevision_ = revision_;
+	imageRevision_ = geometryRevision_;
 }
 
 bool NavMesh::setPolyFlags(int tileX, int tileZ, int layer, int poly, std::uint16_t flags, std::uint8_t area)
@@ -422,7 +539,7 @@ bool NavMesh::setPolyFlags(int tileX, int tileZ, int layer, int poly, std::uint1
 NavMesh::MemoryStats NavMesh::memoryStats() const
 {
 	MemoryStats out;
-	out.tiles = tiles_.size();
+	out.tiles = tiles_.size() + imageLive_;
 	const int maxTiles = mesh_->getMaxTiles();
 	out.detourTileTable = static_cast<std::size_t>(maxTiles) * sizeof(dtMeshTile) + static_cast<std::size_t>(maxTiles) * sizeof(dtMeshTile*);
 	for (const BakedTile& tile : tiles_)
@@ -433,6 +550,10 @@ NavMesh::MemoryStats NavMesh::memoryStats() const
 		if (loaded != nullptr)
 			out.detourBytes += static_cast<std::size_t>(loaded->dataSize);
 	}
+	if (image_ != nullptr)
+		for (std::uint32_t slot = 0; slot < image_->slotCount(); ++slot)
+			if (imageSlotOf(std::as_const(*mesh_).getTile(static_cast<int>(slot))) >= 0)
+				out.detourBytes += image_->tiles()[slot].dataSize;
 	out.tileLogs = tileLogs_.size() * (sizeof(std::pair<const std::pair<int, int>, TileLog>) + 32);
 	out.doorPolys = doorOfRef_.size();
 	out.doorBytes += doorOfRef_.size() * (sizeof(dtPolyRef) + sizeof(DoorKey) + 32) + doorRefs_.size() * 64 + doorOfRef_.size() * sizeof(dtPolyRef);
@@ -456,28 +577,79 @@ void NavMesh::indexDoors()
 	paintDoors();
 }
 
-std::map<std::pair<int, int>, std::vector<NavMesh::PolyPaint>> NavMesh::paintDoors()
+std::map<std::pair<int, int>, std::vector<NavMesh::PolyPaint>> NavMesh::paintDoors(const std::vector<dtPolyRef>* only)
 {
 	std::map<std::pair<int, int>, std::vector<PolyPaint>> changed;
-	for (const auto& [door, refs] : doorRefs_)
+	const auto paintRef = [&](DoorKey door, dtPolyRef ref)
 	{
-		for (const dtPolyRef ref : refs)
-		{
-			const dtMeshTile* tile = nullptr;
-			const dtPoly* poly = nullptr;
-			std::as_const(*mesh_).getTileAndPolyByRefUnsafe(ref, &tile, &poly);
-			const std::uint16_t flags = poly->flags;
-			const std::uint8_t area = poly->getArea();
-			const DoorPaint paint = doorPaint(book_.get(door));
-			setPolyFlags(tile->header->x, tile->header->y, 0, static_cast<int>(poly - tile->polys), paint.flags, paint.area);
-			if (poly->flags != flags || poly->getArea() != area)
-				changed[{ tile->header->x, tile->header->y }].push_back(
-					{ static_cast<std::uint16_t>(poly - tile->polys), poly->flags, poly->getArea() });
-		}
+		const dtMeshTile* tile = nullptr;
+		const dtPoly* poly = nullptr;
+		std::as_const(*mesh_).getTileAndPolyByRefUnsafe(ref, &tile, &poly);
+		const DoorPaint paint = doorPaint(book_.get(door));
+		if (poly->flags == paint.flags && poly->getArea() == paint.area)
+			return; // compare before writing: a paint that changes nothing dirties no page
+		setPolyFlags(tile->header->x, tile->header->y, 0, static_cast<int>(poly - tile->polys), paint.flags, paint.area);
+		changed[{ tile->header->x, tile->header->y }].push_back(
+			{ static_cast<std::uint16_t>(poly - tile->polys), poly->flags, poly->getArea() });
+	};
+	if (only != nullptr)
+	{
+		for (const dtPolyRef ref : *only)
+			if (const auto found = doorOfRef_.find(ref); found != doorOfRef_.end()) // a ref a regrow renewed is gone
+				paintRef(found->second, ref);
+	} else {
+		for (const auto& [door, refs] : doorRefs_)
+			for (const dtPolyRef ref : refs)
+				paintRef(door, ref);
 	}
 	for (auto& [at, polys] : changed)
 		std::sort(polys.begin(), polys.end(), [](const PolyPaint& a, const PolyPaint& b) { return a.poly < b.poly; });
 	return changed;
+}
+
+void NavMesh::dropTileDoors(int x, int z, std::span<const DoorPoly> doors, std::set<DoorKey>& touchedDoors)
+{
+	const dtMeshTile* loaded = std::as_const(*mesh_).getTileAt(x, z, 0);
+	for (const DoorPoly& door : doors)
+	{
+		const dtPolyRef ref = mesh_->getPolyRefBase(loaded) | door.poly;
+		const auto found = doorRefs_.find(door.door);
+		if (found != doorRefs_.end())
+		{
+			std::erase(found->second, ref);
+			if (found->second.empty())
+				doorRefs_.erase(found);
+		}
+		doorOfRef_.erase(ref);
+		touchedDoors.insert(door.door);
+	}
+}
+
+void NavMesh::addTileDoors(int x, int z, std::span<const DoorPoly> doors, std::vector<dtPolyRef>& fresh, std::set<DoorKey>& touchedDoors)
+{
+	const dtMeshTile* loaded = std::as_const(*mesh_).getTileAt(x, z, 0);
+	for (const DoorPoly& door : doors)
+	{
+		const dtPolyRef ref = mesh_->getPolyRefBase(loaded) | door.poly;
+		doorRefs_[door.door].push_back(ref);
+		doorOfRef_[ref] = door.door;
+		fresh.push_back(ref);
+		touchedDoors.insert(door.door);
+	}
+}
+
+void NavMesh::orderDoors(const std::set<DoorKey>& touchedDoors)
+{
+	const auto key = [&](dtPolyRef ref)
+	{
+		const dtMeshTile* tile = nullptr;
+		const dtPoly* poly = nullptr;
+		std::as_const(*mesh_).getTileAndPolyByRefUnsafe(ref, &tile, &poly);
+		return std::tuple(tile->header->y, tile->header->x, static_cast<int>(poly - tile->polys));
+	};
+	for (const DoorKey door : touchedDoors)
+		if (const auto found = doorRefs_.find(door); found != doorRefs_.end())
+			std::sort(found->second.begin(), found->second.end(), [&](dtPolyRef a, dtPolyRef b) { return key(a) < key(b); });
 }
 
 std::uint64_t NavMesh::nextRevision() noexcept
@@ -521,8 +693,26 @@ bool NavMesh::changesSince(std::uint64_t from, std::vector<TileCoord>& out) cons
 
 std::uint32_t NavMesh::tileVersion(int x, int z) const noexcept
 {
-	const auto found = tileLogs_.find({ x, z });
-	return found == tileLogs_.end() ? 1u : found->second.version;
+	settleIfBulk();
+	return versionOf(x, z, false);
+}
+
+std::uint32_t NavMesh::versionOf(int x, int z, bool ownedScan) const noexcept
+{
+	if (const auto found = tileLogs_.find({ x, z }); found != tileLogs_.end())
+		return found->second.version;
+	const dtMeshTile* loaded = std::as_const(*mesh_).getTileAt(x, z, 0);
+	if (loaded == nullptr)
+		return 1u;
+	if (const long slot = imageSlotOf(loaded); slot >= 0)
+		return image_->tiles()[static_cast<std::size_t>(slot)].version;
+	if (ownedScan)
+	{
+		const auto found = std::find_if(tiles_.begin(), tiles_.end(), [&](const BakedTile& t) { return t.x == x && t.z == z; });
+		return found == tiles_.end() ? 1u : found->version;
+	}
+	const BakedTile* owned = tile(x, z);
+	return owned != nullptr ? owned->version : 1u;
 }
 
 const std::vector<NavMesh::TilePatch>& NavMesh::tilePatches(int x, int z) const noexcept
@@ -534,10 +724,10 @@ const std::vector<NavMesh::TilePatch>& NavMesh::tilePatches(int x, int z) const 
 
 std::vector<std::uint8_t> NavMesh::tileBlob(int x, int z) const
 {
-	const BakedTile* baked = tile(x, z);
-	if (baked == nullptr)
+	const std::optional<TileView> baked = tileView(x, z);
+	if (!baked)
 		return {};
-	std::vector<std::uint8_t> blob = baked->data;
+	std::vector<std::uint8_t> blob(baked->data.begin(), baked->data.end());
 	const dtMeshTile* loaded = std::as_const(*mesh_).getTileAt(x, z, 0);
 	const std::ptrdiff_t polys = reinterpret_cast<const unsigned char*>(loaded->polys) - loaded->data;
 	for (const DoorPoly& door : baked->doors)
@@ -677,6 +867,90 @@ const BakedTile* NavMesh::tile(int x, int z) const noexcept
 	return found != tiles_.end() && found->x == x && found->z == z ? &*found : nullptr;
 }
 
+const std::vector<BakedTile>& NavMesh::tiles() const
+{
+	if (image_ != nullptr)
+		throw kworld::Error("NavMesh::tiles() on a mesh with an image: use tileView / forEachTile");
+	return tiles_;
+}
+
+TileView NavMesh::viewOf(const BakedTile& t) const noexcept
+{
+	const auto log = tileLogs_.find({ t.x, t.z });
+	return { t.x, t.z, t.data, t.doors, t.fullLinks, log == tileLogs_.end() ? t.version : log->second.version };
+}
+
+long NavMesh::imageSlotOf(const dtMeshTile* tile) const noexcept
+{
+	if (image_ == nullptr || tile == nullptr || tile->header == nullptr)
+		return -1;
+	const std::ptrdiff_t slot = tile - std::as_const(*mesh_).getTile(0);
+	if (slot < 0 || slot >= static_cast<std::ptrdiff_t>(image_->slotCount()))
+		return -1;
+	return tile->data == image_->block(static_cast<std::uint32_t>(slot)) ? static_cast<long>(slot) : -1;
+}
+
+std::optional<TileView> NavMesh::tileView(int x, int z) const noexcept
+{
+	if (const BakedTile* found = tile(x, z))
+		return viewOf(*found);
+	if (image_ == nullptr)
+		return std::nullopt;
+	const dtMeshTile* loaded = std::as_const(*mesh_).getTileAt(x, z, 0);
+	const long slot = imageSlotOf(loaded);
+	if (slot < 0)
+		return std::nullopt;
+	const NavImageTile& rec = image_->tiles()[static_cast<std::size_t>(slot)];
+	return TileView{ x, z, std::span<const std::uint8_t>(loaded->data, static_cast<std::size_t>(loaded->dataSize)),
+		image_->doorsOf(static_cast<std::uint32_t>(slot)), static_cast<int>(rec.fullLinks), versionOf(x, z, false) };
+}
+
+void NavMesh::forEachTileMerged(const std::function<void(const TileView&)>& fn) const
+{
+	// The image's live tiles in (z, x) order (ORDR) against the owned ones (tiles_, sorted): a merge.
+	const std::span<const std::uint32_t> order = image_->order();
+	std::size_t o = 0;
+	const auto liveSlot = [&](std::size_t at) -> long
+	{
+		return imageSlotOf(std::as_const(*mesh_).getTile(static_cast<int>(order[at])));
+	};
+	const auto skipDead = [&]() { while (o < order.size() && liveSlot(o) < 0) ++o; };
+	skipDead();
+	std::size_t t = 0;
+	while (o < order.size() || t < tiles_.size())
+	{
+		bool image = o < order.size();
+		if (image && t < tiles_.size())
+		{
+			const NavImageTile& rec = image_->tiles()[order[o]];
+			image = TileCoord{ rec.x, rec.z } < TileCoord{ tiles_[t].x, tiles_[t].z };
+		}
+		if (!image)
+		{
+			fn(viewOf(tiles_[t++]));
+			continue;
+		}
+		const std::uint32_t slot = order[o++];
+		const NavImageTile& rec = image_->tiles()[slot];
+		const dtMeshTile* loaded = std::as_const(*mesh_).getTile(static_cast<int>(slot));
+		fn(TileView{ rec.x, rec.z, std::span<const std::uint8_t>(loaded->data, static_cast<std::size_t>(loaded->dataSize)), image_->doorsOf(slot),
+			static_cast<int>(rec.fullLinks), versionOf(rec.x, rec.z, false) });
+		skipDead();
+	}
+}
+
+BakedTile& NavMesh::promoteImageTile(const dtMeshTile* loaded, long slot)
+{
+	const NavImageTile& rec = image_->tiles()[static_cast<std::size_t>(slot)];
+	const std::span<const DoorPoly> doors = image_->doorsOf(static_cast<std::uint32_t>(slot));
+	BakedTile owned{ rec.x, rec.z, std::vector<std::uint8_t>(loaded->data, loaded->data + loaded->dataSize),
+		std::vector<DoorPoly>(doors.begin(), doors.end()), static_cast<int>(rec.fullLinks), rec.version };
+	const auto at = std::lower_bound(tiles_.begin(), tiles_.end(), TileCoord{ rec.x, rec.z },
+		[](const BakedTile& t, const TileCoord& c) { return TileCoord{ t.x, t.z } < c; });
+	--imageLive_;
+	return *tiles_.insert(at, std::move(owned));
+}
+
 void NavMesh::settleBulk()
 {
 	bulkDirty_ = false;
@@ -713,46 +987,93 @@ void NavMesh::countPolys()
 
 void NavMesh::replaceTiles(const std::vector<TileCoord>& removed, std::vector<BakedTile> added)
 {
-	// One pass over tiles_ for every tile that leaves or is replaced (the whole world is some 300000 tiles: a search per tile is quadratic).
+	// A bulk load only adds and settles once at endBulk: the incremental bookkeeping is for the edits outside it. A mesh with an image has no
+	// whole-mesh settle to wait for (its tiles are not in tiles_), so it always keeps its books per call.
+	const bool deferred = bulk_ && image_ == nullptr;
+	const bool incremental = !deferred;
 	std::set<TileCoord> leaving;
+	std::set<DoorKey> touchedDoors;
+	std::vector<dtPolyRef> fresh;
+	// The version a coordinate had before this call, for the log's first step (a tile with no log has its own version: 2 from a bulk load, the image's).
+	std::map<TileCoord, std::uint32_t> before;
+	std::set<TileCoord> implicit; // bulk-loaded tiles on a coordinate nothing has used: version 2 by itself, no log node
+	const auto noteBefore = [&](TileCoord at)
+	{
+		if (!before.contains(at))
+			before[at] = versionOf(at.x, at.z, bulk_ && bulkDirty_);
+	};
 	const auto drop = [&](TileCoord at)
 	{
 		const dtTileRef ref = mesh_->getTileRefAt(at.x, at.z, 0);
 		if (ref == 0)
 			return;
+		const dtMeshTile* loaded = std::as_const(*mesh_).getTileByRef(ref);
+		if (incremental)
+		{
+			polyCount_ -= loaded->header->polyCount;
+			if (const std::optional<TileView> old = tileView(at.x, at.z))
+				dropTileDoors(at.x, at.z, old->doors, touchedDoors);
+		}
+		if (imageSlotOf(loaded) >= 0)
+			--imageLive_;
 		mesh_->removeTile(ref, nullptr, nullptr);
 		leaving.insert(at);
 	};
-	std::vector<TileCoord> touched = removed;
+	// Only a tile that was there or comes in is a change (a removal of nothing is not).
+	std::vector<TileCoord> touched;
 	for (const TileCoord& at : removed)
+	{
+		noteBefore(at);
 		drop(at);
+		if (leaving.count(at) != 0)
+			touched.push_back(at);
+	}
 	for (const BakedTile& tile : added)
 	{
-		touched.push_back({ tile.x, tile.z });
-		drop({ tile.x, tile.z });
+		const TileCoord at{ tile.x, tile.z };
+		touched.push_back(at);
+		if (bulk_ && mesh_->getTileRefAt(at.x, at.z, 0) == 0 && !before.contains(at) && !tileLogs_.contains({ at.x, at.z }))
+			implicit.insert(at);
+		else
+			noteBefore(at);
+		drop(at);
 	}
 	if (!leaving.empty())
 	{
+		// One pass for every tile that leaves (the whole world is some 1.3 M tiles: a search per tile is quadratic).
 		tiles_.erase(std::remove_if(tiles_.begin(), tiles_.end(),
 			[&](const BakedTile& t) { return leaving.count({ t.x, t.z }) != 0; }), tiles_.end());
 	}
+	const auto byCoord = [](const BakedTile& a, const BakedTile& b) { return TileCoord{ a.x, a.z } < TileCoord{ b.x, b.z }; };
+	const std::size_t keptCount = tiles_.size();
+	std::vector<TileCoord> addedAt;
 	for (BakedTile& tile : added)
 	{
+		addedAt.push_back({ tile.x, tile.z });
 		addToDetour(*mesh_, tile, shareTileData_);
+		tile.version = implicit.contains({ tile.x, tile.z }) ? 2u : 1u;
 		tiles_.push_back(std::move(tile));
 	}
-	if (bulk_)
+	if (deferred)
 	{
 		// A bulk load (beginBulk) adds region after region: the sort, the link regrow, the polygon count and the door index each walk
 		// the whole mesh, so they wait for endBulk (once, not once per region).
 		bulkDirty_ = true;
 	} else {
-		std::sort(tiles_.begin(), tiles_.end(), [](const BakedTile& a, const BakedTile& b)
-			{ return TileCoord{ a.x, a.z } < TileCoord{ b.x, b.z }; });
+		// tiles_ was sorted: sort the new ones and merge, no sort of the whole mesh.
+		const auto mid = tiles_.begin() + static_cast<std::ptrdiff_t>(keptCount);
+		std::sort(mid, tiles_.end(), byCoord);
+		std::inplace_merge(tiles_.begin(), mid, tiles_.end(), byCoord);
+		for (const TileCoord& at : addedAt)
+		{
+			const BakedTile* now = tile(at.x, at.z);
+			polyCount_ += std::as_const(*mesh_).getTileAt(at.x, at.z, 0)->header->polyCount;
+			addTileDoors(now->x, now->z, now->doors, fresh, touchedDoors);
+		}
 		if (shareTileData_)
-			regrowLinks(touched);
-		countPolys();
-		indexDoors();
+			regrowLinks(touched, &fresh);
+		orderDoors(touchedDoors);
+		paintDoors(&fresh);
 	}
 	// A rebuilt tile is a whole new tile: one version step, and no patch chain across it.
 	revision_ = nextRevision();
@@ -760,17 +1081,22 @@ void NavMesh::replaceTiles(const std::vector<TileCoord>& removed, std::vector<Ba
 	for (const TileCoord& at : touched)
 	{
 		noteChange(at);
-		TileLog& log = tileLogs_[{ at.x, at.z }];
-		++log.version;
-		log.patches.clear();
+		if (implicit.contains(at))
+			continue; // a bulk load's fresh tile: version 2 without a node (only tiles changed since the load keep a log)
+		const auto [node, isNew] = tileLogs_.try_emplace({ at.x, at.z });
+		if (isNew)
+			node->second.version = before.at(at);
+		++node->second.version;
+		node->second.patches.clear();
 	}
 }
 
 // A trimmed tile whose link pool ran dry (Detour drops a link silently when allocLink fails) goes back to its full pool and is added again; adding it
 // again rebuilds the links of its neighbours, so they are checked in turn. A pool not dry now never failed: slots are only ever taken from the free list.
-void NavMesh::regrowLinks(const std::vector<TileCoord>& touched)
+void NavMesh::regrowLinks(const std::vector<TileCoord>& touched, std::vector<dtPolyRef>* repainted)
 {
 	std::vector<TileCoord> work;
+	std::set<DoorKey> regrown;
 	for (const TileCoord& at : touched)
 		for (int dz = -1; dz <= 1; ++dz)
 			for (int dx = -1; dx <= 1; ++dx)
@@ -779,22 +1105,41 @@ void NavMesh::regrowLinks(const std::vector<TileCoord>& touched)
 	{
 		const TileCoord at = work.back();
 		work.pop_back();
-		const auto found = std::lower_bound(tiles_.begin(), tiles_.end(), at,
-			[](const BakedTile& t, const TileCoord& c) { return TileCoord{ t.x, t.z } < c; });
-		if (found == tiles_.end() || found->x != at.x || found->z != at.z || found->fullLinks == 0)
-			continue;
 		const dtMeshTile* loaded = std::as_const(*mesh_).getTileAt(at.x, at.z, 0);
 		if (loaded == nullptr || loaded->linksFreeList != DT_NULL_LINK)
 			continue;
+		auto found = std::lower_bound(tiles_.begin(), tiles_.end(), at,
+			[](const BakedTile& t, const TileCoord& c) { return TileCoord{ t.x, t.z } < c; });
+		if (found != tiles_.end() && found->x == at.x && found->z == at.z)
+		{
+			if (found->fullLinks == 0)
+				continue;
+		} else {
+			// Not owned: a tile of the image with a dry pool becomes an owned one first (a copy of its bytes, the record's full pool size).
+			const long slot = imageSlotOf(loaded);
+			if (slot < 0 || image_->tiles()[static_cast<std::size_t>(slot)].fullLinks == 0)
+				continue;
+			found = tiles_.begin() + (&promoteImageTile(loaded, slot) - tiles_.data());
+		}
+		std::set<DoorKey> doors; // a re-added tile has a new salt: its door refs are renewed (an incremental caller passes `repainted`)
+		if (repainted != nullptr)
+			dropTileDoors(found->x, found->z, found->doors, doors);
 		mesh_->removeTile(mesh_->getTileRefAt(at.x, at.z, 0), nullptr, nullptr);
 		resizeLinks(found->data, found->fullLinks);
 		found->fullLinks = 0;
 		if (dtStatusFailed(mesh_->addTile(found->data.data(), static_cast<int>(found->data.size()), 0, 0, nullptr)))
 			throw kworld::Error("dtNavMesh::addTile failed");
+		if (repainted != nullptr)
+		{
+			addTileDoors(found->x, found->z, found->doors, *repainted, doors);
+			regrown.insert(doors.begin(), doors.end());
+		}
 		for (int dz = -1; dz <= 1; ++dz)
 			for (int dx = -1; dx <= 1; ++dx)
 				work.push_back({ at.x + dx, at.z + dz });
 	}
+	if (repainted != nullptr)
+		orderDoors(regrown);
 }
 
 NavMesh NavMesh::loadRegion(const std::string& dir, int rx, int rz, int margin)
@@ -812,6 +1157,8 @@ NavMesh NavMesh::loadRegion(const std::string& dir, int rx, int rz, int margin)
 
 std::size_t NavMesh::prune(const std::vector<Point>& seeds, const Point& reach, bool keepWindowEdge)
 {
+	if (image_ != nullptr)
+		throw kworld::Error("NavMesh::prune on a mesh with an image");
 	const dtNavMesh& nav = *mesh_;
 	const auto refOf = [&](const dtMeshTile* tile, int poly) { return nav.getPolyRefBase(tile) | static_cast<dtPolyRef>(poly); };
 	for (const BakedTile& baked : tiles_)
@@ -838,6 +1185,8 @@ std::size_t NavMesh::prune(const std::vector<Point>& seeds, const Point& reach, 
 
 std::size_t NavMesh::pruneFrom(const std::function<bool(int, int, int)>& root, bool keepWindowEdge)
 {
+	if (image_ != nullptr)
+		throw kworld::Error("NavMesh::pruneFrom on a mesh with an image");
 	std::vector<dtPolyRef> roots;
 	for (const BakedTile& baked : tiles_)
 	{
@@ -918,7 +1267,15 @@ std::size_t NavMesh::cutUnreached(std::vector<dtPolyRef> roots, bool keepWindowE
 
 void NavMesh::save(const std::string& path) const
 {
-	writeTiles(path, config_, tiles_);
+	if (image_ == nullptr)
+	{
+		writeTiles(path, config_, tiles_);
+		return;
+	}
+	std::vector<BakedTile> all;
+	all.reserve(tileCount());
+	forEachTile([&](const TileView& view) { all.push_back(view.copy()); });
+	writeTiles(path, config_, all);
 }
 
 void NavMesh::writeTiles(const std::string& path, const NavConfig& config, const std::vector<BakedTile>& tiles)
@@ -1592,8 +1949,27 @@ NavQuery::~NavQuery()
 	dtFreeNavMeshQuery(wallQuery_);
 }
 
+void PolyComponents::snapshot()
+{
+	const dtNavMesh& nav = mesh_->detour();
+	slots_.assign(static_cast<std::size_t>(nav.getMaxTiles()), Slot{});
+	for (int i = 0; i < nav.getMaxTiles(); ++i)
+	{
+		const dtMeshTile* tile = nav.getTile(i);
+		Slot& slot = slots_[static_cast<std::size_t>(i)];
+		slot.salt = tile->salt;
+		if (tile->header == nullptr)
+			continue;
+		slot.valid = true;
+		slot.x = static_cast<std::int16_t>(tile->header->x);
+		slot.z = static_cast<std::int16_t>(tile->header->y);
+		slot.polys = static_cast<std::uint16_t>(tile->header->polyCount);
+		slot.offMesh = tile->header->offMeshConCount > 0;
+	}
+}
+
 PolyComponents::PolyComponents(const NavMesh& mesh, std::uint16_t flags)
-	: mesh_(&mesh)
+	: mesh_(&mesh), flags_(flags)
 {
 	const dtNavMesh& nav = mesh.detour();
 	offset_.assign(static_cast<std::size_t>(nav.getMaxTiles()), kNone);
@@ -1641,6 +2017,378 @@ PolyComponents::PolyComponents(const NavMesh& mesh, std::uint16_t flags)
 			++count_;
 		}
 	}
+	snapshot();
+}
+
+bool PolyComponents::update(std::vector<std::uint32_t>& sizes)
+{
+	constexpr std::size_t kMaxIncrementalSlots = 1024; // a whole zone is 324 tiles, and its swap can touch the freed and the new slots (kenshi-k16.7.638)
+	constexpr std::size_t kJoinBudget = 6000000; // outside polygons the join floods may visit in one update
+	const dtNavMesh& nav = mesh_->detour();
+	const std::size_t maxTiles = static_cast<std::size_t>(nav.getMaxTiles());
+	if (slots_.size() != maxTiles || sizes.size() != count_)
+		return false;
+	std::vector<int> changed;
+	for (std::size_t t = 0; t < maxTiles; ++t)
+	{
+		const dtMeshTile* tile = nav.getTile(static_cast<int>(t));
+		if (slots_[t].salt == tile->salt && slots_[t].valid == (tile->header != nullptr))
+			continue;
+		if (changed.size() >= kMaxIncrementalSlots)
+			return false;
+		changed.push_back(static_cast<int>(t));
+	}
+	if (changed.empty())
+		return true;
+	const std::set<int> changedSet(changed.begin(), changed.end());
+	std::set<std::pair<int, int>> window;
+	for (const int t : changed)
+	{
+		const dtMeshTile* tile = nav.getTile(t);
+		std::vector<std::pair<int, int>> around;
+		if (slots_[static_cast<std::size_t>(t)].valid)
+			around.push_back({ slots_[static_cast<std::size_t>(t)].x, slots_[static_cast<std::size_t>(t)].z });
+		if (tile->header != nullptr)
+			around.push_back({ tile->header->x, tile->header->y });
+		for (const auto& [x, z] : around)
+			for (int dz = -1; dz <= 1; ++dz)
+				for (int dx = -1; dx <= 1; ++dx)
+					window.insert({ x + dx, z + dz });
+	}
+	// The old labels of everything that gets relabelled leave their sets: the changed slots' (as they were) and the window's other tiles'.
+	const auto drop = [&](std::size_t slot, std::uint32_t polys)
+	{
+		for (std::uint32_t p = 0; p < polys; ++p)
+		{
+			const std::uint32_t label = label_[offset_[slot] + p];
+			if (label != kNone)
+				--sizes[label];
+		}
+	};
+	for (const int t : changed)
+		if (slots_[static_cast<std::size_t>(t)].valid)
+			drop(static_cast<std::size_t>(t), slots_[static_cast<std::size_t>(t)].polys);
+	std::vector<dtPolyRef> inside;
+	for (const auto& [x, z] : window)
+	{
+		const dtMeshTile* tile = nav.getTileAt(x, z, 0);
+		if (tile == nullptr)
+			continue;
+		const std::size_t slot = static_cast<std::size_t>(tile - nav.getTile(0));
+		if (changedSet.count(static_cast<int>(slot)) == 0)
+			drop(slot, static_cast<std::uint32_t>(tile->header->polyCount));
+		for (int p = 0; p < tile->header->polyCount; ++p)
+			inside.push_back(nav.getPolyRefBase(tile) | static_cast<dtPolyRef>(p));
+	}
+	// The new layout: a changed slot may hold another polygon count; everything else is copied over.
+	bool relayout = false;
+	for (const int t : changed)
+	{
+		const dtMeshTile* tile = nav.getTile(t);
+		const Slot& old = slots_[static_cast<std::size_t>(t)];
+		if (old.valid != (tile->header != nullptr) || (old.valid && old.polys != tile->header->polyCount))
+			relayout = true;
+	}
+	if (relayout)
+	{
+		std::vector<std::uint32_t> offset(maxTiles, kNone);
+		std::uint32_t total = 0;
+		for (std::size_t t = 0; t < maxTiles; ++t)
+		{
+			const dtMeshTile* tile = nav.getTile(static_cast<int>(t));
+			if (tile->header == nullptr)
+				continue;
+			offset[t] = total;
+			total += static_cast<std::uint32_t>(tile->header->polyCount);
+		}
+		std::vector<std::uint32_t> label(total, kNone);
+		for (std::size_t t = 0; t < maxTiles; ++t)
+			if (offset[t] != kNone && changedSet.count(static_cast<int>(t)) == 0)
+				std::copy_n(label_.begin() + offset_[t], slots_[t].polys, label.begin() + offset[t]);
+		offset_ = std::move(offset);
+		label_ = std::move(label);
+	}
+	const auto labelRef = [&](dtPolyRef ref) -> std::uint32_t&
+	{
+		unsigned salt = 0;
+		unsigned tile = 0;
+		unsigned poly = 0;
+		nav.decodePolyId(ref, salt, tile, poly);
+		return label_[offset_[tile] + poly];
+	};
+	const auto inWindow = [&](const dtMeshTile* tile) { return window.count({ tile->header->x, tile->header->y }) != 0; };
+	const auto allowed = [&](const dtMeshTile* tile, const dtPoly* poly) { (void)tile; return (poly->flags & flags_) != 0; };
+	std::unordered_map<dtPolyRef, dtPolyRef> parent;
+	const auto find = [&](dtPolyRef a)
+	{
+		parent.emplace(a, a);
+		while (parent[a] != a)
+		{
+			parent[a] = parent[parent[a]];
+			a = parent[a];
+		}
+		return a;
+	};
+	const auto unite = [&](dtPolyRef a, dtPolyRef b) { parent[find(a)] = find(b); };
+	std::vector<dtPolyRef> outside; // allowed polygons outside the window that a window polygon links to
+	std::set<dtPolyRef> outsideSeen;
+	std::vector<dtPolyRef> members; // the allowed polygons of the window
+	for (const dtPolyRef ref : inside)
+	{
+		const dtMeshTile* tile = nullptr;
+		const dtPoly* poly = nullptr;
+		nav.getTileAndPolyByRefUnsafe(ref, &tile, &poly);
+		if (!allowed(tile, poly))
+		{
+			labelRef(ref) = kNone;
+			continue;
+		}
+		members.push_back(ref);
+		find(ref);
+		for (unsigned i = poly->firstLink; i != DT_NULL_LINK; i = tile->links[i].next)
+		{
+			const dtPolyRef next = tile->links[i].ref;
+			if (next == 0)
+				continue;
+			const dtMeshTile* there = nullptr;
+			const dtPoly* thatPoly = nullptr;
+			nav.getTileAndPolyByRefUnsafe(next, &there, &thatPoly);
+			if (!allowed(there, thatPoly))
+				continue;
+			unite(ref, next);
+			if (!inWindow(there) && outsideSeen.insert(next).second)
+				outside.push_back(next);
+		}
+	}
+	// The same links seen from the outside polygons (a link need not be listed on both sides).
+	for (const dtPolyRef ref : outside)
+	{
+		const dtMeshTile* tile = nullptr;
+		const dtPoly* poly = nullptr;
+		nav.getTileAndPolyByRefUnsafe(ref, &tile, &poly);
+		for (unsigned i = poly->firstLink; i != DT_NULL_LINK; i = tile->links[i].next)
+		{
+			const dtPolyRef next = tile->links[i].ref;
+			if (next == 0)
+				continue;
+			const dtMeshTile* there = nullptr;
+			const dtPoly* thatPoly = nullptr;
+			nav.getTileAndPolyByRefUnsafe(next, &there, &thatPoly);
+			if (inWindow(there) && allowed(there, thatPoly))
+				unite(ref, next);
+		}
+	}
+	std::map<dtPolyRef, std::set<std::uint32_t>> classLabels; // class root -> the old labels of its portals
+	std::map<std::uint32_t, std::set<dtPolyRef>> labelClasses; // old label -> the classes its portals are in
+	// The window classes (union-find roots of the window's polygons) that the outside portals belong to, per old label.
+	const auto classify = [&]() -> bool
+	{
+		std::set<dtPolyRef> windowRoots;
+		for (const dtPolyRef ref : members)
+			windowRoots.insert(find(ref));
+		classLabels.clear();
+		labelClasses.clear();
+		for (const dtPolyRef ref : outside)
+		{
+			const dtPolyRef root = find(ref);
+			if (windowRoots.count(root) == 0)
+				continue;
+			const std::uint32_t label = labelRef(ref);
+			if (label == kNone)
+				return false;
+			classLabels[root].insert(label);
+			labelClasses[label].insert(root);
+		}
+		return true;
+	};
+	if (!classify())
+		return false;
+	// An old set whose portals fall in several classes may have run through the window and been cut. The outside is unchanged, so the classes stay one
+	// set when the outside joins them: flood outward from each class's portals in step (a ring round a zone joins within a few thousand polygons), under
+	// a budget. Classes the floods join are united; a set the floods cannot join (split for real, or past the budget) builds whole.
+	std::size_t budget = kJoinBudget;
+	std::vector<std::uint16_t> reached; // per polygon index: 1 + the class whose flood reached it first (sets are disjoint, so one array serves every label)
+	const auto indexOf = [&](dtPolyRef ref)
+	{
+		unsigned salt = 0;
+		unsigned tile = 0;
+		unsigned poly = 0;
+		nav.decodePolyId(ref, salt, tile, poly);
+		return static_cast<std::size_t>(offset_[tile] + poly);
+	};
+	for (const auto& [label, classes] : labelClasses)
+	{
+		if (classes.size() < 2)
+			continue;
+		if (classes.size() >= 0xffff)
+			return false;
+		if (reached.empty())
+			reached.assign(label_.size(), 0);
+		const std::vector<dtPolyRef> roots(classes.begin(), classes.end());
+		std::vector<std::size_t> group(roots.size());
+		for (std::size_t i = 0; i < group.size(); ++i)
+			group[i] = i;
+		const auto groupOf = [&](std::size_t i)
+		{
+			while (group[i] != i)
+				i = group[i] = group[group[i]];
+			return i;
+		};
+		std::size_t groups = roots.size();
+		// Best-first towards the other classes: each flood expands the polygon whose tile is nearest the centre of the other classes' portals, so a detour
+		// round an obstacle costs the path and its edge, not the whole area within its length.
+		using Entry = std::pair<std::int64_t, dtPolyRef>;
+		std::vector<std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>>> frontier(roots.size());
+		std::vector<std::array<std::int64_t, 3>> sum(roots.size(), { 0, 0, 0 }); // per class: the portal tiles' x and z summed, and the count
+		std::vector<std::pair<std::size_t, dtPolyRef>> portals;
+		const auto tileHeader = [&](dtPolyRef ref)
+		{
+			unsigned salt = 0;
+			unsigned tile = 0;
+			unsigned poly = 0;
+			nav.decodePolyId(ref, salt, tile, poly);
+			return nav.getTile(static_cast<int>(tile))->header;
+		};
+		for (const dtPolyRef ref : outside)
+		{
+			const dtPolyRef root = find(ref);
+			const auto at = std::lower_bound(roots.begin(), roots.end(), root);
+			if (at == roots.end() || *at != root || labelRef(ref) != label || reached[indexOf(ref)] != 0)
+				continue;
+			const std::size_t c = static_cast<std::size_t>(at - roots.begin());
+			reached[indexOf(ref)] = static_cast<std::uint16_t>(c + 1);
+			portals.push_back({ c, ref });
+			const dtMeshHeader* header = tileHeader(ref);
+			sum[c][0] += header->x;
+			sum[c][1] += header->y;
+			++sum[c][2];
+		}
+		std::array<std::int64_t, 3> total{ 0, 0, 0 };
+		for (const auto& entry : sum)
+			for (std::size_t k = 0; k < 3; ++k)
+				total[k] += entry[k];
+		// the centre of everything but class c, in tile units times its count (compared as cross products, no division)
+		const auto cost = [&](std::size_t c, dtPolyRef ref)
+		{
+			const std::int64_t others = total[2] - sum[c][2];
+			if (others <= 0)
+				return std::int64_t{ 0 };
+			const dtMeshHeader* header = tileHeader(ref);
+			const std::int64_t dx = (total[0] - sum[c][0]) - header->x * others;
+			const std::int64_t dz = (total[1] - sum[c][1]) - header->y * others;
+			return (dx * dx + dz * dz) / others;
+		};
+		for (const auto& [c, ref] : portals)
+			frontier[c].push({ cost(c, ref), ref });
+		bool active = true;
+		while (groups > 1 && active)
+		{
+			active = false;
+			for (std::size_t c = 0; c < frontier.size() && groups > 1; ++c)
+			{
+				// a slice of the queue per turn keeps the floods level without a per-polygon round robin
+				for (int step = 0; step < 64 && !frontier[c].empty() && groups > 1; ++step)
+				{
+					active = true;
+					if (budget == 0)
+						return false;
+					--budget;
+					const dtPolyRef ref = frontier[c].top().second;
+					frontier[c].pop();
+					const dtMeshTile* tile = nullptr;
+					const dtPoly* poly = nullptr;
+					nav.getTileAndPolyByRefUnsafe(ref, &tile, &poly);
+					for (unsigned i = poly->firstLink; i != DT_NULL_LINK; i = tile->links[i].next)
+					{
+						const dtPolyRef next = tile->links[i].ref;
+						if (next == 0)
+							continue;
+						const dtMeshTile* there = nullptr;
+						const dtPoly* thatPoly = nullptr;
+						nav.getTileAndPolyByRefUnsafe(next, &there, &thatPoly);
+						if (inWindow(there) || !allowed(there, thatPoly))
+							continue;
+						std::uint16_t& seen = reached[indexOf(next)];
+						if (seen == 0)
+						{
+							seen = static_cast<std::uint16_t>(c + 1);
+							frontier[c].push({ cost(c, next), next });
+						} else {
+							const std::size_t a = groupOf(c);
+							const std::size_t b = groupOf(static_cast<std::size_t>(seen) - 1);
+							if (a != b)
+							{
+								group[a] = b;
+								--groups;
+							}
+						}
+					}
+				}
+			}
+		}
+		if (groups > 1)
+			return false; // the floods ran dry: the outside does not join them
+		for (std::size_t i = 1; i < roots.size(); ++i)
+			unite(roots[0], roots[i]);
+	}
+	if (!classify())
+		return false;
+	for (const auto& entry : labelClasses)
+		if (entry.second.size() > 1)
+			return false;
+	std::unordered_map<std::uint32_t, std::uint32_t> merge;
+	std::map<dtPolyRef, std::uint32_t> assigned;
+	for (const dtPolyRef ref : members)
+	{
+		const dtPolyRef root = find(ref);
+		auto found = assigned.find(root);
+		if (found == assigned.end())
+		{
+			const auto labels = classLabels.find(root);
+			std::uint32_t label;
+			if (labels == classLabels.end())
+			{
+				label = count_++;
+				sizes.push_back(0);
+			} else {
+				label = *labels->second.begin();
+				for (const std::uint32_t other : labels->second)
+					if (other != label)
+						merge[other] = label;
+			}
+			found = assigned.emplace(root, label).first;
+		}
+		labelRef(ref) = found->second;
+		++sizes[found->second];
+	}
+	if (!merge.empty())
+	{
+		for (const auto& [from, to] : merge)
+		{
+			sizes[to] += sizes[from];
+			sizes[from] = 0;
+		}
+		std::vector<bool> marked(count_, false);
+		for (const auto& entry : merge)
+			marked[entry.first] = true;
+		for (std::uint32_t& label : label_)
+			if (label != kNone && marked[label])
+				label = merge.at(label);
+	}
+	for (const int t : changed)
+	{
+		const dtMeshTile* tile = nav.getTile(t);
+		Slot& slot = slots_[static_cast<std::size_t>(t)];
+		slot = Slot{};
+		slot.salt = tile->salt;
+		if (tile->header == nullptr)
+			continue;
+		slot.valid = true;
+		slot.x = static_cast<std::int16_t>(tile->header->x);
+		slot.z = static_cast<std::int16_t>(tile->header->y);
+		slot.polys = static_cast<std::uint16_t>(tile->header->polyCount);
+	}
+	return true;
 }
 
 std::uint32_t PolyComponents::at(int tileX, int tileZ, int poly) const

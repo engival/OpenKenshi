@@ -235,12 +235,7 @@ bool Simulation::walkGoal(std::uint64_t id, state::Fighter& f, double x, double 
 	std::vector<state::RoutePoint> points;
 	for (std::size_t p = 0; p < route.points.size(); ++p)
 		points.push_back({route.points[p].x, route.heights[p], route.points[p].z});
-	setRoute(f, std::move(points), navigation_.get(), body(f));
-	++f.routeVersion;
-	f.routeSeq = 0;
-	f.routeChase = false;
-	f.routeApproach = route.approach;
-	f.routeTries = 0;
+	installRoute(f, std::move(points), navigation_.get(), body(f), {.approach = route.approach});
 	mirrorFighter(id);
 	return true;
 }

@@ -59,6 +59,7 @@ grep -q 'simlink: server: HELLO timeout' "$OUT/run-shot.log" && { echo "pick_dra
 cat > "$OUT/script-tank.txt" <<EOS
 500 dump floor
 505 dump things
+506 echo tank=@thing:Water Tank@
 510 set pos 68288.1,-70752.2
 511 set alt $TANK_ALT
 512 set yaw -33.2
@@ -173,9 +174,11 @@ grep -qE '^move marker: seq [0-9]+ click .* -> route end ' "$OUT/shot.picks.txt"
 grep -q '^pick ray: near plane ' "$OUT/shot.txt" || fail "the F12 sidecar has no pick-ray (near plane) line"
 
 # B: the tank on floor 1 over the floor-0 click is not picked, and the report names the container as skipped.
-grep -qE '^pick \(658, 475\): kind 5 id 41365' "$OUT/tank.picks.txt" && fail "the tank above the cut still picks (Water Tank 41365)"
+tankid=$(sed -n 's/^script echo: tank=//p' "$OUT/run-tank.log" | head -1)	# the Water Tank's wire id of this run (the script's @thing:Water Tank@)
+[ -n "$tankid" ] || fail "the tank run printed no \`script echo: tank=\` (no Water Tank thing, see run-tank.log)"
+grep -qE "^pick \(658, 475\): kind 5 id $tankid\$" "$OUT/tank.picks.txt" && fail "the tank above the cut still picks (Water Tank $tankid)"
 grep -qE '^pick \(658, 475\): kind [0-9]' "$OUT/tank.picks.txt" || fail "the tank shot's click picked nothing"
-# kenshi-k16.2.396.5: a container is no longer a box of its own: the Water Tank (thing 1099511628178, 68259 1453 -70754) is drawn instances of the Storm House, so
+# kenshi-k16.2.396.5: a container is no longer a box of its own: the Water Tank (68259 1453 -70754) is drawn instances of the Storm House, so
 # the report names the DRAWN parts at the tank's height (x 68200-68280, y 1440-1465) as skipped for the level cut (a changed assert, reason in the handback)
 grep -qE '^pick skipped "drawn [^"]*" at 682[0-7][0-9]\.[0-9] 14[4-6][0-9]\.[0-9] [^:]*: above the (floor|level) cut of ' "$OUT/tank.picks.txt" || fail "the drawn parts above the cut (the tank's) are not named as skipped"
 

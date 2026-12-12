@@ -28,7 +28,7 @@ inline constexpr double kEndReach = reach::kRouteEnd;
 // What a Detour search failure means for a log (RoutePlan::check).
 std::string_view pathFailureCheck(PathResult::Failure failure) noexcept;
 
-// The connected sets of one mesh (doors count as ground) and their sizes, rebuilt when the mesh revision changes.
+// The connected sets of one mesh (doors count as ground) and their sizes, relabelled round the changed tiles (or rebuilt) when the mesh revision changes.
 // One per mesh; not thread-safe.
 class RouteSets
 {
@@ -37,11 +37,26 @@ public:
 	// Builds the sets for the mesh's current revision now (the whole world's, at load) instead of on the first route.
 	void build(const NavMesh& mesh);
 	std::uint32_t size(std::uint32_t label) const { return label < sizes_.size() ? sizes_[label] : 0; }
+	// The built sets (null before the first build), for the nav image writer; and taking stored ones (the image's SETS) as the build for the mesh's
+	// current geometry revision.
+	const PolyComponents* components() const noexcept { return sets_ ? &*sets_ : nullptr; }
+	// Window updates after a tile change, and changes that fell back to a whole build.
+	unsigned updates() const noexcept { return updates_; }
+	unsigned fallbacks() const noexcept { return fallbacks_; }
+	const std::vector<std::uint32_t>& sizes() const noexcept { return sizes_; }
+	void adopt(const NavMesh& mesh, PolyComponents sets, std::vector<std::uint32_t> sizes)
+	{
+		sets_.emplace(std::move(sets));
+		sizes_ = std::move(sizes);
+		revision_ = mesh.geometryRevision();
+	}
 
 private:
 	std::optional<PolyComponents> sets_;
 	std::vector<std::uint32_t> sizes_;
 	std::uint64_t revision_ = 0;
+	unsigned updates_ = 0;
+	unsigned fallbacks_ = 0;
 };
 
 struct RouteRequest

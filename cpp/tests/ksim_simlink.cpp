@@ -49,6 +49,67 @@
 #include <optional>
 #include <thread>
 
+// Drift check (kenshi-k16.15.2): the client's own copies of the wire ids equal the sim-owned wire.hpp.
+static_assert(static_cast<int>(::simlink::kHello) == static_cast<int>(ksim::simlink::kHello), "FrameType kHello");
+static_assert(static_cast<int>(::simlink::kStrtab) == static_cast<int>(ksim::simlink::kStrtab), "FrameType kStrtab");
+static_assert(static_cast<int>(::simlink::kError) == static_cast<int>(ksim::simlink::kError), "FrameType kError");
+static_assert(static_cast<int>(::simlink::kPing) == static_cast<int>(ksim::simlink::kPing), "FrameType kPing");
+static_assert(static_cast<int>(::simlink::kSnapBegin) == static_cast<int>(ksim::simlink::kSnapBegin), "FrameType kSnapBegin");
+static_assert(static_cast<int>(::simlink::kSnapEnd) == static_cast<int>(ksim::simlink::kSnapEnd), "FrameType kSnapEnd");
+static_assert(static_cast<int>(::simlink::kAppearance) == static_cast<int>(ksim::simlink::kAppearance), "FrameType kAppearance");
+static_assert(static_cast<int>(::simlink::kDynamic) == static_cast<int>(ksim::simlink::kDynamic), "FrameType kDynamic");
+static_assert(static_cast<int>(::simlink::kMedical) == static_cast<int>(ksim::simlink::kMedical), "FrameType kMedical");
+static_assert(static_cast<int>(::simlink::kRoute) == static_cast<int>(ksim::simlink::kRoute), "FrameType kRoute");
+static_assert(static_cast<int>(::simlink::kInteractable) == static_cast<int>(ksim::simlink::kInteractable), "FrameType kInteractable");
+static_assert(static_cast<int>(::simlink::kInventory) == static_cast<int>(ksim::simlink::kInventory), "FrameType kInventory");
+static_assert(static_cast<int>(::simlink::kDetect) == static_cast<int>(ksim::simlink::kDetect), "FrameType kDetect");
+static_assert(static_cast<int>(::simlink::kItemQuality) == static_cast<int>(ksim::simlink::kItemQuality), "FrameType kItemQuality");
+static_assert(static_cast<int>(::simlink::kItemGrid) == static_cast<int>(ksim::simlink::kItemGrid), "FrameType kItemGrid");
+static_assert(static_cast<int>(::simlink::kItemStats) == static_cast<int>(ksim::simlink::kItemStats), "FrameType kItemStats");
+static_assert(static_cast<int>(::simlink::kSquads) == static_cast<int>(ksim::simlink::kSquads), "FrameType kSquads");
+static_assert(static_cast<int>(::simlink::kPlayerSquads) == static_cast<int>(ksim::simlink::kPlayerSquads), "FrameType kPlayerSquads");
+static_assert(static_cast<int>(::simlink::kSaves) == static_cast<int>(ksim::simlink::kSaves), "FrameType kSaves");
+static_assert(static_cast<int>(::simlink::kStarts) == static_cast<int>(ksim::simlink::kStarts), "FrameType kStarts");
+static_assert(static_cast<int>(::simlink::kJobs) == static_cast<int>(ksim::simlink::kJobs), "FrameType kJobs");
+static_assert(static_cast<int>(::simlink::kProspect) == static_cast<int>(ksim::simlink::kProspect), "FrameType kProspect");
+static_assert(static_cast<int>(::simlink::kUnlocks) == static_cast<int>(ksim::simlink::kUnlocks), "FrameType kUnlocks");
+static_assert(static_cast<int>(::simlink::kDiscovered) == static_cast<int>(ksim::simlink::kDiscovered), "FrameType kDiscovered");
+static_assert(static_cast<int>(::simlink::kFactionRelations) == static_cast<int>(ksim::simlink::kFactionRelations), "FrameType kFactionRelations");
+static_assert(static_cast<int>(::simlink::kTaskProgress) == static_cast<int>(ksim::simlink::kTaskProgress), "FrameType kTaskProgress");
+static_assert(static_cast<int>(::simlink::kBuilding) == static_cast<int>(ksim::simlink::kBuilding), "FrameType kBuilding");
+static_assert(static_cast<int>(::simlink::kBuildingGrid) == static_cast<int>(ksim::simlink::kBuildingGrid), "FrameType kBuildingGrid");
+static_assert(static_cast<int>(::simlink::kCharStats) == static_cast<int>(ksim::simlink::kCharStats), "FrameType kCharStats");
+static_assert(static_cast<int>(::simlink::kClock) == static_cast<int>(ksim::simlink::kClock), "FrameType kClock");
+static_assert(static_cast<int>(::simlink::kWeather) == static_cast<int>(ksim::simlink::kWeather), "FrameType kWeather");
+static_assert(static_cast<int>(::simlink::kBounds) == static_cast<int>(ksim::simlink::kBounds), "FrameType kBounds");
+static_assert(static_cast<int>(::simlink::kNavParams) == static_cast<int>(ksim::simlink::kNavParams), "FrameType kNavParams");
+static_assert(static_cast<int>(::simlink::kNavTile) == static_cast<int>(ksim::simlink::kNavTile), "FrameType kNavTile");
+static_assert(static_cast<int>(::simlink::kNavPolyFlags) == static_cast<int>(ksim::simlink::kNavPolyFlags), "FrameType kNavPolyFlags");
+static_assert(static_cast<int>(::simlink::kEvent) == static_cast<int>(ksim::simlink::kEvent), "FrameType kEvent");
+static_assert(static_cast<int>(::simlink::kTrade) == static_cast<int>(ksim::simlink::kTrade), "FrameType kTrade");
+static_assert(static_cast<int>(::simlink::kScenarioList) == static_cast<int>(ksim::simlink::kScenarioList), "FrameType kScenarioList");
+static_assert(static_cast<int>(::simlink::kScenarioStarted) == static_cast<int>(ksim::simlink::kScenarioStarted), "FrameType kScenarioStarted");
+static_assert(static_cast<int>(::simlink::kScenarioMetrics) == static_cast<int>(ksim::simlink::kScenarioMetrics), "FrameType kScenarioMetrics");
+static_assert(static_cast<int>(::simlink::kItemLock) == static_cast<int>(ksim::simlink::kItemLock), "FrameType kItemLock");
+static_assert(static_cast<int>(::simlink::kBeams) == static_cast<int>(ksim::simlink::kBeams), "FrameType kBeams");
+static_assert(static_cast<int>(::simlink::kSeenBy) == static_cast<int>(ksim::simlink::kSeenBy), "FrameType kSeenBy");
+static_assert(static_cast<int>(::simlink::kDetectedBy) == static_cast<int>(ksim::simlink::kDetectedBy), "FrameType kDetectedBy");
+static_assert(static_cast<int>(::simlink::kMenuEntries) == static_cast<int>(ksim::simlink::kMenuEntries), "FrameType kMenuEntries");
+static_assert(static_cast<int>(::simlink::kNewGameResult) == static_cast<int>(ksim::simlink::kNewGameResult), "FrameType kNewGameResult");
+static_assert(static_cast<int>(::simlink::kResearchState) == static_cast<int>(ksim::simlink::kResearchState), "FrameType kResearchState");
+static_assert(static_cast<int>(::simlink::kCages) == static_cast<int>(ksim::simlink::kCages), "FrameType kCages");
+static_assert(static_cast<int>(::simlink::kCameraStart) == static_cast<int>(ksim::simlink::kCameraStart), "FrameType kCameraStart");
+static_assert(static_cast<int>(::simlink::kTownState) == static_cast<int>(ksim::simlink::kTownState), "FrameType kTownState");
+static_assert(static_cast<int>(::simlink::kGameOptions) == static_cast<int>(ksim::simlink::kGameOptions), "FrameType kGameOptions");
+static_assert(static_cast<int>(::simlink::kServerStatus) == static_cast<int>(ksim::simlink::kServerStatus), "FrameType kServerStatus");
+static_assert(static_cast<int>(::simlink::kProfile) == static_cast<int>(ksim::simlink::kProfile), "FrameType kProfile");
+static_assert(static_cast<int>(::simlink::kOrder) == static_cast<int>(ksim::simlink::kOrder), "FrameType kOrder");
+static_assert(static_cast<int>(::simlink::kScenarioListReq) == static_cast<int>(ksim::simlink::kScenarioListReq), "FrameType kScenarioListReq");
+static_assert(static_cast<int>(::simlink::kScenarioLoad) == static_cast<int>(ksim::simlink::kScenarioLoad), "FrameType kScenarioLoad");
+static_assert(static_cast<int>(::simlink::kScenarioEnd) == static_cast<int>(ksim::simlink::kScenarioEnd), "FrameType kScenarioEnd");
+static_assert(static_cast<int>(::simlink::kStartAbort) == static_cast<int>(ksim::simlink::kStartAbort), "FrameType kStartAbort");
+static_assert(static_cast<int>(::simlink::kNewGame) == static_cast<int>(ksim::simlink::kNewGame), "FrameType kNewGame");
+static_assert(::simlink::kMagic == ksim::simlink::kMagic && ::simlink::kProtocol == ksim::simlink::kProtocol, "HELLO constants");
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined
 #endif
@@ -3190,6 +3251,7 @@ int main()
 			session.sendTick(w, true);
 			std::vector<Extras::Caught> caughts;
 			std::vector<Extras::Alarm> alarms;
+			std::vector<std::vector<std::uint8_t>> grids; // the ITEM_GRID payloads, whole (the steal tail is the last u8 per item)
 			const auto run = [&](std::uint64_t ticks)
 			{
 				cw.sim->run(ticks);
@@ -3206,6 +3268,8 @@ int main()
 					std::uint16_t kind = 0;
 					if (type == simlink::kEvent && len >= 12)
 						std::memcpy(&kind, p + 8, 2);
+					if (type == simlink::kItemGrid)
+						grids.emplace_back(p, p + (len - 2));
 					if (type == simlink::kEvent && kind == 51)
 					{
 						test::require(len == 2 + 35, "event 51 length");
@@ -3312,6 +3376,43 @@ int main()
 			test::require(alarms.size() == 1, "EVENT 52: not exactly one alarm (" + std::to_string(alarms.size()) + ")");
 			test::require(alarms[0].raiser == cw.duel.enemy && alarms[0].criminal == cw.duel.player && alarms[0].crime == 3 && alarms[0].pos[0] == 10.0f && alarms[0].pos[2] == 20.0f,
 				"EVENT 52: raiser, criminal, crime 3 and the point as raised");
+			// A plain open (order 60 loot, flag bit 0, no take) of a foreign box fills the ITEM_GRID steal tail with the opener's percent
+			// and is no crime (kenshi-k16.6.915); the same box owned by the thief's own faction stays 255.
+			{
+				thief.skills.thievery = 50.0;
+				thief.orderStop = true;
+				const std::size_t cautionBefore = caughts.size();
+				cw.sim->forgiveCrime(cw.duel.player, "caught-test-owner"); // the lockpick above left its record
+				run(20);
+				const ksim::state::CrimeRecord* held = cw.sim->crimeRecord(cw.duel.player);
+				const int crimeBefore = held != nullptr ? static_cast<int>(held->crime) : 0; // whatever is left of the earlier acts
+				const std::uint64_t openBox = box(false);
+				ecs.each([&](flecs::entity e, const ksim::state::Id& idOf, const ksim::state::Fighter&)
+				{
+					if (idOf.value == cw.duel.player)
+						e.set<ksim::state::InteractTask>(ksim::state::InteractTask{openBox, 5, 1, 1});
+				});
+				run(40);
+				const std::uint8_t expected = cw.sim->stealPercent(cw.duel.player, openBox, itemSid);
+				test::require(expected != 255 && expected > 0 && expected <= 100, "plain open: the sim has no percent for the foreign box");
+				bool tailed = false;
+				for (const std::vector<std::uint8_t>& g : grids)
+				{
+					std::uint64_t gid = 0;
+					std::memcpy(&gid, g.data() + 8, 8);
+					if (gid != openBox)
+						continue;
+					const std::size_t items = readAt<std::uint16_t>(g.data(), 21 + 3u * g[20]);
+					if (items != 1)
+						continue;
+					tailed = g.back() == expected;
+					test::require(tailed || g.back() == 255, "plain open: the steal tail is neither the percent nor 255");
+				}
+				test::require(tailed, "plain open: no ITEM_GRID of the foreign box carries the opener's percent");
+				test::require(caughts.size() == cautionBefore, "plain open: a caught-stealing event followed");
+				held = cw.sim->crimeRecord(cw.duel.player);
+				test::require((held != nullptr ? static_cast<int>(held->crime) : 0) == crimeBefore, "plain open: the open changed the crime record");
+			}
 			std::cout << "EVENT 51 causes 0 / 1 / 2 and EVENT 52 decoded off the wire\n";
 		}
 

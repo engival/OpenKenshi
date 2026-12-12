@@ -559,35 +559,14 @@ std::uint64_t buildMachine(Simulation& sim, std::uint64_t id, const std::string&
 	return id;
 }
 
-// The item a producer site's building makes (producers::specOf); empty when the record has none.
-std::string outputOf(Simulation& sim, const ProducerSite& site)
-{
-	const kdata::Record* record = sim.gameData()->find(site.recordSid);
-	producers::Spec spec;
-	return record != nullptr && producers::specOf(*sim.gameData(), *record, spec) ? spec.output : std::string();
-}
-
-// Tops a built machine's stack up to `count` (a producer's output filling while the member stands at it).
-void fillMachine(Simulation& sim, std::uint64_t id, const std::string& output, std::uint32_t count)
-{
-	flecs::entity machine = entityById(sim, id);
-	test::require(machine.is_valid() && machine.get<state::Inventory>() != nullptr, "the work site's machine stands");
-	state::Inventory stock = *machine.get<state::Inventory>();
-	stock.add(output, count - stock.carried(output));
-	machine.set<state::Inventory>(std::move(stock));
-}
-
-// A resident whose package lists the work goal (189 PretendLabour, or 214 RELAX_IN_TOWN_PACKAGE - both rows' goal state is
-// IS_WORKING, dt24_emptymachine_source) takes a Work site and stands at it; the site's machine, once full, is planned as
+// A resident whose package lists the work goal (189 PretendLabour) takes a Work site and stands at it; the site's machine, once full, is planned as
 // [92, 87, goal] and the scorer hands the member to the world-task pull executor. The member empties a batch into its own pack,
 // comes back with goal 0, and the next pass orders the Use that makes it an operator (87). Nothing is scripted: the plan does it.
-// 214 is also the T3d bar relax (the live TQ24 patrons); a home with no machine to plan falls to the table instead.
 void workHandover(const kworld::LoadOrder& order, const std::shared_ptr<const CombatData>& combat, std::uint16_t goal, const char* name)
 {
-	// Candidates: a package listing the goal whose home has a producer site inside the scorer's work reach (kWorkReach, 250) - the
+	// Candidates: a package listing the goal whose home has a producer site the finder accepts - the
 	// finder would otherwise fail and the member never stands at a machine. The anchor is the home building's HomePoint, near the
-	// building's centre; a yard home is the squad's own position. For 214 the other work rows (189 / 190 / 221) must be absent: they
-	// would claim the same site under their own goal (no package in the data lists both).
+	// building's centre; a yard home is the squad's own position.
 	Simulation probe = newGame(order);
 	enable(probe, combat);
 	const routines::PackageTable packages(*probe.gameData());
@@ -596,10 +575,6 @@ void workHandover(const kworld::LoadOrder& order, const std::shared_ptr<const Co
 	for (const Pick& p : probePicks)
 	{
 		if (p.tasks.count(goal) == 0 || p.members < 1)
-			continue;
-		if (goal == routines::task::RelaxInTownPackage
-			&& (p.tasks.count(routines::task::PretendLabour) != 0 || p.tasks.count(routines::task::PretendLabourPretend) != 0
-				|| p.tasks.count(routines::task::PretendToOperate) != 0))
 			continue;
 		const state::SquadInstance* instance = p.resident.squad.get<state::SquadInstance>();
 		const BuildingSite* home = instance != nullptr && instance->homeBuilding != 0 ? probe.world().buildingSite(instance->homeBuilding) : nullptr;
@@ -618,8 +593,7 @@ void workHandover(const kworld::LoadOrder& order, const std::shared_ptr<const Co
 			if (record != nullptr)
 				for (const std::int32_t function : routines::buildingFunctions(*probe.gameData(), *record))
 					inMask = inMask || routines::functionInMask(routines::kMaskGoal190, function == routines::kFunctionMine && site.ownerFaction.empty() ? routines::kFunctionMineNatural : function);
-			if (goal == routines::task::RelaxInTownPackage ? std::hypot(site.x - hx, site.z - hz) <= 250.0
-				: inMask && std::abs(cell.x - homeCell.x) <= 1 && std::abs(cell.z - homeCell.z) <= 1 && (site.ownerFaction.empty() || (faction != nullptr && faction->templateSid == site.ownerFaction)))
+			if (inMask && std::abs(cell.x - homeCell.x) <= 1 && std::abs(cell.z - homeCell.z) <= 1 && (site.ownerFaction.empty() || (faction != nullptr && faction->templateSid == site.ownerFaction)))
 			{
 				candidates.push_back(&p);
 				break;
@@ -636,24 +610,6 @@ void workHandover(const kworld::LoadOrder& order, const std::shared_ptr<const Co
 		Simulation sim = newGame(order);
 		enable(sim, combat);
 		const flecs::entity squad = squadIn(sim, pick->resident.id);
-		// 214 takes a work site only when its chain plans, and the promotion pass PLACES the member at its target (a test world has no
-		// mesh navigator: a later walk would be abandoned), so its machines must stand before the squad is promoted; 189's finder takes
-		// the site as a pretend stand either way, and its machine is built once the member stands there (below).
-		if (goal == routines::task::RelaxInTownPackage)
-		{
-			const state::SquadInstance* instance = squad.get<state::SquadInstance>();
-			const BuildingSite* home = instance != nullptr && instance->homeBuilding != 0 ? sim.world().buildingSite(instance->homeBuilding) : nullptr;
-			const double hx = home != nullptr ? home->cx : pick->resident.x;
-			const double hz = home != nullptr ? home->cz : pick->resident.z;
-			for (const ProducerSite& site : sim.world().producerSites())
-			{
-				if (std::hypot(site.x - hx, site.z - hz) > 250.0)
-					continue;
-				const std::string output = outputOf(sim, site);
-				if (!output.empty())
-					buildMachine(sim, site.id, site.recordSid, output, site.ownerFaction, 0, 20, site.x, site.y, site.z);
-			}
-		}
 		centreOn(sim, pick->resident.x, pick->resident.z);
 		runUntil(sim, [&] { return squad.has<state::SquadRoutine>(); }, 3000, "promoted");
 		const std::vector<flecs::entity> members = membersOf(sim, squad);
@@ -697,20 +653,9 @@ void workHandover(const kworld::LoadOrder& order, const std::shared_ptr<const Co
 		"the work site's building produces an item");
 	const state::Allegiance* allegiance = worker.get<state::Allegiance>();
 	test::require(allegiance != nullptr && !allegiance->factionSid.empty(), "the worker has a faction");
-	// The full machine at the site, and the neighbour whose free slot buys the batch of five (pullQuantity "return 5"). 214's was
-	// built empty before the run (its plan gate); 189's is built now, the member standing at the site either way. The machine is the
-	// worker's faction's: the pull's ownership test is the faction sid (world_tasks.cpp).
-	if (goal == routines::task::RelaxInTownPackage)
-	{
-		fillMachine(sim, site->id, spec.output, 20);
-		flecs::entity stored = entityById(sim, site->id);
-		test::require(stored.is_valid() && stored.get<state::Producer>() != nullptr, "the work site's machine is a producer");
-		state::Producer owned = *stored.get<state::Producer>();
-		owned.ownerSid = allegiance->factionSid;
-		stored.set<state::Producer>(std::move(owned));
-	} else {
-		buildMachine(sim, site->id, site->recordSid, spec.output, allegiance->factionSid, 20, 20, site->x, site->y, site->z);
-	}
+	// The full machine at the site, and the neighbour whose free slot buys the batch of five (pullQuantity "return 5"). The machine
+	// is the worker's faction's: the pull's ownership test is the faction sid (world_tasks.cpp).
+	buildMachine(sim, site->id, site->recordSid, spec.output, allegiance->factionSid, 20, 20, site->x, site->y, site->z);
 	buildMachine(sim, 0xC0FFEE0000000001ull, site->recordSid, spec.output, allegiance->factionSid, 0, 20,
 		site->x + 30.0, site->y, site->z);
 	state::Routine handed;
@@ -772,7 +717,6 @@ int main()
 		surplusFalls(order, combat);
 		saveLoad(order, combat);
 		workHandover(order, combat, routines::task::PretendLabour, "189 PRETEND_LABOURING");
-		workHandover(order, combat, routines::task::RelaxInTownPackage, "214 RELAX_IN_TOWN_PACKAGE");
 		std::cout << "ksim_town_scorer: ok\n";
 		return 0;
 	} catch (const std::exception& e) {

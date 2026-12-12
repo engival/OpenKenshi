@@ -6,6 +6,7 @@
 #include "kworld/error.hpp"
 #include "kworld/features.hpp"
 #include "kworld/gamedata.hpp"
+#include "kutil/image_file.hpp"
 
 #include <cstdlib>
 #include <algorithm>
@@ -13,6 +14,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <atomic>
+#include <mutex>
+#include <unordered_map>
 #include <sstream>
 
 namespace kworld {
@@ -548,7 +552,7 @@ constexpr std::size_t kHullMinBoxes = 3; // addBuilding: masks with this many bo
 // convex-mesh mask vertex (exe 1403c0510 / 140fb5260; kinspect rwh282_*.md, rwh292_*.md). Neither the boxes' intersection nor
 // their union. Brute force over point triples (a mask has tens of points): a plane is kept when every point lies on one side,
 // coplanar duplicates collapse. Planes face outward: inside is n . p <= d.
-std::vector<std::array<float, 4>> hullPlanes(const std::vector<WorldShape>& shapes)
+std::vector<std::array<float, 4>> hullPlanesScan(const std::vector<WorldShape>& shapes)
 {
 	constexpr double kPlaneEps = 1e-4;
 	std::vector<std::array<double, 3>> points;
@@ -611,6 +615,37 @@ std::vector<std::array<float, 4>> hullPlanes(const std::vector<WorldShape>& shap
 	}
 	for (const auto& f : found)
 		planes.push_back({ static_cast<float>(f[0]), static_cast<float>(f[1]), static_cast<float>(f[2]), static_cast<float>(f[3]) });
+	return planes;
+}
+
+// hullPlanesScan is a pure function of the shapes' vertex bits, and every placed mask is hulled more than once per start (the world
+// layout, then the nav gatherer's own placement of the same building: the same bits). Kept by those bits, so a repeat is a lookup and
+// the planes are the scan's own (kenshi-k16.7.620). Small inputs (a box: 8 points) are not worth a key. The memo is persisted
+// (saveHullPlanesCache, kenshi-k16.7.633); it stops growing at kMemoMaxEntries (a runtime placement adds one entry: its own world bits).
+constexpr std::size_t kMemoMinBytes = 32 * 3 * sizeof(float);
+constexpr std::size_t kMemoMaxEntries = 32768;
+std::mutex memoMutex;
+std::unordered_map<std::string, std::vector<std::array<float, 4>>> memo;
+std::atomic<std::size_t> memoLoaded{ 0 };
+std::atomic<std::size_t> memoScanned{ 0 };
+
+std::vector<std::array<float, 4>> hullPlanes(const std::vector<WorldShape>& shapes)
+{
+	std::string key;
+	for (const WorldShape& shape : shapes)
+		key.append(reinterpret_cast<const char*>(shape.vertices.data()), shape.vertices.size() * sizeof(float));
+	if (key.size() < kMemoMinBytes)
+		return hullPlanesScan(shapes);
+	{
+		const std::lock_guard<std::mutex> lock(memoMutex);
+		if (const auto hit = memo.find(key); hit != memo.end())
+			return hit->second;
+	}
+	std::vector<std::array<float, 4>> planes = hullPlanesScan(shapes);
+	++memoScanned;
+	const std::lock_guard<std::mutex> lock(memoMutex);
+	if (memo.size() < kMemoMaxEntries)
+		memo.emplace(std::move(key), planes);
 	return planes;
 }
 
@@ -1286,6 +1321,130 @@ double CollisionLibrary::featureReach(const FeaturePlacement& placement)
 std::vector<std::array<float, 4>> interiorMaskHull(const std::vector<WorldShape>& mask)
 {
 	return hullPlanes(mask);
+}
+
+namespace {
+
+// The cache file: one section "HULL", entries { u32 keyBytes, u32 planeCount, key bytes, planes (4 floats each) }, little-endian host
+// order (the stamp carries kHullPlanesVersion; a file from another machine type is a different data key's problem, never read wrongly:
+// every length is bounds-checked).
+std::uint64_t hullStamp(std::uint64_t dataKey)
+{
+	return dataKey ^ (static_cast<std::uint64_t>(kHullPlanesVersion) * 0x9E3779B97F4A7C15ull);
+}
+
+} // namespace
+
+std::size_t loadHullPlanesCache(const std::string& path, std::uint64_t dataKey, std::string& note)
+{
+	kutil::ImageFile file;
+	if (!file.open(path, hullStamp(dataKey), kutil::ImageFile::Mode::Read, note))
+		return 0;
+	std::uint64_t size = 0;
+	const auto* bytes = static_cast<const unsigned char*>(file.section("HULL", &size));
+	if (bytes == nullptr)
+	{
+		note = "no HULL section";
+		return 0;
+	}
+	std::unordered_map<std::string, std::vector<std::array<float, 4>>> read;
+	std::uint64_t at = 0;
+	while (at < size)
+	{
+		std::uint32_t head[2];
+		if (size - at < sizeof head)
+		{
+			note = "truncated entry head";
+			return 0;
+		}
+		std::memcpy(head, bytes + at, sizeof head);
+		at += sizeof head;
+		const std::uint64_t need = static_cast<std::uint64_t>(head[0]) + static_cast<std::uint64_t>(head[1]) * sizeof(float) * 4;
+		if (head[0] % sizeof(float) != 0 || size - at < need)
+		{
+			note = "truncated entry";
+			return 0;
+		}
+		std::string key(reinterpret_cast<const char*>(bytes + at), head[0]);
+		std::vector<std::array<float, 4>> planes(head[1]);
+		std::memcpy(planes.data(), bytes + at + head[0], static_cast<std::size_t>(head[1]) * sizeof(float) * 4);
+		at += need;
+		read.emplace(std::move(key), std::move(planes));
+	}
+	std::size_t added = 0;
+	const std::lock_guard<std::mutex> lock(memoMutex);
+	for (auto& [key, planes] : read)
+		if (memo.size() < kMemoMaxEntries && memo.emplace(key, std::move(planes)).second)
+			++added;
+	memoLoaded += added;
+	return added;
+}
+
+bool saveHullPlanesCache(const std::string& path, std::uint64_t dataKey, std::string& err)
+{
+	std::vector<unsigned char> blob;
+	{
+		const std::lock_guard<std::mutex> lock(memoMutex);
+		std::vector<const decltype(memo)::value_type*> sorted;
+		for (const auto& entry : memo)
+			sorted.push_back(&entry);
+		std::sort(sorted.begin(), sorted.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+		for (const auto* entry : sorted)
+		{
+			const std::uint32_t head[2] = { static_cast<std::uint32_t>(entry->first.size()), static_cast<std::uint32_t>(entry->second.size()) };
+			const auto* h = reinterpret_cast<const unsigned char*>(head);
+			blob.insert(blob.end(), h, h + sizeof head);
+			const auto* k = reinterpret_cast<const unsigned char*>(entry->first.data());
+			blob.insert(blob.end(), k, k + entry->first.size());
+			const auto* p = reinterpret_cast<const unsigned char*>(entry->second.data());
+			blob.insert(blob.end(), p, p + entry->second.size() * sizeof(float) * 4);
+		}
+	}
+	std::error_code ignored;
+	std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ignored);
+	return kutil::ImageFile::write(path, hullStamp(dataKey), { { "HULL", blob.data(), blob.size() } }, err);
+}
+
+std::size_t hullPlanesLoaded() { return memoLoaded; }
+std::size_t hullPlanesScanned() { return memoScanned; }
+
+std::size_t hullPlanesMemoSize()
+{
+	const std::lock_guard<std::mutex> lock(memoMutex);
+	return memo.size();
+}
+
+void clearHullPlanesMemo()
+{
+	const std::lock_guard<std::mutex> lock(memoMutex);
+	memo.clear();
+	memoLoaded = 0;
+	memoScanned = 0;
+}
+
+std::uint64_t hullPlanesCanaryDigest()
+{
+	// A fixed point set (a skewed 3x3x2 lattice with a few off-lattice points): the scan's planes, hashed over their bits.
+	WorldShape shape;
+	for (int x = 0; x < 3; ++x)
+		for (int y = 0; y < 2; ++y)
+			for (int z = 0; z < 3; ++z)
+				for (const float v : { x * 1.5f + z * 0.25f, y * 2.25f + x * 0.125f, z * 1.75f - y * 0.5f })
+					shape.vertices.push_back(v);
+	for (const float v : { 0.3f, 4.1f, 2.2f, -0.7f, 1.1f, 3.9f, 4.4f, 0.2f, -1.3f })
+		shape.vertices.push_back(v);
+	std::uint64_t hash = 0xcbf29ce484222325ull;
+	for (const auto& plane : hullPlanesScan({ shape }))
+	{
+		for (const float f : plane)
+		{
+			std::uint32_t bits;
+			std::memcpy(&bits, &f, sizeof bits);
+			for (int b = 0; b < 4; ++b)
+				hash = (hash ^ ((bits >> (8 * b)) & 0xff)) * 0x100000001b3ull;
+		}
+	}
+	return hash;
 }
 
 double meshShapeNonConvexity(const WorldShape& s)

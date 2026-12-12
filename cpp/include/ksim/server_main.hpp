@@ -42,6 +42,7 @@ struct ServerConfig
 	std::string navmesh; // knav_bake --out cache for the duel's navmesh; empty = bake the Hub zone at startup
 	std::string navworld; // knav_bake --world DIR: the navmesh follows the players' full-detail areas; empty = --navmesh / the Hub bake
 	bool nativeNav = false; // --native-nav: accepted, the default (a no-op); the same streaming over the shipped navtiles (MeshNavigator::openNative)
+	int navImage = 0; // --nav-image map|read|off (0 map, 1 read, 2 off): the linked navmesh image of the resident load (docs/formats/NAVMESH_CACHE.md "Linked navmesh image")
 	bool navBakeBackground = false; // --nav-bake background|blocking: the native mesh bakes off the tick (NAVMESH_CACHE.md "Bake thread"); the ksim_server binary defaults to background, the library to blocking
 	std::string navZones; // --nav-zones SET (dev only; ksim/dev/nav_zone_set.hpp): the resident navmesh holds this zone set, not the whole world. The native navmesh is always resident before tick 0 (kenshi-k16.24.26)
 	double navCacheGb = 8.0; // --nav-cache-gb G: the disk cache's size cap (least recently used zone entries go); 0 = no cap

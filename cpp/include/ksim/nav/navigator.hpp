@@ -22,6 +22,7 @@
 #include "knav/points.hpp"
 #include "knav/route.hpp"
 #include "knav/walk.hpp"
+#include "knav/nav_image.hpp"
 #include "knav/zone_gen.hpp"
 #include "kworld/coords.hpp"
 
@@ -226,6 +227,8 @@ enum class NavBakeMode
 	Background,
 };
 
+enum class NavImageMode : std::uint8_t { Map, Read, Off };
+
 struct NativeCacheOptions
 {
 	// The cache root. Empty: nativeCacheRoot() (KENSHI_NAV_CACHE, $XDG_CACHE_HOME, %LOCALAPPDATA%, %APPDATA%, then ~/.cache).
@@ -261,6 +264,14 @@ struct NativeCacheOptions
 	// TEST ONLY (kenshi-k16.24.3): called on the pool thread at the start of every zone job, before it does any work. A test blocks in it to hold a
 	// zone back (a slow bake) and releases it later. Unset in every server and tool.
 	std::function<void(kworld::ZoneCell)> jobHook;
+	// The linked navmesh image (docs/formats/NAVMESH_CACHE.md "Linked navmesh image", kenshi-k16.7.622): a whole-world resident load maps `resident.knimg` of the tree
+	// (private, then shared) when the manifest is trusted and its zone keys match, and writes one into the private tree after a classic load.
+	// Map: the private copy-on-write mapping; Read: the same file read into memory (ksim_server --nav-image read); Off: the classic load.
+	NavImageMode image = NavImageMode::Map;
+	// TEST ONLY: the image is used and written for any zone set (makeResident of a small set), its zone keys computed instead of trusted.
+	bool imageAnyZones = false;
+	// The caller makes the whole world resident next: the open leaves the initial zones to it when an image is there to restore onto an empty mesh (the server).
+	bool deferInitial = false;
 };
 // The default cache root from an environment lookup (getenv-like, null = unset): KENSHI_NAV_CACHE, else
 // $XDG_CACHE_HOME/kenshi-sim/navmesh, else %LOCALAPPDATA%/kenshi-sim/navmesh, else %APPDATA%/..., else
@@ -474,6 +485,7 @@ public:
 	{
 		kworld::ZoneCell zone{};
 		NativeUnitReport decision;
+		bool fromCache = false; // the zone's tiles were read from a cache entry (not baked); the nav image keeps it
 		std::vector<NativeInteriorReport> interiors; // as shipped in the tile, in file order
 		// The tiles this decision replaced with our bake: the zone's whole square for a rebaked zone, the interior's own
 		// square in a fresh one. A polygon in one of them is ours, not the original's (ksim_nav_islands' source column).
@@ -603,6 +615,28 @@ public:
 		double setsMs = 0.0; // the connected sets (the clearance components of the planner), built once
 	};
 	const ResidentLoad& residentLoad() const noexcept { return residentLoad_; }
+	// What the last makeResident did with the navmesh image (docs/formats/NAVMESH_CACHE.md "Linked navmesh image").
+	struct ImageStart
+	{
+		bool tried = false; // an image was looked for (mode not Off, a cache tree, a whole-world set or imageAnyZones, a trusted manifest or imageAnyZones)
+		bool used = false; // the mesh is the image
+		bool written = false; // a classic load wrote one
+		std::size_t editZones = 0; // used: zones whose key differed, loaded as edits
+		std::string path; // the image used or written
+		std::string reason; // not used: why (the field that differed, or none found)
+		double restoreMs = 0.0; // open + restore + sets
+		double writeMs = 0.0;
+		double editMs = 0.0; // the differing zones, the plan
+	};
+	const ImageStart& imageStart() const noexcept { return imageStart_; }
+	// The route sets, for a probe's update / fallback counters.
+	const knav::RouteSets& routeSets() const noexcept { return routeSets_; }
+	// The build round (docs/formats/NAVMESH_CACHE.md "The build round"; ksim_navcache_bake): opens `cache`'s tree with its manifest trusted, loads `zones`
+	// resident and leaves a valid resident.knimg in it (written now, or already there and accepted). The caller wrote the manifest first.
+	// False with the reason logged when no image could be written (no trusted manifest, a refused write, too little free space).
+	static bool bakeImage(const std::string& dataDir, NativeCacheOptions cache, const std::vector<kworld::ZoneCell>& zones, const std::function<void(const std::string&)>& log, ImageStart* out = nullptr);
+	// Joins the background digest check of the image used (ksim_nav_image_start waits for it).
+	bool imageDigestOk() const noexcept { return imageDigestOk_; }
 
 	// ---- The whole-tree manifest (kenshi-k16.7.599.1; docs/formats/NAVMESH_CACHE.md "Manifest") ----
 	// openNative looks for `manifest.knm` in the private tree, else the shared one, and recomputes its key from the data files (by content).
@@ -743,6 +777,21 @@ private:
 	mutable std::size_t loadReplaced_ = 0, loadAvoided_ = 0;
 	mutable std::map<int, std::uint64_t> pinnedKeys_; // planGame: base zone keys by zone index taken before its placements joined the gatherer (statsMutex_)
 	bool inLoad_ = false; // makeResident is running: applyStood counts what it replaces
+	// The navmesh image (kenshi-k16.7.622). planGame waits for makeResident when an image may serve or be written (the plan is edits on the base).
+	std::optional<GamePlan> deferredPlan_;
+	void planGameNow(const GamePlan& plan, bool afterBase);
+	bool imageWanted(std::size_t zoneCount) const;
+	std::string imagePath(bool shared) const;
+	// Opens the image of the tree (private, then shared) and compares its zone keys with `keys` (zone index -> key, the set to cover): the opened
+	// image and the zones that differ, or null with the reason in imageStart_.reason.
+	std::shared_ptr<knav::NavImage> openImageFor(const std::set<int>& target, std::vector<int>& differ);
+	void restoreStaleFrom(const knav::NavImage& image, const std::set<int>& skip);
+	bool writeImage(const std::set<int>& target);
+	void verifyImageInBackground();
+	ImageStart imageStart_;
+	std::string imageUsedPath_;
+	bool imageVerifyPending_ = false;
+	std::atomic<bool> imageDigestOk_{true};
 	mutable std::size_t sidecarHits_ = 0, standRebakes_ = 0;
 	void applyStood(const std::vector<kworld::ZoneCell>& zones) const;
 	mutable std::vector<StoodBuilding> stood_;
@@ -753,6 +802,10 @@ private:
 	// The stale check's inputs, loaded once by openNative (the gatherer loads the game data the audit and the rebake
 	// both read; declaration order matters: the hash source refers into the gatherer, the gatherer into the terrain).
 	void openNativeData() const;
+	// The gatherer, opened on first use (null for a mesh with no game data behind it): the image start reads nothing from it before listening.
+	kworld::AreaGatherer* gatherer() const;
+	mutable std::mutex gathererMutex_;
+	mutable std::atomic<bool> gathererReady_{false};
 	std::vector<knav::BakedTile> bakeNativeZone(kworld::ZoneCell zone) const;
 	std::vector<knav::BakedTile> bakeNativeZoneFresh(kworld::ZoneCell zone, const kworld::TownVariant* variant = nullptr) const;
 	// The variant of a town now in a non-base version that holds `zone` among its zones, or null.
@@ -890,6 +943,23 @@ private:
 // f.route with `next` as routeNext, derives the corridor from them (a point portal at every point when `nav` is null or knows no corridor) and puts
 // portalNext in step. Nothing else about the route (version, flags, seq) changes: the caller keeps those. An empty list clears the corridor too.
 void setRoute(state::Fighter& f, std::vector<state::RoutePoint> points, const Navigator* nav, Body body = {}, std::uint32_t next = 0);
+// The flags a route install sets around setRoute (kenshi-k16.15.1: one helper for the ~12 copies). The defaults are what most callers did.
+struct RouteInstall
+{
+	std::optional<std::uint32_t> seq = 0; // routeSeq: 0 = the AI's own route, else the order's clientSeq; nullopt leaves it as it was
+	bool chase = false; // routeChase
+	bool approach = false; // routeApproach: the route ends at an approach point
+	std::optional<bool> moreLegs; // routeMoreLegs (a far order's leg end); nullopt leaves it
+	std::optional<state::Fighter::PlanSource> source; // routeSource; nullopt leaves it
+	bool resetTries = true; // routeTries := 0
+	bool bumpVersion = true; // ++routeVersion; false when the caller bumps once for a batch of installs
+	bool walkReset = false; // offPath := 0 and the walk window restarts (a re-plan of a live walk)
+	std::optional<std::uint8_t> clearWhy; // clearWhy := this (a re-plan names its reason)
+	std::uint32_t next = 0; // routeNext
+};
+// THE route install: setRoute plus the version bump, seq and flags in one place. Callers keep what is not about the route (clearRoute and its
+// reason before it, mirrorFighter, drive / order fields after it).
+void installRoute(state::Fighter& f, std::vector<state::RoutePoint> points, const Navigator* nav, Body body, const RouteInstall& o = {});
 // The corridor of f.route again (a load, a stale ref), keeping routeNext.
 void rebuildCorridor(state::Fighter& f, const Navigator* nav, Body body = {});
 // portalNext := the first portal whose route point is routeNext or later (the corridor stays in step with routeNext; cheap: a forward scan).

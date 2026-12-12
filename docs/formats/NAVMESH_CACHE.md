@@ -1279,6 +1279,8 @@ bakes silently below it (`--nav-bake-world` is a no-op alias). The library API i
 
 ### Whole-world resident load: memory and start time (kenshi-k16.7.331, 2026-11-29, recipe 106 keys unchanged)
 
+Built (kenshi-k16.7.621..630): an image of the linked mesh that a start maps instead of loading, "Linked navmesh image" below.
+
 The resident start (the server's only mode since kenshi-k16.24.26; `--nav-resident world` is a deprecated no-op) loads 4096 zones, 1,297,131 tiles, 21.6 M polys, 4.13 GB of tile bytes, region by region
 (`MeshNavigator::makeResident`). Measured on the complete shared cache, all 4096 zones read from it, no bake:
 
@@ -1720,7 +1722,7 @@ over the terrain was tried and measures nothing, the simplified ground lies seve
 per zone, `*` or `world`; `except` rows: zones an `abs` row skips, each with its item.
 
 **Trigger (proposed, not live until ksim installs it):** `tools/ci_navcheck.sh` is started detached by `tools/ci_full_ctest.lua` after every finished run. It does nothing unless
-`kNativeCacheRecipe` of the CI checkout differs from the last recipe checked; then it copies the bake and reader binaries aside, bakes the shared tree through `tools/wheavy.sh`, runs
+`kNativeCacheRecipe` of the CI checkout differs from the last recipe checked; then it copies the bake and reader binaries aside, bakes the shared tree (manifest and `resident.knimg` image included: the bake's build round, "Linked navmesh image"; `--no-image` skips it) through `tools/wheavy.sh`, runs
 `tools/navcheck.sh` against the highest lower recipe's tree of the same world key, and files the bead. It prunes no old tree.
 
 ### Reference pack: the original's regenerated meshes (kenshi-k16.7.337, user 2026-11-29: "scan every tile, extract its newly generated data, and make a big cache file")
@@ -1787,3 +1789,485 @@ plus slack for the border): 463 MB; 32 B headers 40 MB; a dense tile pointer tab
 the 3.4 GB now (3212 blob + 208 table), a 2.5 GB saving; links stay the biggest part (49 %), then polys (28 %). Cheapest first steps, no format change: drop the BV tree (494 MB, Detour
 queries run without `bvQuantFactor` only if its source is changed to scan), and trim `maxLinkCount` to the used count (up to about 600 MB). Not measured: the link counts after addTile
 (a border edge's several links), dynamic door and bake-thread rewrites of a tile's bytes.
+
+## Linked navmesh image (`resident.knimg`; kenshi-k16.7.621, folded in from NAVMESH_CACHE.md "Linked navmesh image" by kenshi-k16.7.630, 2026-12-12)
+
+Status: **built, items 1-6** (item 4 kenshi-k16.7.629, item 5 kenshi-k16.7.622, item 6 kenshi-k16.7.630). Item 6 as built is below, after item 5's. Related: "Manifest", "Game plan",
+"Whole-world resident load", "Resident mesh bytes by part" in this file; the startup profile `findings/ksim-startup/REPORT.md` (kenshi-k16.7.606).
+
+### Why
+
+User 2026-12-11: a warm start should take under 10 s. The profile (desktop, warm, exec -> listening 21.3 s) puts 10.67 s in the resident
+navmesh load: Detour linking 4.4 s, our decode and BV rebuild 2.0 s, per-tile fix-ups 1.4 s, bookkeeping 1.9 s, connected sets 1.1 s. All
+of it recomputes, on every start, a result that is a pure function of the zone cache entries and the loading code.
+
+The image stores that result: every tile's bytes *after* the trim, the fix-ups and Detour's linking, plus the few values Detour keeps
+outside the tile bytes, our per-tile side data and the connected-set labels. A start maps the file and rebuilds only pointers.
+
+### Summary of the decisions
+
+| point | decision |
+|---|---|
+| what the image is | a derived cache file, one per cache tree, of the **base** world mesh (no save edits, default door paint) |
+| layout | a small sectioned container; tile blocks in Detour slot order, a 32 B record per tile, flat side arrays |
+| load | private copy-on-write mapping, faulted in by the restore pass; **never `MAP_POPULATE`** (measured: it copies every page) |
+| Detour | one additive entry point, `dtNavMesh::restoreTiles`, as a commit + tag on our fork (not an in-repo patch) |
+| `BakedTile` | unchanged as the exchange type; `NavMesh` gets a tile view layer, image tiles are not in `tiles_` |
+| edits | every edit is today's `replaceTiles` on top of the image; a zone whose key moved is just another edit |
+| key | the zone keys of the trusted manifest, an image version and a layout stamp; a mismatch is a classic load and a rewrite |
+| build round | the whole-world bake tool writes it after the manifest; any classic whole-world load without one writes it before it listens |
+| compression | none (it is mapped); ~2.1 GB per tree, pruned with the tree |
+| kenshi-k16.7.378 | not moot, a little easier: the image is the place a heavier resident format pays its encode once |
+| shared container | yes, small (`kutil::ImageFile`, about 200 lines); the relocating arena allocator: no |
+| projected warm start | newgame 8.4 s with the image alone and its two small companions, ~4.8 s with the hull fix (kenshi-k16.7.620) |
+
+### What the classic load leaves behind (what the image must reproduce)
+
+Read from `knav/navmesh.cpp` (`addToDetour`, `replaceTiles`, `settleBulk`), `ksim/nav/navigator.cpp` (`makeResident`, `applyCoverage`)
+and Detour's `addTile` at our pin:
+
+- **Per tile, in the tile's own bytes:** the trimmed blob (`trimResidentTile`: no BV tree, link pool cut to need), `fillEmptyDetail`,
+  `repairDetailEdges`, then Detour's links (each `dtPoly::firstLink`, the link slots, the free-slot chain). Links hold `dtPolyRef`
+  (salt, tile slot, polygon), never a pointer.
+- **Per tile, in `dtMeshTile`:** `salt`, `linksFreeList`, `data` / `dataSize` / `flags`, nine section pointers (pure functions of the
+  header counts), and `next` (the position-hash chain). In `dtNavMesh`: the hash table and the free-slot list.
+- **Ours, per tile:** `BakedTile::doors`, `fullLinks`, a `tileLogs_` node (version 2 for every loaded tile: 89 MB of map nodes that say
+  nothing), an entry in the sorted `tiles_` vector.
+- **Ours, per mesh:** `polyCount_`, `doorRefs_` / `doorOfRef_`, the change log, two revisions.
+- **Navigator:** `zones_`, `zoneKeys_`, the stale-check totals and per-zone reports, `resident_`, and `RouteSets` (one `PolyComponents`:
+  a label per polygon, indexed by Detour tile slot, plus set sizes).
+
+Nothing in that list is a real pointer except the `dtMeshTile` ones, and those are recomputed from the tile's header.
+
+### The image layout
+
+One file, little-endian, 64-bit; the tile bytes are Detour's native layout as in `.knav` versions 3-4. Built on the shared container
+(below): a header, a section table, sections aligned to 64 KiB (the mapping granularity on Windows; a multiple of every page size we
+target).
+
+| section | content | size (world, recipe 171) |
+|---|---|---|
+| `STMP` | image version, layout stamp (below), recipe, world key, manifest key (for the log), tile / polygon / door counts | < 1 KiB |
+| `PRMS` | `dtNavMeshParams` (origin, tile size, `maxTiles`, `maxPolys`), the `NavConfig` grid | < 1 KiB |
+| `ZONE` | per covered zone: zone index, cache key (`zoneCacheKey` as the manifest holds it), the stale-check decision and counts | 4096 x 32 B |
+| `TILE` | one record per tile in **Detour slot order**: `u64 dataOffset, u32 dataSize, u32 salt, u32 linksFreeList, u32 fullLinks, i32 x, i32 z, u32 version` | 1.30 M x 36 B = 47 MB |
+| `ORDR` | the slot indices sorted by (z, x): the order `tiles()` has today (the tile stream's mesh id and `save()` walk it) | 5 MB |
+| `DATA` | the tile blocks, slot order, each 8-byte aligned, exactly the bytes Detour held when the image was written | 2033 MB |
+| `DOOR` | (tile slot, first, count) for the tiles with doors, then the `DoorPoly` array | a few MB |
+| `SETS` | `PolyComponents` of the route sets: per-slot offset, per-polygon label, set count, set sizes | 12.2 M x 4 B = 49 MB + 5 MB |
+| `CSUM` | a digest of every other section (the 4-lane multiply-mix the heightmap digest uses), checked in the background | 16 B |
+
+About **2.14 GB**. Notes:
+
+- **Slot order, and slots are dense.** The image is written from a base load, which fills slots 0..N-1 in load order (region by region)
+  and leaves every free slot at salt 1. `regrowLinks` removes and re-adds a tile in one step, which takes the same slot back with salt
+  2; so the salt is per tile and is stored. The writer checks the dense shape through `dtNavMesh::getTile(i)` and refuses to write
+  otherwise (it cannot happen on a base load; a refusal is logged and costs only the fast path).
+- **Data order is load order**, as the heap's is today: a region's tiles sit together, so a route's tiles share pages.
+- **`version` per tile** keeps `tileVersion()` what a classic load gives (2), so a client that reconnects sees the same versions.
+  `tileLogs_` then holds only tiles changed since the image.
+- **Default door paint.** The image is written before any `applyDoors`, so door polygons carry the empty book's paint. Door state is the
+  game's, never the image's.
+- **Not stored:** the `dtMeshTile` table (135 MB of values that follow from the record and the tile header), the hash chain, the free
+  list, the door maps (rebuilt from `DOOR`), the clearance components of `NavQuery` (built lazily as today), the coarse graph.
+
+### Restore
+
+1. Open the file and check `STMP`, `PRMS` and `ZONE` against the running build and the trusted manifest ("Key and invalidation").
+2. Map it private and writable (copy-on-write).
+3. `dtNavMesh::restoreTiles(records, count)` on the navigator's own empty mesh (the one `openNative` makes, so `query_` keeps its
+   pointer). Per tile: check the header's magic and version, check that the section sizes add up to `dataSize`, set `salt`,
+   `linksFreeList` and the section pointers, insert into the position hash. Then rebuild the free list over the unused slots in
+   ascending order (what `init` builds). No linking.
+4. `NavMesh` takes the image: tile and polygon counts from `STMP`, `doorRefs_` / `doorOfRef_` from `DOOR`, empty book, fresh revisions.
+5. `RouteSets` takes `SETS` for the mesh's geometry revision.
+6. The navigator sets `zones_`, the zone keys, the stale totals (so the `native coverage:` line stays truthful and says "from image")
+   and `resident_`.
+7. Edits (next section), then the whole-mesh passes that still exist.
+
+Step 3 reads each tile's header, in file order. That is deliberate: it validates every tile, and the kernel's fault-around maps the
+whole file's pages as it goes, so no query faults later.
+
+#### mmap or read: measured
+
+A spike on the dev box (not on the branch; loaded box, nice 10): a synthetic image of 1,297,072 tiles, 2369 MB, a 32 B record table,
+and a restore loop that does what step 3 does (header read, nine pointers, hash insert, free list) into a 2^21 x 104 B table.
+
+| how | warm page cache | cold (pages dropped with `POSIX_FADV_DONTNEED`) |
+|---|---|---|
+| **private mapping, lazy** | **0.39-0.45 s** in all | **1.68 s** |
+| private mapping + `MADV_WILLNEED` | | 1.90 s |
+| private writable mapping + `MAP_POPULATE` | 1.44 s + 0.25 s | 2.64 s + 0.15 s |
+| `read()` into memory, 1 thread | 1.21 s + 0.18 s | 2.52 s + 0.16 s |
+| `pread()` into memory, 4 threads | 0.59 s + 0.19 s | 2.02 s + 0.28 s |
+
+- The restore loop itself is 0.15-0.19 s when the bytes are resident (that includes zeroing the 218 MB tile table).
+- **`MAP_POPULATE` on a writable private mapping takes a write fault on every page: it copies the whole image.** Never use it here.
+- After the lazy restore, touching every page of the mapping took 0.01 s: the restore pass had mapped them all.
+- Dirtying one page in each of 6000 tiles (the edits' copy-on-write) took 18 ms.
+
+**Decision: the private lazy mapping.** It is the fastest warm and cold, it copies nothing, clean pages are shared between servers on
+one host and are page cache rather than process memory (anonymous RSS falls by about 2 GB), and an edit costs one 4 KiB copy.
+`kutil::MappedFile` exists (the heightmap uses it) and gains a copy-on-write mode (`MAP_PRIVATE` + `PROT_WRITE`; `FILE_MAP_COPY` on
+Windows, which charges the view's size to commit up front: 2 GB of commit, not of RAM).
+
+Costs of mapping, and what covers them:
+
+- **Eviction.** Under memory pressure the kernel can drop clean image pages and a query then waits on the disk. Today's heap can be
+  swapped the same way. `--nav-image read` loads the same file with `pread` on 4 threads into memory instead (0.6 s warm); it is the
+  same restore on a different base pointer, and also the fallback when a mapping fails.
+- **The file must not change under the mapping.** Images are written to a temp name and renamed, never rewritten in place; the prune
+  only unlinks (POSIX keeps a mapped inode; on Windows the delete fails and is logged).
+- **4 KiB pages instead of a heap that may use huge pages.** Unmeasured; the integration item runs the route benchmark both ways.
+
+Cold disk: the image is 2.1 GB against the compact tree's 454 MB. At the dev box's 1.4 GB/s that is 1.7 s; on NVMe under 1 s; on a
+150 MB/s hard disk about 14 s, which is what today's cold start costs there (3 s of read plus 11 s of CPU). No case gets worse.
+
+### The Detour side
+
+`dtNavMesh`'s tile table, hash and free list are private, and the stock paths do not help: `addTile` always links, and
+`addTile(lastRef)` walks the free list to find its slot (quadratic over 1.3 M tiles) and then links anyway. So Detour needs one entry
+point. It is additive; no existing function changes behaviour:
+
+```cpp
+struct dtTileRestore { unsigned char* data; int dataSize; int flags; unsigned int index, salt, linksFreeList; };
+/// Puts back tiles that were added and linked in a mesh of the same params: sets the tile pointers and the position
+/// lookup, builds no links. The mesh must hold no tile. Fails without change on a bad header, slot or location.
+dtStatus restoreTiles(const dtTileRestore* tiles, int count);
+```
+
+The pointer set is `addTile`'s "patch header pointers" block, moved into a helper both call. The write side needs no change: `salt`,
+`linksFreeList`, `data` and `dataSize` are readable through the public `getTile(i)`.
+
+**Fork commit and tag, not an in-repo patch.** The coordinator's note on the item makes both free of outside approval, so this is on
+merit:
+
+- The pin (`GIT_TAG` in `cpp/cmake/recast.cmake`) is already the one identity of the Detour we link, for `cpp/` and `client/`. A patch
+  step makes it two, and the layout stamp would have to cover both.
+- `PATCH_COMMAND` re-runs when the declaration changes and `git apply` fails on a tree that already has the patch, so it needs a guard
+  script that must work on all three CI platforms. A tag needs nothing.
+- More Detour changes are already planned for the same fork (kenshi-k16.7.378's comment: tiles without a detail section). A branch
+  carries a series better than a list of patch files.
+- The fork's branch is at upstream 9f4ce64 with no commit of ours, so this is its first and is easy to review alone.
+
+The cost is one hand-over: the worker develops against a local clone (`-DFETCHCONTENT_SOURCE_DIR_RECASTNAVIGATION_SRC=<clone>` in its
+own build dir, no cmake edit), hands the commit over as a `git format-patch` file in its close, the coordinator pushes and tags, and
+the same branch then moves `GIT_TAG`. The in-repo patch is the fallback if that hand-over is unwanted; the Detour code is the same.
+
+### `BakedTile` and the bookkeeping
+
+`BakedTile` (coordinates, an owning byte vector, doors, `fullLinks`) is the exchange type of the bake, the cache files, the sidecar and
+the tile stream: about 130 uses. **It stays as it is.** What changes is `NavMesh`'s storage:
+
+- **Image tiles are not in `tiles_`.** `tiles_` keeps only owned tiles: every tile of a mesh with no image (tests, tools, the client,
+  a classic load), and on an image mesh the tiles added since.
+- **A tile view layer:** `TileView { x, z, span data, span doors, fullLinks }`, `tileView(x, z)`, `tileCount()`,
+  `forEachTile(fn)` in (z, x) order (a merge of `ORDR` and the sorted `tiles_`). An image tile is alive while Detour's tile at its slot
+  still points at its block; that one comparison is the whole liveness rule.
+- **`tiles()` throws on a mesh with an image.** The ~30 tests and tools that walk `tiles()` never see an image and stay untouched; the
+  production callers move to the view (`simlink.cpp` twice plus a count, `server_main.cpp`, seven `tile()` calls in `navigator.cpp`,
+  three in `coarse.cpp`, and `navmesh.cpp`'s own loops). A caller that was missed fails loudly in the image tests rather than silently
+  walking a few overlay tiles.
+
+What survives of the per-tile bookkeeping:
+
+| today | with the image |
+|---|---|
+| `tiles_`: 1.3 M `BakedTile`, 2.6 M heap blocks, sorted | overlay tiles only (tens to thousands) |
+| `tileLogs_`: a map node per tile, 89 MB | only tiles changed since the image; the record's `version` otherwise |
+| `countPolys`, `indexDoors`: walk the whole mesh after each change | incremental: subtract the leaving tiles, add the new ones |
+| `settleBulk`: sort, find dry link pools over all tiles | sort the overlay; dry pools only among the touched tiles' neighbours |
+| `doorRefs_`, `doorOfRef_`, change log, revisions | kept as they are (built from `DOOR`; the change log starts empty) |
+| Detour's tile table (218 MB) and hash | kept; Detour's |
+
+The incremental passes are worth having without the image: today a `replaceTiles` outside a bulk load sorts 1.3 M tiles, looks every
+tile up in Detour and rebuilds the door index (see "Other findings").
+
+### Edits after the load
+
+**One rule: the image is the base, and every difference is a `replaceTiles` on top of it.** That covers:
+
+- a zone whose manifest key differs from the image's `ZONE` key (a background recheck swapped it, or a data change touched it);
+- a save's town versions and player buildings (`planGame`), the sidecar's tiles, a scenario's stood buildings;
+- runtime rebakes, recheck swaps and `swapTownVariant`, which are unchanged.
+
+How `replaceTiles` behaves on image tiles:
+
+- **Removing** one is Detour's `removeTile`: `flags` is 0, so Detour frees nothing; it unlinks the neighbours, which writes their link
+  pools. Neighbours in the image take those writes as copy-on-write pages.
+- **Adding** a tile is as today: an owned `BakedTile` in `tiles_`, trimmed, shared with Detour, linked by `addTile` into its
+  neighbours' pools (again copy-on-write).
+- **A dry link pool on an image tile** (`regrowLinks`): the tile is first copied into an owned `BakedTile` with the record's
+  `fullLinks`, then removed, resized and re-added as today. From then on it is an overlay tile.
+- **Door paint** writes polygon flags in place. `paintDoors` compares before it writes, so the first paint with the default book
+  dirties nothing.
+
+**The load order becomes: base, then edits.** Today's `planGame` weaves a save's buildings into the load (their base tiles are not
+loaded). With an image the base is already whole, so the plan runs after it as edits, inside one bulk section. The classic load does
+the same whenever it is going to write an image, so the image is always the plain base. `ksim_nav_load_plan` already pins that both
+orders give the same per-zone digests. Tile slots differ between the two orders; nothing reads a slot as state (a polygon ref is "not
+stable across mesh changes" already).
+
+Cost of a save's edits, from the profile's per-zone figures (10.67 s / 4096 zones = 2.6 ms a zone, read and link included): 50 edited
+zones is about 0.15-0.3 s. The connected sets are the larger part: the stored labels are for the base geometry, so any edit means
+today's full rebuild, 1.1 s (item 7 removes it).
+
+### Key and invalidation
+
+The image is valid for a start when all of these hold; each is checked by value, and a failure logs the one field that differed:
+
+| check | where | covers |
+|---|---|---|
+| container magic and version | header | the container format |
+| `kNavImageVersion` | `STMP` | everything the load does to a tile: the trim (`kBorderLinkSlots`), `fillEmptyDetail`, `repairDetailEdges`, the section list. Hand-bumped; a canary test pins a small image's digest and fails with "bump kNavImageVersion", as the recipe canary does |
+| layout stamp | `STMP` | `DT_NAVMESH_VERSION`, `DT_POLYREF64` with its salt / tile / poly bit counts, `sizeof` of `dtMeshHeader`, `dtPoly`, `dtLink`, `dtPolyDetail`, `dtBVNode`, `dtOffMeshConnection`, `dtMeshTile`, `DoorPoly`, pointer size, byte order; `static_assert`ed beside the reader |
+| the Detour pin | `STMP` | the linking code: the fork tag string, compiled in from `recast.cmake` |
+| recipe and world key | `STMP` | a file copied into the wrong tree |
+| `dtNavMeshParams`, grid | `PRMS` | origin, tile size, `maxTiles`, `maxPolys` |
+| zone set and zone keys | `ZONE` | the tiles themselves |
+
+The zone keys are the identity. The start already recomputes the manifest key from the data files (`openManifest`); when it matches,
+the manifest's 4096 zone keys are trusted, and they are compared with `ZONE`:
+
+- **all equal:** the image is the mesh;
+- **up to 64 zones differ:** the image is used and those zones are loaded from their cache entries as edits (logged, with the count);
+- **more, or a different zone set:** classic load;
+- **no trusted manifest:** classic load (the per-zone path proves each key first, as today).
+
+**A mismatch never fails a start.** It is one log line, the classic load (today's 11 s), and a new image written over the old one.
+A truncated or damaged file is caught by the size check, the per-tile header checks in step 3, or the background digest (`CSUM`),
+which the recheck thread verifies after the start; on a mismatch it logs loudly and deletes the file, so the next start is classic.
+
+Where it lives: `resident.knimg` in the cache tree, looked up like the manifest (private tree first, then the shared one). A server
+never writes the shared tree.
+
+### The build round
+
+User: "each bake could be paired with a cache build round." Two writers, one function:
+
+1. **`ksim_navcache_bake`, after the manifest** (on by default for a whole-world run, `--no-image` to skip). It makes a resident base
+   load of the tree it just baked and writes the image beside the manifest. So the lead's or CI's recipe bake puts the image in the
+   shared tree, and the first start after every recipe merge is already fast on every host that reads that tree. Cost per bake: about
+   15 s and 3.5 GB of RSS on top of a bake that takes an hour.
+2. **Any classic whole-world load that finds no valid image** writes one into the private tree right after the base load and before
+   the edits and the door paint, on the load thread. That is the player's path (first start after an update or a mod change) and the
+   self-heal path. It adds about 1-1.5 s (2.1 GB written into the page cache) to a start that has just spent 11 s loading; a
+   low-priority thread then does the `fsync` and the rename. The start does not wait for the disk.
+
+Why not in the background after listening: the mesh changes under the tick (door paint, rebakes), so a background writer needs a
+snapshot or a second load, and a second load is 3.5 GB of extra RSS on a player's machine. Writing at the one moment the mesh is the
+plain base costs a second and needs neither.
+
+Why not shipped: 2.1 GB against the published tree's 454 MB, for 11 s once per update. Players build it locally (writer 2).
+
+Not compressed: a mapped image cannot be, and its only reader is the fast path.
+
+Disk: 2.1 GB per tree that has one. The private root's prune deletes `resident.knimg` from every tree but the one in use and leaves
+it out of the zone-entry byte cap; the shared root's prune script already drops whole trees (each kept tree grows by 2.1 GB: say so
+in its header and check the hosts' free space when item 6 lands). The writer needs the image size plus 512 MiB free, else it skips
+with a log line.
+
+The format does not assume the whole world: `ZONE` lists what it covers, and it is valid only for exactly that zone set. So the tests
+build images of two or nine zones.
+
+### Interplay with kenshi-k16.7.378 (compact resident tile format)
+
+- **Not moot.** The image changes where the bytes live (page cache, shared, evictable), not how many there are: 2.0 GB of Detour
+  layout, 45 % of it link slots. 378's ~950 MB layout would halve the image as well as the memory, and the image adds 2.1 GB of disk
+  per tree, which works against 378's disk goal until 378 lands.
+- **Easier.** 378's worry was paying a heavier encode on every load. With the image, whatever the resident form is, it is encoded once
+  at image build and restored by pointer set. The image is defined as "the resident form, serialized", so 378 becomes image version
+  N+1 behind the same container, key and build round.
+- **Same fork.** 378's cheap step (no detail section, 299 MB) and its full form both change Detour; `restoreTiles` is the first commit
+  on that branch and does not constrain them: its pointer set follows whatever the header says.
+- **Order:** image first. 378 stays deferred until the navmesh rules settle, as its item says.
+
+### Generic building blocks
+
+**A small mapped-image container in kutil: yes.** `kutil::ImageFile`: a header (magic, container version, a 64-bit stamp the user
+defines, section count), a section table (four-character id, offset, size), 64 KiB section alignment; a writer (temp file, `fsync`,
+rename) and a reader over `kutil::MappedFile` (read-only or copy-on-write, or read into memory). About 200 lines, no dependency. It
+fits kenshi-k16.7.623 (the made-wall cache: per-site vertex and index arrays plus small tables are sections of plain structs, with a
+generator version in the stamp). The nav image needs every part of it anyway, so building it shared costs nothing extra; it stays
+small because it knows nothing about what a section holds.
+
+**A relocating arena allocator for the world layout: no.** ksim's prior holds, and the code agrees:
+
+- `kworld/collision.hpp` alone declares 28 vector and 18 string members; `WorldShape` holds two vectors and a `shared_ptr` per shape.
+  A vector in an arena still stores absolute pointers, so relocation needs offset-pointer containers in every type and in all the code
+  that fills them. libstdc++'s `std::string` points into itself for short strings, so even a byte copy breaks it.
+- The instances hold pointers into `kdata::GameData`, whose addresses change every run. Those need index-based references: a
+  serializer, not a relocation table.
+- The image would be tied to one standard library's layout (libstdc++, libc++ and MSVC all differ), and would break on a compiler
+  update with nothing to detect it but a stamp we would have to invent.
+- The profile does not ask for it: the layout's 6.35 s is two pure functions, the mask hull (3.6 s; kenshi-k16.7.620 makes it ~0
+  with no cache) and the made walls (2 s; flat outputs that fit the container).
+
+### Projected warm start
+
+Desktop figures from the profile (busy box; shares hold, seconds are 10-30 % high). The image row is 0.4 s of mapping and restore
+(spike, scaled to 2.1 GB) plus the door index, the sets copy and the key compare: 0.5-0.8 s.
+
+| phase | today | image alone | + lazy gatherer, digest buffer | + hull fix (kenshi-k16.7.620) |
+|---|---|---|---|---|
+| FCS parse | 0.14 | 0.14 | 0.14 | 0.14 |
+| world layout | 6.35 | 6.35 | 6.35 | 2.75 |
+| spawn ... dialogue | 0.47 | 0.47 | 0.47 | 0.47 |
+| nav: pre-manifest | 3.24 | 3.24 | 0.3 | 0.3 |
+| nav: resident load | 10.67 | 0.7 | 0.7 | 0.7 |
+| finish | 0.44 | 0.44 | 0.44 | 0.44 |
+| **exec -> listening** | **21.3** | **11.3** | **8.4** | **4.8** |
+
+- **The image alone does not reach 10 s.** It needs one of the two neighbours. The cheap one is in item 5: with an image and a trusted
+  manifest, nothing before listening reads the nav gatherer, so `openNativeData` (2.3 s, a second world placement) opens on first use
+  instead (the recheck thread, a plan with buildings or town versions, a runtime rebake). The digest buffer fix (one buffer per thread
+  in `fileContentDigest`) takes the manifest key to about 0.2 s.
+- **A save with buildings or town versions** needs the gatherer before it listens (2.3 s; 1.2 s after the hull fix), its edits
+  (~0.3 s) and, until item 7, the full sets rebuild (1.1 s): about 7.4 s with the hull fix, about 12 s without it. Item 7 and the
+  shared gatherer the profile proposes (the nav side reusing the sim's placement) are what bring a save load down to the newgame figure.
+- **The first start after a bake on a host with no shared image:** classic (today's time) plus 1-1.5 s to write the image.
+- With the made-wall cache (kenshi-k16.7.623) as well: about 3-4 s, the profile's own floor.
+
+These are estimates from the profile's shares and one spike. Item 5 measures them.
+
+### Implementation items
+
+Each is one worker item on its own branch, in this order; 3 can run beside 1 and 2.
+
+1. **`kutil::ImageFile` and `MappedFile` copy-on-write mode.**
+   Tests: new `kutil_image_file` (round trip of several sections; wrong magic, version and stamp each refused with the reason;
+   truncated file refused; section alignment; a write through a copy-on-write view does not reach the file; read-into-memory mode).
+   Done when it passes on Linux and the Windows and macOS CI builds compile and run it.
+2. **Detour `restoreTiles`** (fork commit by the worker as a patch file; the coordinator pushes and tags; then the pin moves).
+   Tests: new `knav_tile_restore`: a mesh of a few hundred real tiles loaded classically; its tiles captured through `getTile`;
+   restored into a fresh `dtNavMesh`; then every tile's bytes, salt and free-link head equal, a fixed set of `findPath` /
+   `findNearestPoly` answers equal, and the same `removeTile` / `addTile` sequence on both leaves every tile's bytes equal. Refusals:
+   non-empty mesh, bad magic, slot out of range, a location given twice. In the `KSIM_NAV_TESTS` exemption if it is named `knav_`.
+   Done when it passes at the new tag and every existing nav test named on the item is unchanged.
+3. **`NavMesh` tile view layer and incremental bookkeeping** (no image yet; a pure refactor).
+   `TileView`, `tileCount`, `forEachTile`; production callers moved off `tiles()` / `tile()`; `countPolys` and `indexDoors`
+   incremental; `tileLogs_` entries only for changed tiles; `paintDoors` compares before writing.
+   Tests: `knav_resident_trim`, `knav_door`, `ksim_nav_resident`, `ksim_nav_load_plan`, `ksim_nav_manifest`, `knav_components_incremental`
+   and the tile-stream test the item names, all unchanged; a new case in `knav_door` or `knav_resident_trim`: the polygon count and
+   door index after a `replaceTiles` equal a mesh rebuilt from scratch. Report: the time of one zone's `replaceTiles` on the
+   whole-world mesh before and after (heavy lane).
+4. **The image in knav** (`knav/nav_image.hpp`): write from a base `NavMesh`, restore into an empty one, all sections, the promote on a
+   dry pool, the view layer's image side, `RouteSets` from `SETS`.
+   Tests: new `knav_nav_image` on a small zone set: classic against restored, tile for tile (bytes, salt, version, doors), labels and
+   set sizes equal, a route sample equal; the same edit sequence (`replaceTiles`, a door paint, a forced dry pool) on both leaves both
+   equal; the file is unchanged after the edits; each stamp field altered in turn is refused with its name; a truncated file and a
+   zeroed tile header are refused; the canary digest for `kNavImageVersion`. Goes into the `KSIM_NAV_TESTS` exemption.
+   Done when it passes and the whole-world numbers are in the report: image size, write time, restore time (heavy lane).
+5. **Navigator integration.** The start flow (base, write, edits), the zone-key compare and the differing-zone edits, `planGame` after
+   the base, private-then-shared lookup, the prune rule, the background digest check, lazy `openNativeData` on the image path, the
+   digest buffer fix, the log lines, `ksim_server --nav-image map|read|off`.
+   Tests: new `ksim_nav_image_start` (a forced small zone set: the first start writes the image and the second uses it, with equal
+   per-zone mesh digests; a changed zone key is loaded as an edit; a plan with a stood building and a town version gives
+   `ksim_nav_load_plan`'s digests; a damaged image falls back and is rewritten), plus `ksim_nav_manifest`, `ksim_nav_load_plan`,
+   `ksim_server_early_listen`, `ksim_native_cache`. Named so the nav fence does not disable it, or exempted.
+   Done when three warm `ksim_server --scenario newgame --nav-cold-bake no` starts on the shared cache (heavy lane) show the resident
+   load under 1.5 s on dev and the same state hash at a fixed tick as a `--nav-image off` start; the report gives exec -> listening,
+   RSS (anonymous and file) and the route benchmark, mapped against read.
+6. **The bake's build round.** `ksim_navcache_bake` writes the image after the manifest; the shared prune script's note and the free
+   space check; RUNBOOK and the NAVCHECK steps say the image is part of a recipe bake; this doc folds into NAVMESH_CACHE.md. Built (kenshi-k16.7.630): "Item 6 as built".
+   Tests: `ksim_world_fill` or the bake tool's own small-tree test: a baked tree holds an image that a start accepts with no rewrite.
+   Done when the next recipe bake's shared tree serves a fast first start on dev and on the desktop.
+7. **Follow-up: route sets after an edit.** `RouteSets` relabels a window round the changed tiles instead of rebuilding 12 M labels,
+   the way the clearance components already do (kenshi-k16.7.203). Test: the partition after a `replaceTiles` equals a full rebuild
+   (the pattern of `knav_components_incremental`). Done when a save load's edits and a runtime rebake cost no 1.1 s rebuild.
+   Built (kenshi-k16.7.631): `PolyComponents::update`, called by `RouteSets::build`; test `knav_route_sets_incremental`. More than 1024 changed slots (a zone swap touches
+   about 650: the freed and the new slots) or an old set that the window really cut fall back to the whole build. An old set whose portals fall in several window
+   classes is joined round the window by a bounded best-first flood over the unchanged outside (kenshi-k16.7.638: 6 M polygon budget per update, flood
+   per class towards the other classes' portal tiles); only a set the floods cannot join falls back. Off-mesh tiles take the update too. Labels stay unique per set
+   but are no longer dense after an update (a merged label is left empty; `sizes` keeps its entry at 0). No image carries such gaps: `writeImage` runs only on a classic load, on the plain base before the plan's edits and any door paint, and the bake tool's build round writes from a fresh navigator (kenshi-k16.7.635).
+   Measured (kenshi-k16.7.637, `ksim_nav_image_probe --edit`, whole world, mapped start 0.67 s, route sets restored, shared tree recipe 174, two runs):
+   `replaceTiles` of one whole zone (324 tiles) 0.5-1.7 ms on the mapped mesh (the bake is not in it). The first `routeFrom` after it takes 1.95-2.0 s with
+   `fallbacks` +1: a zone's 324 slots exceed the 64-slot window limit, so a whole-zone rebake always takes the full build. `standBuilding` (Storm House,
+   gather + inline bake + replace) 3.3-3.4 s, then the first `routeFrom` 14-16 ms with `updates` +1 (window update; the second route 0.01 ms). The same
+   first route with the full rebuild (a fresh `RouteSets::build` on the edited mesh) 2.0-2.65 s. So a stand costs its bake, not a sets rebuild; a
+   whole-zone replace cost about 2 s on the next route.
+   After kenshi-k16.7.638 (same probe, same tree): the first `routeFrom` after the zone replace 73-186 ms (three runs, shared box) with `updates` +1, `fallbacks` +0 (breadth-first flood
+   instead: 0.5-1.0 s, 2.3 M polygons: the zone is a chokepoint of the main set, the detour round it is long); the probe's `partition_equals_whole` is 1.
+
+Items 1-5 give the newgame figure in the third column of the projection; 6 makes it hold after every bake; 7 is for saves.
+
+### Item 4 as built (kenshi-k16.7.629, 2026-12-11)
+
+`knav/nav_image.hpp`, `src/knav/nav_image.cpp`, `NavMesh::fromImage` / `restoreImage`, test `knav_nav_image`. Deviations from the text above:
+
+- D1. TILE record is 32 bytes, all u32 (the data offset counts 8-byte units); PRMS is 112 bytes.
+- D2. The container stamp is a constant. The identity fields (19 u64: recipe, world key, the Detour pin, the struct sizes, the polyref split,
+  the section list, `kNavImageVersion`, ...) sit in STMP and are compared one by one on open; a mismatch names the field. 8 body counts follow.
+- D3. DATA is written from gathered pieces (`kutil::ImageFile::SectionData::pieces`): no staging copy of the 2 GB of tiles.
+- D4. `tileLogs_` gets no version-2 node for a bulk-loaded tile any more. `BakedTile::version` (owned) and the TILE record's version (image)
+  carry it; `tileVersion` still reads 2 for an untouched tile and a log's first step starts from the version before it.
+- D5. A mesh over an image treats bulk mode as incremental (`deferred = bulk_ && image_ == nullptr`): the image's links are final.
+- D6. `shareTileData(true)` is the caller's, as the navigator does after a classic load; `fromImage` does not set it.
+- D7. `tiles()` throws on an image mesh (use `tileView` / `forEachTile`); `prune` / `pruneFrom` throw too. `tileCount` = owned + live image tiles.
+- D8. The writer refuses a mesh whose Detour slots are not dense from 0, or with door paint applied; it needs the image size plus 512 MiB free.
+- Free list after `restoreTiles`: the untouched slots ascending, which is what a dense classic load leaves. After removals a classic mesh's
+  list order differs; nothing reads it as state (the writer demands dense slots, edits take any free slot), and the edit-sequence test leaves
+  both meshes equal. Nothing depends on it.
+- Whole world on dev (shared cache, `ksim_nav_image_probe`, heavy lane): 1,297,104 tiles, 12.19 M polygons; image 2,232,090,624 bytes (2.08 GiB);
+  write 7.1 s; restore (open copy-on-write, `fromImage`, `restoreRouteSets`) 0.67 s against the classic load's 16.2 s; `verifyDigest` 0.19 s with the file cached.
+- No recipe or save bump. Open questions: none new (defaults taken).
+
+### Item 5 as built (kenshi-k16.7.622, 2026-12-11)
+
+`MeshNavigator::makeResident` restores the image; `ksim_server --nav-image map|read|off` (default map); test `ksim_nav_image_start`. Deviations:
+
+- D1. The image is tried only for the whole world (or a zone set the test hook `NativeCacheOptions::imageAnyZones` forces), with a trusted manifest, no stood
+  building, planned building or town version yet, and `--nav-image` not `off`. Looked up in the private tree, then the shared tree; written only to the private one,
+  after a classic load that found none (`writeImage`, synchronous).
+- D2. Zone records: state bit 0 = read from the cache, bit 1 = no decision (a zone with no tiles); `a` = tiles our bake supplied. Zones whose key moved (at most 64)
+  load as edits through `replaceTiles`; more than that refuses the image. The `rebaked` tile lists stay empty on an image start.
+- D3. A save's plan runs after the base (`planGameNow(plan, afterBase=true)`), its buildings and town versions as edits on the image; with no image it runs first, as before.
+- D4. The gatherer (data load, NavHash source, seeds) is lazy (`gatherer()`); the terrain opens eagerly. A restored start never builds the gatherer unless an edit or the
+  background check needs it.
+- D5. The server's open leaves the hub zones to `makeResident` (`NativeCacheOptions::deferInitial`) when an image file is there to use, because Detour restores only onto an
+  empty mesh. A start with no image keeps the old order. Consequence: one hub tile's stream version reads 5 on an image start and 6 on a classic one (the old order loads it
+  twice); the snapshots are otherwise equal.
+- D6. The digest check (`verifyImageInBackground`) runs on the recheck thread, on a second read-only mapping; a bad file is deleted and the next start rewrites it.
+- D7. `pruneCacheRoot` deletes `resident.knimg` from kept trees that are not in use. The shared prune script is item 6.
+- D8. The writer is synchronous (about 7 s on the whole world, not the low-priority fsync thread of "The build round"). Measured on dev: see the log.
+- No recipe or save bump. The image is derived and keyed.
+
+### Item 6 as built (kenshi-k16.7.630, 2026-12-12)
+
+- `ksim_navcache_bake [--jobs N] [--no-image] CACHEDIR` (whole-world run, job 0, no failed zone): after the manifest it calls `MeshNavigator::bakeImage(dataDir, cache, zones, log)`: a
+  fresh navigator over the tree with the manifest trusted, `makeResident(worldZones())`, which loads classically from the entries just baked and writes `resident.knimg` beside
+  `manifest.knm` (the one `writeImage` of a start; the write needs the image size plus 512 MiB free, else it skips and the bake reports `[image]` and exits 1). An image already in the tree
+  that the manifest accepts is kept (a second run rewrites nothing). A partial-range run writes neither manifest nor image. Log lines are prefixed `[image]`.
+- Test: `ksim_nav_image_start` step 1b (a small zone set, the keys computed): the build round on an empty tree writes the image, a start accepts it with no rewrite and no zone entry read,
+  a second build round keeps it. The whole-world figures (about 15 s, 3.5 GB RSS on top of the bake) are the next recipe bake's to report.
+- D1. `bakeImage` is a static of `MeshNavigator` (the tool and the test share it) and takes the data dir as an argument; the library has no `KENSHI_DATA`.
+- D2. The shared prune script (`tools/navcache_shared_prune.sh`) needs no new rule: a tree is deleted whole (its image with it). Its header now says each kept tree is 2.1 GB larger; the
+  free-space check is the writer's own (the image size plus 512 MiB) and the bake logs it. No separate host check was added.
+- Open questions: none new (defaults taken: written by default, `--no-image` to skip; a failed image write fails the bake's exit code, the tree stays usable and a later start writes its own).
+
+### Log
+
+- 2026-12-11, kenshi-k16.7.622: item 5. Whole world, dev, shared cache of recipe 174, `ksim_server --scenario newgame --nav-cold-bake no`: classic start (writes the
+  image, 2.13 GB, 6-8 s) 17-25 s exec to listening; mapped start 4.1-4.9 s; `--nav-image off` 14-25 s. Restore of 1,297,104 tiles / 12.2 M polygons 0.49-0.58 s warm
+  (3.3 s once, right after the write, with the page cache cold); digest check 0.7 s in the background. Resident RSS after 8 s: classic 3.1 GB anonymous + 0.7 GB file;
+  mapped 0.9 GB anonymous + 2.9 GB file (the tiles are file pages now). A 600-tick dump on seed 7 is identical between `--nav-image off` and the writing start; the mapped start differs
+  in one line (D5). Route benchmark (`ksim_nav_image_probe`, 2,744 `findPath` queries over the world): classic 0.127 s, mapped 0.128 s, read 0.127 s, the same 2,744 routes and total length 1,541,942.2 on each: mapping costs nothing on queries.
+
+### Other findings on the startup path
+
+Not part of the image; each is unmeasured unless it says otherwise.
+
+- **`openNativeData` runs before listening on every start** (2.3 s) although a start with a trusted manifest reads nothing from it
+  until the recheck thread or a plan needs it. Folded into item 5 for the image path; the same laziness would help today's classic
+  path only a little (the recheck starts right after).
+- **A `replaceTiles` outside a bulk load walks the whole mesh:** a sort of 1.3 M tiles, `countPolys` (a Detour lookup per tile) and a
+  full `indexDoors`. On the resident world that is every runtime rebake, recheck swap and town swap. Expected 0.1-0.3 s on the tick.
+  Verify: time `standBuildings` for one building on the whole-world mesh. Item 3 removes it.
+- **`RouteSets` rebuilds all labels after any tile change** (`build` runs on the next `of()` when the geometry revision moved): the
+  profile's 1.1 s, on the tick, at the first route after any runtime rebake. Verify with the same run: time the first `routeFrom`
+  after the stand. Item 7.
+- **`tileLogs_` is 89 MB of map nodes** only because every loaded tile gets a version step. Item 3.
+- **The profile's finish phase passes 453 MB through `read()`** (its sampler table), which is the size of the whole cache tree. The
+  report does not say what reads it. If something reads every zone entry again after the load, it is waste now and would defeat the
+  image's cold-disk gain. Verify: `strace -c -e read` or the sampler on the finish phase, by file.
+- **`dtNavMesh::init` zeroes a 218 MB tile table** on every start (2^21 slots for 1.3 M tiles): 0.05-0.1 s. Left alone.

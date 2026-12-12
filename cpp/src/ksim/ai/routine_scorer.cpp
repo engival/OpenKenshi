@@ -44,7 +44,6 @@ namespace ksim {
 namespace {
 
 // How close to a turret's post the member stands to mount it (task ds/turret S3; the walk's arrival is within a few units, UNSURE).
-constexpr double kWorkReach = 250.0; // the Work pick of the goals whose finder is not decoded yet (214 / 221: the 250 u reach)
 constexpr double kMountReach = 12.0;
 // How often stepRoutines looks at the due members. A member's own cadence is Routine::nextScore (kScoreIntervalTicks).
 constexpr std::uint64_t kLookTicks = 5;
@@ -108,7 +107,6 @@ bool implemented(std::uint16_t task) noexcept
 	case routines::task::TurretOnBuilding: // 222, the 234 player-job resolver body
 	case routines::task::PretendLabour:
 	case routines::task::PretendLabourPretend:
-	case routines::task::PretendToOperate:
 	case routines::task::GoHomeToBed:
 	case routines::task::GoHomeToBedSecure:
 	case routines::task::GetOutOfBedEmergency: // 208 (dt24_208 / s63): the Urgent wake, an instant act
@@ -1778,30 +1776,16 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 		}
 		case routines::task::PretendLabour:
 		case routines::task::PretendLabourPretend:
-		case routines::task::PretendToOperate:
 			found = findSite(candidate.task, homeKey, routines::SiteKind::Work, e);
 			break;
 		case routines::task::RelaxInTownPackage:
 		{
-			// 214's goal state is IS_WORKING (dt24_emptymachine_source section 3): where the member's home stands by a producer whose
-			// chain plans (92 in front of 87 when the output is full, else 87), the package goal works it - the handover below hands
-			// the pull to the world-task executor, or orders the Use that takes the operator slot. The plan is asked first, so a home
-			// with no machine (the bar squads') goes on to the T3d relax at the squad's table, which is what the live TQ24 capture kept
-			// the Hub's patrons on: their packages list 214 and no work goal, and 214 is the goal they sit under.
-			// The registry's precondition is atATown (dt24_214 section 1): outside a town circle the row has no plan at all.
+			// 214 has no finder (rwh.320, dt24_214): the resolver 140998d10 hands back the AI package's target object, no building search,
+			// no reach, no function mask. The package target our data path has is the platoon's home town (as 36's, TOWN_LIFE_SLICE 5.31):
+			// the member stands at the squad's table (T3d, the live TQ24 capture kept the Hub's patrons on 214 there) and otherwise at a
+			// spot of its home town. The registry's precondition is atATown (dt24_214 section 1): outside a town circle the row has no plan.
 			if (!inTownCircle(f))
 				break;
-			Eval work;
-			if (findSite(candidate.task, homeKey, routines::SiteKind::Work, work)
-				&& !planWorkChain(id, candidate.task, work.site.object).steps.empty())
-			{
-				e.site = work.site;
-				e.x = work.x;
-				e.z = work.z;
-				e.y = work.y;
-				found = true;
-				break;
-			}
 			// The squad's table (5.17): one per squad, shared by every member, claimed from the global book.
 			const BarTable table = haveSquadRoutine && townId != 0 ? claimBarTable(squad, townEntity, routineSquad.barTable) : BarTable{};
 			found = table.ok;
@@ -1910,6 +1894,16 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 				{
 					e.faceX = table.x;
 					e.faceZ = table.z;
+				}
+			} else if (townId != 0 && townEntity.is_valid()) {
+				if (const state::TownState* town = townEntity.get<state::TownState>())
+				{
+					const towncircle::Circle circle = towncircle::of(*gameData_, *town);
+					const worldres::PatrolSpot spot = worldres::patrolSpot36(f.x, f.z, true, circle.x, circle.z, circle.radius, patrolAngle, patrolRadius);
+					e.x = spot.x;
+					e.z = spot.z;
+					e.spot = true;
+					found = true;
 				}
 			}
 			break;
@@ -2866,12 +2860,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 		if (started)
 		{
 			f.clearRoute();
-			setRoute(f, std::move(points), navigation_.get(), body(f));
-			++f.routeVersion;
-			f.routeSeq = 0;
-			f.routeChase = false;
-			f.routeApproach = approach;
-			f.routeTries = 0;
+			installRoute(f, std::move(points), navigation_.get(), body(f), {.approach = approach});
 			mirrorFighter(id);
 		} else if (!here && (best->site.kind != routines::SiteKind::None || best->doorStep || best->spot) && !best->candidate.fallback)
 		{
@@ -2919,9 +2908,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 	// and is not working gets the Use order that makes the member an operator (87 OPERATE_MACHINERY - stepProducers keeps only a
 	// holder of it). A site with no materialised machine stays the pretend stand (221), as does the automatic producer, which
 	// takes no operator. The hold lasts until the machine fills or the pull ends; UNSURE: the exe re-plans on its own update.
-	// 214 RELAX_IN_TOWN_PACKAGE carries the same goal state (IS_WORKING), so its routine works the site the same way; the relax at
-	// the table is what its case picked instead when no chain planned.
-	if (!placement && (goal == routines::task::PretendLabour || goal == routines::task::RelaxInTownPackage) && best->site.kind == routines::SiteKind::Work && !f.walking() && !f.asleep
+	if (!placement && goal == routines::task::PretendLabour && best->site.kind == routines::SiteKind::Work && !f.walking() && !f.asleep
 		&& !f.dead && !f.unconscious && !f.down && std::hypot(f.x - toX, f.z - toZ) <= kReach)
 	{
 		const goap::Plan plan = planWorkChain(id, goal, best->site.object);
@@ -3967,22 +3954,15 @@ std::optional<Simulation::SiteChoice> Simulation::pickSite(const state::Routine&
 	};
 	if (kind == routines::SiteKind::Work)
 	{
-		// The 189 / 190 finder (214 / 221 keep the 250 u reach: their finders are not decoded) is BuildingFinder_SpecialFunction over the town neighbourhood (rwh.230 section 3; 1408cadb0): the zone cells
+		// The 189 / 190 finder (214 has none, rwh.320: its destination is the package target; 221 is a task on the part 43 / 190 / 189 picked) is BuildingFinder_SpecialFunction over the town neighbourhood (rwh.230 section 3; 1408cadb0): the zone cells
 		// within +-1 of the character (1409fc450), the part-map prefilter and the accept both by the function mask 0x41a, the permission test
 		// (own / allied owner, or a slave) and the claim test (offer). A factionless mine reads function 27, outside the mask (getFunctionId).
 		// OURS: a producer is its own part (it has no layout parts yet); the +0x38 town filter and the player-town / slave gate wait on a
 		// producer -> town map (the cell window stands in for it).
-		const bool finderGoal = goal == routines::task::PretendLabour || goal == routines::task::PretendLabourPretend;
 		const state::Fighter* who = combat_ != nullptr ? combat_->find(id) : nullptr;
 		const kworld::ZoneCell around = kworld::zoneCellOf(who != nullptr ? who->x : anchorX, who != nullptr ? who->z : anchorZ);
 		for (const ProducerSite& producer : world_.producerSites())
 		{
-			if (!finderGoal)
-			{
-				if (std::hypot(producer.x - anchorX, producer.z - anchorZ) <= kWorkReach)
-					offer({routines::SiteKind::Work, producer.id, 0}, producer.x, producer.z, producer.y);
-				continue;
-			}
 			const kworld::ZoneCell cell = kworld::zoneCellOf(producer.x, producer.z);
 			if (std::abs(cell.x - around.x) > 1 || std::abs(cell.z - around.z) > 1)
 				continue;

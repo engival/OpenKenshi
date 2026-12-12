@@ -27,6 +27,15 @@ void RouteSets::build(const NavMesh& mesh)
 {
 	if (sets_ && revision_ == mesh.geometryRevision())
 		return;
+	// A few swapped tiles (a rebake, a recheck swap, a save load's edits) relabel a window round them; anything else builds whole (kenshi-k16.7.631).
+	if (sets_ && sets_->update(sizes_))
+	{
+		revision_ = mesh.geometryRevision();
+		++updates_;
+		return;
+	}
+	if (sets_)
+		++fallbacks_;
 	// Doors count as ground: a locked gate is the door check's business, not a reason to seat a walker elsewhere.
 	sets_.emplace(mesh, static_cast<std::uint16_t>(0xffff));
 	revision_ = mesh.geometryRevision();

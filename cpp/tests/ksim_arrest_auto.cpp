@@ -332,24 +332,9 @@ void autoArrest(Game& game)
 	{
 		game.tick(20);
 		ordered = ordered || sim.arrestOrderCount() != 0;
-		// The melee's own KO is the brief collapse timer (~3 s). A real KO from that damage lasts tens of seconds (medical model), so the scene stretches it.
-		// And the guard who holds the arrest order lifts only a body within its reach (the order has no walk of its own: whoever downed the victim stands
-		// beside it; a victim another guard downed 57 u away is never fetched, and what the original does then is kenshi-rwh.124 / kenshi-k16.6.187). So the
-		// body lies down beside the order holder.
+		// The melee's own KO is the brief collapse timer (~3 s); the scene stretches it. The order holder fetches the body itself (the plan's move step, rwh.127).
 		if (me->unconscious && !knockedOut)
-		{
 			me->koTimer = std::max(me->koTimer, 90.0);
-			for (const CombatArena::Member& m : sim.combat()->members())
-				if (sim.arrestOrdered(m.id))
-				{
-					const state::Fighter* holder = sim.combat()->find(m.id);
-					me->x = holder->x + 2.0;
-					me->y = holder->y;
-					me->z = holder->z;
-					me->clearRoute();
-					break;
-				}
-		}
 		knockedOut = knockedOut || me->unconscious;
 	}
 	test::require(spotted(logFrom) >= 1, "EV_BOUNTY_SPOTTED did not pick a law dialogue");

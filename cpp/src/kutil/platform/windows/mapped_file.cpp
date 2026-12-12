@@ -21,9 +21,10 @@ std::string winError(DWORD code)
 
 } // namespace
 
-bool MappedFile::open(const std::string& path, std::string& err)
+bool MappedFile::open(const std::string& path, std::string& err, Mode mode)
 {
 	close();
+	const bool cow = mode == Mode::CopyOnWrite;
 	// u8path: the narrow path is UTF-8 everywhere in the project
 	const std::filesystem::path wide = std::filesystem::u8path(path);
 	const HANDLE file = CreateFileW(wide.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -45,7 +46,7 @@ bool MappedFile::open(const std::string& path, std::string& err)
 		CloseHandle(file);
 		return false;
 	}
-	const HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+	const HANDLE mapping = CreateFileMappingW(file, nullptr, cow ? PAGE_WRITECOPY : PAGE_READONLY, 0, 0, nullptr);
 	const DWORD mapError = GetLastError();
 	CloseHandle(file); // the mapping object keeps the file open
 	if (mapping == nullptr)
@@ -53,7 +54,7 @@ bool MappedFile::open(const std::string& path, std::string& err)
 		err = "cannot mmap " + path + ": " + winError(mapError);
 		return false;
 	}
-	void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+	void* view = MapViewOfFile(mapping, cow ? FILE_MAP_COPY : FILE_MAP_READ, 0, 0, 0);
 	if (view == nullptr)
 	{
 		err = "cannot mmap " + path + ": " + winError(GetLastError());
@@ -63,6 +64,7 @@ bool MappedFile::open(const std::string& path, std::string& err)
 	data_ = view;
 	size_ = static_cast<std::size_t>(size.QuadPart);
 	handle_ = mapping;
+	writable_ = cow;
 	return true;
 }
 

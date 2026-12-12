@@ -1315,10 +1315,7 @@ void Simulation::beginInteract(std::uint64_t id, std::uint64_t target, std::uint
 	f->clearRoute();
 	if (!route.empty())
 	{
-		setRoute(*f, std::move(route), navigation_.get(), body(*f));
-		++f->routeVersion;
-		f->routeSeq = seq;
-		f->routeApproach = approach;
+		installRoute(*f, std::move(route), navigation_.get(), body(*f), {.seq = seq, .approach = approach, .resetTries = false});
 	}
 	if (routeTrace_ && f->playerControlled)
 	{
@@ -1422,13 +1419,8 @@ void Simulation::stepOrderQueues()
 			for (std::size_t k = 0; k < route.points.size(); ++k)
 				points.push_back({route.points[k].x, route.heights[k], route.points[k].z});
 			fighter.clearRoute();
-			setRoute(fighter, std::move(points), navigation_.get(), body(fighter));
-			++fighter.routeVersion;
-			fighter.routeSeq = next.seq;
-			fighter.routeSource = state::Fighter::PlanSource::Order; // a queued move order, as the replacing one (simulation.cpp)
-			fighter.routeChase = false;
-			fighter.routeApproach = route.approach;
-			fighter.routeTries = 0;
+			installRoute(fighter, std::move(points), navigation_.get(), body(fighter), {.seq = next.seq, .approach = route.approach,
+				.source = state::Fighter::PlanSource::Order}); // a queued move order, as the replacing one (simulation.cpp)
 			fighter.drive = state::DriveMode::Stop;
 			fighter.driveStrafe = 0;
 			fighter.orderTarget = 0;

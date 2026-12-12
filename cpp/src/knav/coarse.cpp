@@ -116,7 +116,7 @@ public:
 			throw kworld::Error("dtNavMesh::init failed");
 		for (int slot = 0; slot < kSlots; ++slot)
 		{
-			const BakedTile* tile = mesh.tile(id.x * kClusterTiles + slot % kClusterTiles,
+			const auto tile = mesh.tileView(id.x * kClusterTiles + slot % kClusterTiles,
 				id.z * kClusterTiles + slot / kClusterTiles);
 			if (!tile)
 				continue;
@@ -131,7 +131,7 @@ public:
 		findNodes();
 		for (int slot = 0; slot < kSlots; ++slot)
 		{
-			const BakedTile* tile = mesh.tile(id.x * kClusterTiles + slot % kClusterTiles,
+			const auto tile = mesh.tileView(id.x * kClusterTiles + slot % kClusterTiles,
 				id.z * kClusterTiles + slot / kClusterTiles);
 			if (!tile)
 				continue;
@@ -342,7 +342,7 @@ std::optional<Cluster> computeCluster(const NavMesh& mesh, ClusterId id, const T
 {
 	bool any = false;
 	for (int slot = 0; slot < kSlots; ++slot)
-		any = any || mesh.tile(id.x * kClusterTiles + slot % kClusterTiles, id.z * kClusterTiles + slot / kClusterTiles);
+		any = any || mesh.tileView(id.x * kClusterTiles + slot % kClusterTiles, id.z * kClusterTiles + slot / kClusterTiles);
 	if (!any)
 		return std::nullopt;
 

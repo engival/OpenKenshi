@@ -339,7 +339,6 @@ inline constexpr std::uint16_t SitAround = 275; // SIT_AROUND
 inline constexpr std::uint16_t LockAllMyCages = 195;
 inline constexpr std::uint16_t LockDoorsStayOutside = 197;
 inline constexpr std::uint16_t RelaxInTownPackage = 214; // "obey the AI package"
-inline constexpr std::uint16_t PretendToOperate = 221;
 inline constexpr std::uint16_t TurretOnBuilding = 222; // MAN_A_TURRET_ON_BUILDING: the 234 player-job resolver (dt24_turret_finder)
 inline constexpr std::uint16_t AssaultFortifications = 270; // ASSAULT_FORTIFICATIONS_PREFER_GATES (task raid-goals, dt24_270)
 inline constexpr std::uint16_t LiberatePrisoners = 276; // LIBERATE_ALL_THE_PRISONERS (task raid-goals, dt24_276)

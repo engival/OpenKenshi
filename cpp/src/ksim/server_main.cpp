@@ -277,7 +277,7 @@ std::vector<std::uint8_t> orderFrame(std::uint32_t seq, const std::string& line,
 int usage(std::ostream& err)
 {
 	err << "OpenKenshi server\nusage: OpenKenshi-server --listen HOST:PORT [--data DIR] [--sim-data DIR] [--scenario duel|duel_katana|duel_armour|squad|newgame [--start SID] [--stealth N]] [--seed N] [--no-world] [--follow-heading-fix [on|off]] [--shared-route on|off] [--fix-extra-attack-slots on|off] [--no-runaway-skills on|off]"
-		" [--run-without-clients] [--bake DIR [--regions RX0 RZ0 RX1 RZ1]] [--nav-cold-bake yes|no] [--bake-reference FILE] [--navmesh FILE | --navworld DIR] [--no-nav-cache] [--nav-bake background|blocking] [--nav-bake-world (no-op, kept)] [--nav-zones SET (dev)] [--bake-threads N|auto] [--nav-cache-gb G] [--bake-priority lowest|normal] [--sim-priority normal|raise] [--no-ai] [--ai-routes] [--debug-view] [--trace-member ID]... [--token-speeds on|off] [--squad-limit N]"
+		" [--run-without-clients] [--bake DIR [--regions RX0 RZ0 RX1 RZ1]] [--nav-cold-bake yes|no] [--bake-reference FILE] [--navmesh FILE | --navworld DIR] [--no-nav-cache] [--nav-bake background|blocking] [--nav-image map|read|off] [--nav-bake-world (no-op, kept)] [--nav-zones SET (dev)] [--bake-threads N|auto] [--nav-cache-gb G] [--bake-priority lowest|normal] [--sim-priority normal|raise] [--no-ai] [--ai-routes] [--debug-view] [--trace-member ID]... [--token-speeds on|off] [--squad-limit N]"
 		" [--dismemberment 0|1|2] [--dialogue 0|1] [--log-world-squads N] [--place-squad TEMPLATE X Z]... [--force-dialogue CHARACTER DIALOGUE] [--own-container ID]... [--money N] [--give-item ITEM [COUNT]]... [--record FILE] [--order-log FILE] [--mods FILE] [--save-dir DIR] [--crash-dir DIR] [--import-save SAVEDIR [--import-report PATH]] [--paused]"
 		" [--scenario-file PATH] [--load-save NAME | --menu (the default with no game option)] [--scenarios DIR] [--combat-retarget-hold SECONDS] [--turret-manning on|off] [--offscreen-medical on|off] [--offscreen-fights on|off] [--campaign-victory-ai on|off] [--npc-raids on|off] [--dialogue-pause hold|freeze]\n"
 		"       OpenKenshi-server --dump-snapshot FILE [--dump-bin FILE] [--dump-ticks N] [--dump-script FILE]"
@@ -496,6 +496,13 @@ int parseServerArgs(int argc, char** argv, ServerConfig& options)
 				options.navCache = false;
 			else if (arg == "--nav-bake-world")
 				options.navBakeWorld = true;
+			else if (arg == "--nav-image" && hasValue)
+			{
+				const std::string value = argv[++i];
+				if (value != "map" && value != "read" && value != "off")
+					throw std::runtime_error("--nav-image takes map, read or off");
+				options.navImage = value == "map" ? 0 : value == "read" ? 1 : 2;
+			}
 			else if (arg == "--nav-bake" && hasValue)
 			{
 				const std::string value = argv[++i];
@@ -983,6 +990,7 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 		}
 		const bool native = options.navworld.empty() && options.navmesh.empty();
 		NativeCacheOptions cacheOptions{ {}, options.navCache, context.dataHash };
+		cacheOptions.image = static_cast<NavImageMode>(options.navImage);
 		cacheOptions.bakeMode = options.navBakeBackground ? NavBakeMode::Background : NavBakeMode::Blocking;
 		cacheOptions.bakeThreads = options.bakeThreads;
 		cacheOptions.maxBytes = static_cast<std::uint64_t>(options.navCacheGb * (1ull << 30));
@@ -1008,6 +1016,7 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 			progress->set(ServerProgress::Phase::LoadingNavmesh, "loading the navmesh", 0, MeshNavigator::worldZones().size(), ServerProgress::kStepNavmeshLoad);
 			if (native && options.navZones.empty() && !ctestServer)
 				fillWorldBeforeStart(options, dataDir, context.gameData.get(), cacheOptions, *progress, stop, [&context]() { if (context.pump) context.pump(); }, err);
+			cacheOptions.deferInitial = native && cacheOptions.image != NavImageMode::Off && (!ctestServer || !options.navZones.empty());
 			const std::shared_ptr<MeshNavigator> mesh = (native ? MeshNavigator::openNative(dataDir, hubZones,
 				[&err](const std::string& line) { err << "ksim_server: " << line << "\n"; }, context.gameData.get(),
 				cacheOptions)
@@ -1049,7 +1058,7 @@ int runServer(const ServerConfig& options, std::atomic<bool>& stop)
 			sim.enableNavigation(mesh);
 			err << "ksim_server: navmesh " << (mesh->resident() ? "resident"
 				: mesh->streaming() ? "streaming" : "loaded") << (native ? ", shipped navtiles" : !options.navworld.empty() ? ", from " + options.navworld : "") << " ("
-				<< sim.navigation()->mesh().tiles().size() << " tiles, " << sim.navigation()->mesh().polyCount()
+				<< sim.navigation()->mesh().tileCount() << " tiles, " << sim.navigation()->mesh().polyCount()
 				<< " polys, stage " << lap() << " s, " << seconds() << " s since start)\n";
 			if (native)
 			{

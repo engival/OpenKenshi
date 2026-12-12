@@ -747,7 +747,7 @@ void Simulation::stepIntruders()
 	// The running take-outs: the goal's G4 chain drives them (task CH; dt24_223). 67 Running is the walk, 68 LIFT_PERSON the lift
 	// (beginInteract / stepCarry), the 223 goal node pops, and 224 - planned once the body is in the arms - is the moveTo outside,
 	// whose arrival hook drops it (dt24_223 section 3).
-	const auto installRoute = [&](std::uint64_t id, state::Fighter& f, double tx, double ty, double tz, std::uint8_t mode = 0) -> bool
+	const auto installCarryRoute = [&](std::uint64_t id, state::Fighter& f, double tx, double ty, double tz, std::uint8_t mode = 0) -> bool
 	{
 		if (navigation_ != nullptr && pathRetries_.askedRecently(id, tx, tz, now, kSquadIntervalTicks))
 			return true; // asked this second already: the walker stands, no new search per tick
@@ -760,12 +760,7 @@ void Simulation::stepIntruders()
 		std::vector<state::RoutePoint> points;
 		for (std::size_t p = 0; p < route.points.size(); ++p)
 			points.push_back({route.points[p].x, p < route.heights.size() ? route.heights[p] : f.y, route.points[p].z});
-		setRoute(f, std::move(points), navigation_.get(), body(f));
-		++f.routeVersion;
-		f.routeSeq = 0;
-		f.routeChase = false;
-		f.routeApproach = route.approach;
-		f.routeTries = 0;
+		installRoute(f, std::move(points), navigation_.get(), body(f), {.approach = route.approach});
 		f.clearWhy = 0; // the Running step below reads the walk's own arrival from it
 		f.moveMode = mode; // NPC carriers walk (mode 0, bumped to mode 1 by the gait cap); 274 forces RUN (mode 2)
 		mirrorFighter(id);
@@ -881,7 +876,7 @@ void Simulation::stepIntruders()
 						take.dropX = spot->x;
 						take.dropY = spot->y;
 						take.dropZ = spot->z;
-						routed = installRoute(id, f, take.dropX, take.dropY, take.dropZ, 2);
+						routed = installCarryRoute(id, f, take.dropX, take.dropY, take.dropZ, 2);
 					}
 				} else {
 					const state::Door* door = nullptr;
@@ -915,7 +910,7 @@ void Simulation::stepIntruders()
 							take.dropX = spot->x;
 							take.dropY = spot->y;
 							take.dropZ = spot->z;
-							routed = installRoute(id, f, take.dropX, take.dropY, take.dropZ);
+							routed = installCarryRoute(id, f, take.dropX, take.dropY, take.dropZ);
 						}
 					}
 				}
@@ -977,7 +972,7 @@ void Simulation::stepIntruders()
 				}
 				// 274's way out runs (mode 2); the walk to the body and 224's way out walk (mode 0).
 				const std::uint8_t mode = !take.plan.empty() && take.plan.back() == routines::task::TakeIntruderOutsideTown ? 2 : 0;
-				if (!f.walking() && !installRoute(id, f, tx, take.dropSet ? take.dropY : body->y, tz, mode))
+				if (!f.walking() && !installCarryRoute(id, f, tx, take.dropSet ? take.dropY : body->y, tz, mode))
 					stuck = true; // no way there: the caps end it (never a terminal state)
 				break;
 			}
@@ -1092,7 +1087,7 @@ void Simulation::stepIntruders()
 		if (step < chain.steps.size() && chain.steps[step].task == goap::kRunning)
 		{
 			const state::Fighter* body = combat_->find(victim);
-			if (body == nullptr || !installRoute(members[i].id, resident, body->x, body->y, body->z))
+			if (body == nullptr || !installCarryRoute(members[i].id, resident, body->x, body->y, body->z))
 				continue; // no way to the body: left for a later second
 			++step;
 		}
@@ -1274,12 +1269,7 @@ void Simulation::stepSlaveTrade()
 		std::vector<state::RoutePoint> points;
 		for (std::size_t p = 0; p < route.points.size(); ++p)
 			points.push_back({route.points[p].x, p < route.heights.size() ? route.heights[p] : f.y, route.points[p].z});
-		setRoute(f, std::move(points), navigation_.get(), body(f));
-		++f.routeVersion;
-		f.routeSeq = 0; // the AI's own route
-		f.routeChase = false;
-		f.routeApproach = route.approach;
-		f.routeTries = 0;
+		installRoute(f, std::move(points), navigation_.get(), body(f), {.approach = route.approach}); // seq 0: the AI's own route
 		mirrorFighter(id);
 		return false;
 	};
@@ -1880,13 +1870,7 @@ void Simulation::stepCorpsePot()
 			? state::Fighter::PlanSource::Plan : f.routeSource;
 		if (navigation_ == nullptr)
 		{
-			setRoute(f, {{f.x, f.y, f.z}, {tx, f.y, tz}}, nullptr);
-			++f.routeVersion;
-			f.routeSeq = 0;
-			f.routeChase = false;
-			f.routeApproach = false;
-			f.routeSource = source;
-			f.routeTries = 0;
+			installRoute(f, {{f.x, f.y, f.z}, {tx, f.y, tz}}, nullptr, {}, {.source = source});
 			mirrorFighter(id);
 			return;
 		}
@@ -1896,13 +1880,7 @@ void Simulation::stepCorpsePot()
 		std::vector<state::RoutePoint> points;
 		for (std::size_t p = 0; p < route.points.size(); ++p)
 			points.push_back({route.points[p].x, p < route.heights.size() ? route.heights[p] : f.y, route.points[p].z});
-		setRoute(f, std::move(points), navigation_.get(), body(f));
-		++f.routeVersion;
-		f.routeSeq = 0; // the AI's own route
-		f.routeChase = false;
-		f.routeApproach = route.approach;
-		f.routeSource = source;
-		f.routeTries = 0;
+		installRoute(f, std::move(points), navigation_.get(), body(f), {.approach = route.approach, .source = source}); // seq 0: the AI's own route
 		mirrorFighter(id);
 	};
 	// A world squad's 137 (the selector's, no SquadRoutine) ends by removing the Routine, like every selector goal; a resident keeps

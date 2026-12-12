@@ -1,10 +1,11 @@
-# kenshi-01b4 (rwh.311): container_body, the Carrier selected, the Sleeper KO'd on the floor. The Hub bar's bed (id as in things/) reads Sleep in Bed before the lift; the Carrier
+# kenshi-01b4 (rwh.311): container_body, the Carrier selected, the Sleeper KO'd on the floor. The Hub bar's bed (`@thing:bed:~-50619,-1249@`) reads Sleep in Bed before the lift; the Carrier
 # lifts the Sleeper (right click on the body, order 60 action 8) and, once it carries, the same bed reads Put in Bed (right click and Shift queue send order 60 action 9, the
 # sim's carried put-in).
-100 select id=@Carrier@
-110 hints thing 6285449610646571553
+100 select id=@char:Carrier@
+105 echo bed=@thing:bed:~-50619,-1249@
+110 hints thing @thing:bed:~-50619,-1249@
 120 charclick right Sleeper
-600 hints thing 6285449610646571553
-620 thingclick right 6285449610646571553
-630 thingclick shift right 6285449610646571553
+600 hints thing @thing:bed:~-50619,-1249@
+620 thingclick right @thing:bed:~-50619,-1249@
+630 thingclick shift right @thing:bed:~-50619,-1249@
 700 quit

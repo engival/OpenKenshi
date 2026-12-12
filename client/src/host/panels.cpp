@@ -621,7 +621,7 @@ namespace
 		it.tip.count = e.count;
 		const std::string gradeInk = q.grade >= 5 ? "ItemArtifact" : "ItemGrade" + std::to_string(std::max(q.grade, 0));
 		if (!q.grade_word.empty()) { it.tip.tags.push_back({ "[" + q.grade_word + " Grade]", gradeInk }); }
-		if (e.steal != 255) { it.tip.tags.push_back({ "Steal chance " + std::to_string((unsigned)e.steal) + "%", e.steal >= 50 ? "TipGood" : "TipBad" }); }	// ITEM_GRID steal tail: a foreign container's item for the take session's actor
+		if (e.steal != 255) { it.tip.tags.push_back({ "Stealing chance: " + std::to_string((unsigned)e.steal) + "%", e.steal >= 50 ? "TipGood" : "TipBad" }); }	// ITEM_GRID steal tail: a foreign container's item for the take session's actor
 		if (trade.valid && trade.buybackCount > 0) { it.tip.tags.push_back({ trade.buybackCount > 1 ? "Buyback (" + std::to_string(trade.buybackCount) + ")" : std::string("Buyback"), "TipBad" }); }
 		if (info && info->armourClass >= 0 && !info->coverage.empty())
 		{

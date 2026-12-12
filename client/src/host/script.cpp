@@ -290,8 +290,86 @@ void stall_point(int at)
 	std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(ms));
 }
 
-void exec_cmd(const Cmd& c)
+// Run-time id tokens (kenshi-k16.2.581): `@char:NAME[#k]@` is the wire id of the character named NAME, `@thing:NAME[#k]@` the id of the interactable named
+// NAME, substituted into every argument at the frame the line runs (the wire knows the names by then), so no op parser changes. NAME takes %20 for a space.
+// #k (1-based, in id order) picks among equal names. A character name must be unique or carry #k. A thing name that several share and carries no #k is the
+// one nearest the first selected player character (else the first player character). An unresolved token ends the run: `script: unresolved @...@ at frame N`.
+static bool resolve_token(const std::string& kind, std::string name, uint64_t& out)
 {
+	size_t k = 0;
+	if (const size_t h = name.rfind('#'); h != std::string::npos && h + 1 < name.size() && name.find_first_not_of("0123456789", h + 1) == std::string::npos)
+	{
+		k = (size_t)std::strtoul(name.c_str() + h + 1, nullptr, 10);
+		name.resize(h);
+	}
+	for (size_t p; (p = name.find("%20")) != std::string::npos;) { name.replace(p, 3, " "); }
+	// `~X,Z`: nearest that point; a `door:` / `item:` / `container:` / `producer:` / `bed:` / `machine:` prefix filters a thing by kind (doors have no name: `@thing:door:@`)
+	bool haveAt = false;
+	double ax = 0, az = 0;
+	if (const size_t t = name.rfind('~'); t != std::string::npos && std::sscanf(name.c_str() + t + 1, "%lf,%lf", &ax, &az) == 2) { haveAt = true; name.resize(t); }
+	int wantKind = -1;
+	if (kind == "thing")
+	{
+		static const std::pair<const char*, int> kinds[] = { { "door:", 1 }, { "item:", 2 }, { "container:", 3 }, { "producer:", 4 }, { "bed:", 5 }, { "machine:", 12 } };
+		for (const auto& [pre, kd] : kinds) { if (name.starts_with(pre)) { wantKind = kd; name.erase(0, strlen(pre)); break; } }
+	}
+	struct Hit { uint64_t id; double x, z; };
+	std::vector<Hit> hits;
+	if (kind == "char")
+	{
+		for (const auto& [id, ch] : app.sim.decoder().chars)
+		{
+			if (app.sim.decoder().str(ch.look.name) != name) { continue; }
+			double at[3] = {}; float hull[3];
+			app.sim.placed(id, at, hull);
+			hits.push_back({ id, at[0], at[2] });
+		}
+	}
+	else if (kind == "thing")
+	{
+		for (const auto& [id, th] : app.sim.things()) { if ((wantKind < 0 || th.kind == wantKind) && (name.empty() ? wantKind >= 0 : app.sim.nameOf(th.record, app.chars) == name)) { hits.push_back({ id, th.pos[0], th.pos[2] }); } }
+	}
+	else { return false; }
+	std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.id < b.id; });
+	if (k) { if (k > hits.size()) { return false; } out = hits[k - 1].id; return true; }
+	if (hits.size() == 1 && !haveAt) { out = hits[0].id; return true; }
+	if (hits.empty() || kind == "char") { return false; }
+	double at[3] = {}; float hull[3];
+	uint64_t from = app.sim.selected().empty() ? 0 : app.sim.selected()[0];
+	if (haveAt) { at[0] = ax; at[2] = az; from = 1; }
+	else if (!from) { for (const auto& [id, ch] : app.sim.decoder().chars) { if (app.sim.isPlayer(id) && (!from || id < from)) { from = id; } } }
+	if (!from || (!haveAt && !app.sim.placed(from, at, hull))) { return false; }
+	const auto near = std::min_element(hits.begin(), hits.end(), [&](const Hit& a, const Hit& b) { return std::hypot(a.x - at[0], a.z - at[2]) < std::hypot(b.x - at[0], b.z - at[2]); });
+	out = near->id;
+	return true;
+}
+
+static Cmd resolve_tokens(const Cmd& c)
+{
+	Cmd r = c;
+	for (std::string& arg : r.args)
+	{
+		for (size_t b; (b = arg.find('@')) != std::string::npos;)
+		{
+			const size_t e = arg.find('@', b + 1);
+			const size_t colon = arg.find(':', b + 1);
+			uint64_t id = 0;
+			if (e == std::string::npos || colon == std::string::npos || colon > e || !resolve_token(arg.substr(b + 1, colon - b - 1), arg.substr(colon + 1, e - colon - 1), id))
+			{
+				fprintf(stderr, "script: unresolved %s at frame %d\n", arg.c_str() + b, c.frame);
+				fflush(stdout);
+				exit_now(2);
+			}
+			arg.replace(b, e - b + 1, std::to_string(id));
+		}
+	}
+	return r;
+}
+
+void exec_cmd(const Cmd& cRaw)
+{
+	const Cmd cResolved = resolve_tokens(cRaw);
+	const Cmd& c = cResolved;
 	// debug.overlap_scripted (review .101 C1): key, type and mouse down/up go through gInput like live input, drained at the next frame's start while the
 	// previous packet is drawn, so TSan sees the handlers beside a draw. Every other op keeps the gate.
 	const bool queued = logicthread::mode() == logicthread::Mode::kOverlap && logicthread::running()
@@ -1303,6 +1381,13 @@ void exec_cmd(const Cmd& c)
 		printf("creator: shown %d, member %d/%zu, name \"%s\", box \"%s\", box focused %d, panels: stats %d, inventory %d, options %d, build %d, help %d\n", app.creatorUi && app.creatorUi->shown() ? 1 : 0,
 			app.ngIndex + 1, app.ngMembers.size(), app.creator.name.c_str(), box ? box->text.c_str() : "", box && ui::focusedWidget() == box ? 1 : 0, app.stats && app.stats->shown() ? 1 : 0,
 			app.itemsShown ? 1 : 0, app.options && app.options->shown() ? 1 : 0, app.build && app.build->shown() ? 1 : 0, app.tutorials && app.tutorials->browserShown() ? 1 : 0);
+	}
+	else if (c.op == "echo")	// echo TEXT...: prints `script echo: TEXT` with the @char:..@ / @thing:..@ tokens resolved (a check script reads the run's ids from the log; kenshi-k16.2.581)
+	{
+		std::string text;
+		for (size_t i = 0; i < a.size(); i++) { text += (i ? " " : "") + a[i]; }
+		printf("script echo: %s\n", text.c_str());
+		fflush(stdout);
 	}
 	else if (c.op == "restmetric")	// the creator preview's rest pose (knees, pelvis) for the IK on / off check (dev/devhost.cpp, kenshi-k16.17.7.4)
 	{

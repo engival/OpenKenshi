@@ -91,7 +91,6 @@ constexpr double kWaitFarCap = 200.0;
 // rwh.116 section 5 (`1402af1e0`): the far flag of the combat steer is set above a gap of 90 (160 in Waiting) and cleared below 70, measured to the aim
 // point; the steer's speed accumulator (steer+0x12c = CharMovement+0x244) gains 15 u/s^2 per character, is never reset, and limits the direct steer's
 // speed. The body then follows it at the movement acceleration (rwh.116 section 2), not at 15.
-constexpr double kSteerFarOn = 90.0;
 constexpr double kSteerAccumulate = 15.0;
 constexpr double kSteerHoldSpeed = 55.0; // the accumulator's cap while the hold point (steer+0x50) is active
 // rwh.108 section 1 / 6 (the predictor FUN_1404354d0 and the gate FUN_1402ae0e0): the chase aims at pos + facing x speed x lead for a target that has run
@@ -205,6 +204,7 @@ constexpr double kOffPathRepath = 5.0;
 constexpr double kOffPathReach = 3.0;
 // The corridor walk (PATH_WALK.md 3b step 5): a position this close behind a portal's line counts as on it, passed (ours, not the exe's).
 constexpr double kOnPortalLine = 0.05;
+constexpr double kPortalSpanSlack = 1.5; // a portal is passed only within its own span, this far beyond either end (kenshi-k16.6.904)
 constexpr double kFirstPointDrop = 4.0; // a route's start this near the walker, with a clear way to the next point, is dropped (k16.8.8)
 constexpr double kArriveReach = 1.0; // a walk within this (xz) of its end has arrived (bq16_deadlocks.md Q2: 0.01 physics^2)
 constexpr double kFaceByVelocity = 4.0; // above this speed (u/s) the body faces the velocity, below it the way to the next corner (s70 section 3)
@@ -232,6 +232,8 @@ constexpr double kFollowGiveUpRadius = 60.0;
 // that has already hit it is answered at any range (a faction-mate archer's shot at 200 u notified the victim but
 // never flipped it: that attacker was no enemy, not a miss).
 constexpr double kSelfDefenceRange = 150.0;
+// Cond 39 isAggressionTowardsMe (rwh.426): a hostile in the threat list within 40 u (squared 1600); ours measures it in xz (centre()), the exe's 2D / 3D is open (kenshi-k16.6.905).
+constexpr double kAggressionRange = 40.0;
 // HOLD POSITION (rwh.148 3b; the tutorial string: "only attack any enemy that comes into close range"): a holder picks or keeps a target only
 // within kHoldRange (centre to centre) and lets go past kHoldKeep, so it never chases (an armed crossbow in reach keeps a farther one, rwh.179). OURS / UNSURE: the original's "close range" is not
 // measured; 40 u is about twice the melee ring (the circling band) so a swing's reach and a ring-mate count, and the 60 u keep stops a
@@ -1600,7 +1602,7 @@ struct CombatArena::Ctx
 		bool hand34, bool hand144, bool hand41, bool hand101, bool hand248, std::uint64_t hand288)
 	{
 		// 32 SELF_PRESERVATION is a goal like the others: the attacker is admitted (cond 39) and the goal's plan [13, 32] decides.
-		if (other.fighter.target == m.id)
+		if (other.fighter.target == m.id && centre(m.fighter, other.fighter) <= kAggressionRange)
 		{
 			const goap::Plan plan = combatPlan(m, routines::task::SelfPreservation, other.id);
 			if (plan.found())
@@ -4113,9 +4115,18 @@ struct CombatArena::Ctx
 					const state::RoutePortal& pt = f.portals[f.portalNext];
 					bool passed;
 					if (!pt.isPoint())
-						passed = pt.side(f.x, f.z) > -kOnPortalLine; // a walker sliding along the portal's own line (a zone border) never gets strictly across it
-					else
 					{
+						passed = pt.side(f.x, f.z) > -kOnPortalLine; // a walker sliding along the portal's own line (a zone border) never gets strictly across it
+						// The side test alone takes the line's extension past a wall vertex for the portal: a walker rounding a wall's end (a hairpin, two portals fanned
+						// round one vertex) was "past" a portal it had not crossed, aimed straight at the goal through the wall, was shoved back by the edge and
+						// re-planned for ever (kenshi-k16.6.904, a caravan boss). Beyond the portal's ends it is not through it.
+						if (passed)
+						{
+							const double width = std::hypot(pt.rx - pt.lx, pt.rz - pt.lz);
+							const double along = ((f.x - pt.lx) * (pt.rx - pt.lx) + (f.z - pt.lz) * (pt.rz - pt.lz)) / width;
+							passed = along >= -kPortalSpanSlack && along <= width + kPortalSpanSlack;
+						}
+					} else {
 						const state::RoutePoint& a = f.route[pt.point > 0 ? pt.point - 1 : 0];
 						// Or within a step (at least 1 u) of it: the aim would flip to behind the walker next tick, reverse the velocity through zero and stall it at the point (kenshi-e9s9.20).
 						passed = (f.x - pt.lx) * (pt.lx - a.x) + (f.z - pt.lz) * (pt.lz - a.z) >= 0.0 || std::hypot(f.x - pt.lx, f.z - pt.lz) < std::max(1.0, speed * dt);
@@ -4333,15 +4344,9 @@ struct CombatArena::Ctx
 		std::vector<state::RoutePoint> points;
 		for (std::size_t i = 0; i < again.points.size(); ++i)
 			points.push_back({again.points[i].x, again.heights[i], again.points[i].z});
-		setRoute(f, std::move(points), n, bodyOf(f));
-		f.offPath = 0.0;
-		++f.routeVersion;
-		f.restartWalkWindow();
-		f.clearWhy = why;
-		f.routeChase = chase;
-		f.routeApproach = approach;
-		if (chase)
-			f.routeSeq = 0; // the AI's own route
+		// A chase is the AI's own route (seq 0); any other re-plan keeps the order's seq and its tries count.
+		installRoute(f, std::move(points), n, bodyOf(f), {.seq = chase ? std::optional<std::uint32_t>(0) : std::nullopt, .chase = chase, .approach = approach,
+			.resetTries = false, .walkReset = true, .clearWhy = why});
 		return true;
 	}
 
@@ -5580,14 +5585,11 @@ struct CombatArena::Ctx
 			dx = aimX - f.x;
 			dz = aimZ - f.z;
 			dist = std::hypot(dx, dz);
-			// The far flag of the aim (rwh.116 section 5): set above a gap of 90 (160 in Waiting), cleared below 70, with the 18 u/s crawl while it is clear.
-			const double gap = dist - footprintOf(f) - footprintOf(target->fighter);
-			if (gap > (f.state == CombatState::Wait ? kWaitFarOn : kSteerFarOn))
-				m.leadFar = true;
-			else if (gap < kWaitFarOff)
-				m.leadFar = false;
-			cap = m.leadFar ? kWaitFarCap : kTuneWalkCap;
-			run = m.leadFar;
+			// The far flag of the aim (rwh.116 section 5, rwh.126 section 3): the prediction gate (`leading`) forces it, so a leading chaser never drops to the 18 u/s
+			// near-band crawl and a short-lead fast chaser runs on past the runner and swings. The 90 / 160 / 70 hysteresis applies only without the gate (the else below).
+			m.leadFar = true;
+			cap = kWaitFarCap;
+			run = true;
 		} else {
 			m.leadFar = false;
 		}
@@ -6270,6 +6272,13 @@ bool CombatArena::setJoinGoals(std::uint64_t id, bool driven, std::uint16_t goal
 	it->joinDriven = driven;
 	it->joinGoals = goals;
 	return true;
+}
+
+bool CombatArena::hitBy(std::uint64_t id, std::uint64_t attacker) const
+{
+	auto it = std::lower_bound(members_.begin(), members_.end(), id,
+		[](const Member& m, std::uint64_t v) { return m.id < v; });
+	return it != members_.end() && it->id == id && std::find(it->hitBy.begin(), it->hitBy.end(), attacker) != it->hitBy.end();
 }
 
 CombatArena::FightGoal CombatArena::fightGoalOf(std::uint64_t id)
