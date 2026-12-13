@@ -34,6 +34,13 @@ inline constexpr unsigned kDoorLockedFlag = 1u << 8;
 // Provenance bits (kenshi-k16.7.348; no query reads them): the polygon came from an object top / from an interior mesh. Neither = ground. A door polygon
 // carries neither: the door paint rewrites the flags.
 inline constexpr unsigned kTopFlag = 1u << 9, kInteriorFlag = 1u << 10;
+// The original's floor under a polygon (docs/formats/NAVMESH_CACHE.md "Floor label", kenshi-ffmi.126): floor + 1 in bits 12..14, 0 = outdoors; and
+// kStairTopFlag on a stair-top hotspot polygon (a stairs part over its 70 % line, up to the landing). No path query reads them: the client's floor
+// view does, and NavMesh::floorAt. The door paint keeps the floor bits.
+inline constexpr unsigned kStairTopFlag = 1u << 11;
+inline constexpr unsigned kFloorShift = 12, kFloorMask = 7u << kFloorShift;
+constexpr unsigned floorFlags(int floor) noexcept { return floor < 0 ? 0u : static_cast<unsigned>(floor + 1) << kFloorShift; }
+constexpr int floorOfFlags(unsigned flags) noexcept { return static_cast<int>((flags & kFloorMask) >> kFloorShift) - 1; }
 
 // The polygon flag of an area (one bit each); a filter includes the flags it allows.
 constexpr std::uint16_t areaFlag(Area area) noexcept

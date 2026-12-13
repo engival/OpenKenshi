@@ -586,9 +586,10 @@ std::map<std::pair<int, int>, std::vector<NavMesh::PolyPaint>> NavMesh::paintDoo
 		const dtPoly* poly = nullptr;
 		std::as_const(*mesh_).getTileAndPolyByRefUnsafe(ref, &tile, &poly);
 		const DoorPaint paint = doorPaint(book_.get(door));
-		if (poly->flags == paint.flags && poly->getArea() == paint.area)
+		const std::uint16_t flags = static_cast<std::uint16_t>(paint.flags | (poly->flags & kFloorMask)); // the floor label stays
+		if (poly->flags == flags && poly->getArea() == paint.area)
 			return; // compare before writing: a paint that changes nothing dirties no page
-		setPolyFlags(tile->header->x, tile->header->y, 0, static_cast<int>(poly - tile->polys), paint.flags, paint.area);
+		setPolyFlags(tile->header->x, tile->header->y, 0, static_cast<int>(poly - tile->polys), flags, paint.area);
 		changed[{ tile->header->x, tile->header->y }].push_back(
 			{ static_cast<std::uint16_t>(poly - tile->polys), poly->flags, poly->getArea() });
 	};
@@ -2568,6 +2569,23 @@ bool NavQuery::onMesh(const Point& point, const Point& halfExtents) const
 {
 	Point nearest;
 	return nearestPoint(point, halfExtents, nearest);
+}
+
+bool NavQuery::floorAt(const Point& point, const Point& halfExtents, int& floor, bool& stairTop) const
+{
+	dtQueryFilter all;
+	all.setIncludeFlags(0xffff);
+	all.setExcludeFlags(0);
+	dtPolyRef ref = 0;
+	float nearest[3];
+	if (dtStatusFailed(query_->findNearestPoly(point.data(), halfExtents.data(), &all, &ref, nearest)) || ref == 0)
+		return false;
+	unsigned short flags = 0;
+	if (dtStatusFailed(mesh_.detour().getPolyFlags(ref, &flags)))
+		return false;
+	floor = floorOfFlags(flags);
+	stairTop = (flags & kStairTopFlag) != 0;
+	return true;
 }
 
 

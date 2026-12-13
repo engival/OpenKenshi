@@ -32,7 +32,9 @@ namespace
 	}
 }
 
-CollisionPick::~CollisionPick()
+CollisionPick::~CollisionPick() { stop(); }
+
+void CollisionPick::stop()
 {
 	{
 		std::lock_guard<std::mutex> lk(m_);

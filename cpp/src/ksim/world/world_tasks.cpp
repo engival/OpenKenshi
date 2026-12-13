@@ -1153,7 +1153,7 @@ void Simulation::stepWorldTasks()
 					}
 				cage.town = towncircle::at(townCircles, entry->x, entry->z); // 276's "in my town"
 				cage.freeSlot = cage.occupant == 0;
-				cage.claimed = routineBook_.holder(cage.site) != nullptr;
+				cage.claimed = !routineBook_.free(cage.site);
 				cage.myHome = f.homeBuilding != 0 && f.homeBuilding == site.key;
 				cage.faction = faction;
 				cage.myFaction = faction != 0 && f.faction != 0 && faction == f.faction;
@@ -3156,11 +3156,21 @@ void Simulation::stepWorldTasks()
 			f.clearRoute();
 			f.forwardSpeed = 0.0;
 			f.lateralSpeed = 0.0;
-			if (routines::task::standsAtNode(r.goal))
+			if (routines::task::standsAtNode(r.goal) || r.goal == routines::task::Shopkeeper || r.goal == routines::task::SitOnThrone)
 			{
-				// Task_StandAtNode start (rwh.55 section 5): a type-1 node is faced along its stored direction (node+0xc0).
-				const double yaw = std::atan2(entry->faceX, entry->faceZ);
-				if (std::fabs(yaw - f.yaw) > 0.01)
+				// Task_StandAtNode start (rwh.55 section 5, rwh.428): a node is faced along its stored direction (node+0xc0, every node
+				// type; a throne along its +Z).
+				double yaw = std::atan2(entry->faceX, entry->faceZ);
+				bool turn = true;
+				if (entry->site.kind == routines::SiteKind::ShopkeeperNode)
+				{
+					// Type 0 node (rwh.428): on arrival, once, the first sensed character, else the stored direction.
+					turn = faceOnce(id, r.since);
+					if (turn)
+						if (const std::optional<double> sensed = sensedFaceYaw(f))
+							yaw = *sensed;
+				}
+				if (turn && std::fabs(yaw - f.yaw) > 0.01)
 				{
 					f.yaw = yaw;
 					mirrorFighter(id);
@@ -4852,7 +4862,7 @@ void Simulation::stepWorldTasks()
 			} else if (res.slot) {
 				// 20 / 255: the counter / throne slot the resolver picked, claimed as the town scorer's finder expects.
 				routine.target = {static_cast<std::uint8_t>(res.site.kind), res.site.object, res.site.slot};
-				routineBook_.take(res.site, memberId, now);
+				routineBook_.take(res.site, memberId, now, siteCapacity(res.site));
 			} else if (res.door) {
 				// 155 / 197 / 86: the executor reads the home's doors itself.
 			} else if (choice.task == routines::task::SitAround && res.building != 0) {
@@ -4980,7 +4990,7 @@ void Simulation::syncBoardStates() const
 	const DoorSystem* doorSystem = ai_ != nullptr ? ai_->doorSystem() : nullptr;
 	const auto gateClosed = doorSystem != nullptr ? doorSystem->closedStamps() : std::vector<std::pair<std::uint64_t, std::uint64_t>>{};
 	const bool inFlight = !gateClosed.empty() || streaming || treesBuilt || travelKnown_ || (residentData_ != nullptr && !residentData_->queued.empty());
-	if (limbPlay_.empty() && alarms_.empty() && alarmDwell_.empty() && alarms_.last() == 0 && farOrders_.empty() && runAway_.empty() && buildOrders_.empty() && !inFlight && arriveUntil_ <= clockTick())
+	if (limbPlay_.empty() && alarms_.empty() && alarmDwell_.empty() && alarms_.last() == 0 && farOrders_.empty() && runAway_.empty() && buildOrders_.empty() && useNodeBlocks_.empty() && facedSince_.empty() && !inFlight && arriveUntil_ <= clockTick())
 		return;
 	state::RunStates run;
 	// The region promotion's work in flight (v126): what a pass queued, the zones and trees the spread has done so far, the heading.
@@ -5019,6 +5029,12 @@ void Simulation::syncBoardStates() const
 		run.plays.push_back({member, play.x, play.z, play.picks});
 	for (const auto& [member, r] : runAway_)
 		run.runAways.push_back({member, r.x, r.z, r.until});
+	for (const auto& [key, until] : useNodeBlocks_)
+		if (until > clockTick())
+			run.useNodeBlocks.push_back({std::get<0>(key), std::get<1>(key), std::get<2>(key), static_cast<std::uint32_t>(std::get<3>(key)), until});
+	for (const auto& [member, since] : facedSince_)
+		run.faced.push_back({member, since});
+	std::sort(run.faced.begin(), run.faced.end(), [](const auto& a, const auto& b) { return a.member < b.member; });
 	alarms_.each([&](int town, const alarm::Alarm& a)
 	{
 		run.alarms.push_back({static_cast<std::uint32_t>(town), a.id, a.kind, a.owner, a.raiser, a.building, a.x, a.z, a.life, a.y});
@@ -5068,6 +5084,8 @@ void Simulation::restoreBoards()
 	farOrders_.clear();
 	runAway_.clear();
 	buildOrders_.clear();
+	useNodeBlocks_.clear();
+	facedSince_.clear();
 	if (const state::RunStates* run = world_.ecs().get<state::RunStates>())
 	{
 		// run->cooldowns: an older save's 277 cooldown, which the exe does not have (rwh.203): dropped
@@ -5075,6 +5093,10 @@ void Simulation::restoreBoards()
 			limbPlay_[e.member] = {e.x, e.z, e.picks};
 		for (const state::RunStates::RunAway& e : run->runAways)
 			runAway_[e.member] = {e.x, e.z, e.until};
+		for (const state::RunStates::UseBlock& e : run->useNodeBlocks)
+			useNodeBlocks_[{e.kind, e.object, e.slot, e.node}] = e.until;
+		for (const state::RunStates::Faced& e : run->faced)
+			facedSince_[e.member] = e.since;
 		for (const state::RunStates::BuildOrder& e : run->buildOrders)
 			buildOrders_[e.member] = {e.task, e.building, e.since, e.elapsed};
 		for (const state::RunStates::Alarm& e : run->alarms)

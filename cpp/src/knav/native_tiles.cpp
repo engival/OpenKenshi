@@ -788,6 +788,8 @@ struct TilePoly
 	Area area = Area::Land;
 	DoorKey door = 0;
 	bool top = false; // from the source face (census only)
+	std::int8_t floor = -1; // from the source face: the floor label and the stair-top hotspot (flags); polygons that differ never merge
+	bool stairTop = false;
 	std::uint32_t srcFace = 0; // ... and its index in its mesh (census only)
 	std::uint32_t srcMesh = 0;
 };
@@ -1241,6 +1243,8 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 			stats.slivers += piece.sliver ? 1 : 0;
 			TilePoly poly;
 			poly.top = face.top;
+			poly.floor = face.floor;
+			poly.stairTop = face.stairTop;
 			poly.srcFace = faces[entry.face].face;
 			poly.srcMesh = faces[entry.face].mesh;
 			std::array<double, 3> centre{};
@@ -1350,7 +1354,7 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 					const Piece& pb = B.piece;
 					const std::size_t nb = pb.corners.size();
 					if (pb.sliver || pb.kinds[j].kind != EdgeKind::Shared || na + nb - 2 > static_cast<std::size_t>(kMaxCorners) || A.srcMesh != B.srcMesh
-						|| A.area != B.area || A.door != B.door || A.top != B.top || (A.srcMesh == B.srcMesh && A.srcFace == B.srcFace))
+						|| A.area != B.area || A.door != B.door || A.top != B.top || A.floor != B.floor || A.stairTop != B.stairTop || (A.srcMesh == B.srcMesh && A.srcFace == B.srcFace))
 						continue;
 					if (reflexCorner(tile, pa.corners[(i + na - 1) % na], pa.corners[i], pb.corners[(j + 2) % nb])
 						|| reflexCorner(tile, pb.corners[(j + nb - 1) % nb], pb.corners[j], pa.corners[(i + 2) % na]))
@@ -1781,7 +1785,8 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 		}
 		areas.push_back(static_cast<unsigned char>(poly.area));
 		const bool doorArea = poly.area == Area::DoorOpen || poly.area == Area::DoorClosed;
-		flags.push_back(static_cast<unsigned short>(areaFlag(poly.area) | (doorArea ? 0u : poly.srcMesh != 0 ? kInteriorFlag : poly.top ? kTopFlag : 0u)));
+		flags.push_back(static_cast<unsigned short>(areaFlag(poly.area) | (doorArea ? 0u : poly.srcMesh != 0 ? kInteriorFlag : poly.top ? kTopFlag : 0u)
+			| (doorArea || !poly.stairTop ? 0u : kStairTopFlag) | floorFlags(poly.floor)));
 		if (poly.area == Area::DoorOpen && poly.door != 0)
 			out.doors.push_back({ static_cast<std::uint16_t>(p), poly.door });
 

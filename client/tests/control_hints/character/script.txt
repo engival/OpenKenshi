@@ -1,4 +1,4 @@
-95 dump medical @Alpha@
+95 dump medical @char:Alpha@
 100 hints char Alpha
 # Alpha selected alone: a plain click selects; right click orders nothing; two right clicks drive, a third (on the driven one) would leave
 110 charclick Alpha
@@ -33,7 +33,7 @@
 330 charclick Raider
 # Ghost, if healthy, is the follow target of the selected Alpha (right click: the follow order); a hurt one is first aid
 331 charclick Alpha
-332 dump medical @Ghost@
+332 dump medical @char:Ghost@
 333 hints char Ghost
 334 charclick right Ghost
 # a sneaker selected: the hostile that has not seen it is the knock-out (red fist); the stealth KO's queue flag is never set

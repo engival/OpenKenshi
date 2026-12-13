@@ -9,6 +9,9 @@ endforeach()
 list(APPEND files "${ROOT}/src/format.cpp" "${ROOT}/src/gamedata.cpp" "${ROOT}/tools/knav_bake.cpp"
 	"${ROOT}/tools/knav_bake_cache.hpp" "${ROOT}/cmake/recast.cmake" "${ROOT}/cmake/knav_srchash.cmake")
 # kutil is not hashed whole (a thread-priority or socket edit changes no mesh): only the file kworld's heightmap includes.
+# Clipper2 (knav's polygon booleans) and the kutil files the loaders include: image_file (collision / road readers), executable (fixup lookup).
+file(GLOB_RECURSE clipperFound "${ROOT}/third_party/clipper2-2.0.1/*")
+list(APPEND files ${clipperFound} "${ROOT}/src/kutil/image_file.cpp" "${ROOT}/include/kutil/image_file.hpp" "${ROOT}/include/kutil/executable.hpp")
 file(GLOB_RECURSE kutilFound "${ROOT}/src/kutil/platform/*/mapped_file.cpp")
 list(APPEND files ${kutilFound} "${ROOT}/include/kutil/platform/mapped_file.hpp")
 list(SORT files)

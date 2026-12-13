@@ -66,6 +66,11 @@ int main()
 		const BedNode first = bedNodeNear(bed, a.x + 1.0, a.z);
 		const BedNode second = bedNodeNear(bed, b.x, b.z - 1.0);
 		test::require(first.x == a.x && second.x == b.x && first.x != second.x, "two sleepers take different nodes");
+		// The machine tail names the node the sim picked (k16.6.919): a put-in from each side sends slot 0 / 1, and the pose reads that slot back.
+		const std::uint8_t slotA = bedNodeSlot(bed, a.x + 1.0, a.z), slotB = bedNodeSlot(bed, b.x, b.z - 1.0);
+		test::require(slotA == 0 && slotB == 1, "a put-in from each side picks slot 0 / 1");
+		test::require(bedNodeAt(bed, slotA, b.x, b.z).x == a.x && bedNodeAt(bed, slotB, a.x, a.z).x == b.x, "the pose follows the sent slot, not the position");
+		test::require(bedNodeAt(bed, 0xFF, b.x, b.z).x == b.x && bedNodeSlot(SiteEntry{}, 0.0, 0.0) == 0xFF, "no slot: the nearest node; no nodes: 0xFF");
 		// yaw node - 90: the facing is the piece's rotation of the node's -X (the sleeper's +Z maps to node -X).
 		const kdata::Record* record = data.find(hub[0].record);
 		const std::vector<UseNode> poses = useNodePoses(data, *record);

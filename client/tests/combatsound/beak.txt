@@ -3,5 +3,5 @@
 # played (0 `combat sound` lines in 3000 frames, k16.2.308).
 100 set animate 1
 150 camera char Wanderer
-200 attack id=@Beak Thing@
+200 attack id=@char:Beak Thing@
 3000 quit

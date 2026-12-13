@@ -1,9 +1,9 @@
 # cagemenu (kenshi-k16.2.105.1): cage_alone.kscen, the Wanderer selected, the camera on the caged Prisoner (ids are looked up by run.sh: a name between two at-signs is that character's id). Hover: the red padlock with the
 # pick chance; a held right-click: the cage's menu and the character's side by side. Run: client/tests/cagemenu/run.sh hover OUT
 10 set animate 1
-100 select id=@Wanderer@
+100 select id=@char:Wanderer@
 110 camera char Prisoner
-200 mouse char=@Prisoner@ -5
+200 mouse char=@char:Prisoner@ -5
 260 screenshot OUTDIR/hover.png
 270 dump chars
 300 mouse down right

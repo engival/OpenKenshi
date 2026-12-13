@@ -379,6 +379,9 @@ void foldShapes(Fnv& f, const std::vector<WorldShape>& shapes)
 		f.value(shape.solid);
 		f.value(shape.foliage);
 		f.value(shape.upperPart);
+		f.value(shape.stairPart);
+		f.value(shape.floor);
+		f.value(shape.partIndex);
 		f.list(shape.vertices);
 		f.list(shape.indices);
 		f.value(shape.min);

@@ -2546,6 +2546,39 @@ struct RunStates
 		}
 	};
 	std::vector<BuildOrder> buildOrders;
+	// v153 (k16.6.943): the building's blocked use nodes (Simulation::useNodeBlocks_) and the members whose node arrival facing is done (facedSince_).
+	struct UseBlock
+	{
+		std::uint8_t kind = 0;
+		std::uint64_t object = 0;
+		std::uint16_t slot = 0;
+		std::uint32_t node = 0;
+		std::uint64_t until = 0;
+
+		template <typename Archive, typename Self>
+		static void fields(Archive& ar, Self& self)
+		{
+			ar(self.kind);
+			ar(self.object);
+			ar(self.slot);
+			ar(self.node);
+			ar(self.until);
+		}
+	};
+	std::vector<UseBlock> useNodeBlocks;
+	struct Faced
+	{
+		std::uint64_t member = 0;
+		std::uint64_t since = 0;
+
+		template <typename Archive, typename Self>
+		static void fields(Archive& ar, Self& self)
+		{
+			ar(self.member);
+			ar(self.since);
+		}
+	};
+	std::vector<Faced> faced;
 	bool streaming = false;
 	std::vector<std::uint32_t> navZones;
 	std::vector<std::uint32_t> navFurnished;
@@ -2590,6 +2623,11 @@ struct RunStates
 			ar(self.gateClosed);
 		if (ar.version >= kBuildOrdersVersion)
 			ar(self.buildOrders);
+		if (ar.version >= kUseNodeBlocksVersion)
+		{
+			ar(self.useNodeBlocks);
+			ar(self.faced);
+		}
 	}
 };
 

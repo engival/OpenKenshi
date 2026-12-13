@@ -73,6 +73,7 @@
 #include <functional>
 #include <iosfwd>
 #include <map>
+#include <tuple>
 #include <memory>
 #include <optional>
 #include <set>
@@ -237,6 +238,9 @@ struct WorldRuntime
 	std::map<std::uint64_t, double> memberScores_; // member Id -> its template's score, for a member with no record (token_fights.cpp; derived, not saved)
 	// Task BO: the (member, body) pairs a world task gave up on and the tick they may be tried again (derived, not saved).
 	std::map<std::pair<std::uint64_t, std::uint64_t>, std::uint64_t> worldTaskBlocks_;
+	// The per-node blocked map of object use (addBlockedTarget, Building +0x318, kenshi-k16.6.920): the object's own, shared by every character:
+	// (site kind, object key, slot, node index) -> the tick the node may be tried again (saved in RunStates from v153). Turret posts use kind kUseKindTurret.
+	std::map<std::tuple<std::uint8_t, std::uint64_t, std::uint16_t, std::size_t>, std::uint64_t> useNodeBlocks_;
 	// 58 first aid's progress watch: (medic, patient) -> the patient's part-pool total and the tick it last rose (derived, not saved).
 	struct AidProgress { double pool = 0.0; std::uint64_t risen = 0; };
 	std::map<std::pair<std::uint64_t, std::uint64_t>, AidProgress> aidProgress_;
@@ -1089,6 +1093,18 @@ public:
 	static double bodySkinny(double hunger);
 	// Called from inside tick() for every pick-up and finished or failed interaction. Observation only.
 	void setInteractObserver(std::function<void(const InteractEvent&)> observer) { interactObserver_ = std::move(observer); }
+	// Blocks the node nearest (x, z) within 20 u for 20 s (addBlockedTarget, the failed move's position); true when the whole target is to be blocked: no node
+	// within 20 u, no alternative node (fewer than two), or every node blocked.
+	bool blockUseNode(const routines::Site& site, double x, double z, std::uint64_t now);
+	bool blockUseNodeOf(std::uint8_t kind, std::uint64_t object, std::uint16_t slot, const std::vector<routines::BedNode>& nodes, double x, double z, std::uint64_t now);
+	// The node index of a real bed a sleeper at (x, z) takes: the resolver's pick with the object's failed nodes out.
+	std::uint8_t bedSleepSlot(const routines::SiteEntry& bed, double x, double z, std::uint64_t now) const;
+	// The tick until which a use node of an object is blocked; 0 = no block. For tests.
+	std::uint64_t useNodeBlockUntil(const routines::Site& site, std::size_t node) const
+	{
+		const auto found = useNodeBlocks_.find({static_cast<std::uint8_t>(site.kind), site.object, site.slot, node});
+		return found == useNodeBlocks_.end() ? 0 : found->second;
+	}
 	// The tick until which a world task / Use order keeps (member, target) blocked (addBlockedTarget, 20 s); 0 = no block. For tests.
 	std::uint64_t worldTaskBlockUntil(std::uint64_t member, std::uint64_t target) const
 	{
@@ -1579,7 +1595,7 @@ public:
 	// the actor's pick chance per roll (pickChance(level, lockpicking) less the caged-picker penalty). A read.
 	std::uint32_t cageMenuEntries(std::uint64_t actor, std::uint64_t cage, float& chance) const;
 	// Order 99 on a door id: bit 19 Lock when order 60 action 21 would pass its gates, bit 20 Unlock for action 11; 0 for a non-door or an actor that cannot act.
-	std::uint32_t doorMenuEntries(std::uint64_t actor, std::uint64_t door) const;
+	std::uint32_t doorMenuEntries(std::uint64_t actor, std::uint64_t door, float& chance) const;
 	// The character a cage order walks to: the actor itself when it is caged there, else the lowest id caged in `cage`; 0 = none.
 	std::uint64_t cageOccupant(std::uint64_t actor, std::uint64_t cage) const;
 	// What the wearer's shackles look like on the wire (SIMLINK ITEM_LOCK): worn and locked, the lock's level and the wearer's own pick chance,
@@ -1950,7 +1966,7 @@ private:
 	// Gives the squad's table back (the book and SquadRoutine::barTable). A trader squad that has none is left alone.
 	void releaseBarTable(flecs::entity squad);
 public:
-	// SIMLINK flag 15 (T3d): the member is on RELAX at a layout seat of its squad's table (within kSeatTolerance of one). Derived, not saved. False for the
+	// SIMLINK flag 15 (T3d): the member is on RELAX at a layout seat of its squad's table (within the use range of one, routines::atUseRange). Derived, not saved. False for the
 	// ring fallback (no seat in the data), a walking member, and any member of a squad that holds no table.
 	// `faceYaw`, when given and the member is seated, receives the yaw that faces the table it serves (yaw 0 = +z toward +x).
 	bool seated(std::uint64_t memberId, double* faceYaw = nullptr) const;
@@ -1991,6 +2007,14 @@ public:
 	struct CagePutSpot { double x; double y; double z; double reach; const BuildingSite* building; };
 	CagePutSpot cagePutSpot(const routines::SiteEntry& cage, bool stopped) const;
 	bool cageTaken(const routines::SiteEntry& cage) const;
+	// The cage piece's functionality bool `restrains movement` (Prisoner Pole, Peeler Machine): the exe's cage entry (140330600) gives such an occupant
+	// the restrained repertoire 0x10, else 4. ksim has no repertoire field: the answer is derived from the occupant's cage, nothing is saved.
+	std::string_view cagePieceSid(const routines::SiteEntry& cage) const; // the cage piece's BUILDING record (the placement's for a furniture cage), empty when unknown
+	bool cageRestrains(const routines::SiteEntry& cage) const;
+	bool restrainedByCage(const state::Fighter& who) const;
+	// `occupant selection` (exe 1407a6bc0): the character a hover / order on this cage building id is redirected to, 0 = the building itself (no such cage,
+	// empty, or the functionality's bool is false).
+	std::uint64_t cageOccupantSelected(std::uint64_t id) const;
 	// The carrier's put-in order on a cage key: "" yes, else an event 10 word (not_allowed: not carrying a live body, or down; occupied: no free cage
 	// entry in the building (one body per cage piece; the exe's cap 1 is per function-8 building); bad_target: no cage there). The lock is not tested
 	// (rwh.321 section 3: a locked empty cage accepts, imprison locks it after).
@@ -2009,6 +2033,7 @@ public:
 	{
 		double x = 0.0, y = 0.0, z = 0.0, yaw = 0.0;
 		std::string gunSid;
+		std::vector<routines::BedNode> nodes; // every use node (world, facing); the first is x, y, z / yaw: a mounting gunner takes the nearest (routines::pickUseNode)
 	};
 	const TurretPost* turretPostOf(std::uint64_t key) const;
 	// The machine site a character holds a Use order on once it stands at it (the converter it operates, the turret it mans), else nullptr.
@@ -2034,6 +2059,13 @@ public:
 	bool seatedAt(std::size_t index, double* faceYaw = nullptr) const;
 	// k16.6.30: the member (combat index) is a STAY_IN_HOME resident that sits: at its reserved home chair (`seat`, when given) or on the floor.
 	bool homeSitAt(std::size_t index, const routines::SiteEntry** seat = nullptr) const;
+	// A type 0 / 2 node's arrival facing (rwh.428): the yaw toward the first character the member senses, else nothing (the node's own
+	// stored direction applies). Shared by the shopkeeper / stand executor and the guard goals.
+	std::optional<double> sensedFaceYaw(const state::Fighter& f) const;
+	// True the first time per goal adoption (`since`) for the member: a node's arrival facing is once per goal. Transient state.
+	bool faceOnce(std::uint64_t memberId, std::uint64_t goalSince);
+	// Test seam: indexes a synthetic building (its pieces are real sites) so a test can hold a member on a site the world lacks.
+	void addTestBuilding(const routines::BuildingSpec& spec);
 	// The indexed site a Routine targets (its point and, for a real layout piece, its floor), nullptr when its town is not indexed yet.
 	const routines::SiteEntry* routineSite(const state::RoutineSite& site) const;
 	// Indexes every town's bars (seats) when a squad holds a table the index lacks: the index is derived and built lazily by the scorer, so after a
@@ -2077,6 +2109,8 @@ private:
 	// Builds the site index of every placed building with an interior layout (and notes the ruins): a function of the data alone, so a
 	// save and a load list the same sites, whatever the scorer happened to index before. A no-op after the first call.
 	void primeSiteIndex() const;
+	// The holders the reservation book admits to a site: its functionality's `max operators` (1 when the site is unknown).
+	std::uint8_t siteCapacity(const routines::Site& site) const;
 	// Before the squad AI step: the wandering trader's stay asks for its table here (ai.hpp BarTables).
 	void attachBarTables();
 	// Before stepResidents (residents.cpp), once a second: the full-detail areas (state::PlayerAreas) follow the living player-controlled characters,
@@ -2386,6 +2420,12 @@ public:
 	// The owner permission of a faction-owned part or producer (k16.6.513 / 687 / 758): a slave, an unowned part, the member's own faction
 	// or an ally of it. The member's faction is its Allegiance sid (a resident has no Fighter::faction entity with a FactionState).
 	bool ownerPermits(std::uint64_t id, const std::string& ownerFaction) const;
+	// The blocked flags of an object's `count` nodes at `now`, for pickUseNode (null when none is blocked).
+	static constexpr std::uint8_t kUseKindTurret = 0xFF; // the blocked map's kind for a turret post
+	// The walk point of an object's use nodes for an actor at (x, z): routines::walkPoint through the object's blocked map.
+	routines::BedNode useWalkPoint(std::uint8_t kind, std::uint64_t object, std::uint16_t slot, const std::vector<routines::BedNode>& nodes, double x, double z,
+		const routines::BedNode& use) const;
+	std::vector<bool> useNodesBlocked(std::uint8_t kind, std::uint64_t object, std::uint16_t slot, std::size_t count, std::uint64_t now, bool* any = nullptr) const;
 	std::optional<SiteChoice> pickSite(const state::Routine& r, std::uint64_t id, std::uint16_t goal, std::uint64_t key, routines::SiteKind kind,
 		double pickRoll, std::uint64_t now, double anchorX, double anchorZ, std::optional<std::array<double, 2>> nearestTo = std::nullopt,
 		bool realOnly = false) const;
@@ -2745,6 +2785,7 @@ private:
 	// The Blackboards by squad state::Id: not an entity component, so that adding one never moves squads between archetypes (ARCHITECTURE
 	// "archetype churn", TOWN_LIFE_SLICE "deliberately not an entity component", AiSystem::townLife_), and a std::map so walks are in Id order.
 	std::map<std::uint64_t, blackboard::Board> boards_;
+	std::unordered_map<std::uint64_t, std::uint64_t> facedSince_; // member -> goal `since` + 1 whose node arrival facing is done (faceOnce)
 	// The town circles (towncircle.hpp) with their TownState entities, rebuilt when the number of towns changes.
 	mutable std::vector<std::pair<towncircle::Circle, flecs::entity_t>> townCircles_;
 	mutable std::size_t townCirclesFor_ = ~std::size_t(0);

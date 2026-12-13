@@ -74,6 +74,12 @@ struct ZoneGenReport
 	std::size_t doorFaces = 0; // door keys that got their face (cutSlabDoors; the doorways with no door, key 0, count as one)
 	std::size_t doorFacesPainted = 0, doorsFromShapes = 0; // always 0: the painted doors and the strips are gone (cpp/deprecated/knav/door_strips.cpp)
 	std::size_t doorsUnkeyed = 0; // doors that got no face: the slab found no four points on the mesh
+	// the floor label (labelFloors, NAVMESH_CACHE.md "Floor label"): building parts with a floor and of them stairs, faces cut at a 70 % line / left whole
+	// across one (concave), faces tagged stair top, faces over a part but outside its interior-mask volume
+	std::size_t floorParts = 0, floorStairs = 0, floorCut = 0, floorUncut = 0, stairTopFaces = 0, floorOutdoorsOnPart = 0;
+	// the cut's link carry (FloorLabelStats): faces that took a corner from a split partner, pairs lost (0), stretches unpaired, doorway edges split,
+	// opposite asymmetry (0), face components added (0)
+	std::size_t floorTouched = 0, floorPairsLost = 0, floorPartsUnpaired = 0, floorLinkedSplit = 0, floorAsymmetry = 0, floorComponentsLost = 0;
 	std::size_t tiles = 0, overfullTiles = 0; // tiles built / left out over the polygon cap
 	int maxPolys = 0; // most polygons in one tile
 	std::size_t openLinks = 0, openShared = 0, stepsAcrossLine = 0; // NativeTileStats: streaming-link / shared edges that found no partner polygon

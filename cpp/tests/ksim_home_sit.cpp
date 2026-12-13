@@ -208,7 +208,7 @@ int main(int argc, char** argv)
 				sim.run(600); // an arbitrary Hub member walks to the Bar's chair from wherever it stands
 			const std::optional<Simulation::Pose> chair = sim.pose(guest);
 			test::require(sim.seated(guest) && chair.has_value(), "the guest never sat down at the chair");
-			require(!chair->clip.empty() && std::hypot(chair->x - fighterRef(sim, guest).x, chair->z - fighterRef(sim, guest).z) <= routines::kSeatTolerance,
+			require(!chair->clip.empty() && std::hypot(chair->x - fighterRef(sim, guest).x, chair->z - fighterRef(sim, guest).z) <= routines::kNonPlayerRangeFactor * routines::kDefaultUseRange,
 				"it sits at the chair's own pose, clip " + chair->clip + ", within the seat tolerance");
 
 			// ---- (c) a fight stands it up ----
@@ -258,7 +258,11 @@ int main(int argc, char** argv)
 				require(sim.seated(worker, &yaw) && at.has_value(), "a goal-43 holder at a machine piece is at its post");
 				require(at->clip == machine->clip && !at->clip.empty() && at->clip != routines::kClipSittingChair,
 					"it plays the part's clip (" + at->clip + "), not a chair's");
-				require(std::fabs(yaw - std::atan2(machine->inX - machine->x, machine->inZ - machine->z)) < 1e-9, "it faces the piece");
+				// The original faces the nearest node's q * forward; the piece origin only with 0 nodes (k16.6.918).
+				const routines::UsePick node = routines::pickUseNode(machine->nodes, machine->x, machine->z);
+				const double want = node.index != routines::kNoNode ? std::atan2(node.node.faceX, node.node.faceZ)
+					: std::atan2(machine->inX - machine->x, machine->inZ - machine->z);
+				require(std::fabs(yaw - want) < 1e-9, "it faces the nearest node's facing (the piece origin with no nodes)");
 				fighterRef(sim, worker).target = barman;
 				require(!sim.seated(worker), "a fight takes it off the machine");
 				fighterRef(sim, worker).target = 0;

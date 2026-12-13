@@ -1,22 +1,22 @@
 10 set animate 1
-50 select id=@Wanderer@
+50 select id=@char:Wanderer@
 60 camera char Wanderer
 110 set simspeed 6
-120 attack id=@Raider@
-200 dump medical @Wanderer@
-300 dump medical @Wanderer@
-400 dump medical @Wanderer@
-500 dump medical @Wanderer@
-600 dump medical @Wanderer@
-700 dump medical @Wanderer@
-800 dump medical @Wanderer@
-900 dump medical @Wanderer@
-1000 dump medical @Wanderer@
-1100 dump medical @Wanderer@
-1200 dump medical @Wanderer@
-1300 dump medical @Wanderer@
-1400 dump medical @Wanderer@
-1500 dump medical @Wanderer@
-1600 dump medical @Wanderer@
+120 attack id=@char:Raider@
+200 dump medical @char:Wanderer@
+300 dump medical @char:Wanderer@
+400 dump medical @char:Wanderer@
+500 dump medical @char:Wanderer@
+600 dump medical @char:Wanderer@
+700 dump medical @char:Wanderer@
+800 dump medical @char:Wanderer@
+900 dump medical @char:Wanderer@
+1000 dump medical @char:Wanderer@
+1100 dump medical @char:Wanderer@
+1200 dump medical @char:Wanderer@
+1300 dump medical @char:Wanderer@
+1400 dump medical @char:Wanderer@
+1500 dump medical @char:Wanderer@
+1600 dump medical @char:Wanderer@
 1700 dump chars
 1750 quit

@@ -166,6 +166,24 @@ int main()
 		const std::optional<Simulation::BuildingView> row = sim.machineView(*turret, 1);
 		test::require(row && row->workers == 1, "the turret's wire row shows the gunner");
 		std::cout << "turret: manned " << turret->recordSid << ", full, released\n";
+
+		// ---- the walk point (k16.6.933, vf+0x470): the node nearest the actor, a blocked node skipped, the use position under 2 nodes ----
+		// No turret of the data has two nodes, so the object is a synthetic one under the turret kind's blocked map.
+		const std::vector<routines::BedNode> two{{0.0, 0.0, 0.0, 0.0, 1.0}, {40.0, 0.0, 0.0, 0.0, 1.0}};
+		const routines::BedNode use{5.0, 5.0, 0.0, 0.0, 1.0};
+		const std::uint64_t fake = 0xABCDEF;
+		const std::uint64_t now = sim.clockTick();
+		test::require(sim.useWalkPoint(Simulation::kUseKindTurret, fake, 0, two, 38.0, 0.0, use).x == 40.0, "the walk point is the node nearest the actor");
+		test::require(sim.useWalkPoint(Simulation::kUseKindTurret, fake, 0, two, 2.0, 0.0, use).x == 0.0, "the other actor takes the other node");
+		sim.blockUseNodeOf(Simulation::kUseKindTurret, fake, 0, two, 40.0, 0.0, now);
+		test::require(sim.useWalkPoint(Simulation::kUseKindTurret, fake, 0, two, 38.0, 0.0, use).x == 0.0, "a blocked node is skipped");
+		test::require(sim.useWalkPoint(Simulation::kUseKindTurret, fake, 0, {two[1]}, 0.0, 0.0, use).x == 5.0, "fewer than 2 nodes: the use position");
+		const InteractTarget plain = findInteractTarget(ecs, sim.combat(), turret->id, &sim);
+		state::Fighter walker = data->makeFighter(*gd, servant->stringID, "", rng);
+		walker.x = turret->x + 300.0;
+		walker.z = turret->z;
+		const InteractTarget withActor = findInteractTarget(ecs, sim.combat(), turret->id, &sim, &walker);
+		test::require(withActor.x == plain.x && withActor.z == plain.z, "a one-node turret walks to its use position");
 		std::cout << "ksim_machine_order: ok\n";
 		return 0;
 	} catch (const std::exception& e) {

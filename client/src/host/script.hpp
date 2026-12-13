@@ -16,6 +16,7 @@
 namespace host
 {
 
+bool script_line_ready(const Cmd& c);	// false while c must wait: a token of its arguments finds nothing yet, `reply`/`end_talk` has no open menu, or a window line has a pending open (run_script holds the script clock; after 120 s true, and exec_cmd ends the run naming it)
 void exec_cmd(const Cmd& c);	// run one script command now (a world frame's input ops, the console, the viewer)
 void stall_point(int at);	// the `stall MS gate|b` op's sleep: 0 just before the world frame's gate, 1 just after it (main.cpp's frame calls it)
 

@@ -1,10 +1,10 @@
 # k16.6.134 target lock: bar_lure_hostile (the Wanderer, 11 Blood raiders). The Wanderer attacks the first Blood raider the scenario spawns
-# (the patrol leader; the runner fills ids from a probe, charids.sh @Name@ / @Name#N@); `dump chars` every 6 frames (10 Hz) for the AI tail's target per NPC; hits logged.
+# (the patrol leader; ids are run-time tokens @char:Name@ / @char:Name#N@); `dump chars` every 6 frames (10 Hz) for the AI tail's target per NPC; hits logged.
 10 set animate 1
-100 select id=@Wanderer@
-110 follow char id=@Wanderer@
+100 select id=@char:Wanderer@
+110 follow char id=@char:Wanderer@
 120 log hits on
-150 attack id=@Blood raider#1@
+150 attack id=@char:Blood raider#1@
 160 dump chars
 166 dump chars
 172 dump chars

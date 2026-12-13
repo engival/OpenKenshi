@@ -610,6 +610,40 @@ static void classify_drawn(Pick& p, uint32_t inst)
 	}
 }
 
+// `occupant selection` (BUILDING_FUNCTIONALITY, exe 1407a6bc0; the sim answers an order on an occupied cage the same way, findInteractTarget): a pick on a cage whose record says so is
+// a pick on its occupant, so the cursor, hints, selection / inspect and hold menu are the prisoner's. CAGES is keyed by the prisoner; the cage side is the reverse lookup. A shop's cage
+// key covers all its pieces (the fixture's shop has 32), so the piece the ray hit (cagePieceAt) is matched to the prisoner standing in it (the same piece search at its feet): a
+// piece with nobody in it, or whose record says false, picks as before. A cage with no piece in the world draw (a built Pole) takes its one occupant. The one place the pick becomes a
+// target: pick_at's end, so every consumer (hover, click, hold menu, hints) sees it.
+static void select_occupant(Pick& p)
+{
+	const auto& cages = app.sim.decoder().cages;
+	if (cages.empty() || p.kind == Pick::Character) { return; }
+	const int hitPiece = app.buildings.cagePieceAt(p.hit, 9.0);
+	uint64_t key = p.cage;
+	if (!key && p.kind == Pick::Ground && !p.id)	// the ray between a cage's bars lands on the ground inside it
+	{
+		if (const BuildingInstance* bi = hitPiece >= 0 ? app.buildings.instanceAt((uint32_t)hitPiece) : nullptr) { key = bi->cageKey; }
+	}
+	if (!key) { return; }
+	uint64_t best = 0;
+	for (const auto& [who, c] : cages)
+	{
+		if (c.cage != key || !app.buildings.occupantSelection(key, app.sim.decoder().str(c.record))) { continue; }
+		double feet[3];
+		float hull[3];
+		if (!app.sim.placed(who, feet, hull)) { continue; }
+		if (hitPiece >= 0 ? app.buildings.cagePieceAt(feet, 14.0) == hitPiece : std::hypot(feet[0] - p.hit[0], feet[2] - p.hit[2]) < 12.0) { best = who; break; }
+	}
+	if (!best) { return; }
+	static uint64_t told = 0;	// the hover picks every frame: say it when the occupant changes
+	if (told != best && app.opt.debug) { told = best; printf("pick: cage %llu (occupant selection) -> occupant %llu\n", (unsigned long long)key, (unsigned long long)best); }
+	p.kind = Pick::Character;
+	p.id = best;
+	p.cage = 0;
+	p.building = false;
+}
+
 // What the mouse ray hits first (kenshi-k16.2.396.5): ONE nearest-wins loop. The world half is ray_hit (the nearest drawn surface, a foliage shell, the terrain);
 // the instance it hit says what it is (classify_drawn). Characters are the other half: SimView::pickBody, a capsule per bone of the drawn skeleton (kenshi-1rnr), competing
 // with the world by distance, no slop.
@@ -717,6 +751,7 @@ Pick pick_at(const double dir[3], std::vector<PickSkip>* skipped)
 			p.cageSlots = app.buildings.cageSlotsOf(bi->cageKey);
 		}
 	}
+	select_occupant(p);
 #ifdef KCLIENT_DEV_TOOLS
 	if (app.opt.debug && kPickLog)	// the whole pick's cost (kenshi-l5dx, the hover cost): median / p99 over 300 picks, one line each (pickmem is the evlog line at the BVH loads)
 	{
@@ -775,6 +810,7 @@ void open_pick_menu(const PendingMenu& pm)
 	// fed this menu's own query answers (MENU_ENTRIES of the character, the cage's entries and pick chance)
 	hints::Context hc = hints_context();
 	hc.entries = pm.entries;
+	hc.pickChance = pm.thingChance;
 	if (pm.cage) { hc.cageInfo = [&pm](uint64_t) { return hints::Context::CageInfo{ pm.cageEntries, pm.chance }; }; }
 	const hints::Hover hover = hints::hints_for(pm.p, hc);
 	std::vector<ui::ContextRow> cageRows, rows;
@@ -838,6 +874,7 @@ void menu_query_frame()
 		if (const auto sq = app.scriptMenuSeq.find(m.clientSeq); sq != app.scriptMenuSeq.end())	// a script `menuquery`: keep the answer for the hints ops
 		{
 			app.scriptMenuEntries[sq->second] = (int)m.entries;
+			app.scriptMenuChance[sq->second] = m.pickChance;
 			printf("menu_entries: target %llu entries %x (script)\n", (unsigned long long)m.target, m.entries);
 			app.scriptMenuSeq.erase(sq);
 			continue;
@@ -853,8 +890,8 @@ void menu_query_frame()
 		}
 		const bool forChar = menuPending.on && menuPending.seq && m.clientSeq == menuPending.seq;
 		const bool forCage = menuPending.on && menuPending.cageSeq && m.clientSeq == menuPending.cageSeq;
-		printf("menu_entries: target %llu entries %x%s%s\n", (unsigned long long)m.target, m.entries, forCage ? " chance " : "", forChar || forCage ? "" : " (stale, dropped)");
-		if (forChar) { menuPending.charDone = true; menuPending.entries = (int)m.entries; }
+		printf("menu_entries: target %llu entries %x%s%s%s\n", (unsigned long long)m.target, m.entries, forCage || m.pickChance >= 0 ? " chance " : "", m.pickChance >= 0 ? std::to_string(m.pickChance).c_str() : "", forChar || forCage ? "" : " (stale, dropped)");
+		if (forChar) { menuPending.charDone = true; menuPending.entries = (int)m.entries; menuPending.thingChance = m.pickChance; }
 		if (forCage) { menuPending.cageDone = true; menuPending.cageEntries = (int)m.entries; menuPending.chance = m.pickChance; }
 		menu_open_if_ready();
 	}
@@ -925,10 +962,11 @@ void rmb_hold_menu()
 			if (!pm.seq) { printf("menu_entries: none (not sent), Talk offered\n"); }
 		}
 	}
-	if (p.kind == Pick::Door && !app.sim.selected().empty())	// an owned door's Lock / Unlock (MENU_ENTRIES bits 19 / 20, kenshi-3k8m): the server's answer decides
+	const simlink::Interactable* locked = p.kind == Pick::Container ? app.sim.thing(p.id) : nullptr;	// a locked building container: its Pick Lock row and chance (bit 21)
+	if ((p.kind == Pick::Door || (locked && locked->state == simlink::Interactable::kLocked)) && !app.sim.selected().empty())	// a door's Lock / Unlock / Pick Lock (MENU_ENTRIES bits 19 / 20 / 21, kenshi-3k8m): the server's answer decides
 	{
 		pm.seq = app.sim.menuQuery(p.id);
-		if (!pm.seq) { printf("menu_entries: none (not sent), no Lock / Unlock offered\n"); }
+		if (!pm.seq) { printf("menu_entries: none (not sent), no Lock / Unlock / Pick Lock chance\n"); }
 	}
 	if (const simlink::SimLinkDecoder::Cage* cg = p.kind == Pick::Character ? locked_cage(app.sim, p.id) : nullptr)	// a prisoner: its cage's menu beside its own (kenshi-k16.2.105.1)
 	{

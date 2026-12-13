@@ -82,6 +82,7 @@ struct ResidentData
 		double yaw = 0.0; // the placement's facing (+z through its quaternion): the middle of the firing arc (task ds/turret, OURS)
 		int town = -2; // the town circle it stands in (Environment::townOf), -2 = not asked yet
 		std::string gunSid; // the building's `gun turret` GUN_DATA row (dt41_B: the gun's stats come from the building)
+		std::vector<routines::BedNode> nodes; // every use node, world, facing = node.q x +Z; the gunner mounts the one nearest it (routines::pickUseNode)
 	};
 	std::vector<TurretInfo> turretSites;
 	bool turretsKnown = false;

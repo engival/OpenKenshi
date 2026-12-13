@@ -1,0 +1,9 @@
+# kenshi-k16.2.591: right click on the downed Dust bandit is search/loot (order 60 action 5), never attack; once it is up (frame ~1300+) it is attack.
+100 set animate 1
+150 camera char Wanderer
+190 select id=@char:Wanderer@
+200 hints char Dust bandit
+210 charclick right Dust bandit
+1500 hints char Dust bandit
+1510 charclick right Dust bandit
+2400 quit

@@ -29,9 +29,13 @@ bool isTargetDown(const state::Fighter& f)
 	return f.unconscious || f.dead || f.carriedBy != 0 || f.cageBuilding != 0 || f.down || f.crouched;
 }
 
-InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* arena, std::uint64_t id, const Simulation* sim)
+InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* arena, std::uint64_t id, const Simulation* sim, const state::Fighter* actor)
 {
 	InteractTarget target;
+	// `occupant selection` (exe 1407a6bc0): an order on an occupied cage building is an order on its occupant.
+	if (sim != nullptr && arena != nullptr)
+		if (const std::uint64_t occupant = sim->cageOccupantSelected(id); occupant != 0)
+			return findInteractTarget(ecs, arena, occupant, sim, actor);
 	// A bed (order 60 action 9): a real layout bed's site id (routines::siteId, 2^62 + the site key). The site index lives on
 	// the Simulation, so a caller without one cannot resolve it. A producer's id is also 2^62 + an index (producers::kIdBase), so
 	// an id that is no bed falls through to the entity lookups below.
@@ -44,6 +48,15 @@ InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* ar
 			target.x = bed->x;
 			target.y = bed->y;
 			target.z = bed->z;
+			if (actor != nullptr && bed->nodes.size() > 1) // the walk point: the node nearest the actor, the bed's failed nodes out
+			{
+				const routines::BedNode walk = sim->useWalkPoint(static_cast<std::uint8_t>(bed->site.kind), bed->site.object, bed->site.slot, bed->nodes, actor->x, actor->z,
+					{bed->x, bed->z, bed->y});
+				target.x = walk.x;
+				target.z = walk.z;
+				if (bed->hasNodeY)
+					target.y = walk.y;
+			}
 			target.reach = kReachBed;
 			target.reachStopped = 2.0 * kReachBed;
 			return target;
@@ -146,6 +159,13 @@ InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* ar
 			target.x = post != nullptr ? post->x : site->x;
 			target.y = post != nullptr ? post->y : site->y;
 			target.z = post != nullptr ? post->z : site->z;
+			if (post != nullptr && actor != nullptr) // the walk point: the turret's node nearest the actor, the post's failed nodes out
+			{
+				const routines::BedNode walk = sim->useWalkPoint(Simulation::kUseKindTurret, site->key, 0, post->nodes, actor->x, actor->z, {post->x, post->z, post->y});
+				target.x = walk.x;
+				target.y = walk.y;
+				target.z = walk.z;
+			}
 			target.reach = info.useRange; // the functionality record's `use range`, x2 once stopped (functionalityReach)
 			target.reachStopped = 2.0 * info.useRange;
 			target.reachY = kProducerReachY;
@@ -170,6 +190,19 @@ double functionalityReach(const kdata::GameData& data, std::string_view pieceSid
 			break;
 		}
 	return stopped ? 2.0 * range : range;
+}
+
+bool functionalityFlag(const kdata::GameData& data, std::string_view pieceSid, std::int32_t function, std::string_view key, bool missing) noexcept
+{
+	const kdata::Record* piece = pieceSid.empty() ? nullptr : data.find(std::string(pieceSid));
+	if (const kdata::RefCategory* functions = piece != nullptr ? piece->findRefs("functionality") : nullptr)
+		for (const kdata::RefEntry& entry : functions->entries)
+		{
+			const kdata::Record* record = entry.v0 == kdata::kReferenceRemoved ? nullptr : data.find(entry.targetID);
+			if (record != nullptr && record->intOr("function", 0) == function)
+				return record->boolOr(key, missing);
+		}
+	return missing;
 }
 
 double bashDamage(double blunt, double cut) noexcept
@@ -1389,7 +1422,7 @@ void Simulation::stepOrderQueues()
 			{
 				if (next.kind == 1)
 					return navigation_->routeFrom({fighter.x, fighter.y, fighter.z}, next.x, next.z, next.y, false, body(fighter));
-				const InteractTarget target = findInteractTarget(ecs, combat_.get(), next.target, this);
+				const InteractTarget target = findInteractTarget(ecs, combat_.get(), next.target, this, &fighter);
 				if (target.kind == InteractKind::None || !checkInteract(ecs, *combat_, id, target, next.action, next.flags, gameData_.get(), this).empty()
 					|| target.arrived(fighter) || doorOrderArrived(target, fighter, next.action, next.flags))
 					return Route{true};
@@ -1851,19 +1884,32 @@ bool Simulation::orderLockDoor(std::uint64_t actor, std::uint64_t door, DoorSide
 	return orderShutDoor(actor, door, side, true);
 }
 
-std::uint32_t Simulation::doorMenuEntries(std::uint64_t actor, std::uint64_t door) const
+std::uint32_t Simulation::doorMenuEntries(std::uint64_t actor, std::uint64_t door, float& chance) const
 {
 	const state::Fighter* f = combat_ != nullptr ? combat_->find(actor) : nullptr;
 	if (f == nullptr || f->dead || f->unconscious)
 		return 0;
 	const InteractTarget target = findInteractTarget(world_.ecs(), combat_.get(), door, this);
-	if (target.kind != InteractKind::Door)
+	if (target.kind != InteractKind::Door && target.kind != InteractKind::Container)
 		return 0;
+	// Bit 21 (pick a lock): a locked door or a locked container, any owner; the chance is the roll's (pickChance), 0 below the floor.
+	std::uint32_t entries = 0;
+	const flecs::entity entity(world_.ecs().c_ptr(), target.entity);
+	const state::Door* leaf = target.kind == InteractKind::Door ? entity.get<state::Door>() : nullptr;
+	const state::Container* box = target.kind == InteractKind::Container ? entity.get<state::Container>() : nullptr;
+	if (!f->down && f->carriedBy == 0 && (leaf != nullptr ? leaf->state == 2 : box != nullptr && box->locked))
+	{
+		const double rolled = pickChance(leaf != nullptr ? leaf->lockLevel : box->lockLevel, f->skills.lockpicking);
+		chance = rolled * 100.0 < kMinPickChance * 100.0 ? 0.0f : static_cast<float>(rolled);
+		entries = kMenuPickLock;
+	}
+	if (target.kind != InteractKind::Door)
+		return entries;
 	const auto passes = [&](InteractAction action, std::uint8_t flags)
 	{
 		return checkInteract(world_.ecs(), *combat_, actor, target, static_cast<std::uint8_t>(action), flags, gameData_.get(), this).empty();
 	};
-	return (passes(InteractAction::Close, kInteractFlagLock) ? kMenuLockDoor : 0) | (passes(InteractAction::Unlock, 0) ? kMenuUnlockDoor : 0);
+	return entries | (passes(InteractAction::Close, kInteractFlagLock) ? kMenuLockDoor : 0) | (passes(InteractAction::Unlock, 0) ? kMenuUnlockDoor : 0);
 }
 
 bool Simulation::orderShutDoor(std::uint64_t actor, std::uint64_t door, DoorSide side, bool lock)
@@ -2789,8 +2835,17 @@ void Simulation::stepInteractions()
 					if (!body->mount.mounted())
 					{
 						sheatheWeapon(members[i].id, true);
-						if (gun == nullptr || !combat_->mountTurret(members[i].id, site->key, post->x, post->y, post->z, post->yaw, combat_->data().makeTurretGun(*gameData_, *gun)))
+						const std::vector<bool> blocked = useNodesBlocked(kUseKindTurret, site->key, 0, post->nodes.size(), clockTick());
+						const routines::UsePick node = routines::pickUseNode(post->nodes, body->x, body->z, &blocked);
+						const bool picked = node.index != routines::kNoNode;
+						if (gun == nullptr || !combat_->mountTurret(members[i].id, site->key, picked ? node.node.x : post->x, picked ? node.node.y : post->y,
+							picked ? node.node.z : post->z, picked ? std::atan2(node.node.faceX, node.node.faceZ) : post->yaw, combat_->data().makeTurretGun(*gameData_, *gun)))
+						{
+							// The failed mount feeds the building's blocked map (addBlockedTarget): the next gunner takes another node.
+							if (picked)
+								blockUseNodeOf(kUseKindTurret, site->key, 0, post->nodes, node.node.x, node.node.z, clockTick());
 							finish(InteractEvent::kRefused);
+						}
 					}
 					continue;
 				}
@@ -2850,7 +2905,7 @@ void Simulation::stepInteractions()
 			routine.target = {static_cast<std::uint8_t>(routines::SiteKind::Bed), bed->site.object, bed->site.slot};
 			sleeper->asleep = true;
 			if (!bed->synthetic)
-				sleeper->enterMachine(bed->site.object, bed->piece);
+				sleeper->enterMachine(bed->site.object, bed->piece, 0, routines::bedNodeSlot(*bed, sleeper->x, sleeper->z));
 			actor.set<state::Routine>(routine);
 			mirrorFighter(members[i].id);
 			break;

@@ -268,7 +268,9 @@ struct StairLedge
 	double nearestY = 0.0; // where the plain nearest-point snap of `over` goes
 };
 
-// Ledges whose nearest-point snap from 2 u past the edge lands on another level (more than 6 u up or down) while the edge itself is 2 u away.
+// Ledges whose nearest-point snap from 3 u past the edge lands on another level (more than 6 u up or down) while the edge itself is 3 u away.
+// No "own-height polygon within 4 u" pre-filter: two bakes of one source differ in whether that vertical-window snap finds the floor (CI's cached hub.knav
+// returned none at the same ledge, kenshi-k16.7.644); the per-ledge check in section 5 (back on the edge's own floor) is what proves the floor is there.
 std::vector<StairLedge> findStairLedges(const MeshNavigator& nav, std::size_t most)
 {
 	std::vector<StairLedge> found;
@@ -290,8 +292,7 @@ std::vector<StairLedge> findStairLedges(const MeshNavigator& nav, std::size_t mo
 				// climb) to a floor edge 2 u away once the stair is more than 7 u tall; the exact-height bake (k16.7.36) put this flight at 7.3.
 				const knav::Position over{r.at.x + ux * 3.0, r.at.y, r.at.z + uz * 3.0};
 				const auto nearest = nav.walker().snap(over, 256.0);
-				const auto own = nav.walker().snap(over, 256.0, nullptr, 4.0);
-				if (!nearest || !own || std::fabs(nearest->y - r.at.y) <= 6.0 || std::fabs(own->y - r.at.y) > 4.0)
+				if (!nearest || std::fabs(nearest->y - r.at.y) <= 6.0)
 					continue;
 				bool spread = true;
 				for (const StairLedge& other : found)

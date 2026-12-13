@@ -1,0 +1,10 @@
+# The locked Safe's hold menu (kenshi-k16.2.305.3): KSCEN=container_body (the Hub bar's foreign Safe). Carrier is selected; order 99 on the Safe answers bit 21 and its chance. The hold waits for the sim's first frames (a reply later than the menu's 0.5 s wait opens it without the chance). Run: KSCEN=container_body client/tests/shackles/run.sh safe OUT
+100 dump things
+200 camera thing Safe
+800 key ALT down
+810 mouse label Safe
+820 key ALT up
+900 mouse down right
+1100 screenshot OUTDIR/safe_menu.png
+1200 mouse up right
+1300 quit

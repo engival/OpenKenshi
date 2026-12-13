@@ -5,7 +5,7 @@
 # Bystanders are never selected. check.awk reads the `box select frame=` lines and says whether each release did what the original does.
 100 set animate 1
 150 camera char Charlie
-170 mouse char=@Echo@
+170 mouse char=@char:Echo@
 172 mouse down left
 173 mouse up left
 175 dump players
@@ -53,73 +53,74 @@
 552 mouse down left
 554 mouse pos 270 630
 560 mouse up left
+# (Delta's feet are at 785,311 and Echo's at 942,214 now: the free camera on Charlie is closer than the table above says)
 # a right press mid-drag is ignored: no order, the box keeps going, the hover cursor holds still
-600 mouse pos 720 260
+600 mouse pos 990 360
 602 mouse down left
 604 mouse pos 760 340
 606 mouse down right
 608 mouse pos 800 380
-610 mouse pos 950 560
+610 mouse pos 700 200
 612 mouse up right
 614 mouse up left
 # paused: the box works (a different rect from the first, so the check tells the two releases apart)
 700 key SPACE down
 702 key SPACE up
-730 dump clock
-740 mouse pos 325 305
-742 mouse down left
-744 mouse pos 500 400
-746 mouse pos 705 555
-750 mouse up left
-760 dump clock
-770 key SPACE down
-772 key SPACE up
-775 dump clock
-790 screenshot OUTDIR/camera_before_v.png
-# following (V direct drive): the camera goes behind the selection (Charlie); the box works there too (the row's feet at x ~495..775, y ~425..525 on the 100 u default boom (k16.2.353.4; the old 60 u boom had them at y ~544); the press is open ground right of Alpha, clear of KOOne)
-795 select id=@Charlie@
-800 key V down
-802 key V up
-860 screenshot OUTDIR/camera_after_v.png
-880 mouse pos 870 400
-882 mouse down left
-884 mouse pos 700 480
-886 mouse pos 460 560
-890 screenshot OUTDIR/follow_box.png
+880 dump clock
+890 mouse pos 325 305
+892 mouse down left
+894 mouse pos 500 400
+896 mouse pos 705 555
 900 mouse up left
-910 screenshot OUTDIR/follow_after.png
-# the reach: the same box over FarOne, from a level camera 8000 u away (out of the original's 7500) and then 7000 u (in)
+910 dump clock
+920 key SPACE down
+922 key SPACE up
+925 dump clock
+940 screenshot OUTDIR/camera_before_v.png
+# following (V direct drive): the camera goes behind the selection (Charlie); the box works there too (the row's feet at x ~495..775, y ~425..525 on the 100 u default boom (k16.2.353.4; the old 60 u boom had them at y ~544); the press is open ground right of Alpha, clear of KOOne)
+945 select id=@char:Charlie@
 950 key V down
 952 key V up
-960 set pos -50000,-1000
-962 set alt 30
-964 set yaw 0
-966 set pitch -2
-1000 screenshot OUTDIR/far_8000.png
+1010 screenshot OUTDIR/camera_after_v.png
+1280 mouse pos 960 405
+1282 mouse down left
+1284 mouse pos 700 480
+1286 mouse pos 400 640
+1290 screenshot OUTDIR/follow_box.png
+1300 mouse up left
+1310 screenshot OUTDIR/follow_after.png
+# the reach: the same box over FarOne, from a level camera 8000 u away (out of the original's 7500) and then 7000 u (in)
+1350 key V down
+1352 key V up
+1360 set pos -50000,-1000
+1362 set alt 30
+1364 set yaw 0
+1366 set pitch -2
+1400 screenshot OUTDIR/far_8000.png
 # FarOne's point is at about (640, 335) here: the box is tall enough for the ground's height either side (only FarOne is in front of this camera).
 # The press is near the bottom, where the ground is in the pick's reach (8000 u ahead is not).
-1010 mouse pos 500 540
-1012 mouse down left
-1014 mouse pos 700 250
-1020 mouse up left
-1050 set pos -50000,-2000
-1052 set alt 30
-1060 mouse pos 505 545
-1062 mouse down left
-1064 mouse pos 705 255
-1070 mouse up left
+1410 mouse pos 500 540
+1412 mouse down left
+1414 mouse pos 700 250
+1420 mouse up left
+1450 set pos -50000,-2000
+1452 set alt 30
+1460 mouse pos 505 545
+1462 mouse down left
+1464 mouse pos 705 255
+1470 mouse up left
 # an item dragged out to the world still drops (the item's own press/release is the UI's: no box starts)
-1200 select id=@Alpha@
-1210 key I down
-1212 key I up
-1230 dump windows
-1240 screenshot OUTDIR/inv.png
-1250 mouse gear grid main 0 0
-1258 mouse down left
-1259 mouse up left
-1260 mouse pos 200 440
-1265 mouse down left
-1266 mouse up left
-1280 dump windows
-1290 screenshot OUTDIR/dropped.png
-1300 quit
+1600 select id=@char:Alpha@
+1610 key I down
+1612 key I up
+1630 dump windows
+1640 screenshot OUTDIR/inv.png
+1650 mouse gear grid main 0 0
+1658 mouse down left
+1659 mouse up left
+1660 mouse pos 200 440
+1665 mouse down left
+1666 mouse up left
+1680 dump windows
+1690 screenshot OUTDIR/dropped.png
+1700 quit

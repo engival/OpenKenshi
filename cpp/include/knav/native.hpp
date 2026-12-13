@@ -22,6 +22,10 @@ struct Face
 	std::uint16_t numEdges = 0;
 	std::int32_t data = 0; // faceData: 4 = an open door, 5 = closed, others material ids (UNSURE)
 	bool top = false; // an object top the ground generator made (provenance for the fold census; not stored, not part of the mesh)
+	// The original's floor under the face (labelFloors, docs/formats/NAVMESH_CACHE.md "Floor label"): 0..4, -1 outdoors; and the face is a stair-top
+	// hotspot piece (a stairs part over its 70 % line). Carried to the Detour polygon's flags; faces that differ in either never merge.
+	std::int8_t floor = -1;
+	bool stairTop = false;
 	std::uint64_t door = 0; // a door face (data 4 / 5) painted by the generator: the door's kworld::DoorKey; 0 = none (shipped faces carry no id)
 };
 

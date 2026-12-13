@@ -2907,6 +2907,10 @@ int main()
 			refusal(7005, sw.duel.enemy, 14, 1, "bad_value");
 			server.call([&]() { arena->find(sw.duel.enemy)->unconscious = true; });
 			refusal(7006, sw.duel.enemy, 14, 0, "not_allowed");
+			// An attack order on the KO'd target gets exactly one reply, an ack (9) or a rejection (10) (k16.6.938).
+			c.send(rawOrder(7009, 2, [&](auto& v) { put<std::uint16_t>(v, 1); put<std::uint64_t>(v, sw.duel.player); put<std::uint64_t>(v, sw.duel.enemy); }));
+			test::require(c.pump([&]() { return c.find(9, 7009) != nullptr || c.find(10, 7009) != nullptr; }, 5000), "an attack on a KO'd target got no reply");
+			test::require((c.find(9, 7009) != nullptr) != (c.find(10, 7009) != nullptr), "an attack on a KO'd target got both an ack and a rejection");
 			bool startedRefused = true;
 			server.call([&]() { arena->find(sw.duel.enemy)->unconscious = false; startedRefused = arena->find(sw.duel.player)->stealthKo.active(); });
 			test::require(!startedRefused, "a refused stealth KO started");

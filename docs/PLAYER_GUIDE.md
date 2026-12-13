@@ -830,14 +830,15 @@ needs a bench."
 - A grid taller than its view scrolls: the wheel, the arrows, the thumb, or a click on the track.
 
 **Locked shackles.** Shackles worn locked (a slave's) cannot be taken off: right-click them in the equipment grid (or hold
-the right button) for three rows. `Pick Lock N%` rolls against the wearer's lockpicking; `N` is the chance per try, and it
+the right button) for three rows. `Unlock Shackles` (its chance per try in the coloured value column beside it) rolls against the wearer's lockpicking, and it
 takes tries (the bar over the character reads "Lockpicking (Chance N%)", the roll shows "Pick success!" or "Pick
 failed"); a picked pair stays worn but open. `Use Tools` cuts them with a carried tool (a hacksaw), slowly, the bar
 reading "Cutting"; they are gone at the end. `Use Strength` breaks the lock outright, only when strength is above three
 times the hardness left ("Shackles broken!", worn and open); otherwise the message box says so. The wearer does the work
 itself, from its own inventory window.
 
-A left click on a container opens its window alone; a downed character's `Loot` (right click or the action menu) docks
+A left click on a container opens its window alone; a downed character's `Loot` (right click or the action menu; a knocked-out, dead, prone or carried
+non-player offers `Loot` instead of `Attack` and `Stealth KO`, with Ctrl too) docks
 their body's window beside yours. Drag between the grids as usual. A locked box shows its lockpick state; the game
 answers.
 
@@ -952,13 +953,14 @@ follows the selection; pin it (the caption's pin) and it stays on the character 
   inspects it in the status and medical panels instead. Left clicking an item label picks the item up; a container's
   label opens it (a locked container's label picks the lock); a left click on a container opens its window alone (a locked one picks the lock); a production building's label opens its window. A left click on the ground or on nothing clears the selection (Shift keeps it). Trees and rocks do not catch the cursor or the click: the click passes
   to the ground, building or character behind them. Ore deposits (the rocks you can mine) still pick.
-- **Right click** acts on what is under the pointer: a character is attacked, talked to or used as the cursor says; an
+- **Right click** acts on what is under the pointer: a character is attacked, talked to or used as the cursor says (a knocked-out, dead, prone or
+  carried one is looted, never attacked, Ctrl included); an
   item is picked up; a door opens or closes; a bed is slept in (while a selected character carries someone, a carrier's order on a bed puts the carried one in it, and a carrier's order on a cage puts the carried one in it (a Prisoner Cage in the world or a cage piece of a shop): the cursor is `use`, the row reads `Put in <name>` with `(occupied)` when every cage entry holds someone, Shift queues it; a full cage or a taken bed answers `The cage is full.` / `That bed is taken.`); a container opens (someone else's shows the red magnifier; a right click on someone else's container, shop counter or locked safe walks you there and says to hold `Left Alt` to steal items or pick the lock; `Alt` + right click does it. Setting `orders.foreign_walk_to` off: the hint only, no walk); the ground is a move order. Shift
   makes attack, follow and first aid into jobs, and queues the rest.
 - **Doors, beds and machines**: a right click on a mine or deposit sends the selection to mine it; on a machine with operators, to operate it;
   on a placed turret, to man it (another order, such as a move, gets the gunner off; a manned turret answers that it is full);
   a machine that needs no operators (a well, a furnace) opens its window instead. A locked door is not opened by a right click (the hold menu has
-  Unlock, Pick Lock and Bash) and a broken door has nothing to open. Shift + right click queues each of these after the current orders. The `F6` hints
+  Unlock, Pick Lock and Bash; Pick Lock only when the server says your selected character can try it, its chance in the value column) and a broken door has nothing to open. Shift + right click queues each of these after the current orders. The `F6` hints
   list the click for each state.
 - **On your own characters** a right click is first aid on a hurt character of yours (Shift: the Medic job), to lift a knocked-out character of yours
   (a carried one: put a carried character down) or, when it is dead, to loot a body; with
@@ -968,18 +970,19 @@ follows the selection; pin it (the caption's pin) and it stays on the character 
 - **Portraits**: Click a portrait selects that character, Shift+click on a portrait adds it, and a double click on the character or its portrait
   centres the camera on it; a double click on a cast row (spectating) watches that character. The `F6` hints name each of these.
 - **While sneaking**, a right click on a hostile that has not seen your character is the knock-out (**red fist**); a
-  hostile that has seen it is attacked as usual (the target menu keeps Stealth KO either way).
+  hostile that has seen it is attacked as usual (the target menu keeps Stealth KO either way, unless the target is down).
 - **Hold right click for a moment on a target** opens its action menu where the button went down; releasing over a row
   picks it. The rows depend on the target: a character (Follow, Bodyguard, Talk / Attack, Loot, First aid, Pick up /
-  Put down), an item (Pick up), a door (Open / Close, Lock / Unlock, Pick Lock, Bash), a container (Open, Take all, Pick
-  Lock), a production building (Mine or Operate, Open), a placed turret (Man). A machine that needs no operators (a well, a furnace) has no Mine / Operate row,
+  Put down; a downed, prone or carried non-player has Loot and no Attack or Stealth KO), an item (Pick up), a door (Open / Close,
+  Lock / Unlock, Pick Lock, Bash), a container (Open, Take all, Pick Lock; on a door or a locked Safe the Pick Lock row shows only when
+  the server offers it, with the chance in the value column), a production building (Mine or Operate, Open), a placed turret (Man). A machine that needs no operators (a well, a furnace) has no Mine / Operate row,
   and its right click opens its window.
 - **Lock / Unlock a door**: only on a door your faction owns, and only the one that applies (Lock on a shut door, Unlock on a locked
   one; the server decides). Your selected character walks to the door and locks or unlocks it there. A door that is not yours has
   neither row.
 - **A prisoner locked in a cage**: the cursor over it is the red **padlock** with the chance of picking the lock (green
   `N%`), and a right click orders nothing. The menu opens on the press as two columns side by side: the prisoner's own
-  rows on the left and `Prisoner Cage` on the right with `Pick Lock N%`, `Use Tools` and `Use Strength` (only the ones
+  rows on the left and `Prisoner Cage` on the right with `Pick Lock` (its chance in the value column), `Use Tools` and `Use Strength` (only the ones
   the server says your selected character can try). Picking a row sends your selection to the cage.
 - **Machine cursors**: over a machine that mines a world resource (a mine, a deposit) the cursor is the **pickaxe**; over any other
   machine it is the **gears**.

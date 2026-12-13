@@ -2,7 +2,6 @@
 # lifts the Sleeper (right click on the body, order 60 action 8) and, once it carries, the same bed reads Put in Bed (right click and Shift queue send order 60 action 9, the
 # sim's carried put-in).
 100 select id=@char:Carrier@
-105 echo bed=@thing:bed:~-50619,-1249@
 110 hints thing @thing:bed:~-50619,-1249@
 120 charclick right Sleeper
 600 hints thing @thing:bed:~-50619,-1249@

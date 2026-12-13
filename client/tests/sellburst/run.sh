@@ -1,11 +1,10 @@
 #!/bin/bash
 # Run one sellburst script against a fresh OpenKenshi-server (the sellburst.kscen fixture) and a headless kclient.
-# Usage: run.sh SCRIPT OUT  (SCRIPT: a .txt name here without .txt, e.g. burst20hz). Port: PORT (default: a free port). Fixture: KSCEN (default sellburst; windows.txt wants sellbox).
-# OUTDIR in the script is replaced by OUT; @Name@ by the character's wire id (charids.sh, a probe run; exit 4 when missing) and @box@ by the sellbox fixture's own container. Binaries: client/build of this tree (BUILD overrides) (target ksim_server, kclient).
+# Usage: run.sh SCRIPT OUT  (SCRIPT: a .txt name here without .txt, e.g. burst20hz). Port: PORT (default: a free port). Fixture: KSCEN (default sellburst). menu3/windows are retired (client/tests/retired/sellburst/).
+# OUTDIR in the script is replaced by OUT; the ids are run-time tokens (@char:Name@, @thing:container:~X,Z@ for the sellbox fixture's own container: README "Id tokens"). Binaries: client/build of this tree (BUILD overrides) (target ksim_server, kclient).
 . "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../runcheck.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)
@@ -22,14 +21,13 @@ server=$SERVER
 pid=$!
 for i in $(seq 240); do grep -q "^listening" "$out/server.log" && break; ps -p $pid > /dev/null || break; sleep 0.5; done
 grep -q "^listening" "$out/server.log" || { echo "run.sh: server did not listen" >&2; kill "$pid" 2>/dev/null; exit 3; }
-# the Wanderer (and any @Name@) comes from a probe run; @box@ is the sellbox fixture's own container (the Wanderer's faction owns it; k16.2.313)
-if ! probe_char_ids "$build" "$tree" "$port" "$out/ids.txt"; then echo "run.sh: id probe found no characters (see $out/idprobe.log)" >&2; kill "$pid" 2>/dev/null; exit 4; fi
-own=$(sed -n 's/^things: own faction "\(.*\)"$/\1/p' "$out/idprobe.log" | head -1)
-box=$(awk -v own="$own" '$1 == "thing" && $3 == "kind" && $4 == 3 && index($0, " owner \"" own "\"") { print $2; exit }' "$out/idprobe.log")
-[ -z "$box" ] || printf '%s\tbox\n' "$box" >> "$out/ids.txt"
-charids_fill "$script" "$out/ids.txt" "$out" "$out/script.txt" || { kill "$pid" 2>/dev/null; exit 4; }
+sed "s|OUTDIR|$out|g" "$script" > "$out/script.txt"
 cd "$tree" && timeout 400 client/tools/headless.sh -- stdbuf -oL "$build/kclient" --simlink 127.0.0.1:$port --debug --script "$out/script.txt" > "$out/client.log" 2>&1
 rc=$?
 ps -o args= -p "$pid" 2>/dev/null | grep -q -- "--listen 127.0.0.1:$port" && kill "$pid"
 echo "client rc $rc; stale: $(grep -c stale "$out/client.log"); [sg][error]: $(grep -c '\[sg\]\[error' "$out/client.log")"
+if [ "$1" = menu_query_none ]	# the server's answer for the Mercenary: entries 0 = no Talk bit, so no Talk row (kenshi-k16.2.588)
+then
+	grep -q 'menu_entries: target [0-9]* entries 0 (script)' "$out/client.log" && echo "menu_query_none: entries 0, no Talk row" || { echo "FAIL menu_query_none: no 'entries 0 (script)' answer"; rc=1; }
+fi
 exit $rc

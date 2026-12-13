@@ -69,6 +69,7 @@ namespace hints
 		bool following = false;	// the follow camera / direct drive is on, and on whom (App::follow / followId)
 		uint64_t followId = 0;
 		int entries = -1;		// MENU_ENTRIES for the hovered target; -1: none asked or not answered
+		float pickChance = -1;	// ... its trailing pick chance (bit 21: a door or building lock); -1: none
 		// Portraits (step 1): the selection, whether the RTS camera is centred on a character (and which), and the host's own calls the portrait
 		// actions run, so the label and the behaviour come from the same functions (squad_leader, portrait_click, set_rts).
 		std::vector<uint64_t> selection;

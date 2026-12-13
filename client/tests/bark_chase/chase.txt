@@ -1,12 +1,12 @@
 # bark_chase (kenshi-jtnm): the Wanderer flees west from a hostile Holy Nation patrol; shots every ~4 s of the chase, the client's `speech:` lines are the bubble log.
 # NOTE: the free-camera `set pos/yaw` lines do not move the follow camera in a simlink run, so the y*.png shots show the follow view, not the bubbles (open item).
-# @Wanderer@ is resolved by run.sh from a probe on a throwaway server. OUTDIR is the output directory.
+# @char:Wanderer@ is a run-time token. OUTDIR is the output directory.
 90 dump chars
-100 select id=@Wanderer@
+100 select id=@char:Wanderer@
 # the crime: the Wanderer walks up to a Holy servant and hits him in front of the patrol (assault witnessed), then runs west
 105 move -50705 -1015
-170 attack id=@Holy Paladin 1@
-200 attack id=@Holy Paladin 1@
+170 attack id=@char:Holy Paladin 1@
+200 attack id=@char:Holy Paladin 1@
 260 move -54000 -1000
 209 set pos -50660,-1020
 209 set alt 45

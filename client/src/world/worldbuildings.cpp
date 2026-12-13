@@ -1652,12 +1652,24 @@ std::vector<lightbake::Tri> WorldBuildings::buildTris(const std::vector<ProbePar
 // (`is node`, `node type` 4, the record's own order; slot 0xFF = node 0); the body stands / lies at the node facing its -X (node.q x the
 // instance's, the exe's bed rule, bed_seat_pose.md 2) and, with no node, at the instance's origin facing its +Z (the seat rule). The clip is the
 // functionality's `animation`, "" when it names none (the caller picks from the body's flags). False: the machine is not in this build / not loaded.
+// The instance a machine tail names: space 0 = a world placement's doorKey (+ layout piece), space 1 = a player-built thing by its BUILDING id (the prop
+// instance setProps drew, which carries the record's node table: kenshi-k16.6.926). -1: not in this build / not loaded.
+int WorldBuildings::machineInstance(uint8_t space, uint64_t building, uint16_t piece) const
+{
+	if (space == 1)
+	{
+		const auto it = propMeshes_.find(building);
+		return it != propMeshes_.end() ? (int)it->second : -1;
+	}
+	if (space != 0) { return -1; }
+	if (piece != 0xFFFF) { return layoutPieceInstance(building, piece); }
+	const auto it = data_.byKey.find(building);
+	return it != data_.byKey.end() ? (int)it->second : -1;
+}
+
 bool WorldBuildings::machineSlot(uint8_t space, uint64_t building, uint16_t piece, uint8_t slot, double pos[3], double& yaw, std::string& clip) const
 {
-	if (space != 0) { return false; }	// a player-built machine (space 1) is drawn by its BUILDING row; none is a node source yet
-	int index = -1;
-	if (piece != 0xFFFF) { index = layoutPieceInstance(building, piece); }
-	else if (const auto it = data_.byKey.find(building); it != data_.byKey.end()) { index = (int)it->second; }
+	const int index = machineInstance(space, building, piece);
 	if (index < 0) { return false; }
 	const BuildingInstance& b = data_.instances[(size_t)index];
 	const float q[4] = { b.qw, b.qx, b.qy, b.qz };
@@ -1702,12 +1714,30 @@ bool WorldBuildings::machineSlot(uint8_t space, uint64_t building, uint16_t piec
 	return true;
 }
 
-bool WorldBuildings::machineMeshBox(uint8_t space, uint64_t building, uint16_t piece, const double world[3], double local[3], double mn[3], double mx[3]) const
+std::vector<std::array<double, 3>> WorldBuildings::machineNodes(uint8_t space, uint64_t building, uint16_t piece) const
 {
-	if (space != 0) { return false; }
+	std::vector<std::array<double, 3>> out;
+	if (space != 0) { return out; }
 	int index = -1;
 	if (piece != 0xFFFF) { index = layoutPieceInstance(building, piece); }
 	else if (const auto it = data_.byKey.find(building); it != data_.byKey.end()) { index = (int)it->second; }
+	if (index < 0) { return out; }
+	const BuildingInstance& b = data_.instances[(size_t)index];
+	const float q[4] = { b.qw, b.qx, b.qy, b.qz };
+	for (uint32_t k = 0; k < b.nodeCount; k++)
+	{
+		const BuildingSet::Node& n = data_.nodes[b.firstNode + k];
+		const double l[3] = { n.pos[0] * b.scale, n.pos[1] * b.scale, n.pos[2] * b.scale };
+		double r[3];
+		rotate(q, l, r);
+		out.push_back({ b.x + r[0], b.y + r[1], b.z + r[2] });
+	}
+	return out;
+}
+
+bool WorldBuildings::machineMeshBox(uint8_t space, uint64_t building, uint16_t piece, const double world[3], double local[3], double mn[3], double mx[3]) const
+{
+	const int index = machineInstance(space, building, piece);
 	if (index < 0) { return false; }
 	const BuildingInstance& b = data_.instances[(size_t)index];
 	// the inverse of partToWorld: p = origin + qrot(q, (v + off) * stretch * scale)

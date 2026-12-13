@@ -533,6 +533,67 @@ decks sit at exact deck values, e.g. 1555.0, not at terrain height).
   exactly on the surface; the trap needs a y that is off by more than the gap to a neighbouring floor (the `knav_coarse`
   y-snap case), so the small box stays the rule.
 
+## Floor label (`knav/travel.hpp`, `zone_floors.cpp`, `mesh_edit.hpp`; recipe 176, cut by name 178, own parts 179, kenshi-ffmi.126, user 2026-12-12)
+
+Every polygon carries the original's floor under it, for the client's floor view (user 2026-12-12: "the original floor data is
+the better source of information").
+- **The original** (kinspect `camera_rts.md` section 6):
+  - The part loader 14055f6e0 clamps `building floor` to 0..3. A floor part goes in PhysX group 9+N, a stairs part in 15+N.
+  - The auto floor 140801630 casts a ray down from 10 u over the character. A floor part gives floor N. A stairs part gives N,
+    or N+1 once the character stands at or over 70 % of that part's box height.
+  - The cutaway draws a part iff its floor is at most the floor shown.
+- **The bake** (`labelFloors`, called in `bakeZone` after the doors, before the lattice and the weld):
+  - **Cut.** The faces each stairs part's 70 % line crosses are cut at that line: the interiors' faces, and the zone mesh's tops.
+    Door faces are never cut (one door is one face). A corner within 0.05 u of the line lies on it. A face whose outline the line
+    crosses more than twice stays whole (`floorUncut` in the report).
+    The cut goes through `mesh_edit` (one session per mesh, all the levels at once) and carries every link by name, never by
+    position (user 2026-12-12: "A cut just adds new points, and creates a new relationship between the two polygons. Why is there a
+    fuzzy search at all?"). A pair need not share its vertices: the generator pairs edges up to 2 u apart and 5 u in height, and
+    corners 0.01 u apart are two vertices (w176 parted ~95 zones' interiors there, kenshi-k16.7.645).
+    - Each piece edge records the stretch of its source edge, or that it is the cut line.
+    - A pair is decided once: a split on one side that the other lacks is made on the other at its own point (the split projected
+      onto its own segment, at its own height; over the same two vertices, the same vertex), and the stretches pair crosswise.
+      A split within 0.05 u of the other side's end leaves it whole; the stretch that overlaps it most keeps it.
+    - The cut line pairs with the piece across it by vertex ids.
+    - No weld after it. The report counts pairs lost, components added and opposite asymmetry (all 0).
+    - It runs before the interiors' doorway corners are gathered for the lattice: a cut can put a corner on a doorway edge.
+  - **Label.** Each face takes the label from a ray down from 10 u over its centre: the highest part with a floor that the ray hits
+    (`WorldShape::floor`, `::partIndex`; the shapes of one part go together, as one PhysX actor).
+    - The zone mesh takes every building's parts. A generated interior takes only its own building's parts, for the cut too (179).
+      The original's ray takes any part, but a face is one sample at its centre: the Hub's wall (20,33/66) reaches into the
+      Watchtower's first flight, and a long face there took the wall's floor 0 from where its centre lies, off the walked line
+      (kenshi-k16.7.651).
+    - A floor part gives N.
+    - A stairs part gives N, or N+1 with `stairTop` over its 70 % line.
+    - No part, or a centre outside the interior-mask volume of the part's building, gives outdoors (the entrance steps).
+      The volume is one plane set per mask shape, boxes and convex meshes alike.
+  - Faces of different labels never merge: `ground_surrounded` `sameClass`, and the polygon merge in `nativeTiles`.
+- **Flags.**
+  - Bits 12..14 hold floor + 1 (0 = outdoors, 1..5 = floor 0..4). Floor 4 is the stairs to floor 3's top.
+  - `kStairTopFlag` (bit 11, 0x800) marks a hotspot polygon: stairs over the 70 % line, up to the landing.
+  - Helpers: `floorFlags` / `floorOfFlags`; the query is `NavQuery::floorAt`.
+  - The door paint keeps the floor bits. A door polygon never carries 0x800.
+  - No path filter reads either.
+- **The hotspot's use** (the client's, user 2026-12-12):
+  - Climbing, the view follows the label: past 70 % it shows the floor above, as the original does.
+  - Coming down from the landing onto a hotspot shows label − 1.
+  - Climbing onto a hotspot from below changes nothing.
+  - One followed character; a camera change resets the state.
+- **What a hotspot is on the mesh** (folded from the dropped 24 u cutter design, kenshi-k16.7.641; it stays true of the labels):
+  - A stair on the mesh is a ramp: its collision is one sloped part, and rungs exist only in the art (the Storm House's flight is a 42 deg
+    face run, rise 3.9 u per rung on the art). The client reads "a distance up the stair" from the polygons, never from rungs.
+  - The hotspot reaches from the 70 % line up to the landing and stops there; the landing and the deck are no hotspot, so walking past
+    a stairwell on the deck never enters one. One hotspot per flight, used in both directions; a flight's polygons joined through links are one hotspot.
+  - A hotspot is a stairs part's, so only parts the original builds have one: a ladder makes no faces, and a part the chance roll or a
+    destroyed building leaves out has none.
+  - No id goes on the wire: the client takes the hotspot's upper floor from the polygons above it (floor + 1 label) and the lower from the ramp below.
+  - The polygon merge never joins across the line (labels differ), so later passes cannot eat the cut.
+  - The tuning constant of that design (24 u along the ramp) is gone: the line is the part data's 70 %.
+- **Checks.** `knav_stair_top` bakes the Storm House's and Outpost s-IV's zones with no cache: every flagged polygon lies over a stairs part above its
+  line and is labelled floor + 1; a stairs part the mesh walks has hotspot polygons on its top; no polygon spans a line. `knav_floor_label` holds
+  the made-mesh cases. `knav_navcheck` prints per zone `stair_tops` (hotspots: flagged polygons joined through links), `stair_area` (u2, xz) and
+  `stair_unlabelled` (flagged polygons with no floor bits; 0 on a recipe-176 bake).
+
 ## Tilted walkable hulls (fixed 2026-11-01)
 
 Bug: storm houses had no walkable interior. A closed walkable hull's footprint is filled with one
@@ -1603,7 +1664,13 @@ Root: CMake cache variable `KNAV_BAKE_CACHE` (compiled in, empty = off), overrid
   prune, the tuning switches). The source hash also folds in `build/knav_bake_gen/buildid.txt` (`cmake/knav_buildid.cmake`,
   kenshi-k16.15.45): compiler id + version, build type, CXX flag variables, directory and per-target (knav_bake, knav, kworld,
   kutil, kdata) compile options and definitions, and the Recast/Detour identity (a system package: version + SHA-256 of its
-  library file; fetched: SHA-256 of its sources). `cpp/CMakeLists.txt` is not hashed (every added test edits it): nothing in it
+  library file; fetched: SHA-256 of its sources).
+  The source hash also covers `third_party/clipper2-2.0.1`, `src|include/kutil/image_file` and `kutil/executable.hpp` (k16.15.164). The key
+  text carries one `fixup <name> <hash>` line per run-time fixup table (`road_fixups`, `road_normalized`, `solid_features`: the file
+  `kworld::default*Path()` resolves to, hashed by content; `none` if absent). Those tables are compiled in as paths into the build's own
+  source tree (`data/fixups/`, `KSIM_BAKE_DATA_PATH`) or taken from `KSIM_ROAD_FIXUPS` / `KSIM_ROAD_NORMALIZED` / `KSIM_SOLID_FEATURES`,
+  so before k16.15.164 two worktrees with different tables (or an uncommitted edit) shared one key and one entry (the f57a6fea hub.knav
+  case). Test: `knav_bake_cache_reuse` also bakes with another `KSIM_SOLID_FEATURES` and expects a new entry. `cpp/CMakeLists.txt` is not hashed (every added test edits it): nothing in it
   reaches the bake's bytes except through those values and the hashed source directories. Not the thread count (`knav_bake_threads`) nor the output path.
 - **`.failed`** holds the exception text or exit status plus the last 40 lines of the bake's stdout+stderr; a rerun of the same key
   fails at once with it. A killed bake (no marker, lock free) is cleared and rebaked. Dev builds: `KNAV_BAKE_TEST_FAIL=throw|exit`

@@ -1681,6 +1681,7 @@ bool load_script(const std::string& path)
 			}
 			line.resize(cut);
 		}
+		if (std::count(line.begin(), line.end(), '@') % 2 == 1) { fprintf(stderr, "%s:%d: unterminated @ token (odd number of '@'): %s\n", path.c_str(), ln, line.c_str()); return false; }
 		std::istringstream ss(line);
 		Cmd c;
 		std::string w;
@@ -1923,6 +1924,7 @@ void run_script(bool post)
 			break;
 		}
 		if (c.done || c.frame > app.frames - app.scriptHeld || (c.op == "screenshot" || c.op == "quit" || c.op == "probe") != post) { continue; }
+		if (!post && !script_line_ready(c)) { app.scriptHeld++; break; }	// an @char:...@ / @thing:...@ token the wire cannot resolve yet: hold the clock, as `wait world` does
 		if (c.op == "lab" && app.opt.debug && dev::labWait()) { continue; }	// the lab's GPU init / resize is a render-queue job: the op runs once its packet is drawn
 		c.done = true;
 		if (c.op == "probe" && !c.args.empty() && c.args[0] == "height" && !app.opt.debug) { script_error(c.frame, c.op.c_str()); }	// the height probe needs --debug

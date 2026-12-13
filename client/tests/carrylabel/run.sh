@@ -4,7 +4,6 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)
 . "$tree/client/tools/server_bin.sh"	# pick_server: KSIM_SERVER, else the shared master build, else this build dir's (kenshi-k16.2.306.1)
@@ -17,15 +16,14 @@ port=$(pick_port "${PORT:-}") || exit 3
 pid=$!
 for i in $(seq 240); do grep -q "^listening" "$out/server.log" && break; ps -p $pid > /dev/null || break; sleep 0.5; done
 server_listening "$out/server.log" $pid $port
-if ! probe_char_ids "$tree/client/build" "$tree" "$port" "$out/ids.txt"; then echo "run.sh: id probe found no characters (see $out/idprobe.log)" >&2; kill "$pid" 2>/dev/null; exit 4; fi
-charids_fill "$here/script.txt" "$out/ids.txt" "$out" "$out/script.txt" || { kill "$pid" 2>/dev/null; exit 4; }
+{ echo "1 echo wid=@char:Wanderer@"; sed "s|OUTDIR|$out|g" "$here/script.txt"; } > "$out/script.txt"
 cd "$tree" && timeout 300 client/tools/headless.sh -- stdbuf -oL "$tree/client/build/kclient" --simlink 127.0.0.1:$port --debug --script "$out/script.txt" > "$out/client.log" 2>&1
 rc=$?
 ps -o args= -p "$pid" 2>/dev/null | grep -q -- "--listen 127.0.0.1:$port" && kill "$pid"
 grep -a '^namelabel id' "$out/client.log" > "$out/labels.txt"
 [ "$rc" -eq 0 ] || { echo "carrylabel: FAIL (client rc $rc)"; exit 1; }
 # the tag is the player's: the Wanderer's lines must show carried-without-tag and not-carried-with-tag
-wid=$(char_id "$out/ids.txt" Wanderer) || exit 4
+wid=$(sed -n 's/^script echo: wid=//p' "$out/client.log" | head -1); [ -n "$wid" ] || { echo "carrylabel: no wid echo in $out/client.log"; exit 4; }
 w=$(grep -a "^namelabel id $wid " "$out/labels.txt")
 echo "$w" > "$out/wanderer.txt"
 c0=$(echo "$w" | awk '$5 != 0 && $7 == 0' | wc -l); cbad=$(echo "$w" | awk '$5 != 0 && $7 == 1' | wc -l)

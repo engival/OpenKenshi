@@ -1,0 +1,5 @@
+# A locked owned door's hold-menu rows (kenshi-k16.2.305.3): KSCEN=client/tests/control_hints/owned/owned.kscen, the locked door of building 3. The order 99 answer (bits 20 | 21 and the chance) and the rows built from it, as text: a hold on the door by pixel never found it (the door is a slit at the wall foot, no label). Run: KSCEN=client/tests/control_hints/owned/owned.kscen client/tests/shackles/run.sh door OUT
+5 dump doors
+300 menuquery @thing:door:~68400,-71120@
+600 hints thing @thing:door:~68400,-71120@
+700 quit

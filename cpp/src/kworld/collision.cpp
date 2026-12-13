@@ -986,9 +986,14 @@ std::optional<BuildingNav> CollisionLibrary::addBuilding(const PlacedInstance& p
 			const std::size_t first = placedShapes.size();
 			placeModel(*shapes, { placed.x, placed.y, placed.z },
 				{ placed.qw, placed.qx, placed.qy, placed.qz }, placed.scale, use, fill, placedShapes);
-			for (std::size_t i = first; i < placedShapes.size(); ++i)
-				placedShapes[i].part = part;
 			const bool stairs = part->boolOr("is stairs", false);
+			for (std::size_t i = first; i < placedShapes.size(); ++i)
+			{
+				placedShapes[i].part = part;
+				placedShapes[i].partIndex = static_cast<std::int16_t>(chosenIndex);
+				if (!part->boolOr("is unwalkable roof", false))
+					placedShapes[i].floor = static_cast<std::int8_t>(std::clamp(part->intOr("building floor", 0), 0, 3));
+			}
 			if (part->intOr("building floor", 0) >= 1 || stairs)
 				for (std::size_t i = first; i < placedShapes.size(); ++i)
 				{
@@ -1120,6 +1125,7 @@ std::optional<BuildingNav> CollisionLibrary::addBuilding(const PlacedInstance& p
 		{
 			shape.furniture = shape.use != NavUse::Door;
 			shape.group9 = false;
+			shape.floor = -1;
 		}
 	// Use nodes in the world (the same placement as the parts: scaled, rotated by the quaternion, moved to the placement). Also the building's first
 	// shopkeeper / general node (`node type` 0 / 1) in `inst` order: the exe seeds the interior prune from it (rwh.290, rwh.370).

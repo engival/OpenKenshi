@@ -44,7 +44,7 @@ struct PendingMenu
 	std::string cageTitle;
 	bool charDone = true, cageDone = true;
 	int entries = -1, cageEntries = -1;	// -1: not answered (Talk offered; all three cage rows offered)
-	float chance = -1;
+	float chance = -1, thingChance = -1;	// the cage's pick chance; the door's / building lock's (bit 21 of the target's own answer)
 };
 
 // Hold RMB on a target: the original's action menu (FEATURES "RMB default action"). A title row names the target; actions the server

@@ -1,4 +1,4 @@
-300 interact id=4679 6
+300 interact id=@char:Barman@ 6
 700 reply 0
 1000 screenshot OUTDIR/before.png
 1100 mouse pos 685 266

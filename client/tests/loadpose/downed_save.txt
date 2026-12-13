@@ -3,7 +3,7 @@
 # Check: after_4.. show the player lying at once (no stand-then-fall, no get-up) until the sim's flags clear; the log's dump chars flags carry the KO bit (8).
 100 set animate 1
 150 camera char Wanderer
-410 attack id=@Slaver boss@
+410 attack id=@char:Slaver boss@
 3900 dump chars
 4000 dump chars
 4000 screenshot OUTDIR/down.png

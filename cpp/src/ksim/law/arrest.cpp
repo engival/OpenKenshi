@@ -219,7 +219,7 @@ const routines::SiteEntry* Simulation::arrestCage(std::uint64_t guard) const
 			continue; // a cage of the guard's faction, or one whose owner answers to the same legal faction
 		for (const routines::SiteEntry* entry : residentData_->sites.sitesOf(key, routines::SiteKind::Cage))
 		{
-			bool taken = routineBook_.holder(entry->site) != nullptr;
+			bool taken = !routineBook_.free(entry->site);
 			for (const CombatArena::Member& m : combat_->members())
 				taken = taken || (m.fighter.cageBuilding == entry->site.object && m.fighter.cageSlot == entry->site.slot);
 			const double d = std::hypot(entry->x - f->x, entry->z - f->z);

@@ -1,0 +1,10 @@
+# The locked Safe's hold menu with a mid-skill picker (kenshi-k16.2.586): KSCEN=client/tests/shackles/safe_skill.kscen (container_body, Carrier lockpicking 60 against the Safe's lock 69: 0.9 / 2^0.9 = 0.48). As safe.txt, the hold later so the order 99 answer (bit 21 and the chance) is in before the menu opens. Run: KSCEN=client/tests/shackles/safe_skill.kscen client/tests/shackles/run.sh safe_skill OUT
+100 dump things
+200 camera thing Safe
+1000 key ALT down
+1010 mouse label Safe
+1020 key ALT up
+1100 mouse down right
+1400 screenshot OUTDIR/safe_menu.png
+1500 mouse up right
+1600 quit

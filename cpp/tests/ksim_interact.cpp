@@ -142,6 +142,7 @@ struct Rig
 	std::vector<Done> done; // event 13
 	bool menuSeen = false; // MENU_ENTRIES (61), the last one
 	std::uint32_t menuEntries = 0;
+	float menuChance = -1.0f; // the trailing pickChance, -1 when the reply has none
 	std::map<std::uint32_t, Reply> replies;
 	// The navmesh tile stream as received (SIMLINK.md section 12).
 	struct NavParams
@@ -413,6 +414,7 @@ struct Rig
 				// tick u64, u32 clientSeq, u64 id, u64 target, u32 entries
 				menuSeen = true;
 				menuEntries = at<std::uint32_t>(body, 28);
+				menuChance = body.size() >= 36 ? at<float>(body, 32) : -1.0f;
 			} else if (type == ks::kEvent) {
 				const std::uint16_t kind = at<std::uint16_t>(body, 8);
 				if (kind == 9)
@@ -494,6 +496,7 @@ struct Rig
 	{
 		menuSeen = false;
 		menuEntries = 0;
+		menuChance = -1.0f;
 		return order(99, [&](ks::BinaryWriter& w)
 		{
 			w.u64("id", actor);
@@ -2036,7 +2039,20 @@ int main(int argc, char** argv)
 					d.run(2);
 					test::require(d.inters.count(doorId) == 1 && d.inters.at(doorId).state == 2, "INTERACTABLES does not show the locked door (state 2)");
 					d.menuQuery(pid, doorId);
-					test::require(d.menuSeen && d.menuEntries == kMenuUnlockDoor, "a locked owned door answers bit 20 only: " + std::to_string(d.menuEntries));
+					test::require(d.menuSeen && d.menuEntries == (kMenuUnlockDoor | kMenuPickLock), "a locked owned door answers bits 20 and 21: " + std::to_string(d.menuEntries));
+					{
+						const double rolled = pickChance(door->lockLevel, d.mutableFighter(pid).skills.lockpicking);
+						const float expected = rolled * 100.0 < kMinPickChance * 100.0 ? 0.0f : static_cast<float>(rolled);
+						test::require(d.menuChance == expected, "a locked door's pickChance is not the roll's (floored): " + std::to_string(d.menuChance));
+						door->ownerSid = "someone-else"; // ownership is not tested for bit 21
+						++door->version;
+						d.run(2);
+						d.menuQuery(pid, doorId);
+						test::require(d.menuSeen && d.menuEntries == kMenuPickLock, "a stranger's locked door answers bit 21 only: " + std::to_string(d.menuEntries));
+						door->ownerSid = sid;
+						++door->version;
+						d.run(2);
+					}
 					d.expectReject(d.interact(pid, doorId, kLockDoorAction), "not_allowed"); // locked already
 					// Unlock (action 11) answers event 13 the same way: action 11, result 0.
 					const std::size_t fromUnlock = d.done.size();
@@ -2748,6 +2764,18 @@ int main(int argc, char** argv)
 					d.run(20 * 10);
 					test::require(d.done.size() == from4 && !hasOrder(pid), "a container lock below the skill floor started an order or answered");
 					test::require(lockedBox->lockAttempts == 0 && lockedBox->locked, "a too-hard container pick rolled or unlocked");
+					// Order 99 on the locked box (kenshi-k16.6.914): bit 21 and the trailing chance, 0 below the minimum.
+					d.menuQuery(pid, full);
+					test::require(d.menuSeen && d.menuEntries == kMenuPickLock && d.menuChance == 0.0f, "a below-minimum locked container answers bit 21 with chance 0: " + std::to_string(d.menuChance));
+					lockedBox->lockLevel = static_cast<std::int32_t>(d.mutableFighter(pid).skills.lockpicking);
+					d.menuQuery(pid, full);
+					test::require(d.menuSeen && d.menuEntries == kMenuPickLock && d.menuChance > 0.5f
+						&& d.menuChance == static_cast<float>(pickChance(lockedBox->lockLevel, d.mutableFighter(pid).skills.lockpicking)),
+						"a pickable locked container does not answer the roll's chance: " + std::to_string(d.menuChance));
+					lockedBox->locked = false;
+					d.menuQuery(pid, full);
+					test::require(d.menuSeen && d.menuEntries == 0 && d.menuChance < 0.0f, "an unlocked container answers no bit 21");
+					lockedBox->locked = true;
 					lockedBox->locked = false;
 				}
 				state::GroundItem lying;

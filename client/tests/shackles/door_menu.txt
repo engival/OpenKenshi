@@ -1,0 +1,9 @@
+# An owned locked door's hold menu by pixel (kenshi-k16.2.586): KSCEN=client/tests/shackles/owned_skill.kscen (control_hints/owned with Wanderer lockpicking 65), building 3's locked door (lock level 75, so a chance of 0.9 / 2^1 = 0.45). `camera view` aims the free camera at the door (68462 1175 -71085, a slit at the wall foot, no label; set after the world loaded, an earlier line is overwritten by the session's own camera), `mouse force` makes the press pick the door (a pixel pick never finds the invisible leaf; the hold-menu path honours it), and a right press held past 0.5 s opens the menu: Unlock, Pick Lock N%, Bash. Run: KSCEN=client/tests/shackles/owned_skill.kscen client/tests/shackles/run.sh door_menu OUT
+5 dump doors
+500 camera view 68462 1202.6 -71086 0 -20 50
+600 mouse at 640 360
+650 mouse force @thing:door:~68462,-71085@
+700 mouse down right
+1400 screenshot OUTDIR/door_menu.png
+1500 mouse up right
+1600 quit

@@ -2,8 +2,8 @@
 
 Scripts against `scenarios/bar_lure_hostile.kscen` (a fresh OpenKenshi-server each run): `PORT=47836 client/tests/far_attack/run.sh SCRIPT OUT`.
 The scenario puts the player at the Hub's Bar and a Blood raider patrol of eleven on the open ground past it; they are always hostile, so the
-fight starts on sight. Ids move with the data, so a script names characters as `@Wanderer@`, `@Blood raider#11@` (the 11th of that name, in id
-order) and the runner fills them in from a probe run's `dump chars` (`client/tests/charids.sh`; `OUT/ids.txt`, `OUT/idprobe.log`).
+fight starts on sight. Ids move with the data, so a script names characters as `@char:Wanderer@`, `@Blood raider#11@` (the 11th of that name, in id
+order) and the client resolves them when the line runs (README "Id tokens").
 
 - `far_attack.txt`: a real right click (`mouse char=N` puts the pointer on the body centre, and refuses when the pick there is not that
   character) on a standing raider while all eleven have the player engaged. The facts are the run log's `sim click (684, 352): character

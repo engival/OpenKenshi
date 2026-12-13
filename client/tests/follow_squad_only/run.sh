@@ -19,15 +19,17 @@ server=$SERVER
 d=$out
 {
 	echo "130 dump chars"
-	echo "140 cast focus id=@Captive@"
+	echo "135 echo npc=@char:Captive@"
+	echo "136 echo lp=@char:Lockpicker@"
+	echo "140 cast focus id=@char:Captive@"
 	echo "150 follow state"		# S0: no follow on the NPC
-	echo "160 cast follow id=@Captive@"
+	echo "160 cast follow id=@char:Captive@"
 	echo "170 follow state"		# S1: still none
-	echo "180 inspect id=@Captive@"
+	echo "180 inspect id=@char:Captive@"
 	echo "190 follow on"
 	echo "200 follow state"		# S2: follows the selection (a squad member), not the NPC
 	echo "210 follow off"
-	echo "220 cast follow id=@Lockpicker@"
+	echo "220 cast follow id=@char:Lockpicker@"
 	echo "230 follow state"		# S3: the squad member
 	echo "240 quit"
 } | awk '{ $1 += 400; print }' > "$d/script.in"
@@ -35,17 +37,15 @@ d=$out
 pid=$!
 for i in $(seq 240); do grep -q "^listening" "$d/server.log" && break; ps -p $pid > /dev/null || break; sleep 0.5; done
 server_listening "$d/server.log" $pid $port
-. "$here/../charids.sh"
-probe_char_ids "$build" "$tree" "$port" "$d/ids.txt" || { echo "FAIL id probe"; kill $pid; exit 4; }
-charids_fill "$d/script.in" "$d/ids.txt" "$d" "$d/script.txt" || { kill $pid; exit 4; }
+sed "s|OUTDIR|$d|g" "$d/script.in" > "$d/script.txt"
 (cd "$tree" && timeout 300 nice -n 10 client/tools/headless.sh -- stdbuf -oL "$build/kclient" --simlink 127.0.0.1:$port --debug --script "$d/script.txt" > "$d/client.log" 2>&1)
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 mapfile -t st < <(grep -o "follow state: .*" "$d/client.log")
 [ ${#st[@]} = 4 ] || { echo "FAIL expected 4 state lines, got ${#st[@]}"; exit 1; }
 drv() { echo "${st[$1]}" | sed -n 's/.* drive \([0-9]*\) .*/\1/p'; }
-# the NPC's id is in the script's cast lines
-npc=$(sed -n 's/^[0-9]* cast focus id=\([0-9]*\)/\1/p' "$d/script.txt" | head -1)
-lp=$(sed -n 's/^[0-9]* cast follow id=\([0-9]*\)/\1/p' "$d/script.txt" | tail -1)
+# the NPC's and the squad member's ids are echoed by the script (run-time tokens)
+npc=$(sed -n 's/^script echo: npc=//p' "$d/client.log" | head -1)
+lp=$(sed -n 's/^script echo: lp=//p' "$d/client.log" | head -1)
 fail=0
 chk() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got '$2' want '$3'"; fail=1; fi; }
 chk "cast focus on an NPC: no camera follow" "$(drv 0)" 0

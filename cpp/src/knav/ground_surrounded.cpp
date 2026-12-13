@@ -38,7 +38,7 @@ struct SFace
 
 bool sameClass(const native::Face& a, const native::Face& b)
 {
-	return a.data == b.data && a.top == b.top && a.door == b.door;
+	return a.data == b.data && a.top == b.top && a.door == b.door && a.floor == b.floor && a.stairTop == b.stairTop;
 }
 
 double cross(const V3& a, const V3& b, const V3& c)

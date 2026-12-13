@@ -1,6 +1,7 @@
 #include "knav/zone_gen.hpp"
 
 #include "zone_doors.hpp"
+#include "zone_floors.hpp"
 
 #include "knav/ground.hpp"
 #include "knav/native_tiles.hpp"
@@ -828,6 +829,27 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		// together"): each from its collision slab, on the finished zone mesh and its building's interior; then the lattice and the weld for the
 		// corners the cut made, with the interiors' doorway corners as they are after it.
 		local.doorFaces = cutSlabDoors(world, generated, area, local.doorsUnkeyed).size();
+		// the floor label, after the doors (user 2026-12-12: "just do the tagging and cutting near the end of the process"): the 70 % lines cut
+		// before the lattice and the weld below, so they place the corners the cut makes; faces of different labels never merge after it. Before
+		// the doorway gather: a cut can put a corner on an interior's doorway edge (kenshi-k16.7.645)
+		{
+			std::vector<FloorMesh> insides;
+			for (GeneratedBuilding& one : generated)
+				insides.push_back({ &one.interior, one.id });
+			const FloorLabelStats floors = labelFloors(world, insides, area);
+			local.floorParts = floors.parts;
+			local.floorStairs = floors.stairsParts;
+			local.floorCut = floors.facesCut;
+			local.floorUncut = floors.facesUncut;
+			local.stairTopFaces = floors.stairTops;
+			local.floorOutdoorsOnPart = floors.outdoorsOnPart;
+			local.floorTouched = floors.facesTouched;
+			local.floorPairsLost = floors.pairsLost;
+			local.floorPartsUnpaired = floors.partsUnpaired;
+			local.floorLinkedSplit = floors.linkedSplit;
+			local.floorAsymmetry = floors.asymmetry;
+			local.floorComponentsLost = floors.componentsLost;
+		}
 		doorways = {};
 		for (const GeneratedBuilding& one : generated)
 		{

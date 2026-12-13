@@ -146,7 +146,8 @@ void Simulation::putInBed(std::uint64_t carrierId, std::uint64_t bodyId, const r
 	if (state::Fighter* put = combat_->find(bodyId))
 	{
 		// The nearest use node to the carrier (bed_seat_pose.md 2); the pose tail re-reads it from this position.
-		const routines::BedNode node = routines::bedNodeNear(bed, carrierX, carrierZ);
+		const std::uint8_t slot = routines::bedNodeSlot(bed, carrierX, carrierZ);
+		const routines::BedNode node = routines::bedNodeAt(bed, slot, carrierX, carrierZ);
 		put->x = node.x;
 		put->y = bed.hasY ? node.y : siteHeight(bed).value_or(put->y); // contained in the bed (rule 9): its slot point from data
 		put->z = node.z;
@@ -159,7 +160,7 @@ void Simulation::putInBed(std::uint64_t carrierId, std::uint64_t bodyId, const r
 		put->lateralSpeed = 0.0;
 		put->asleep = true;
 		if (!bed.synthetic)
-			put->enterMachine(bed.site.object, bed.piece);
+			put->enterMachine(bed.site.object, bed.piece, 0, slot);
 		mirrorFighter(bodyId);
 	}
 	routineBook_.release(bodyId);
@@ -167,7 +168,7 @@ void Simulation::putInBed(std::uint64_t carrierId, std::uint64_t bodyId, const r
 	state::Routine lying;
 	lying.target = {static_cast<std::uint8_t>(bed.site.kind), bed.site.object, bed.site.slot};
 	fighterEntity(bodyId).set<state::Routine>(lying);
-	routineBook_.take(bed.site, bodyId, clockTick());
+	routineBook_.take(bed.site, bodyId, clockTick(), bed.capacity);
 }
 
 void Simulation::dropCarried(std::uint64_t carrierId)

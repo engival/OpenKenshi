@@ -16,6 +16,21 @@
 
 namespace ksim::routines {
 
+std::array<double, 2> seatFacing(const std::array<double, 2>& at, const std::array<double, 2>& face, std::int32_t flags, const std::vector<std::array<double, 2>>& tables)
+{
+	if ((flags & 3) == 0 || tables.empty())
+		return face;
+	const std::array<double, 2>* table = &tables[0];
+	for (const std::array<double, 2>& candidate : tables)
+		if (std::hypot(at[0] - candidate[0], at[1] - candidate[1]) < std::hypot(at[0] - (*table)[0], at[1] - (*table)[1]))
+			table = &candidate;
+	const double dx = (*table)[0] - at[0];
+	const double dz = (*table)[1] - at[1];
+	if ((flags & 1) != 0)
+		return {dx, dz};
+	return face[0] * dx + face[1] * dz < 0.0 ? std::array<double, 2>{-face[0], -face[1]} : face;
+}
+
 namespace {
 
 // Record type ids from kdata's itemType table (kdata/format.hpp).
@@ -738,6 +753,19 @@ std::vector<const Layout*> LayoutLibrary::forBuilding(std::string_view buildingS
 	return out;
 }
 
+// The functionality's `max operators` (the BUILDING's own when set, as producers.cpp reads it), at least 1 and at most 255.
+std::uint8_t functionCapacity(const kdata::GameData& data, const kdata::Record& building)
+{
+	const std::int32_t own = building.intOr("max operators", -1);
+	if (own > 0)
+		return static_cast<std::uint8_t>(std::min(own, 255));
+	const kdata::RefCategory* functionality = building.findRefs("functionality");
+	for (std::size_t i = 0; functionality != nullptr && i < functionality->entries.size(); ++i)
+		if (const kdata::Record* function = data.find(functionality->entries[i].targetID); function != nullptr && function->intOr("max operators", 0) > 0)
+			return static_cast<std::uint8_t>(std::min(function->intOr("max operators", 1), 255));
+	return 1;
+}
+
 std::vector<Piece> classifyLayout(const kdata::GameData& data, const Layout& layout)
 {
 	std::vector<Piece> out;
@@ -747,16 +775,19 @@ std::vector<Piece> classifyLayout(const kdata::GameData& data, const Layout& lay
 		if (record == nullptr)
 			continue;
 		const SiteKind kind = isShopkeeperNode(*record) ? SiteKind::ShopkeeperNode : classifyPiece(data, *record);
-		if (kind == SiteKind::GeneralNode)
+		if (kind == SiteKind::GeneralNode || kind == SiteKind::ShopkeeperNode || kind == SiteKind::GuardNode || kind == SiteKind::Throne)
 		{
-			// The node faces its orientation x NEGATIVE_UNIT_X (rwh.55 section 3, +0xc0), in the layout frame.
-			const std::array<double, 3> face = rotate({piece.qw, piece.qx, piece.qy, piece.qz}, {-1.0, 0.0, 0.0});
+			// A LocationNode faces its orientation x NEGATIVE_UNIT_X (rwh.55 section 3, +0xc0, every node type), in the layout frame; a
+			// throne sits along the piece's +Z (rwh.312 section 5, k16.6.923).
+			const std::array<double, 3> face = rotate({piece.qw, piece.qx, piece.qy, piece.qz}, kind == SiteKind::Throne ? std::array<double, 3>{0.0, 0.0, 1.0} : std::array<double, 3>{-1.0, 0.0, 0.0});
 			const double length = std::hypot(face[0], face[2]);
 			out.push_back({kind, piece.x, piece.z, piece.y, length > 0.0 ? face[0] / length : 0.0, length > 0.0 ? face[2] / length : 1.0});
 			out.back().piece = piece.index;
+			out.back().capacity = functionCapacity(data, *record);
 		} else if (kind != SiteKind::None) {
 			out.push_back({kind, piece.x, piece.z, piece.y});
 			out.back().piece = piece.index;
+			out.back().capacity = functionCapacity(data, *record);
 		}
 	}
 	return out;
@@ -824,6 +855,16 @@ double functionUseRange(const kdata::GameData& data, const kdata::Record& buildi
 		if (const kdata::Record* function = data.find(functionality->entries[i].targetID); function != nullptr && function->floatOr("use range", -1.0f) > 0.0f)
 			return function->floatOr("use range", -1.0f);
 	return fallback;
+}
+
+// The functionality `sleeping on floor` (Task_SleepOnFloor), classified by the record's data name, never the furniture's.
+bool isFloorBed(const kdata::GameData& data, const kdata::Record& building)
+{
+	const kdata::RefCategory* functionality = building.findRefs("functionality");
+	for (std::size_t i = 0; functionality != nullptr && i < functionality->entries.size(); ++i)
+		if (const kdata::Record* function = data.find(functionality->entries[i].targetID); function != nullptr && function->name == "sleeping on floor")
+			return true;
+	return false;
 }
 
 std::array<double, 2> pieceToLayout(const LayoutPiece& piece, const std::array<double, 3>& local) noexcept
@@ -909,22 +950,74 @@ std::vector<Piece> bedPieces(const kdata::GameData& data, const Layout& layout)
 		out.back().originX = piece->x;
 		out.back().originZ = piece->z;
 		out.back().useRange = functionUseRange(data, *record, kBedUseRange);
+		out.back().floor = isFloorBed(data, *record);
+		out.back().capacity = functionCapacity(data, *record);
+	}
+	return out;
+}
+
+UsePick pickUseNode(const std::vector<BedNode>& nodes, double x, double z, const std::vector<bool>* blocked) noexcept
+{
+	// The exe's rule (object_node_rundown.md 3): the node nearest the character, no hysteresis, blocked ones skipped; all blocked: node 0.
+	UsePick best;
+	double nearest = std::numeric_limits<double>::infinity();
+	for (std::size_t i = 0; i < nodes.size(); ++i)
+	{
+		if (blocked != nullptr && i < blocked->size() && (*blocked)[i])
+			continue;
+		if (const double d = std::hypot(nodes[i].x - x, nodes[i].z - z); d < nearest)
+		{
+			nearest = d;
+			best = {i, nodes[i]};
+		}
+	}
+	if (best.index == kNoNode && !nodes.empty())
+		best = {0, nodes.front()};
+	return best;
+}
+
+BedNode walkPoint(const std::vector<BedNode>& nodes, double x, double z, const std::vector<bool>* blocked, const BedNode& use) noexcept
+{
+	return nodes.size() < 2 ? use : pickUseNode(nodes, x, z, blocked).node;
+}
+
+std::vector<BedNode> useNodeFrames(const kdata::GameData& data, const kdata::Record& building, const std::array<double, 4>& placeQ,
+	const std::array<double, 3>& forward, double ox, double oy, double oz)
+{
+	std::vector<BedNode> out;
+	for (const UseNode& node : useNodePoses(data, building))
+	{
+		const std::array<double, 3> at = rotate(placeQ, node.at);
+		const std::array<double, 3> face = rotate(placeQ, rotate(node.q, forward));
+		const double length = std::hypot(face[0], face[2]);
+		out.push_back({ox + at[0], oz + at[2], oy + at[1], length > 0.0 ? face[0] / length : 0.0, length > 0.0 ? face[2] / length : 1.0});
 	}
 	return out;
 }
 
 BedNode bedNodeNear(const SiteEntry& bed, double x, double z) noexcept
 {
-	// The exe's rule (object_node_rundown.md 3): the node nearest the character, no hysteresis; the site's own point only for a bed with no node list.
-	BedNode best{bed.x, bed.z, bed.hasNodeY ? bed.nodeY : bed.y, bed.faceX, bed.faceZ};
-	double nearest = bed.nodes.empty() ? 0.0 : std::numeric_limits<double>::infinity();
-	for (const BedNode& node : bed.nodes)
-		if (const double d = std::hypot(node.x - x, node.z - z); d < nearest)
-		{
-			nearest = d;
-			best = node;
-		}
-	return best;
+	// The site's own point only for a site with no node list.
+	const UsePick pick = pickUseNode(bed.nodes, x, z);
+	return pick.index != kNoNode ? pick.node : BedNode{bed.x, bed.z, bed.hasNodeY ? bed.nodeY : bed.y, bed.faceX, bed.faceZ};
+}
+
+std::uint8_t bedNodeSlot(const SiteEntry& bed, double x, double z) noexcept
+{
+	const UsePick pick = pickUseNode(bed.nodes, x, z);
+	return pick.index != kNoNode && pick.index < 0xFF ? static_cast<std::uint8_t>(pick.index) : std::uint8_t{0xFF};
+}
+
+std::uint8_t builtNodeSlot(const kdata::GameData& data, const kdata::Record& building, const std::array<double, 4>& placeQ, double ox, double oy, double oz,
+	double x, double z) noexcept
+{
+	const UsePick pick = pickUseNode(useNodeFrames(data, building, placeQ, {-1.0, 0.0, 0.0}, ox, oy, oz), x, z);
+	return pick.index != kNoNode && pick.index < 0xFF ? static_cast<std::uint8_t>(pick.index) : std::uint8_t{0xFF};
+}
+
+BedNode bedNodeAt(const SiteEntry& bed, std::uint8_t slot, double x, double z) noexcept
+{
+	return slot < bed.nodes.size() ? bed.nodes[slot] : bedNodeNear(bed, x, z);
 }
 
 std::uint64_t SiteIndex::nextRevision() noexcept
@@ -966,12 +1059,23 @@ void SiteIndex::add(const BuildingSpec& spec)
 			site.originX = spec.cx + spec.yawCos * piece->originX + spec.yawSin * piece->originZ;
 			site.originZ = spec.cz - spec.yawSin * piece->originX + spec.yawCos * piece->originZ;
 			site.useRange = piece->useRange;
+			site.floor = piece->floor;
+			site.capacity = piece->capacity;
 			for (const BedNode& node : piece->nodes)
 				site.nodes.push_back({spec.cx + spec.yawCos * node.x + spec.yawSin * node.z, spec.cz - spec.yawSin * node.x + spec.yawCos * node.z,
 					spec.originY + node.y, spec.yawCos * node.faceX + spec.yawSin * node.faceZ, -spec.yawSin * node.faceX + spec.yawCos * node.faceZ});
 			for (BedNode& node : site.nodes)
 				if (std::hypot(node.x - x, node.z - z) < 0.01)
-					node = {x, z, site.nodeY, site.faceX, site.faceZ}; // the site's own point is one of them, bit for bit
+				{
+					node.x = x; // the site's own point is one of them, bit for bit
+					node.z = z;
+					if (kind == SiteKind::Bed)
+					{
+						node.y = site.nodeY;
+						node.faceX = site.faceX;
+						node.faceZ = site.faceZ;
+					}
+				}
 		}
 		entry.sites.push_back(std::move(site));
 	};
@@ -1070,12 +1174,16 @@ const SiteEntry* SiteIndex::siteAt(const Site& site) const noexcept
 
 // ---- reservations ----
 
-bool Reservations::take(const Site& site, std::uint64_t owner, std::uint64_t tick)
+bool Reservations::take(const Site& site, std::uint64_t owner, std::uint64_t tick, std::uint8_t capacity)
 {
-	if (const auto found = bySite_.find(site); found != bySite_.end())
-		return found->second.owner == owner;
+	const std::size_t room = std::max<std::uint8_t>(capacity, 1);
+	if (const auto found = byOwner_.find(owner); found != byOwner_.end() && found->second == site)
+		return true;
+	if (const auto found = bySite_.find(site); found != bySite_.end() && found->second.size() >= room)
+		return false;
 	release(owner);
-	bySite_.emplace(site, Claim{owner, tick});
+	bySite_[site].push_back(Claim{owner, tick});
+	capacity_[site] = static_cast<std::uint8_t>(room);
 	byOwner_[owner] = site;
 	return true;
 }
@@ -1085,23 +1193,48 @@ bool Reservations::release(std::uint64_t owner)
 	const auto found = byOwner_.find(owner);
 	if (found == byOwner_.end())
 		return false;
-	bySite_.erase(found->second);
+	if (const auto claims = bySite_.find(found->second); claims != bySite_.end())
+	{
+		std::vector<Claim>& list = claims->second;
+		list.erase(std::remove_if(list.begin(), list.end(), [&](const Claim& c) { return c.owner == owner; }), list.end());
+		if (list.empty())
+		{
+			bySite_.erase(claims);
+			capacity_.erase(found->second);
+		}
+	}
 	byOwner_.erase(found);
 	return true;
 }
 
 bool Reservations::release(const Site& site, std::uint64_t owner)
 {
-	const auto found = bySite_.find(site);
-	if (found == bySite_.end() || found->second.owner != owner)
-		return false;
-	return release(owner);
+	const auto found = byOwner_.find(owner);
+	return found != byOwner_.end() && found->second == site && release(owner);
 }
 
 const Claim* Reservations::holder(const Site& site) const noexcept
 {
 	const auto found = bySite_.find(site);
-	return found == bySite_.end() ? nullptr : &found->second;
+	return found == bySite_.end() ? nullptr : &found->second.front();
+}
+
+std::size_t Reservations::holders(const Site& site) const noexcept
+{
+	const auto found = bySite_.find(site);
+	return found == bySite_.end() ? 0 : found->second.size();
+}
+
+bool Reservations::free(const Site& site) const noexcept
+{
+	const auto found = capacity_.find(site);
+	return holders(site) < (found == capacity_.end() ? std::size_t{1} : found->second);
+}
+
+bool Reservations::blockedFor(const Site& site, std::uint64_t owner) const noexcept
+{
+	const auto found = byOwner_.find(owner);
+	return !free(site) && !(found != byOwner_.end() && found->second == site);
 }
 
 Site Reservations::held(std::uint64_t owner) const noexcept
@@ -1113,38 +1246,32 @@ Site Reservations::held(std::uint64_t owner) const noexcept
 std::size_t Reservations::expire(std::uint64_t now, std::uint64_t maxTicks)
 {
 	std::vector<std::uint64_t> stale;
-	for (const auto& [site, claim] : bySite_)
-		if (now > claim.since && now - claim.since >= maxTicks)
-			stale.push_back(claim.owner);
+	for (const auto& [site, claims] : bySite_)
+		for (const Claim& claim : claims)
+			if (now > claim.since && now - claim.since >= maxTicks)
+				stale.push_back(claim.owner);
 	for (const std::uint64_t owner : stale)
 		release(owner);
 	return stale.size();
 }
 
-bool Reservations::adopt(const Site& site, std::uint64_t owner, std::uint64_t since)
+bool Reservations::adopt(const Site& site, std::uint64_t owner, std::uint64_t since, std::uint8_t capacity)
 {
-	const auto found = bySite_.find(site);
-	if (found == bySite_.end())
-	{
-		release(owner);
-		bySite_.emplace(site, Claim{owner, since});
-		byOwner_[owner] = site;
+	if (take(site, owner, since, capacity))
 		return true;
-	}
-	if (found->second.owner == owner)
-		return true;
-	if (owner > found->second.owner)
+	// Full: the lowest Ids keep the site; a lower `owner` evicts the highest holder (the caller re-scores the former holder).
+	const std::vector<Claim>& claims = bySite_.find(site)->second;
+	const auto highest = std::max_element(claims.begin(), claims.end(), [](const Claim& a, const Claim& b) { return a.owner < b.owner; });
+	if (owner > highest->owner)
 		return false;
-	release(found->second.owner); // the lower Id wins; the former holder is re-scored by the caller
-	release(owner);
-	bySite_.emplace(site, Claim{owner, since});
-	byOwner_[owner] = site;
-	return true;
+	release(highest->owner);
+	return take(site, owner, since, capacity);
 }
 
 void Reservations::clear()
 {
 	bySite_.clear();
+	capacity_.clear();
 	byOwner_.clear();
 }
 

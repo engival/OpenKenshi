@@ -162,6 +162,34 @@ void testEngageOrderSelectorClear()
 	expectTrigger(rig.me(walker), 8, 0, "8 selector");
 }
 
+// rwh.429 (findings/rwh429_attack_order_on_downed_target_static.md): an attack order on a body already KO'd or down is satisfied at
+// once and popped (task sym 7, 14099a5a0): no target, no walk, no strike, for a standing attacker and for a crawling one alike.
+void testOrderOnDownedTarget()
+{
+	const kdata::GameData gd = kworld::loadMergedGameData(KENSHI_DATA);
+	for (int kind = 0; kind < 4; ++kind)
+	{
+		Rig rig(gd, CombatData::build(gd, KENSHI_DATA), 21);
+		const std::uint64_t player = rig.spawn(0.0, 0.0, kMyFaction, 7, 0, true);
+		const std::uint64_t victim = rig.spawn(30.0, 0.0, kNeutralFaction, 9, 0);
+		const bool crawler = kind >= 2;
+		if (crawler)
+			rig.me(player).down = true;
+		if (kind % 2 == 0)
+			rig.me(victim).unconscious = true;
+		rig.me(victim).down = true;
+		rig.me(player).orderTarget = victim;
+		seen(rig.me(player), victim);
+		seen(rig.me(victim), player);
+		rig.run(4);
+		const std::string who = "order on a downed target (kind " + std::to_string(kind) + "): ";
+		test::require(rig.me(player).orderTarget == 0, who + "the order stood");
+		test::require(rig.me(player).target == 0, who + "a target was taken");
+		rig.run(40);
+		test::require(rig.me(player).x == 0.0 && rig.me(player).z == 0.0, who + "the attacker moved");
+	}
+}
+
 // 143: A and B are one squad; B is fighting a bandit; A carries only PROTECT_OWN_SQUAD and joins B's attacker.
 void testProtectOwnSquad()
 {
@@ -673,6 +701,7 @@ int main()
 	{
 		testProtectOwnSquad();
 		testEngageOrderSelectorClear();
+		testOrderOnDownedTarget();
 		testProtectOwnSquadNeedsTheRecord();
 		testSlavemasterEnemies();
 		testDefeatSquad();

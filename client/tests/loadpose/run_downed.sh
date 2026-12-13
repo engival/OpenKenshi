@@ -5,7 +5,6 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/../runcheck.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)
@@ -28,8 +27,7 @@ mkdir -p "$XDG_DATA_HOME/ksim/saves"
 pid=$!
 for i in $(seq 240); do grep -q "^listening" "$out/server.log" && break; ps -p $pid > /dev/null || break; sleep 0.5; done
 grep -q "^listening" "$out/server.log" || { echo "run_downed.sh: server did not listen" >&2; kill "$pid" 2>/dev/null; exit 3; }
-if ! probe_char_ids "$build" "$tree" "$port" "$out/ids.txt"; then echo "run_downed.sh: id probe found no characters (see $out/idprobe.log)" >&2; kill "$pid" 2>/dev/null; exit 4; fi
-charids_fill "$out/script.tmpl" "$out/ids.txt" "$out" "$out/script.txt" || { kill "$pid" 2>/dev/null; exit 4; }
+sed "s|OUTDIR|$out|g" "$out/script.tmpl" > "$out/script.txt"
 cd "$tree" && timeout 400 client/tools/headless.sh -- stdbuf -oL "$build/kclient" --simlink 127.0.0.1:$port --debug --script "$out/script.txt" > "$out/client.log" 2>&1
 rc=$?
 ps -o args= -p "$pid" 2>/dev/null | grep -q -- "--listen 127.0.0.1:$port" && kill "$pid"

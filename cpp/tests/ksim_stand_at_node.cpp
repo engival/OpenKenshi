@@ -189,12 +189,98 @@ std::vector<Stand> standers(Simulation& sim, const std::vector<flecs::entity>& m
 
 } // namespace
 
+// k16.6.923: every LocationNode faces node.q x -X (shopkeeper 0, guard 2), a throne its +Z, on a placement rotated 180 deg about Y
+// (quaternion w=0, y=1: -X -> +X, +Z -> -Z). Fails before the fix: those kinds kept the default facing (0, 1).
+void checkRotatedFacing(const kdata::GameData& data)
+{
+	routines::Layout layout;
+	layout.sid = "ksim_test_layout";
+	std::map<routines::SiteKind, std::pair<double, double>> want;
+	for (const kdata::Record* record : data.byType(kworld::itemTypeByName("BUILDING")))
+	{
+		routines::SiteKind kind = routines::isShopkeeperNode(*record) ? routines::SiteKind::ShopkeeperNode : routines::classifyPiece(data, *record);
+		if (kind != routines::SiteKind::ShopkeeperNode && kind != routines::SiteKind::GuardNode && kind != routines::SiteKind::Throne)
+			continue;
+		if (want.count(kind) != 0)
+			continue;
+		want[kind] = kind == routines::SiteKind::Throne ? std::pair<double, double>{0.0, -1.0} : std::pair<double, double>{1.0, 0.0};
+		layout.pieces.push_back({record->stringID, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, static_cast<std::uint16_t>(layout.pieces.size())});
+	}
+	check(want.size() == 3, "the data holds a shopkeeper node, a guard node and a throne building");
+	for (const routines::Piece& piece : routines::classifyLayout(data, layout))
+	{
+		const auto it = want.find(piece.kind);
+		if (it == want.end())
+			continue;
+		check(std::fabs(piece.faceX - it->second.first) < 1e-6 && std::fabs(piece.faceZ - it->second.second) < 1e-6,
+			"a rotated placement's node kind " + std::to_string(static_cast<int>(piece.kind)) + " faces its quaternion");
+	}
+}
+
+// k16.6.935: a goal-255 member on a throne slot is seated (255 had no seat) and its pose yaw is the throne's +Z, on a placement rotated 180 deg
+// about Y (+Z -> -Z). A synthetic one-piece building through the test seam.
+void checkThroneSeat(Simulation& sim, const kdata::GameData& data, std::uint64_t memberId, flecs::entity member)
+{
+	routines::Layout layout;
+	layout.sid = "ksim_test_throne_layout";
+	for (const kdata::Record* record : data.byType(kworld::itemTypeByName("BUILDING")))
+		if (routines::classifyPiece(data, *record) == routines::SiteKind::Throne)
+		{
+			layout.pieces.push_back({record->stringID, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0});
+			break;
+		}
+	test::require(layout.pieces.size() == 1, "the data holds a throne building");
+	const std::vector<routines::Piece> pieces = routines::classifyLayout(data, layout);
+	test::require(pieces.size() == 1 && pieces[0].kind == routines::SiteKind::Throne, "the throne piece classifies");
+	routines::BuildingSpec spec;
+	spec.key = 0x7e57000001ULL;
+	spec.cx = spec.doorX = 40000.0;
+	spec.cz = spec.doorZ = 40000.0;
+	spec.pieces = pieces;
+	spec.pieces[0].x = 3.0;
+	spec.pieces[0].z = 4.0;
+	sim.addTestBuilding(spec);
+	const routines::Site site{routines::SiteKind::Throne, spec.key, 0};
+	const routines::SiteEntry* entry = sim.siteEntry(site);
+	test::require(entry != nullptr && !entry->synthetic, "the throne is a real indexed site");
+	state::Routine routine = *member.get<state::Routine>();
+	routine.goal = routines::task::SitOnThrone;
+	routine.target = {static_cast<std::uint8_t>(site.kind), site.object, site.slot};
+	routine.nextScore = sim.clockTick() + 100000;
+	routine.holdUntil = sim.clockTick() + 100000;
+	member.set<state::Routine>(routine);
+	state::Fighter* f = fighterOf(sim, memberId);
+	f->x = entry->x;
+	f->z = entry->z;
+	double yaw = 99.0;
+	check(sim.seated(memberId, &yaw), "a goal-255 member on its throne is seated");
+	check(std::fabs(yaw - std::atan2(entry->faceX, entry->faceZ)) < 1e-6 && std::fabs(entry->faceZ + 1.0) < 1e-6, "its seat facing is the throne's +Z (rotated placement)");
+	const std::optional<Simulation::Pose> pose = sim.pose(memberId);
+	check(pose.has_value() && std::fabs(pose->yaw - yaw) < 1e-6, "and its pose yaw is that facing");
+}
+
+// k16.6.935 (rwh.428): the seat facing rule. Flag 2 reflects through the seat origin when facing away from the nearest table, else keeps it;
+// flag 1 faces the table; flag 0 is unchanged.
+void checkSeatFacing()
+{
+	const std::vector<std::array<double, 2>> tables = {{10.0, 0.0}, {-50.0, 50.0}};
+	const std::array<double, 2> at{0.0, 0.0};
+	const auto same = [](const std::array<double, 2>& a, double x, double z) { return std::fabs(a[0] - x) < 1e-9 && std::fabs(a[1] - z) < 1e-9; };
+	check(same(routines::seatFacing(at, {-1.0, 0.0}, 2, tables), 1.0, 0.0), "flag 2, table behind: the facing is reflected");
+	check(same(routines::seatFacing(at, {1.0, 0.0}, 2, tables), 1.0, 0.0), "flag 2, table in front: the facing is kept");
+	check(same(routines::seatFacing(at, {0.0, 1.0}, 1, tables), 10.0, 0.0), "flag 1 faces the nearest table");
+	check(same(routines::seatFacing(at, {-1.0, 0.0}, 0, tables), -1.0, 0.0), "flag 0 is unchanged");
+	check(same(routines::seatFacing(at, {-1.0, 0.0}, 2, {}), -1.0, 0.0), "no table: unchanged");
+}
+
 int main()
 {
 	try
 	{
 		const kworld::LoadOrder order = kworld::vanillaLoadOrder(KENSHI_DATA);
 		auto data = std::make_shared<kdata::GameData>(kworld::loadMergedGameData(order));
+		checkRotatedFacing(*data);
+		checkSeatFacing();
 		// The AI_TASK record of an enum, or a synthetic one when the shipped data has none (51 has no package row, so no record is needed).
 		kdata::File file;
 		file.version = 16;
@@ -295,6 +381,25 @@ int main()
 		}
 		check(nodes.size() == stands.size(), "two characters never hold one node (" + std::to_string(nodes.size()) + " nodes, " + std::to_string(stands.size()) + " holders)");
 
+		// rwh.428: a type 0 / 2 node's arrival facing is the first SENSED character, else nothing (the stored direction applies).
+		// Fails before the fix: sensedFaceYaw did not exist and the shopkeeper / guard executors always took the stored direction.
+		if (stands.size() >= 2)
+		{
+			state::Fighter* a = fighterOf(sim, stands[0].id);
+			const state::Fighter* b = sim.combat()->find(stands[1].id);
+			a->sight.clear();
+			check(!sim.sensedFaceYaw(*a).has_value(), "nobody sensed: the node's own direction applies");
+			state::SightRecord record;
+			record.target = stands[1].id;
+			record.seen = true;
+			record.knownNow = true;
+			a->sight.push_back(record);
+			const std::optional<double> sensed = sim.sensedFaceYaw(*a);
+			check(sensed.has_value() && std::fabs(std::remainder(*sensed - std::atan2(b->x - a->x, b->z - a->z), 2.0 * std::numbers::pi)) < 1e-6,
+				"a sensed character is faced");
+			a->sight.clear();
+		}
+
 		// The goal ends: the package no longer lists 51, so every node is released.
 		changePackage(sim, squad, kIdlePackage);
 		sim.run(routines::kScoreIntervalTicks * 4);
@@ -305,6 +410,7 @@ int main()
 			held += claim != nullptr && claim->owner == stand.id;
 		}
 		check(standers(sim, members).empty() && held == 0, "when the goal ends every node is released");
+		checkThroneSeat(sim, *shared, members[0].get<state::Id>()->value, members[0]);
 		std::cout << "ksim_stand_at_node: ok\n";
 		return 0;
 	} catch (const std::exception& e) {

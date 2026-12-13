@@ -7,7 +7,7 @@
 112 set markers.route 1
 120 trails all
 150 camera char Charlie
-170 mouse char=@Charlie@
+170 mouse char=@char:Charlie@
 172 mouse down left
 173 mouse up left
 200 move -49960 -960

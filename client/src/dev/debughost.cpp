@@ -845,6 +845,12 @@ bool dumpOp(const Context& cx, const std::vector<std::string>& a)
 		std::string clip;
 		if (!(d.flags & simlink::kInMachine) || !d.hasMachine) { printf("machine-check %llu FAIL (bit 26 clear, flags 0x%x)\n", (unsigned long long)id, d.flags); return true; }
 		const bool ok = cx.buildings.machineSlot(d.mSpace, d.mBuilding, d.mPiece, d.mSlot, slot, yaw, clip);
+		{
+			const auto nodes = cx.buildings.machineNodes(d.mSpace, d.mBuilding, d.mPiece);
+			printf("machine-nodes %llu count %zu slot-sent %u", (unsigned long long)id, nodes.size(), (unsigned)d.mSlot);
+			for (size_t k = 0; k < nodes.size(); k++) { printf(" | %zu: %.2f %.2f %.2f", k, nodes[k][0], nodes[k][1], nodes[k][2]); }
+			printf("\n");
+		}
 		double node[3], root[3] = {};
 		chars.nodeWorld((size_t)index, node);
 		const bool haveRoot = chars.boneWorld((size_t)index, "Bip01", root);

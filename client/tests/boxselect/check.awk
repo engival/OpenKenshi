@@ -16,9 +16,9 @@ BEGIN {
 	BOX_55 = "150,300,155,305"		# the 5x5 drag: a box
 	BOX_DEAD = "1000,210,1085,300"		# over DeadOne (dead)
 	BOX_KO = "140,430,270,630"		# over KOOne (KO'd)
-	BOX_RMB = "720,260,950,560"		# a right press mid-drag
+	BOX_RMB = "990,360,700,200"		# a right press mid-drag
 	BOX_PAUSED = "325,305,705,555"		# paused
-	BOX_FOLLOW = "870,400,460,560"		# following (V direct drive)
+	BOX_FOLLOW = "960,405,400,640"		# following (V direct drive)
 	BOX_FAR = "500,540,700,250"		# over FarOne at 8000 u from the camera
 	BOX_NEAR = "505,545,705,255"		# over FarOne at 7000 u
 	known[BOX_ABC] = known[BOX_DELTA] = known[BOX_EMPTY] = known[BOX_55] = known[BOX_DEAD] = 1
@@ -168,10 +168,10 @@ END {
 	expect_box(BOX_PAUSED, "Alpha,Bravo,Charlie", "Charlie", "Alpha,Bravo,Charlie", 0, "box while paused")
 
 	# 7: following (V direct drive); the free camera is every other box (run.sh compares the V shots' camera lines)
-	expect_box(BOX_FOLLOW, "Alpha,Bravo,Charlie,Delta,Echo", "Echo", "Alpha,Bravo,Charlie,Delta,Echo", 0, "box while following")
+	expect_box(BOX_FOLLOW, "Alpha,Bravo,Charlie,Delta,Echo,KOOne", "KOOne", "Alpha,Bravo,Charlie,Delta,Echo,KOOne", 0, "box while following")	# the KO'd KOOne lies at the row's left end on the 100 u boom (a KO'd one is boxed too)
 
 	# 2: the reach, 7500 u from the camera
-	expect_box(BOX_FAR, "", "Echo", "Alpha,Bravo,Charlie,Delta,Echo", 0, "FarOne at 8000 u is out of reach")
+	expect_box(BOX_FAR, "", "KOOne", "Alpha,Bravo,Charlie,Delta,Echo,KOOne", 0, "FarOne at 8000 u is out of reach")
 	expect_box(BOX_NEAR, "FarOne", "FarOne", "FarOne", 0, "FarOne at 7000 u is in reach")
 
 	# no box the script did not ask for

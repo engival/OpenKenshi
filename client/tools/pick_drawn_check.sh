@@ -91,22 +91,22 @@ cat > "$OUT/script-ghost.txt" <<EOS
 200 key 1 down
 201 key 1 up
 260 move -50560 -1360
-880 dump chars
-900 set pos -50560,-1360
-901 set alt 40
-902 set yaw 0
-903 set pitch -6
-910 key Z down
-912 key Z up
-930 follow state
-940 dump occluders
-960 mouse pos 640 480
-961 dump pick
-970 mouse down right
-971 mouse up right
-990 mouse pos 640 480
-1000 screenshot $OUT/ghost.png
-1100 quit
+2380 dump chars
+2400 set pos -50560,-1360
+2401 set alt 40
+2402 set yaw 0
+2403 set pitch -6
+2410 key Z down
+2412 key Z up
+2430 follow state
+2440 dump occluders
+2460 mouse pos 640 480
+2461 dump pick
+2470 mouse down right
+2471 mouse up right
+2490 mouse pos 640 480
+2500 screenshot $OUT/ghost.png
+2600 quit
 EOS
 HEADLESS_TIMEOUT=600 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} \
 	--scenario-file "$TREE/scenarios/order_sounds.kscen" -- --size 1280x720 --script "$OUT/script-ghost.txt" > "$OUT/run-ghost.log" 2>&1 || true

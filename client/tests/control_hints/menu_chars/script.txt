@@ -1,5 +1,5 @@
 # the hold menu's rows on characters (chars.kscen). Alpha alone selected; the rows come from the same resolver as the right click
-95 dump medical @Alpha@
+95 dump medical @char:Alpha@
 100 hints char Alpha
 110 menuclick menu_follow Alpha
 120 menuclick menu_bodyguard Alpha

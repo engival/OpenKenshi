@@ -2,7 +2,7 @@
 # floor sits ~20 u under it) shoots the sunk floor. Compare the shots of a build before and after the wire-y change; KYLOG=1 gives drawn vs sim per frame.
 # Run: KYLOG=1 client/tests/longhousefloor/run.sh floorshot OUT
 10 set animate 1
-100 select id=@Wanderer@
+100 select id=@char:Wanderer@
 110 camera char Wanderer
 310 move 68349.1 -71139.1
 700 follow off

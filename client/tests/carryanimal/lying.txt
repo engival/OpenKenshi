@@ -1,17 +1,17 @@
 100 set animate 1
 150 camera char Goat
-200 attack id=@Goat@
-210 select id=@Green@
-220 attack id=@Goat@
-230 select id=@Beep@
-240 attack id=@Goat@
-250 select id=@Ruka@
-260 attack id=@Goat@
-270 select id=@Kang@
-280 attack id=@Goat@
-290 select id=@Seta@
-300 attack id=@Goat@
-310 select id=@Wanderer@
+200 attack id=@char:Goat@
+210 select id=@char:Green@
+220 attack id=@char:Goat@
+230 select id=@char:Beep@
+240 attack id=@char:Goat@
+250 select id=@char:Ruka@
+260 attack id=@char:Goat@
+270 select id=@char:Kang@
+280 attack id=@char:Goat@
+290 select id=@char:Seta@
+300 attack id=@char:Goat@
+310 select id=@char:Wanderer@
 900 dump chars
 1000 camera char Goat
 1100 camera char Goat

@@ -291,9 +291,9 @@ void stall_point(int at)
 }
 
 // Run-time id tokens (kenshi-k16.2.581): `@char:NAME[#k]@` is the wire id of the character named NAME, `@thing:NAME[#k]@` the id of the interactable named
-// NAME, substituted into every argument at the frame the line runs (the wire knows the names by then), so no op parser changes. NAME takes %20 for a space.
-// #k (1-based, in id order) picks among equal names. A character name must be unique or carry #k. A thing name that several share and carries no #k is the
-// one nearest the first selected player character (else the first player character). An unresolved token ends the run: `script: unresolved @...@ at frame N`.
+// NAME, `@building:SID[#k]@` that of a player's building (its record sid), substituted into every argument at the frame the line runs (the wire knows the names by then), so no op parser changes. NAME takes %20 for a space.
+// #k (1-based, in id order; the kth nearest when `~X,Z` is given) picks among equal names. A character name must be unique or carry #k. A thing name that several share and carries no #k is the
+// one nearest the first selected player character (else the first player character). `@player:first@` is the lowest-id player character; `@trade:stock@` / `@trade:trader@` are the open trade's stock container / trader. An unresolved token ends the run: `script: unresolved @...@ at frame N`.
 static bool resolve_token(const std::string& kind, std::string name, uint64_t& out)
 {
 	size_t k = 0;
@@ -310,8 +310,21 @@ static bool resolve_token(const std::string& kind, std::string name, uint64_t& o
 	int wantKind = -1;
 	if (kind == "thing")
 	{
-		static const std::pair<const char*, int> kinds[] = { { "door:", 1 }, { "item:", 2 }, { "container:", 3 }, { "producer:", 4 }, { "bed:", 5 }, { "machine:", 12 } };
+		using K = simlink::Interactable;
+		static const std::pair<const char*, int> kinds[] = { { "door:", K::kDoor }, { "item:", K::kItem }, { "container:", K::kContainer }, { "producer:", K::kProducer }, { "bed:", K::kBed }, { "machine:", K::kMachine } };
 		for (const auto& [pre, kd] : kinds) { if (name.starts_with(pre)) { wantKind = kd; name.erase(0, strlen(pre)); break; } }
+	}
+	if (kind == "player")	// `@player:first@`: the lowest-id player character, whatever its name (a newgame start names its player at random)
+	{
+		out = 0;
+		for (const auto& [id, ch] : app.sim.decoder().chars) { if (app.sim.isPlayer(id) && (!out || id < out)) { out = id; } }
+		return out != 0;
+	}
+	if (kind == "trade")	// `@trade:stock@` / `@trade:trader@`: the open TRADE frame's stock container / trader (unresolved while no trade is open)
+	{
+		const auto& tr = app.sim.decoder().trade;
+		out = !tr.valid ? 0 : name == "stock" ? tr.stock : name == "trader" ? tr.trader : 0;
+		return out != 0;
 	}
 	struct Hit { uint64_t id; double x, z; };
 	std::vector<Hit> hits;
@@ -329,24 +342,30 @@ static bool resolve_token(const std::string& kind, std::string name, uint64_t& o
 	{
 		for (const auto& [id, th] : app.sim.things()) { if ((wantKind < 0 || th.kind == wantKind) && (name.empty() ? wantKind >= 0 : app.sim.nameOf(th.record, app.chars) == name)) { hits.push_back({ id, th.pos[0], th.pos[2] }); } }
 	}
+	else if (kind == "building")	// a player's building by its record sid (`@building:4092-TwoStorey.mod@`), as `dump playerbuildings` prints it
+	{
+		for (const auto& [id, b] : app.sim.decoder().buildings) { if (app.sim.playerBuilding(b) && app.sim.sidOf(b.record) == name) { hits.push_back({ id, b.pos[0], b.pos[2] }); } }
+	}
 	else { return false; }
 	std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.id < b.id; });
+	if (haveAt) { std::stable_sort(hits.begin(), hits.end(), [&](const Hit& a, const Hit& b) { return std::hypot(a.x - ax, a.z - az) < std::hypot(b.x - ax, b.z - az); }); }	// `~X,Z#k`: the kth nearest that point
 	if (k) { if (k > hits.size()) { return false; } out = hits[k - 1].id; return true; }
-	if (hits.size() == 1 && !haveAt) { out = hits[0].id; return true; }
+	if (haveAt && !hits.empty()) { out = hits[0].id; return true; }
+	if (hits.size() == 1) { out = hits[0].id; return true; }
 	if (hits.empty() || kind == "char") { return false; }
 	double at[3] = {}; float hull[3];
 	uint64_t from = app.sim.selected().empty() ? 0 : app.sim.selected()[0];
-	if (haveAt) { at[0] = ax; at[2] = az; from = 1; }
-	else if (!from) { for (const auto& [id, ch] : app.sim.decoder().chars) { if (app.sim.isPlayer(id) && (!from || id < from)) { from = id; } } }
-	if (!from || (!haveAt && !app.sim.placed(from, at, hull))) { return false; }
+	if (!from) { for (const auto& [id, ch] : app.sim.decoder().chars) { if (app.sim.isPlayer(id) && (!from || id < from)) { from = id; } } }
+	if (!from || !app.sim.placed(from, at, hull)) { return false; }
 	const auto near = std::min_element(hits.begin(), hits.end(), [&](const Hit& a, const Hit& b) { return std::hypot(a.x - at[0], a.z - at[2]) < std::hypot(b.x - at[0], b.z - at[2]); });
 	out = near->id;
 	return true;
 }
 
-static Cmd resolve_tokens(const Cmd& c)
+// Fills every token of c's arguments into r; false (bad: the first token that found nothing) when one does not resolve yet.
+static bool resolve_tokens(const Cmd& c, Cmd& r, std::string& bad)
 {
-	Cmd r = c;
+	r = c;
 	for (std::string& arg : r.args)
 	{
 		for (size_t b; (b = arg.find('@')) != std::string::npos;)
@@ -356,19 +375,69 @@ static Cmd resolve_tokens(const Cmd& c)
 			uint64_t id = 0;
 			if (e == std::string::npos || colon == std::string::npos || colon > e || !resolve_token(arg.substr(b + 1, colon - b - 1), arg.substr(colon + 1, e - colon - 1), id))
 			{
-				fprintf(stderr, "script: unresolved %s at frame %d\n", arg.c_str() + b, c.frame);
-				fflush(stdout);
-				exit_now(2);
+				bad = arg.substr(b, e == std::string::npos ? std::string::npos : e - b + 1);
+				return false;
 			}
 			arg.replace(b, e - b + 1, std::to_string(id));
 		}
 	}
-	return r;
+	return true;
+}
+
+// run_script's check before it takes a command: may this line run yet? It holds for an open reply menu (`reply` / `end_talk`), a pending box/body open
+// (windows dump, gear mouse) and unresolved tokens. For tokens: the wire may not have delivered the scenario yet (a script's early frames), so a command
+// whose token finds nothing holds the script clock (like `wait world`) until it does, for up to 120 s of wall time; after that exec_cmd ends the run, naming the token.
+bool script_line_ready(const Cmd& c)
+{
+	static std::chrono::steady_clock::time_point since{};
+	// `reply N` / `end_talk` name the newest open reply menu: the walk to the speaker and its dialogue take sim time that frame counts do not measure (a loaded desktop
+	// runs 1/60 s frames against a real-time sim), so a script's reply sent before the menu opens would be lost (kenshi-k16.2.588). Hold the clock for up to 30 s of wall time.
+	if (c.op == "reply" || c.op == "end_talk")
+	{
+		static std::chrono::steady_clock::time_point menuSince{};
+		if (!app.sim.decoder().menus.empty()) { menuSince = {}; }
+		else
+		{
+			const auto now = std::chrono::steady_clock::now();
+			if (menuSince == std::chrono::steady_clock::time_point{}) { menuSince = now; }
+			if (std::chrono::duration<double>(now - menuSince).count() <= 30.0) { return false; }
+			menuSince = {};	// gave up: the op prints "no open menu"
+		}
+	}
+	// A box or body asked for by an `open` / click opens once its walker arrives (app.pending): a script line that needs the window (a dump of the windows, a
+	// pointer move onto a window's cell) waits for it, up to 30 s of wall time, for the same reason as the reply menu above.
+	static std::chrono::steady_clock::time_point openSince{};
+	if (!app.pending.id) { openSince = {}; }
+	else if ((c.op == "dump" && !c.args.empty() && c.args[0] == "windows") || (c.op == "mouse" && !c.args.empty() && c.args[0] == "gear"))
+	{
+		const auto now = std::chrono::steady_clock::now();
+		if (openSince == std::chrono::steady_clock::time_point{}) { openSince = now; }
+		if (std::chrono::duration<double>(now - openSince).count() <= 30.0) { return false; }
+	}
+	bool any = false;
+	for (const std::string& arg : c.args) { if (arg.find('@') != std::string::npos) { any = true; break; } }
+	if (!any) { return true; }
+	Cmd r;
+	std::string bad;
+	if (resolve_tokens(c, r, bad)) { since = {}; return true; }
+	const auto now = std::chrono::steady_clock::now();
+	if (since == std::chrono::steady_clock::time_point{}) { since = now; }
+	if (std::chrono::duration<double>(now - since).count() > 120.0) { since = {}; return true; }
+	return false;
 }
 
 void exec_cmd(const Cmd& cRaw)
 {
-	const Cmd cResolved = resolve_tokens(cRaw);
+	Cmd cResolved;
+	{
+		std::string bad;
+		if (!resolve_tokens(cRaw, cResolved, bad))
+		{
+			fprintf(stderr, "script: unresolved %s at frame %d\n", bad.c_str(), cRaw.frame);
+			fflush(stdout);
+			exit_now(2);
+		}
+	}
 	const Cmd& c = cResolved;
 	// debug.overlap_scripted (review .101 C1): key, type and mouse down/up go through gInput like live input, drained at the next frame's start while the
 	// previous packet is drawn, so TSan sees the handlers beside a draw. Every other op keeps the gate.
@@ -414,6 +483,13 @@ void exec_cmd(const Cmd& cRaw)
 		e.mouse_x = (float)app.mouseX;
 		e.mouse_y = (float)app.mouseY;
 		deliver(e);
+	}
+	else if (c.op == "mouse" && a.size() == 3 && a[0] == "at")	// mouse at X Y: the pointer to that window pixel (720p: 1280 x 720), where a hold on a world target has nothing to name it by (kenshi-k16.2.305.3)
+	{
+		e.type = SAPP_EVENTTYPE_MOUSE_MOVE;
+		e.mouse_x = (float)atof(a[1].c_str());
+		e.mouse_y = (float)atof(a[2].c_str());
+		event(&e);
 	}
 	else if (c.op == "mouse" && a.size() >= 2 && a[0] == "label")	// mouse label TEXT...: to the centre of the shown item / container label with that text
 	{
@@ -1171,7 +1247,7 @@ void exec_cmd(const Cmd& cRaw)
 			p.kind = t->kind == simlink::Interactable::kDoor ? Pick::Door : t->kind == simlink::Interactable::kBed ? Pick::Bed : t->machineLike() ? Pick::Producer : t->kind == simlink::Interactable::kContainer ? Pick::Container : Pick::Item;
 			hints::Context cx = hints_context();
 #ifdef KCLIENT_DEV_TOOLS
-			if (const auto en = app.scriptMenuEntries.find(t->id); en != app.scriptMenuEntries.end()) { cx.entries = en->second; }	// a door's answer from `menuquery`
+			if (const auto en = app.scriptMenuEntries.find(t->id); en != app.scriptMenuEntries.end()) { { cx.entries = en->second; cx.pickChance = app.scriptMenuChance[t->id]; } }	// a door's answer from `menuquery`
 #endif
 			fputs(hints::format_hover(hints::hints_for(p, cx)).c_str(), stdout);
 		}
@@ -1237,7 +1313,7 @@ void exec_cmd(const Cmd& cRaw)
 		if (th) { p.id = num; p.kind = th->kind == simlink::Interactable::kContainer ? Pick::Container : th->machineLike() ? Pick::Producer : th->kind == simlink::Interactable::kDoor ? Pick::Door : th->kind == simlink::Interactable::kBed ? Pick::Bed : Pick::Item; }
 		else if (const uint64_t id = named_character(text)) { p.id = id; p.kind = Pick::Character; }
 		hints::Context ctx = hints_context();
-		if (const auto en = app.scriptMenuEntries.find(p.id); en != app.scriptMenuEntries.end()) { ctx.entries = en->second; }	// a door's answer from `menuquery`
+		if (const auto en = app.scriptMenuEntries.find(p.id); en != app.scriptMenuEntries.end()) { { ctx.entries = en->second; ctx.pickChance = app.scriptMenuChance[p.id]; } }	// a door's answer from `menuquery`
 		const hints::Action* row = nullptr;
 		hints::Hover h;
 		if (p.id) { h = hints::hints_for(p, ctx); }

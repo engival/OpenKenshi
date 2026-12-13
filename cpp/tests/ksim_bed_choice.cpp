@@ -30,6 +30,7 @@
 #include "sim_access.hpp"
 #include "ksim/dev/build_paths.hpp"
 
+#include <sstream>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -384,6 +385,42 @@ void bedChoice(const kworld::LoadOrder& order, const std::shared_ptr<const Comba
 			}
 		return sleeperId != 0;
 	}, 6000, "no resident went to bed");
+	{
+		// The per-node blocked map (addBlockedTarget, kenshi-k16.6.920) on that bed, given two nodes: a failed first node is skipped (the second is
+		// used from where the first is), both failed block the whole bed, and the block ends after 20 s.
+		routines::SiteEntry* bed = const_cast<routines::SiteEntry*>(sim.routineSite(state::RoutineSite{static_cast<std::uint8_t>(sleeperBed.kind), sleeperBed.object, sleeperBed.slot}));
+		test::require(bed != nullptr, "the sleeper's bed has a site entry");
+		const routines::BedNode first{bed->x, bed->z, bed->y, bed->faceX, bed->faceZ};
+		routines::BedNode second = first;
+		second.x += 3.0;
+		bed->nodes = {first, second};
+		const std::uint64_t now = sim.clockTick();
+		test::require(sim.bedSleepSlot(*bed, first.x, first.z, now) == 0, "no node failed: the nearest node, the first");
+		test::require(!sim.blockUseNode(sleeperBed, first.x, first.z, now), "one of two nodes failed does not block the bed");
+		test::require(sim.bedSleepSlot(*bed, first.x, first.z, now) == 1, "the second node is used after the first fails");
+		test::require(sim.useNodeBlockUntil(sleeperBed, 0) == now + routines::kBlockTicks, "the failed node is blocked for 20 s");
+		test::require(sim.useNodeBlockUntil(sleeperBed, 1) == 0, "the other node is not");
+		test::require(sim.bedSleepSlot(*bed, first.x, first.z, now) == 1, "the map is the bed's: every character skips the failed node");
+		test::require(sim.blockUseNode(sleeperBed, second.x, second.z, now), "both nodes failed blocks the whole bed");
+		test::require(sim.bedSleepSlot(*bed, first.x, first.z, now + routines::kBlockTicks) == 0, "after 20 s the first node is offered again");
+		// A failed position more than 20 u from every node marks none (the whole target is blocked instead); a one-node object has no alternative.
+		test::require(sim.blockUseNode(sleeperBed, first.x + 100.0, first.z, now + 2 * routines::kBlockTicks), "a failure far from every node blocks the whole target");
+		test::require(sim.useNodeBlockUntil(sleeperBed, 0) <= now + routines::kBlockTicks, "...and marks no node");
+		const std::vector<routines::BedNode> twin{first, second};
+		test::require(!sim.blockUseNodeOf(0xFF, 7, 0, twin, first.x, first.z, now) && sim.blockUseNodeOf(0xFF, 7, 0, twin, second.x, second.z, now),
+			"a turret post's nodes use the same map");
+		// k16.6.943: the map is saved, so a load keeps a blocked node (a loaded run picks the nodes the straight run does).
+		const std::uint64_t at = sim.clockTick();
+		const routines::Site post{static_cast<routines::SiteKind>(0xFF), 9, 0};
+		test::require(!sim.blockUseNodeOf(0xFF, 9, 0, twin, first.x, first.z, at), "a fresh node block for the save");
+		const std::uint64_t until = sim.useNodeBlockUntil(post, 0);
+		test::require(until == at + routines::kBlockTicks, "...held until 20 s on");
+		std::ostringstream saved;
+		sim.save(saved);
+		std::istringstream again(saved.str());
+		sim.reload(again);
+		test::require(sim.useNodeBlockUntil(post, 0) == until, "a save / load round trip keeps the blocked node");
+	}
 	std::cout << "  sleeper " << sleeperId << " in building " << sleeperBed.object << " slot " << sleeperBed.slot << "\n";
 
 	std::cout << "home first ok\n";

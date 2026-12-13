@@ -3,13 +3,13 @@
 # bit flip of a few ticks cannot fall between samples: per frame the CHAR_DYNAMIC (tick, flags, drawn) and the CHAR_APPEARANCE record
 # (items by section) of every character whose name holds "Slaver guard".
 10 set animate 1
-100 select id=@Wanderer@
+100 select id=@char:Wanderer@
 # the follow waits for the guards (they reach the client's decoder in the world's first dynamic chunks; at frame 110 a loaded run aborted the
 # script, k16.2.308)
 120 set dist 90
-350 follow char id=@Slaver guard#1@
+350 follow char id=@char:Slaver guard#1@
 150 dump chars
-160 attack id=@Slaver boss@
+160 attack id=@char:Slaver boss@
 170 dump wire Slaver guard
 171 dump wire Slaver guard
 172 dump wire Slaver guard

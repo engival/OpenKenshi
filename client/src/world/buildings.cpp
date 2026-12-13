@@ -288,6 +288,18 @@ struct Resolver
 	}
 
 	// A cage: a functionality whose `function` is 8 (the sim's routines::kFunctionCage; a Prisoner Cage, or a cage piece of a Slave Shop, Police Station, Prison or Faction HQ layout)
+	// A cage whose function-8 functionality has `occupant selection` (BUILDING_FUNCTIONALITY bool, default false): the sim's functionalityFlag(function 8, "occupant selection")
+	bool occupantSelection(const kdata::Record& rec)
+	{
+		const kdata::RefCategory* functionality = rec.findRefs("functionality");
+		for (size_t i = 0; functionality && i < functionality->entries.size(); i++)
+		{
+			const kdata::Record* function = gd.find(functionality->entries[i].targetID);
+			if (function && function->intOr("function", 0) == 8 && function->boolOr("occupant selection", false)) { return true; }
+		}
+		return false;
+	}
+
 	bool isCage(const kdata::Record& rec)
 	{
 		const kdata::RefCategory* functionality = rec.findRefs("functionality");
@@ -674,6 +686,7 @@ void addFurniture(BuildingSet& set, Resolver& rs, const kdata::GameData& gd, con
 		{
 			f.cageKey = key;
 			set.cageSlots[key]++;
+			if (rs.occupantSelection(*target)) { set.cageOccupantKeys.insert(key); }
 			const auto at = std::find(set.names.begin(), set.names.end(), target->name);
 			f.cageName = (uint32_t)(at - set.names.begin());
 			if (at == set.names.end()) { set.names.push_back(target->name); }
@@ -1333,7 +1346,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 			}
 			b.animation = rs.animationOf(*building);
 			const uint64_t cageKey = kworld::doorKey(kworld::placementId(p));
-			if (rs.isCage(*building)) { b.cageKey = cageKey; b.cageName = b.nameId; set.cageSlots[cageKey]++; }
+			if (rs.isCage(*building)) { b.cageKey = cageKey; b.cageName = b.nameId; set.cageSlots[cageKey]++; if (rs.occupantSelection(*building)) { set.cageOccupantKeys.insert(cageKey); } }
 			const uint32_t index = (uint32_t)set.instances.size();
 			seen.push_back({ &p, index, hasMask });
 			const uint64_t key = kworld::doorKey(kworld::placementId(p));	// the wire's `building` for its doors, characters and layout containers
@@ -1437,7 +1450,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 		}
 		for (const kdata::Record* r : gd.byType(kworld::itemTypeByName("BUILDING")))
 		{
-			if (rs.isCage(*r)) { set.cageRecords[r->stringID] = r->name; }
+			if (rs.isCage(*r)) { set.cageRecords[r->stringID] = r->name; if (rs.occupantSelection(*r)) { set.cageOccupantRecords.insert(r->stringID); } }
 			if (!r->boolOr("has inventory", false)) { continue; }
 			if (const kdata::RefCategory* fn = r->findRefs("functionality"))
 			{
@@ -1465,6 +1478,7 @@ BuildingSet BuildingSet::load(const std::string& dataDir, bool features)
 			sh.count = (uint32_t)chosen.size();
 			sh.height = r->floatOr("building height", 100.0f);
 			std::tie(sh.firstNode, sh.nodeCount) = rs.nodesOf(*r);
+			sh.animation = rs.animationOf(*r);
 			sh.nameId = nameIds.emplace(r->name, (uint32_t)set.names.size()).first->second;
 			if (sh.nameId == set.names.size()) { set.names.push_back(r->name); }
 			set.partRefs.insert(set.partRefs.end(), chosen.begin(), chosen.end());

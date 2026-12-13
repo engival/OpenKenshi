@@ -8,13 +8,13 @@ hints: Alpha (yours): 8 actions
   Shift+Right click  medic_job  "Medic job on Alpha"
   Double right click  drive  "Direct drive on Alpha"
 click hint: menu_follow
-sim menu: follow @Alpha@: sent
+sim menu: follow @char:Alpha@: sent
 click hint: menu_bodyguard
-sim menu: bodyguard @Alpha@: sent
+sim menu: bodyguard @char:Alpha@: sent
 click hint: char_select
-sim click: character @Alpha@, 1 selected
+sim click: character @char:Alpha@, 1 selected
 click hint: char_add
-sim click: character @Bravo@, 2 selected
+sim click: character @char:Bravo@, 2 selected
 hints: Bravo (yours): 8 actions
   Click  char_select  "Select Bravo"
   Shift+Click  char_add  "Add Bravo to the selection"  disabled: already selected
@@ -25,9 +25,9 @@ hints: Bravo (yours): 8 actions
   Shift+Right click  medic_job  "Medic job on Bravo"
   Double right click  drive  "Direct drive on Bravo"
 click hint: menu_follow
-sim menu: follow @Bravo@: sent
+sim menu: follow @char:Bravo@: sent
 click hint: menu_bodyguard
-sim menu: bodyguard @Bravo@: sent
+sim menu: bodyguard @char:Bravo@: sent
 hints: KOOne (yours): 8 actions
   Click  char_select  "Select KOOne"
   Shift+Click  char_add  "Add KOOne to the selection"
@@ -38,11 +38,11 @@ hints: KOOne (yours): 8 actions
   Right click  lift  "Pick up KOOne (carry)"
   Double right click  drive  "Direct drive on KOOne"
 click hint: menu_loot
-sim menu: loot @KOOne@: sent
+sim menu: loot @char:KOOne@: sent
 click hint: menu_pick_up
-sim menu: pick up @KOOne@: sent
+sim menu: pick up @char:KOOne@: sent
 click hint: menu_first_aid
-sim menu: first aid @KOOne@: sent
+sim menu: first aid @char:KOOne@: sent
 hints: DeadOne (yours): 8 actions
   Click  char_select  "Select DeadOne"
   Shift+Click  char_add  "Add DeadOne to the selection"
@@ -60,13 +60,13 @@ hints: Bystander (not yours): 6 actions
   Right click  talk  "Talk to Bystander"
   Ctrl+Right click  attack  "Attack Bystander"
 click hint: menu_loot
-sim menu: loot @DeadOne@: sent
+sim menu: loot @char:DeadOne@: sent
 click hint: menu_talk
-sim menu: talk @Bystander@: sent
+sim menu: talk @char:Bystander@: sent
 click hint: menu_bodyguard
-sim menu: bodyguard @Bystander@: sent
+sim menu: bodyguard @char:Bystander@: sent
 click hint: menu_attack
-sim menu: attack @Bystander@: sent
+sim menu: attack @char:Bystander@: sent
 hints: Raider (not yours): 6 actions
   Click  inspect  "Inspect Raider (the selection stays)"
   Hold right  menu_talk  "Talk"  (menu row)
@@ -75,6 +75,6 @@ hints: Raider (not yours): 6 actions
   Right click  attack  "Attack Raider"
   Shift+Right click  fight_job  "Fight enemies (job)"
 click hint: menu_attack
-sim menu: attack @Raider@: sent
+sim menu: attack @char:Raider@: sent
 click hint: menu_bodyguard
-sim menu: bodyguard @Raider@: sent
+sim menu: bodyguard @char:Raider@: sent

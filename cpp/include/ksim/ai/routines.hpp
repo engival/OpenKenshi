@@ -8,6 +8,7 @@
 // Every tunable marked "deferred: item 57" waits for kinspect's answer on the exact score formula, the re-evaluation cadence,
 // the reservation lifetime and tiredness; none shifts the state model, wire, save layout or threading.
 
+#include <cmath>
 #include "kdata/gamedata.hpp"
 #include "ksim/ai/goalsel.hpp"
 
@@ -78,10 +79,19 @@ inline constexpr double kBuildingReach = 400.0;
 inline constexpr double kPlacementReach = 800.0;
 // A chair or stool of a layout belongs to the nearest table within this (xz units): its seats (a squad member sits at one).
 inline constexpr double kSeatReach = 20.0;
-// A member within this of a seat of its table counts as seated (SIMLINK flag 15). Layout furniture is cut from the navmesh (2026-11-03), and a
-// stool under a table edge lies inside the agent-radius margin round the table: the sitter stands at the walkable point nearest it, 0 to 6.1 u
-// off in the Hub bar. UNSURE: the original may walk to a use node and then sit on the seat itself.
-inline constexpr double kSeatTolerance = 8.0;
+// A chair's facing direction (xz, not normalised) from its seat origin `at`, its own +Z `face`, its functionality `flags` and the kept tables
+// (xz, world; the nearest one to `at` serves, no distance cap) - rwh.428: flag 1 faces the table; flag 2 (bench) reflects the facing through
+// the seat origin when it points away from the table (dot < 0), else keeps it (the exe negates the absolute point, a bug not ported);
+// flag 0 or no table: unchanged.
+std::array<double, 2> seatFacing(const std::array<double, 2>& at, const std::array<double, 2>& face, std::int32_t flags, const std::vector<std::array<double, 2>>& tables);
+// The use range of an object whose functionality gives none (a chair's is 10, object_node_rundown.md 3). Arrival at any object kind is one
+// test, atUseRange: within the range of the object's origin, twice that for a non-player caller (the exe's isAtLocation, rwh378).
+inline constexpr double kDefaultUseRange = 10.0;
+inline constexpr double kNonPlayerRangeFactor = 2.0;
+inline bool atUseRange(double useRange, double originX, double originZ, double x, double z, bool player = false) noexcept
+{
+	return std::hypot(x - originX, z - originZ) <= (player ? 1.0 : kNonPlayerRangeFactor) * (useRange > 0.0 ? useRange : kDefaultUseRange);
+}
 // And within this of the seat pose's height: a patron on the floor under its chair's storey (same x, z) is not seated (kenshi-ey2r5). A storey is 60+ u.
 inline constexpr double kSeatStorey = 15.0;
 // A member with no seat stands on a ring of this radius round the table (UNSURE: spaced points, the data gave no seat), past the chairs (8-13 u
@@ -707,6 +717,20 @@ struct BedNode
 	double faceZ = 1.0;
 };
 
+// The one use-node pick of every object kind (the exe's vf+0x470, object_node_rundown.md 3): the node nearest (x, z) that `blocked`
+// (indexed like `nodes`; null = none) does not list, its index, position and facing. index == kNoNode: no node free (the caller keeps its
+// own point; with all blocked the first node, the exe's whole-target fallback). No per-kind rule: the node list and the data decide.
+inline constexpr std::size_t kNoNode = static_cast<std::size_t>(-1);
+struct UsePick
+{
+	std::size_t index = kNoNode;
+	BedNode node{};
+};
+UsePick pickUseNode(const std::vector<BedNode>& nodes, double x, double z, const std::vector<bool>* blocked = nullptr) noexcept;
+// The walk point of a building target (the building's vf +0x470, 14054b850; rwh428 section 2): the node nearest (x, z) that is not in the blocked map, else
+// the use position with fewer than 2 nodes. Storage, shop counter, machines, beds, door bash and stealth KO all walk to it.
+BedNode walkPoint(const std::vector<BedNode>& nodes, double x, double z, const std::vector<bool>* blocked, const BedNode& use) noexcept;
+
 // A piece already classified, building-local.
 struct Piece
 {
@@ -735,6 +759,9 @@ struct Piece
 	double originX = 0.0;
 	double originZ = 0.0;
 	double useRange = 0.0;
+	bool floor = false; // the functionality `sleeping on floor` (Task_SleepOnFloor): no node, no snap, random facing
+	// The functionality's `max operators` (the object interaction nodes audit kenshi-k16.6.910 gap 8): how many may hold the site at once.
+	std::uint8_t capacity = 1;
 };
 
 // Classifies a layout's pieces against the BUILDING records (None are dropped).
@@ -750,6 +777,10 @@ struct UseNode
 	std::array<double, 4> q{1.0, 0.0, 0.0, 0.0};
 };
 std::vector<UseNode> useNodePoses(const kdata::GameData& data, const kdata::Record& building);
+// The use nodes of `building` placed at (ox, oy, oz) with orientation `placeQ`: position and horizontal facing node.q x `forward`
+// (a bed's `forward` is -X, an operated machine's / turret's +Z: object_node_rundown.md 3, vf+0x470 / 0x478 / 0x480).
+std::vector<BedNode> useNodeFrames(const kdata::GameData& data, const kdata::Record& building, const std::array<double, 4>& placeQ,
+	const std::array<double, 3>& forward, double ox, double oy, double oz);
 // v rotated by the unit quaternion q (w, x, y, z).
 std::array<double, 3> rotate(const std::array<double, 4>& q, const std::array<double, 3>& v) noexcept;
 // The ANIMATION record name of the BUILDING's functionality `animation` ref (bed_seat_pose.md 1, 3), `fallback` when it has none.
@@ -815,6 +846,13 @@ struct SiteEntry
 	double originX = 0.0; // a real bed's object origin, world (Piece::originX)
 	double originZ = 0.0;
 	double useRange = 0.0; // a real bed's functionality `use range` (0: none, so the node alone is the arrival)
+	bool floor = false; // a floor bed (Piece::floor): the sleeper lies where it stands
+	std::uint8_t capacity = 1; // Piece::capacity: holders the reservation book admits
+	// The one arrival test of the site (atUseRange): round the object's origin when the site has one (a real bed), else round its own point.
+	bool arrivedAt(double px, double pz, bool player = false) const noexcept
+	{
+		return useRange > 0.0 ? atUseRange(useRange, originX, originZ, px, pz, player) : atUseRange(0.0, x, z, px, pz, player);
+	}
 	double occupantX() const noexcept { return hasIn ? inX : x; }
 	double occupantZ() const noexcept { return hasIn ? inZ : z; }
 };
@@ -822,6 +860,14 @@ struct SiteEntry
 // The use node of a real bed a sleeper at (x, z) takes: the nearest of its nodes (bed_seat_pose.md 2); the bed's own point and facing
 // when it lists none.
 BedNode bedNodeNear(const SiteEntry& bed, double x, double z) noexcept;
+// The machine-tail slot of that pick: the node's index, 0xFF for a site with no node list (the client then picks by distance itself).
+std::uint8_t bedNodeSlot(const SiteEntry& bed, double x, double z) noexcept;
+// The machine-tail slot a body at (x, z) takes in a PLAYER-BUILT machine (space 1, kenshi-k16.6.926): the same node table as a world piece's, read from the
+// BUILDING record by the building's own id, placed at (ox, oy, oz) with orientation placeQ. 0xFF: the record lists no node (the client picks).
+std::uint8_t builtNodeSlot(const kdata::GameData& data, const kdata::Record& building, const std::array<double, 4>& placeQ, double ox, double oy, double oz,
+	double x, double z) noexcept;
+// The node a sleeper's machine-tail slot names; a slot out of range (0xFF) falls back to the node nearest (x, z).
+BedNode bedNodeAt(const SiteEntry& bed, std::uint8_t slot, double x, double z) noexcept;
 
 struct BuildingSites
 {
@@ -875,19 +921,24 @@ struct Claim
 class Reservations
 {
 public:
-	// Takes `site` for `owner`. An owner holds one site at a time: a successful take releases the owner's previous one. A
-	// site already held by the same owner is kept (its `since` is not reset) and succeeds; one held by another fails and
-	// changes nothing.
-	bool take(const Site& site, std::uint64_t owner, std::uint64_t tick);
+	// Takes `site` for `owner`; `capacity` is the site's `max operators` (SiteEntry::capacity, at least 1) and is remembered for the
+	// site. An owner holds one site at a time: a successful take releases the owner's previous one. A site the owner already holds
+	// is kept (its `since` is not reset) and succeeds; one already at capacity with other owners fails and changes nothing.
+	bool take(const Site& site, std::uint64_t owner, std::uint64_t tick, std::uint8_t capacity = 1);
 	// Releases the owner's site, if any. True when it held one.
 	bool release(std::uint64_t owner);
 	// Releases `site` only when `owner` holds it.
 	bool release(const Site& site, std::uint64_t owner);
-	// The claim on a site, nullptr when free.
+	// The first (oldest) claim on a site, nullptr when none.
 	const Claim* holder(const Site& site) const noexcept;
+	// How many hold the site.
+	std::size_t holders(const Site& site) const noexcept;
+	// True when `owner` cannot take the site now: it is at capacity and `owner` is not among its holders.
+	bool blockedFor(const Site& site, std::uint64_t owner) const noexcept;
 	// The owner's site; kind None when it holds none.
 	Site held(std::uint64_t owner) const noexcept;
-	bool free(const Site& site) const noexcept { return holder(site) == nullptr; }
+	// True when the site has room for one more holder.
+	bool free(const Site& site) const noexcept;
 	// Releases every claim older than maxTicks (kReservationMaxHours); returns how many.
 	std::size_t expire(std::uint64_t now, std::uint64_t maxTicks);
 	// Releases every claim whose owner `alive(owner)` rejects (a dead or demoted member, a squad out of routine mode).
@@ -902,15 +953,16 @@ public:
 			release(owner);
 		return gone.size();
 	}
-	// The load-time rebuild: like take, but on a conflict the lower owner Id keeps the site. Returns false when `owner` lost
+	// The load-time rebuild: like take, but on a conflict the lower owner Ids keep the site. Returns false when `owner` lost
 	// (the caller re-scores it).
-	bool adopt(const Site& site, std::uint64_t owner, std::uint64_t since);
-	std::size_t size() const noexcept { return bySite_.size(); }
-	bool empty() const noexcept { return bySite_.empty(); }
+	bool adopt(const Site& site, std::uint64_t owner, std::uint64_t since, std::uint8_t capacity = 1);
+	std::size_t size() const noexcept { return byOwner_.size(); }
+	bool empty() const noexcept { return byOwner_.empty(); }
 	void clear();
 
 private:
-	std::map<Site, Claim> bySite_;
+	std::map<Site, std::vector<Claim>> bySite_; // oldest first
+	std::map<Site, std::uint8_t> capacity_; // the capacity of a site, as of its last take
 	std::map<std::uint64_t, Site> byOwner_;
 };
 

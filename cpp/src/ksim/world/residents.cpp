@@ -1429,6 +1429,12 @@ void Simulation::dropGoneFighters()
 	}
 }
 
+std::uint8_t Simulation::siteCapacity(const routines::Site& site) const
+{
+	const routines::SiteEntry* entry = residentData_ != nullptr ? residentData_->sites.siteAt(site) : nullptr;
+	return entry != nullptr ? entry->capacity : std::uint8_t{1};
+}
+
 std::size_t Simulation::rebuildRoutineBook()
 {
 	routineBook_.clear();
@@ -1447,7 +1453,7 @@ std::size_t Simulation::rebuildRoutineBook()
 	std::sort(claims.begin(), claims.end(), [](const auto& a, const auto& b) { return std::get<0>(a) < std::get<0>(b); });
 	std::size_t lost = 0;
 	for (const auto& [owner, site, since] : claims)
-		lost += routineBook_.adopt(site, owner, since) ? 0 : 1;
+		lost += routineBook_.adopt(site, owner, since, siteCapacity(site)) ? 0 : 1;
 	return lost;
 }
 

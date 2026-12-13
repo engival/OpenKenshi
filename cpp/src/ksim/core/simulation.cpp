@@ -2861,7 +2861,7 @@ void Simulation::apply(const Command& command)
 		} else if (command.type == CommandType::FighterInteract) {
 			if (nav == nullptr || command.value <= 0 || command.value > kInteractActionMax)
 				break;
-			const InteractTarget target = findInteractTarget(ecs, combat_.get(), command.object, this);
+			const InteractTarget target = findInteractTarget(ecs, combat_.get(), command.object, this, f);
 			if (target.kind == InteractKind::None)
 				break;
 			if (command.heights.size() != command.points.size())

@@ -2,7 +2,7 @@
 # y 1076), free camera (follow off first: camera ops are ignored while following) at the door, shots every 40 frames; then direct drive (V, W held) back in over the step.
 # KYLOG=1 gives drawn vs sim per frame; `drawnoff` events go to the evlog (client.log). Run: KYLOG=1 KSCEN=... client/tests/longhousefloor/run.sh door OUT
 10 set animate 1
-100 select id=@Wanderer@
+100 select id=@char:Wanderer@
 110 camera char Wanderer
 300 move -50624 -1135
 380 follow off
@@ -27,8 +27,8 @@
 960 screenshot OUTDIR/door_960.png
 1000 screenshot OUTDIR/door_1000.png
 1050 dump chars
-1060 select id=@Wanderer@
-1070 follow char id=@Wanderer@
+1060 select id=@char:Wanderer@
+1070 follow char id=@char:Wanderer@
 1070 set dist 40
 1100 key W down
 1160 screenshot OUTDIR/drive_1160.png

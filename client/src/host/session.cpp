@@ -947,6 +947,7 @@ void cleanup()
 		fprintf(stderr, "kclient: quit: server stopped in %lld ms (%s)\n", ms(t1 - t0),
 			g_quitAsked == std::chrono::steady_clock::time_point{} ? "window close" : ("quit requested " + std::to_string(ms(t1 - g_quitAsked)) + " ms ago").c_str());
 	}
+	app.collide.stop();	// the CollisionPick worker reads app.hm and the game data (its AreaGatherer constructor runs for seconds): join it before the teardown below, not in ~App (kenshi-k16.2.592)
 	app.buildings.stopThreads();	// the early returns below skip buildings.shutdown(): its workers would block ~App (second hang, worldbuildings workers in cond_destroy)
 	dev::cleanup();
 	windowgate::flush();	// a change still held at exit is applied, so the saved geometry is the state the client applied (k16.2.222)

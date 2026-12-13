@@ -1,4 +1,9 @@
+# The Dust bandit starts knocked out (flags KO|prone; dismember_fight's torn arms): an attack order sent to a downed target is dropped by the sim without a reply, the Wanderer
+# never moves (kenshi-k16.2.588: chars dump at frames 195-1300, bandit 0x4522c, then 0x45204 awake; the order at 1510 started the fight). So the order is sent again once it is up.
 100 set animate 1
 150 camera char Wanderer
-200 attack id=@Dust bandit@
-1800 quit
+190 select id=@char:Wanderer@
+200 attack id=@char:Dust bandit@
+900 attack id=@char:Dust bandit@
+1100 attack id=@char:Dust bandit@
+2400 quit

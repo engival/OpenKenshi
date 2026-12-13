@@ -1,6 +1,6 @@
 # Buyback (kenshi-k16.20.6.1.1): sell one Raw Iron, dump trade, hover the barman's ore, buy it back, then sell again, close and reopen.
 # Raw Iron lands at the barman's stock cell ~ (963,272) at 720p (2026-11-12; check sold1.png if the data moves).
-300 interact id=4679 6
+300 interact id=@char:Barman@ 6
 700 reply 0
 1000 screenshot OUTDIR/trade.png
 1010 dump trade
@@ -21,7 +21,7 @@
 1760 mouse pos 1160 48
 1761 mouse down left
 1762 mouse up left
-1900 interact id=4679 6
+1900 interact id=@char:Barman@ 6
 2300 reply 0
 2600 dump trade
 2660 mouse pos 963 272

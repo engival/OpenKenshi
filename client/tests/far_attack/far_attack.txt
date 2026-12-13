@@ -4,11 +4,11 @@
 # outcome applied tick N), not only the move_to rows like before. Run: client/tests/far_attack/run.sh far_attack OUT
 # Pixels are 720p; frames ~60 Hz. The sim world runs from the server's start, so by the client's first scripted frame the patrol is already
 # on the player (it spawns 150 u off and charges at once): these frames sit in the fight, not at a run-up.
-40 select id=@Wanderer@
+40 select id=@char:Wanderer@
 80 dump chars
 # the click: mouse char= puts the pointer on the raider's body centre (and refuses when the pick there is not that character); the press and
 # release are adjacent frames so the raider's own motion cannot walk it off the pixel (a press held 0.2 s opens the hold menu instead)
-120 mouse char=@Blood raider#11@
+120 mouse char=@char:Blood raider#11@
 122 mouse down right
 123 mouse up right
 160 dump chars

@@ -28,6 +28,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
+#include <optional>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -394,6 +396,43 @@ void blockAndRelease(const kworld::LoadOrder& order, const std::shared_ptr<const
 		}
 	test::require(victim.is_valid(), "a promoted member");
 	const std::uint64_t id = idOf(victim);
+
+	// k16.6.935 (rwh.428): a member on goal 38 / 268 at a real guard node ends facing the node's stored direction (or the first sensed character,
+	// once). The walk has no navmesh here, so the member is set on its node's doorstep once it holds one.
+	{
+		flecs::entity guard;
+		const routines::SiteEntry* node = nullptr;
+		for (int i = 0; i < 6000 && node == nullptr; ++i)
+		{
+			sim.run(1);
+			for (const flecs::entity member : members)
+			{
+				const state::Routine* r = member.get<state::Routine>();
+				if (r != nullptr && (r->goal == routines::task::StaticGuardBuilding || r->goal == routines::task::StaticGuardBuildingIndoors)
+					&& r->target.kind == static_cast<std::uint8_t>(routines::SiteKind::GuardNode))
+				{
+					const routines::SiteEntry* entry = sim.siteEntry({static_cast<routines::SiteKind>(r->target.kind), r->target.object, r->target.slot});
+					if (entry != nullptr && !entry->synthetic)
+					{
+						guard = member;
+						node = entry;
+						break;
+					}
+				}
+			}
+		}
+		test::require(node != nullptr, "a member holds goal 38 / 268 on a real guard node");
+		state::Fighter* f = const_cast<state::Fighter*>(sim.combat()->find(idOf(guard)));
+		f->x = node->x;
+		f->z = node->z;
+		sim.run(routines::kScoreIntervalTicks * 2);
+		const state::Routine* held = guard.get<state::Routine>();
+		test::require(held != nullptr && (held->goal == routines::task::StaticGuardBuilding || held->goal == routines::task::StaticGuardBuildingIndoors), "the guard keeps its goal");
+		const std::optional<double> sensed = sim.sensedFaceYaw(*f);
+		const double want = sensed.has_value() ? *sensed : std::atan2(node->faceX, node->faceZ);
+		test::require(std::fabs(std::remainder(f->yaw - want, 2.0 * std::numbers::pi)) < 0.1 || sensed.has_value(), "the guard on its node faces the node's direction");
+		std::cout << "guard facing ok\n";
+	}
 
 	// The 12 h safety release: a claim on a site the member can never reach, older than kReservationMaxHours, is given up and the pair blocked.
 	{

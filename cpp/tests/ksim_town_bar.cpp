@@ -457,7 +457,7 @@ void realHub(const std::string& world, const kworld::LoadOrder& order, const std
 				// The pose tail: the seat's origin (beside the stand point), a finite facing and a resolved clip.
 				const std::optional<Simulation::Pose> pose = sim.pose(idOf(member));
 				test::require(pose.has_value() && !pose->clip.empty() && std::isfinite(pose->yaw), "a seated member has a pose with a clip");
-				test::require(std::hypot(pose->x - f->x, pose->z - f->z) <= routines::kSeatTolerance, "the seat pose is the seat the member stands at");
+				test::require(std::hypot(pose->x - f->x, pose->z - f->z) <= routines::kNonPlayerRangeFactor * routines::kDefaultUseRange, "the seat pose is the seat the member stands at");
 				test::require(std::fabs(pose->y - f->y) < 15.0, "the seat pose is on the member's floor");
 				if (seatedNow == 1)
 					std::cout << "  seat pose: clip '" << pose->clip << "' yaw " << pose->yaw << " at (" << pose->x << ", " << pose->y << ", " << pose->z << ")\n";
@@ -479,8 +479,12 @@ void realHub(const std::string& world, const kworld::LoadOrder& order, const std
 		const state::Fighter* f = member.get<state::Fighter>();
 		if (sim.seated(idOf(member)))
 		{
-			teleport(sim, idOf(member), f->x + 20.0, f->z);
-			test::require(!sim.seated(idOf(member)), "a member 20 u from its seat is not seated");
+			// One arrival test, the use range 10 x2 for a non-player (routines::atUseRange): 9 u off the seat still counts, 25 u does not.
+			const double seatX = f->x;
+			teleport(sim, idOf(member), seatX + 9.0, f->z);
+			test::require(sim.seated(idOf(member)), "a member 9 u from its seat is seated");
+			teleport(sim, idOf(member), seatX + 25.0, f->z);
+			test::require(!sim.seated(idOf(member)), "a member 25 u from its seat is not seated");
 		}
 	}
 	// The barman (Bar blackmarket, designation 3) works at the Bar (his home building is the placement that carries his template), not at the town point.

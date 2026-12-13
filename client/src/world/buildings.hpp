@@ -193,8 +193,10 @@ struct BuildingSet
 	std::unordered_map<std::string, PartRange> storage;
 	// Every other BUILDING record's shell parts, by stringID: the player's buildings (SIMLINK BUILDING 47) that no placed instance draws, drawn as
 	// a world-placed building of that record is (WorldBuildings::setProps, Prop::building). height / nameId as BuildingInstance's.
-	struct Shell { uint32_t first = 0, count = 0, nameId = 0; float height = 100; uint32_t firstNode = 0, nodeCount = 0; };	// firstNode / nodeCount: the record's use nodes in `nodes` (build mode's 40 u node test)
+	struct Shell { uint32_t first = 0, count = 0, nameId = 0; float height = 100; uint32_t firstNode = 0, nodeCount = 0, animation = 0; };	// animation: the functionality's clip (animNames); firstNode / nodeCount: the record's use nodes in `nodes` (build mode's 40 u node test)
 	std::unordered_map<std::string, Shell> shells;
+	std::unordered_set<uint64_t> cageOccupantKeys;	// the placement keys (kworld::doorKey) of cage pieces / buildings whose function-8 record says `occupant selection`; the wire's CAGES record is the shop, not the piece
+	std::unordered_set<std::string> cageOccupantRecords;	// the cageRecords whose function-8 functionality says `occupant selection` true (exe 1407a6bc0: selecting the building selects its occupant; kenshi-k16.2.594)
 	std::unordered_map<std::string, std::string> cageRecords;	// every BUILDING record with a function-8 functionality (a Prisoner Pole, Cage ...) -> its name: a player's building of one is a cage for the carry layer (kenshi-fyo79)
 	std::unordered_set<std::string> shopCounters;	// the has-inventory records whose `functionality` has `function` 9 (a shop counter, docs/formats/TOWN_ROUTINE_DATA.md): CURSORS_LIVE B4b's building type 9 (UNSURE: the exe's type and this function id are taken as one)
 	// Ground items (the sim's kind 2 things): one part per item record, its `ground mesh`, else `mesh` for ITEM / NEST_ITEM, textured by its

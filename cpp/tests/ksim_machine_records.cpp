@@ -2,6 +2,7 @@
 // furnace) has a record with the inspect panel's fields (kinspect s8l2). Needs no wire.
 
 #include "ksim/core/simulation.hpp"
+#include "ksim/ai/routines.hpp"
 #include "ksim/economy/machines.hpp"
 
 #include "kworld/gamedata.hpp"
@@ -23,6 +24,17 @@ int main()
 	using namespace ksim;
 	try
 	{
+		// The site book honours a site's `max operators` (kenshi-k16.6.924): capacity 2 admits two holders, a third waits, a freed place reopens.
+		{
+			routines::Reservations book;
+			const routines::Site two{routines::SiteKind::Bed, 77, 0};
+			const routines::Site one{routines::SiteKind::Bed, 77, 1};
+			test::require(book.take(two, 1, 10, 2) && book.take(two, 2, 11, 2), "a record with max operators 2 takes two holders");
+			test::require(!book.take(two, 3, 12, 2) && book.blockedFor(two, 3) && !book.blockedFor(two, 2), "a third holder is refused");
+			test::require(book.take(one, 4, 13) && !book.take(one, 5, 14) && book.blockedFor(one, 5), "max operators 1 stays one holder");
+			test::require(book.release(1) && book.free(two) && book.take(two, 3, 15, 2), "a released place reopens");
+			test::require(!book.adopt(two, 9, 16, 2) && book.adopt(two, 0, 16, 2) && book.holders(two) == 2, "a load conflict keeps the lowest Ids");
+		}
 		const kworld::LoadOrder order = kworld::vanillaLoadOrder(KENSHI_DATA);
 		const kdata::GameData gd = kworld::loadMergedGameData(order);
 		SpawnOptions options;

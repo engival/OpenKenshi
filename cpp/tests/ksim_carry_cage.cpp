@@ -301,6 +301,13 @@ int main(int argc, char** argv)
 				wire.run(1);
 			test::require(fighter(held).cageBuilding == poleKey && fighter(wanderer).carrying == 0, "the carried body is not on the pole");
 			test::require(fighter(held).machineUse.in() && fighter(held).machineUse.building == poleKey, "the body on the pole is not in its cage machine");
+			// k16.6.925: `restrains movement` (the pole's functionality) selects the restrained repertoire; `occupant selection` redirects an order on the
+			// occupied pole to its occupant (exe 1407a6bc0). A shop cage restrains nothing.
+			test::require(functionalityFlag(*rig.gameData, kPole, routines::kFunctionCage, "restrains movement", false), "the Prisoner Pole data does not restrain");
+			test::require(sim.restrainedByCage(fighter(held)), "the body on the pole is not restrained");
+			const InteractTarget occupied = findInteractTarget(sim.world().ecs(), sim.combat(), poleKey, &sim);
+			test::require(occupied.kind == InteractKind::Character && occupied.id == held, "an order on the occupied pole does not target its occupant");
+			test::require(sim.cageOccupantSelected(freeKey) == 0 || !sim.restrainedByCage(fighter(sim.cageOccupantSelected(freeKey))), "a shop cage restrains its occupant");
 		}
 		// k16.6.860: a scenario `stand=1` pole is a cage site, and the put-in takes the wire BUILDING id (not the sim's placement key).
 		{

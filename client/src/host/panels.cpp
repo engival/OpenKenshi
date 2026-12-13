@@ -1626,6 +1626,13 @@ static ui::RightVerb item_verb(ui::GridRef at, const ui::GridItem& item)
 
 // The menu's actions: row = kind * 100 + destination slot (into g_menuDest, filled by the menu query that opened it).
 enum { kRowOne = 1, kRowStack, kRowAll, kRowEquip, kRowUnequip, kRowDrop, kRowDropStack, kRowPickLock, kRowUseTools, kRowUseStrength };
+// A worn shackles' way through (order 60 actions 15 / 16 / 17, SIMLINK "Shackle orders"): row kRowPickLock / kRowUseTools / kRowUseStrength
+static void shackle_order(uint64_t owner, int row)
+{
+	const bool sent = app.sim.shackle(owner, owner, (uint8_t)(15 + row - kRowPickLock));
+	printf("shackles: %s on %llu: %s\n", row == kRowPickLock ? "pick" : row == kRowUseTools ? "cut" : "break", (unsigned long long)owner, sent ? "sent" : "not sent");
+}
+
 static std::vector<uint64_t> g_menuDest;
 
 // The item windows' actions. Items are addressed by the entry index in the INVENTORY of the grid they come from (version = the latest seen). A move
@@ -1702,11 +1709,10 @@ ui::ItemWindowsActions item_actions()
 		if (!at.owner || !item.id) { return rows; }
 		if (const simlink::Inventory::Lock* lock = worn_lock(at, item))	// locked shackles (order 60 actions 15 / 16 / 17, SIMLINK "Shackle orders"): the three ways through
 		{
-			char pick[40];
-			snprintf(pick, sizeof pick, "Pick Lock %.1f%%", std::floor(lock->chance * 1000.0f) * 0.1f);	// the original's int(chance x 1000) x 0.1
-			rows.push_back({ pick, "", true, kRowPickLock * 100 });
-			rows.push_back({ "Use Tools", "", true, kRowUseTools * 100 });
-			rows.push_back({ "Use Strength", "", true, kRowUseStrength * 100 });
+			// The original's two-column menu (rwh178 section 4): "Unlock Shackles" (0xc9) with the chance in the coloured value column (int(chance x 1000) x 0.1,
+			// red at 0 and still clickable). The item menu has no value column, so this opens the context menu the cages and doors use and returns no rows.
+			const std::vector<ui::ContextRow> rs = { { "Unlock Shackles", (int)(std::floor(lock->chance * 1000.0f) * 0.1f) }, { "Use Tools" }, { "Use Strength" } };
+			ui::openContextMenu((float)app.mouseX, (float)app.mouseY, item.name, rs, [owner = at.owner](int i) { if (i >= 0 && i < 3) { shackle_order(owner, kRowPickLock + i); } });
 			return rows;
 		}
 		const bool far = gear_far(at.owner), worn = !far && gear_equipment(at.grid);
@@ -1764,8 +1770,7 @@ ui::ItemWindowsActions item_actions()
 			case kRowUseTools:
 			case kRowUseStrength:
 			{
-				const bool sent = app.sim.shackle(at.owner, at.owner, (uint8_t)(15 + row - kRowPickLock));
-				printf("shackles: %s on %llu: %s\n", row == kRowPickLock ? "pick" : row == kRowUseTools ? "cut" : "break", (unsigned long long)at.owner, sent ? "sent" : "not sent");
+				shackle_order(at.owner, row);
 				break;
 			}
 			case kRowDrop:

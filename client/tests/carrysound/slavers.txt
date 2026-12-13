@@ -1,4 +1,5 @@
+1 echo ready=@char:Wanderer@
 100 set animate 1
 150 camera char Wanderer
-200 attack id=@Slaver boss@
+200 attack id=@char:Slaver boss@
 6000 quit

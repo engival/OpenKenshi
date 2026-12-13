@@ -21,6 +21,9 @@ class CollisionPick
 {
 public:
 	~CollisionPick();
+	// Ends the worker and joins it; idempotent. The AreaGatherer constructor cannot be interrupted, so a quit during it waits for it to finish.
+	// The quit path calls it before the world data the worker reads (the heightmap, the game data) is torn down (kenshi-k16.2.592).
+	void stop();
 	void start(const std::string& dataDir, const kworld::Heightmap* terrain);
 	void update(double x, double z);	// asks for a new gather when the camera enters another zone cell
 	// Nearest shape hit along the ray (origin, unit dir) closer than maxT; t is its distance. False: none, or nothing gathered yet.

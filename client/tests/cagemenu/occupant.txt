@@ -1,0 +1,16 @@
+# kenshi-k16.2.594: `occupant selection` (BUILDING_FUNCTIONALITY, exe 1407a6bc0). cage_alone, the Wanderer selected. A hover or click on the cage body (560,360 and 500,420 at 720p) is the Prisoner's
+# (hints list, selection); the other points on the cage's ground (640,440 ...) are the plain ground. Run: client/tests/cagemenu/run.sh occupant OUT
+100 select id=@char:Wanderer@
+110 camera char Prisoner
+200 mouse char=@char:Prisoner@ -5
+300 hints at 560 360
+301 hints at 500 420
+302 hints at 640 440
+303 hints at 780 300
+320 mouse at 560 360
+330 mouse down left
+340 mouse up left
+350 mouse at 780 300
+360 mouse down left
+370 mouse up left
+500 quit

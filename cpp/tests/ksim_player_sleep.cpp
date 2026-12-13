@@ -442,9 +442,9 @@ void wireSleep(const kworld::LoadOrder& order, const kdata::GameData& gd, const 
 	test::require(lw.beds[bed->id].version == 2 && lw.beds[bed->id].occupant == sleeper, "the loaded bed record is not the sleeper's");
 	test::require((lw.dyn[sleeper].flags & ks::kFlagAsleep) != 0, "the sleeper is not asleep after the load");
 	test::require(lw.dyn[sleeper].pose.has_value() && lw.dyn[sleeper].pose->clip == bed->clip, "the loaded sleeper has no pose tail");
-	// The machine tail survives the save (v134): the bed's building, its layout piece, one slot (0xFF until kenshi-rwh.312).
+	// The machine tail survives the save (v134): the bed's building, its layout piece, the slot is the use node picked (k16.6.919; 0xFF for a bed with no node list).
 	test::require(lw.dyn[sleeper].inMachine && lw.dyn[sleeper].machineSpace == 0 && lw.dyn[sleeper].machineBuilding == sim.bedOf(bed->id)->site.object
-		&& lw.dyn[sleeper].machinePiece == sim.bedOf(bed->id)->piece && lw.dyn[sleeper].machineSlot == 0xFF, "the loaded sleeper's machine tail is not its bed (space 0, building, piece, slot 0xFF)");
+		&& lw.dyn[sleeper].machinePiece == sim.bedOf(bed->id)->piece && lw.dyn[sleeper].machineSlot == (sim.bedOf(bed->id)->nodes.empty() ? 0xFF : sim.combat()->find(sleeper)->machineUse.slot), "the loaded sleeper's machine tail is not its bed (space 0, building, piece, the picked node slot)");
 	near(lw.dyn[sleeper].pose->x, bed->x, 0.01, "a loaded sleeper's poseX is its bed");
 	near(lw.dyn[sleeper].pose->z, bed->z, 0.01, "a loaded sleeper's poseZ is its bed");
 	std::remove(path.c_str());

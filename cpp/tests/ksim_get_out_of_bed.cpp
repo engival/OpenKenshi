@@ -353,6 +353,34 @@ void emergencyWake(const kworld::LoadOrder& order, const std::shared_ptr<const C
 
 } // namespace
 
+// Floor beds (k16.6.921): the layout classifier marks exactly the pieces whose functionality is `sleeping on floor` (data, not the furniture's
+// name) as floor sites, which the scorer then lays down where they stand, with no node and a seeded yaw. Fails before the fix: no flag.
+void floorBedsAreClassified(Simulation& sim)
+{
+	const kdata::GameData& data = *sim.gameData();
+	// No interior layout holds a bedroll (bedrolls are world placements), so a synthetic layout takes every bed record.
+	routines::Layout layout;
+	for (const kdata::Record& record : data.records())
+		if (routines::classifyPiece(data, record) == routines::SiteKind::Bed)
+			layout.pieces.push_back({record.stringID, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, static_cast<std::uint16_t>(layout.pieces.size())});
+	std::size_t floorBeds = 0;
+	std::size_t beds = 0;
+	for (const routines::Piece& piece : routines::bedPieces(data, layout))
+	{
+		if (piece.kind != routines::SiteKind::Bed)
+			continue;
+		const kdata::Record* record = data.find(piece.record);
+		bool named = false;
+		const kdata::RefCategory* functionality = record != nullptr ? record->findRefs("functionality") : nullptr;
+		for (std::size_t i = 0; functionality != nullptr && i < functionality->entries.size(); ++i)
+			if (const kdata::Record* function = data.find(functionality->entries[i].targetID); function != nullptr && function->name == "sleeping on floor")
+				named = true;
+		test::require(piece.floor == named, "a bed piece is a floor bed exactly when its functionality is `sleeping on floor`: " + piece.record);
+		++(piece.floor ? floorBeds : beds);
+	}
+	test::require(floorBeds > 0 && beds > 0, "the bed records hold both floor beds and beds (" + std::to_string(floorBeds) + " / " + std::to_string(beds) + ")");
+}
+
 int main()
 {
 	try
@@ -360,6 +388,7 @@ int main()
 		const kworld::LoadOrder order = kworld::vanillaLoadOrder(KENSHI_DATA);
 		Simulation sim = newGame(order);
 		const std::shared_ptr<const CombatData> combat = CombatData::build(*sim.gameData(), KENSHI_DATA);
+		floorBedsAreClassified(sim);
 		emergencyWake(order, combat);
 		std::cout << "ksim_get_out_of_bed: ok\n";
 		return 0;

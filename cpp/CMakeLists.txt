@@ -925,6 +925,11 @@ target_compile_definitions(ksim_bed_pose PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(ksim_bed_pose)
 add_test(NAME ksim_bed_pose COMMAND ksim_bed_pose)
 
+add_executable(ksim_use_node_pick tests/ksim_use_node_pick.cpp)
+target_link_libraries(ksim_use_node_pick PRIVATE ksim)
+kdata_warnings(ksim_use_node_pick)
+add_test(NAME ksim_use_node_pick COMMAND ksim_use_node_pick)
+
 add_executable(ksim_player_sleep tests/ksim_player_sleep.cpp)
 target_link_libraries(ksim_player_sleep PRIVATE ksim)
 target_compile_definitions(ksim_player_sleep PRIVATE KENSHI_DATA="${KENSHI_DATA}"
@@ -1964,6 +1969,8 @@ add_library(knav
 	src/knav/ground_surrounded.cpp
 	src/knav/zone_gen.cpp
 	src/knav/zone_doors.cpp
+	src/knav/zone_floors.cpp
+	src/knav/mesh_edit.cpp
 	src/knav/seeds.cpp
 	src/knav/route.cpp
 )
@@ -1977,7 +1984,7 @@ kdata_warnings(knav)
 # (empty = off; the KNAV_BAKE_CACHE env var and --cache override it per run).
 set(KNAV_BAKE_CACHE "" CACHE PATH "knav_bake result cache directory (empty = off)")
 # The source hash is generated at build time (any generator), from the contents of the sources knav_bake is built from.
-file(GLOB_RECURSE KNAV_BAKE_SRCS CONFIGURE_DEPENDS src/knav/* include/knav/* src/kworld/* include/kworld/* src/kutil/platform/*/mapped_file.cpp include/kutil/platform/mapped_file.hpp
+file(GLOB_RECURSE KNAV_BAKE_SRCS CONFIGURE_DEPENDS src/knav/* include/knav/* src/kworld/* include/kworld/* src/kutil/platform/*/mapped_file.cpp include/kutil/platform/mapped_file.hpp src/kutil/image_file.cpp include/kutil/image_file.hpp include/kutil/executable.hpp
 	src/kdata/* include/kdata/* src/kwall/* include/kwall/* third_party/clipper2-2.0.1/*)
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/knav_bake_gen/knav_bake_srchash.h
 	COMMAND ${CMAKE_COMMAND} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/knav_bake_gen/knav_bake_srchash.h -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
@@ -2612,6 +2619,21 @@ target_link_libraries(knav_native_tiles PRIVATE knav RecastNavigation::Detour)
 target_compile_definitions(knav_native_tiles PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_native_tiles)
 add_test(NAME knav_native_tiles COMMAND knav_native_tiles)
+add_executable(knav_floor_label tests/knav_floor_label.cpp)
+target_link_libraries(knav_floor_label PRIVATE knav RecastNavigation::Detour)
+target_include_directories(knav_floor_label PRIVATE src/knav)
+kdata_warnings(knav_floor_label)
+add_test(NAME knav_floor_label COMMAND knav_floor_label)
+add_executable(knav_stair_top tests/knav_stair_top.cpp)
+target_link_libraries(knav_stair_top PRIVATE knav RecastNavigation::Detour)
+target_compile_definitions(knav_stair_top PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_stair_top)
+add_test(NAME knav_stair_top COMMAND knav_stair_top)
+add_executable(knav_mesh_edit tests/knav_mesh_edit.cpp)
+target_link_libraries(knav_mesh_edit PRIVATE knav)
+target_include_directories(knav_mesh_edit PRIVATE src/knav)
+kdata_warnings(knav_mesh_edit)
+add_test(NAME knav_mesh_edit COMMAND knav_mesh_edit)
 add_test(NAME knav_water COMMAND knav_water)
 # Nine world regions around the Hub (4 x 4 zones each, ~1 minute): the coarse graph is built over them.
 add_test(NAME knav_bake_world_sample
@@ -4665,6 +4687,7 @@ add_test(NAME ksim_town_repopulate COMMAND ksim_town_repopulate)
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
 	kworld_hull_planes # world-wide gather plus the brute-force reference (kenshi-k16.7.620)
+	knav_stair_top # two uncached recipe-176 zone bakes: ~15 s quiet, 60 s+ in CI ksim 14b5f983 (kenshi-jla2z)
 	ksim_road_route # 71..146 s in CI ksim 0ac5fb8e..a385c1d3 and final 0ac5fb8e (kenshi-oc59h); walk changes name it in tq
 	ksim_tile_swap_replan # 62..174 s in CI ksim 0ac5fb8e..a385c1d3 and final 0ac5fb8e (kenshi-oc59h)
 	ksim_player_idle_stays # 135 s in the worker lane (kenshi-k16.6.18)
@@ -4928,6 +4951,12 @@ target_compile_definitions(knav_outpost_floor2 PRIVATE KENSHI_DATA="${KENSHI_DAT
 kdata_warnings(knav_outpost_floor2)
 add_test(NAME knav_outpost_floor2 COMMAND knav_outpost_floor2)
 set_tests_properties(knav_outpost_floor2 PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(knav_hub_spiral tests/knav_hub_spiral.cpp)
+target_link_libraries(knav_hub_spiral PRIVATE ksim RecastNavigation::Detour)
+target_compile_definitions(knav_hub_spiral PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_hub_spiral)
+add_test(NAME knav_hub_spiral COMMAND knav_hub_spiral)
+set_tests_properties(knav_hub_spiral PROPERTIES SKIP_RETURN_CODE 77)
 
 # kenshi-k16.6.253: no character of cage_prisoner (spawn, then 60 game s of the fight) stands inside a solid prop's collision (tests/prop_clip.hpp, usable by any scenario test).
 
@@ -5109,18 +5138,30 @@ endforeach()
 
 # Launcher-run workers do not run tests; the test queue does (user 2026-11-17; tests/worker_guard.cmake). Every test requires the guard,
 # so `ctest -R x` runs it first and a refusal leaves the rest "Not Run".
+# Big-memory tests (kenshi-k16.15.167): tests/yield_to_worker.sh flocks bigmem.lock (host-wide, up to 900 s) for these. Inside one ctest
+# run ctest serialises them itself (RESOURCE_LOCK ksim_bigmem, the lock ksim_bar_fight and ksim_reload_hygiene already hold), so none
+# starts only to wait on the flock. Across processes (CI beside a queue batch) the flock still waits, and the wait would eat the test's
+# own TIMEOUT (CI 52fed2e5: 900 of 1200 s gone): so each gets a TIMEOUT of at least 900 s lock wait + 600 s memory wait + 1200 s run.
+# (A fixed raise, not a launcher budget: the launcher cannot see the ctest timeout.)
+foreach(big_test ksim_nav_islands ksim_nav_shipped_gate ksim_bar_fight ksim_ai ksim_simlink)
+	if(TEST ${big_test})
+		get_property(big_locks TEST ${big_test} PROPERTY RESOURCE_LOCK)
+		if(NOT "ksim_bigmem" IN_LIST big_locks)
+			set_property(TEST ${big_test} APPEND PROPERTY RESOURCE_LOCK ksim_bigmem)
+		endif()
+		get_property(big_timeout TEST ${big_test} PROPERTY TIMEOUT)
+		if(NOT big_timeout OR big_timeout LESS 2700)
+			set_property(TEST ${big_test} PROPERTY TIMEOUT 2700)
+		endif()
+	endif()
+endforeach()
 add_test(NAME ksim_worker_guard COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_guard.cmake)
 set_tests_properties(ksim_worker_guard PROPERTIES FIXTURES_SETUP worker_guard)
 foreach(any_test IN LISTS all_tests)
 	set_property(TEST ${any_test} APPEND PROPERTY FIXTURES_REQUIRED worker_guard)
 endforeach()
-# Worker test lane (user 2026-11-19, tools/wtest.sh): every test start waits while a worker's run holds the worker test lock.
-# Dev checkouts only (cmake/dev_paths.cmake present): the launcher and its dev host state dir are absent from a release (kenshi-379.38).
-if(NOT WIN32 AND KSIM_DEV_PATHS)
-	foreach(any_test IN LISTS all_tests ITEMS ksim_worker_guard)
-		set_property(TEST ${any_test} PROPERTY TEST_LAUNCHER ${CMAKE_CURRENT_SOURCE_DIR}/tests/yield_to_worker.sh)
-	endforeach()
-endif()
+# Worker test lane / memory launcher (tests/yield_to_worker.sh): put in every test's command by cmake/test_cap.cmake (dev checkouts only,
+# kenshi-379.38; the TEST_LAUNCHER property it replaces never applied to wrapped tests).
 
 # The 15 s test cap (kenshi-k16.15.55, user 2026-11-23: "a test should be forbidden if it takes 15 seconds or more"; docs/INTENT.md). Every
 # test runs under tools/test_cpu_wrap.py (cmake/test_cap.cmake), which appends its CPU seconds (user+sys of the process tree: load-independent) to test_cpu.tsv in

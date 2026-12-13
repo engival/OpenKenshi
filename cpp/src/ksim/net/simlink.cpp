@@ -1471,9 +1471,10 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 			std::vector<state::GroundPoint> points;
 			std::vector<double> heights;
 			bool approach = false;
-			if (!thing.arrived(fighter))
+			const InteractTarget own = findInteractTarget(sim_.world().ecs(), arena, target, &sim_, &fighter); // its own walk point (nearest free node)
+			if (!own.arrived(fighter))
 			{
-				const Route route = routeToInteract(*nav, fighter, thing, act, false, arena->data().body(fighter));
+				const Route route = routeToInteract(*nav, fighter, own, act, false, arena->data().body(fighter));
 				if (!route.found)
 				{
 					reject = "no_route";
@@ -2153,9 +2154,10 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 			for (const CombatArena::Member& m : arena->members())
 				if (m.fighter.cageBuilding == cageTarget && known_.count(m.id) != 0)
 					cageInView = true;
-		// A door (kenshi-k16.6.816): bits 19 / 20, the gates of order 60 actions 21 / 11.
-		const bool doorTarget = arena != nullptr && !inView && !cageInView && arena->find(target) == nullptr
-			&& findInteractTarget(sim_.world().ecs(), arena, target, &sim_).kind == InteractKind::Door;
+		// A door (kenshi-k16.6.816): bits 19 / 20, the gates of order 60 actions 21 / 11; a door or a container: bit 21 (pick a lock).
+		const InteractKind lockKind = arena != nullptr && !inView && !cageInView && arena->find(target) == nullptr
+			? findInteractTarget(sim_.world().ecs(), arena, target, &sim_).kind : InteractKind::None;
+		const bool doorTarget = lockKind == InteractKind::Door || lockKind == InteractKind::Container;
 		if (who == nullptr || !who->playerControlled || (!inView && !cageInView && !doorTarget))
 			reject = "bad_target";
 		else if (id == target)
@@ -2163,7 +2165,7 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 		if (!reject.empty())
 			break;
 		float chance = -1.0f;
-		const std::uint32_t entries = doorTarget ? sim_.doorMenuEntries(id, target) : cageInView ? sim_.cageMenuEntries(id, cageTarget, chance) : sim_.menuEntries(id, target);
+		const std::uint32_t entries = doorTarget ? sim_.doorMenuEntries(id, target, chance) : cageInView ? sim_.cageMenuEntries(id, cageTarget, chance) : sim_.menuEntries(id, target);
 		control = [this, seq, id, target, entries, chance, &out]()
 		{
 			writeMenuEntries(out, sim_.clockTick(), seq, id, target, entries, chance);
@@ -2529,8 +2531,8 @@ void Session::writeMenuEntries(RecordWriter& out, std::uint64_t tick, std::uint3
 	out.u64("id", id);
 	out.u64("target", target);
 	out.u32("entries", entries);
-	if ((entries & kMenuPickCage) != 0)
-		out.f32("pickChance", f(pickChance)); // a cage's pick lock bit: the actor's chance per roll, 0..0.9 (appended; a reader takes it only when present)
+	if ((entries & (kMenuPickCage | kMenuPickLock)) != 0)
+		out.f32("pickChance", f(pickChance)); // a cage's or a lock's pick bit (16 / 21): the actor's chance per roll, 0..0.9 (appended; a reader takes it only when present)
 	out.end();
 }
 

@@ -12,7 +12,9 @@
 #include "knav/navmesh.hpp"
 #include "knav/seeds.hpp"
 #include "knav/zone_gen.hpp"
+#include "kworld/collision.hpp"
 #include "kworld/heightmap.hpp"
+#include "kworld/roadfixups.hpp"
 
 #include <DetourNavMesh.h>
 
@@ -55,7 +57,7 @@ void dumpFaces(const char* label, const knav::native::Mesh& mesh)
 		}
 		if (x1 < gDumpBox[0] || x0 > gDumpBox[2] || z1 < gDumpBox[1] || z0 > gDumpBox[3])
 			continue;
-		std::cout << "  face " << f << (face.top ? " top" : "") << ":";
+		std::cout << "  face " << f << (face.top ? " top" : "") << " floor " << static_cast<int>(face.floor) << (face.stairTop ? " hot" : "") << ":";
 		for (std::uint32_t e = face.startEdge; e < face.startEdge + face.numEdges; ++e)
 		{
 			const auto& v = mesh.vertices[mesh.edges[e].a];
@@ -264,6 +266,11 @@ int main(int argc, char** argv)
 			std::ostringstream key;
 			key << "recipe " << kBakeRecipeVersion << "\nsrc " << KNAV_BAKE_SRC_HASH << "\ndata " << dataDir << " "
 				<< knavcache::dataStamp(dataDir) << "\n";
+			// The fixup tables are inputs read at run time (env override, beside the exe, else the build tree's data/fixups): their
+			// contents key the entry, not the path (kenshi-k16.15.164: two worktrees' tables, one key).
+			for (const auto& [name, path] : { std::pair<const char*, std::string>{ "road_fixups", kworld::defaultRoadFixupsPath() },
+				{ "road_normalized", kworld::defaultRoadNormalizedPath() }, { "solid_features", kworld::defaultSolidFeaturesPath() } })
+				key << "fixup " << name << " " << (path.empty() ? std::string("none") : knavcache::keyOf(knavcache::slurp(path))) << "\n";
 			if (!worldDir.empty())
 				key << "world " << regions[0] << " " << regions[1] << " " << regions[2] << " " << regions[3] << "\n";
 			else

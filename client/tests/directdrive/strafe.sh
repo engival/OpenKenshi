@@ -3,12 +3,11 @@
 # Usage: strafe.sh OUT. Derived from run.sh (k16.2.237.1: scripted direct drive (V follow) with held keys, a screenshot every STEP frames from the key press, camera behind the character.
 # Usage: run.sh OUT KEYS [RUN]   KEYS e.g. "W", "S D"; RUN=1 toggles run (the speed diamond) via shift not needed: default speed.  PORT (47830), BUILD.
 # The driven character is CHAR (default Wanderer: the id the script hard-coded, 41253, was this scenario's lead before the wire ids moved;
-# today 41253 is Green, CHAR=Green runs it that way). Its id comes from a probe run of the fresh scenario (charids.sh, kenshi-k16.2.308);
+# today 41253 is Green, CHAR=Green runs it that way). It is named by a run-time token, @char:CHAR@ (README "Id tokens");
 # a scenario without that name exits 4.
 . "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)
 . "$tree/client/tools/server_bin.sh"	# pick_server: KSIM_SERVER, else the shared master build, else this build dir's (kenshi-k16.2.306.1)
@@ -28,8 +27,7 @@ rm -f "$d"/*.png
 pid=$!
 for i in $(seq 240); do grep -q "^listening" "$d/server.log" && break; ps -p $pid > /dev/null || break; sleep 0.5; done
 server_listening "$d/server.log" $pid $port
-if ! probe_char_ids "$build" "$tree" "$port" "$d/ids.txt"; then echo "run.sh: id probe found no characters (see $d/idprobe.log)" >&2; kill "$pid" 2>/dev/null; exit 4; fi
-id=$(char_id "$d/ids.txt" "${CHAR:-Wanderer}") || { kill "$pid" 2>/dev/null; exit 4; }
+id="@char:${CHAR:-Wanderer}@"
 {
 	echo "10 set animate 1"
 	echo "100 select id=$id"
@@ -55,5 +53,5 @@ kill $pid 2>/dev/null; wait $pid 2>/dev/null
 # the exit status comes from what the run produced (kenshi-k16.2.301): every scripted shot is a file and the client quit clean (rc 0)
 want=$(grep -c " screenshot " "$d/script.txt")
 have=$(ls "$d"/*_[0-9][0-9][0-9].png 2>/dev/null | wc -l)
-echo "driven $id (${CHAR:-Wanderer}); shots $have of $want; client rc $rc"
+echo "driven ${CHAR:-Wanderer}; shots $have of $want; client rc $rc"
 [ "$rc" -eq 0 ] && [ "$have" -eq "$want" ] && [ "$want" -gt 0 ]

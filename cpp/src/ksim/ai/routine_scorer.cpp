@@ -74,12 +74,9 @@ constexpr double kTownNodeRadius = 30.0;
 // T3c (5.16). A resident locks or opens a door instantly from within this of it (xz; the live Paste case: the lock took effect 50 u away,
 // ours is tighter, UNSURE). Walking to the door side first is the ordinary walk.
 constexpr double kDoorReach = 12.0;
-// A sleeper arrives at its bed within this (xz) or, when the walk ended short of an unreachable bed (a storm house has no inside), after kBedSettleTicks.
-constexpr double kBedArrive = 12.0;
+// A sleeper arrives within the use range of its bed (routines::atUseRange, object_node_rundown.md 3) or, when the walk ended short of an
+// unreachable bed (a storm house has no inside), after kBedSettleTicks. A real (layout) bed the walk ends short of blocks like a site with no route.
 constexpr std::uint64_t kBedSettleTicks = 600;
-// A real (layout) bed is arrived at within kReach of a use node, or within twice the functionality's use range of the bed's origin
-// (object_node_rundown.md 3: a bed with its nodes walled in is slept in); a walk that ends short of both blocks it like a site with no route.
-constexpr double kNonPlayerRangeFactor = 2.0;
 // Shooing a stranger that does not leave: after this long (game ticks) the pair is rested for kShooRestTicks so the resident gets on with its
 // day (the trespass / crime path owns the real answer, 5.6); no layer waits for a stranger for ever.
 constexpr std::uint64_t kShooPatienceTicks = kTicksPerGameHour / 2;
@@ -246,18 +243,19 @@ std::optional<ResidentData::TurretInfo> turretInfoOf(const kdata::GameData& game
 	double x = placed.x;
 	double z = placed.z;
 	double y = placed.y;
-	const std::vector<routines::UseNode> nodes = routines::useNodePoses(gameData, *record);
+	std::vector<routines::BedNode> nodes = routines::useNodeFrames(gameData, *record, q, {0.0, 0.0, 1.0}, x, y, z);
+	const std::array<double, 3> ahead = routines::rotate(q, {0.0, 0.0, 1.0});
+	double yaw = std::atan2(ahead[0], ahead[2]); // no node: the placement's +Z
 	if (!nodes.empty())
 	{
-		const std::array<double, 3> local = routines::rotate(q, nodes.front().at);
-		x += local[0];
-		y += local[1];
-		z += local[2];
+		x = nodes.front().x;
+		y = nodes.front().y;
+		z = nodes.front().z;
+		yaw = std::atan2(nodes.front().faceX, nodes.front().faceZ);
 	}
-	const std::array<double, 3> ahead = routines::rotate(q, {0.0, 0.0, 1.0});
 	const kdata::RefCategory* gun = record->findRefs("gun turret");
-	return ResidentData::TurretInfo{kworld::doorKey(kworld::placementId(placed)), x, z, y, std::atan2(ahead[0], ahead[2]), -2,
-		gun != nullptr && !gun->entries.empty() ? gun->entries.front().targetID : std::string()};
+	return ResidentData::TurretInfo{kworld::doorKey(kworld::placementId(placed)), x, z, y, yaw, -2,
+		gun != nullptr && !gun->entries.empty() ? gun->entries.front().targetID : std::string(), std::move(nodes)};
 }
 
 void knowTurrets(ResidentData& data, const World& world, const kdata::GameData& gameData, bool manning)
@@ -445,23 +443,23 @@ void addFurnitureCage(ResidentData& data, const World& world, flecs::world& ecs,
 	const kdata::Record* record = building != nullptr ? gameData.find(building->buildingSid) : nullptr;
 	if (record == nullptr)
 		return;
-	double x = 0.0;
-	double z = 0.0;
-	double best = 1.0e30;
-	for (const std::array<double, 3>& node : routines::useNodes(gameData, *record))
+	const std::vector<routines::BedNode> nodes = routines::useNodeFrames(gameData, *record, {1.0, 0.0, 0.0, 0.0}, {0.0, 0.0, 1.0}, 0.0, 0.0, 0.0);
+	const routines::UsePick first = routines::pickUseNode(nodes, 0.0, 0.0);
+	const auto toSpec = [&](double lx, double ly, double lz) -> std::array<double, 3>
 	{
-		const std::array<double, 2> at = routines::pieceToLayout(routines::LayoutPiece{}, node);
-		if (const double d = std::hypot(at[0], at[1]); d < best)
-		{
-			best = d;
-			x = at[0];
-			z = at[1];
-		}
+		const std::array<double, 3> at = layoutToWorld(*building, 1.0, lx, ly, lz);
+		const double dx = at[0] - building->cx;
+		const double dz = at[2] - building->cz;
+		return {spec.yawCos * dx - spec.yawSin * dz, at[1], spec.yawSin * dx + spec.yawCos * dz};
+	};
+	const std::array<double, 3> home = toSpec(first.index != routines::kNoNode ? first.node.x : 0.0, 0.0, first.index != routines::kNoNode ? first.node.z : 0.0);
+	spec.pieces.push_back({routines::SiteKind::Cage, home[0], home[2], home[1]});
+	for (const routines::BedNode& node : nodes)
+	{
+		const std::array<double, 3> at = toSpec(node.x, 0.0, node.z);
+		const std::array<double, 3> ahead = toSpec(node.x + node.faceX, 0.0, node.z + node.faceZ);
+		spec.pieces.back().nodes.push_back({at[0], at[2], at[1], ahead[0] - at[0], ahead[2] - at[2]});
 	}
-	const std::array<double, 3> at = layoutToWorld(*building, 1.0, x, 0.0, z);
-	const double dx = at[0] - building->cx;
-	const double dz = at[2] - building->cz;
-	spec.pieces.push_back({routines::SiteKind::Cage, spec.yawCos * dx - spec.yawSin * dz, spec.yawSin * dx + spec.yawCos * dz, at[1]});
 	spec.pieces.back().hasIn = true; // the occupant stands at the placement's centre (spec frame 0, 0), not at the use node
 	spec.hasHeight = true;
 	spec.originY = 0.0;
@@ -523,43 +521,31 @@ void addLayoutFurniture(ResidentData& data, const World& world, flecs::world& ec
 		} else if (kind == routines::SiteKind::Cage) {
 			// A cage itself is a hole in the mesh (like a bed): its site is the use node nearest the piece, a walkable spot beside it
 			// (OURS: the original's cage node is not decoded; the occupant is put there, 5.19).
-			double x = piece.x;
-			double z = piece.z;
-			double best = 1.0e30;
-			for (const std::array<double, 3>& node : routines::useNodes(gameData, *record))
-			{
-				const std::array<double, 2> at = routines::pieceToLayout(piece, node);
-				const double d = std::hypot(at[0] - piece.x, at[1] - piece.z);
-				if (d < best)
-				{
-					best = d;
-					x = at[0];
-					z = at[1];
-				}
-			}
+			// The build-time default is the node nearest the piece origin; every node rides along, and the walk takes the one nearest the
+			// character (pickSite, routines::pickUseNode).
+			const std::vector<routines::BedNode> nodes = routines::useNodeFrames(gameData, *record, {piece.qw, piece.qx, piece.qy, piece.qz},
+				{0.0, 0.0, 1.0}, piece.x, piece.y, piece.z);
+			const routines::UsePick first = routines::pickUseNode(nodes, piece.x, piece.z);
+			const double x = first.index != routines::kNoNode ? first.node.x : piece.x;
+			const double z = first.index != routines::kNoNode ? first.node.z : piece.z;
 			pieces.push_back({kind, x, z, piece.y});
 			pieces.back().record = record->stringID; // the cage piece's BUILDING record: its `use range` is the put-in reach (rwh.321); empty = a furniture cage placement
+			pieces.back().nodes = nodes;
 			pieces.back().hasIn = true;
 			pieces.back().inX = piece.x;
 			pieces.back().inZ = piece.z;
 		} else if (routines::machineFunction(gameData, *record) != 0) {
 			// A machine piece (rwh.279): the holder walks to its approach point (the use node nearest the piece, as a cage's) and works facing the
 			// piece; a piece with no node is used from its own spot. The clip is the functionality's animation, else "stonemine" (OURS: the exe's default).
-			double x = piece.x;
-			double z = piece.z;
-			double best = 1.0e30;
-			for (const std::array<double, 3>& node : routines::useNodes(gameData, *record))
-			{
-				const std::array<double, 2> at = routines::pieceToLayout(piece, node);
-				const double d = std::hypot(at[0] - piece.x, at[1] - piece.z);
-				if (d < best)
-				{
-					best = d;
-					x = at[0];
-					z = at[1];
-				}
-			}
+			// The build-time default is the node nearest the piece origin; every node rides along, and the walk takes the one nearest the
+			// character (pickSite, routines::pickUseNode).
+			const std::vector<routines::BedNode> nodes = routines::useNodeFrames(gameData, *record, {piece.qw, piece.qx, piece.qy, piece.qz},
+				{0.0, 0.0, 1.0}, piece.x, piece.y, piece.z);
+			const routines::UsePick first = routines::pickUseNode(nodes, piece.x, piece.z);
+			const double x = first.index != routines::kNoNode ? first.node.x : piece.x;
+			const double z = first.index != routines::kNoNode ? first.node.z : piece.z;
 			pieces.push_back({routines::SiteKind::Machine, x, z, piece.y, 0.0, 1.0, routines::functionClip(gameData, *record, routines::kClipOperateMachine), record->stringID});
+			pieces.back().nodes = nodes;
 			pieces.back().hasIn = true;
 			pieces.back().inX = piece.x;
 			pieces.back().inZ = piece.z;
@@ -656,8 +642,11 @@ void addLayoutFurniture(ResidentData& data, const World& world, flecs::world& ec
 			}
 		}
 		const std::array<double, 3> ahead = world3(bestHand, chair.x + chair.face[0], chair.y, chair.z + chair.face[2]);
-		const double fx = ahead[0] - at[0];
-		const double fz = ahead[2] - at[2];
+		// Flag 2 (`chair-fixed 180`, a bench): reflected through the seat origin when facing away from the nearest table (routines::seatFacing, rwh.428).
+		// Flag 1 keeps its own path (SeatPose::faceTable, resolved per sitter).
+		const std::array<double, 2> facing = routines::seatFacing({at[0], at[2]}, {ahead[0] - at[0], ahead[2] - at[2]}, chair.flags & 2, tables);
+		const double fx = facing[0];
+		const double fz = facing[1];
 		if (nearest == tables.size())
 		{
 			// A chair that serves no table: a seat of the building for a STAY_IN_HOME resident (k16.6.30), in the spec's frame like the pieces above.
@@ -901,6 +890,16 @@ struct Spot
 	double x = 0.0;
 	double z = 0.0;
 };
+
+// Task_SleepOnFloor's facing: random, seeded by the sleeper and the goal's start so a rerun lies the same way.
+double floorSleepYaw(std::uint64_t id, std::uint64_t since) noexcept
+{
+	std::uint64_t z = id * 0x9E3779B97F4A7C15ull + since * 0xBF58476D1CE4E5B9ull + 0x94D049BB133111EBull;
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+	z ^= z >> 31;
+	return (static_cast<double>(z >> 11) / 9007199254740992.0 - 0.5) * 6.28318530717958648;
+}
 
 } // namespace
 
@@ -1308,8 +1307,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 			const routines::Site site{routines::SiteKind::Turret, turret.key, 0};
 			if (isBlocked(r, goal, toState(site), now))
 				continue;
-			const routines::Claim* held = routineBook_.holder(site);
-			if (held != nullptr && held->owner != id)
+			if (routineBook_.blockedFor(site, id))
 				continue;
 			if (mine.kind == routines::SiteKind::Turret && mine.object == turret.key)
 			{
@@ -1718,6 +1716,14 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 					candidate.task == routines::task::StaticGuardBuildingIndoors);
 				e.factor = 0.8;
 			}
+			if (found)
+				if (const routines::SiteEntry* node = residentData_->sites.siteAt(e.site); node != nullptr && !node->synthetic)
+				{
+					// The guard node's stored direction (node+0xc0, k16.6.923), turned to once the guard stands on it (best->face below).
+					e.face = true;
+					e.faceX = e.x + node->faceX;
+					e.faceZ = e.z + node->faceZ;
+				}
 			break;
 		}
 		case routines::task::StaticGuardTown:
@@ -2071,8 +2077,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 			bool freeCage = false;
 			for (const routines::SiteEntry* cage : data.sites.sitesOf(homeKey, routines::SiteKind::Cage))
 			{
-				const routines::Claim* held = routineBook_.holder(cage->site);
-				if ((held == nullptr || held->owner == id) && !cageTaken(cage->site)
+				if (!routineBook_.blockedFor(cage->site, id) && !cageTaken(cage->site)
 					&& !isBlocked(r, candidate.task, toState(cage->site), now))
 				{
 					freeCage = true;
@@ -2287,8 +2292,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 					if (owner != mySid)
 						continue;
 					const routines::Site held{routines::SiteKind::Disposal, site.key, 0};
-					const routines::Claim* claim = routineBook_.holder(held);
-					if ((claim != nullptr && claim->owner != id) || isBlocked(r, candidate.task, toState(held), now))
+					if (routineBook_.blockedFor(held, id) || isBlocked(r, candidate.task, toState(held), now))
 						continue; // another member's machine, or this pair failed 20 s ago
 					worldres::Pot pot;
 					pot.building = site.key;
@@ -2538,7 +2542,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 	{
 		if (exclusive(best->site.kind))
 		{
-			if (!routineBook_.take(best->site, id, now))
+			if (!routineBook_.take(best->site, id, now, siteCapacity(best->site)))
 			{
 				addBlock(r, goal, toState(best->site), now + routines::kBlockTicks);
 				++townStats_.blocked;
@@ -2634,7 +2638,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 	} else {
 		++townStats_.held;
 		// The book may have lost the claim (a load rebuilt it with a conflict): take it again, or re-score next time.
-		if (exclusive(best->site.kind) && !routineBook_.take(best->site, id, r.since))
+		if (exclusive(best->site.kind) && !routineBook_.take(best->site, id, r.since, siteCapacity(best->site)))
 		{
 			r.goal = 0;
 			r.target = {};
@@ -2715,12 +2719,9 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 	// ---- move ----
 	const double toX = best->x;
 	const double toZ = best->z;
-	const routines::SiteEntry* const realBed = best->site.kind == routines::SiteKind::Bed && best->y && navigation_ != nullptr && residentData_ != nullptr
-		? residentData_->sites.siteAt(best->site) : nullptr;
-	const auto inUseRange = [&](double x, double z)
-	{
-		return realBed != nullptr && realBed->useRange > 0.0 && std::hypot(x - realBed->originX, z - realBed->originZ) <= kNonPlayerRangeFactor * realBed->useRange;
-	};
+	const routines::SiteEntry* const bedSite = best->site.kind == routines::SiteKind::Bed && residentData_ != nullptr ? residentData_->sites.siteAt(best->site) : nullptr;
+	const bool floorBed = bedSite != nullptr && bedSite->floor; // Task_SleepOnFloor: lies where it stands, no snap, no node, random facing
+	const auto inUseRange = [&](double x, double z) { return bedSite != nullptr && bedSite->arrivedAt(x, z); };
 	const bool atHome = goal == routines::task::StayInHome && !routines::isHomeSlot(best->site.kind) && std::hypot(f.x - anchorX, f.z - anchorZ) <= kHomeSettle;
 	if (placement)
 	{
@@ -2745,12 +2746,12 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 			} else {
 				ok = false; // off the mesh: it stays where promotion put it
 			}
-			// A real bed neither at a node nor within use range of its origin (a slave cage) is blocked as the walk would block it.
-			if (best->site.kind == routines::SiteKind::Bed && best->y
-				&& !((ok && std::hypot(x - toX, z - toZ) <= kReach) || inUseRange(ok ? x : f.x, ok ? z : f.z)))
+			// A real bed out of use range of its origin (a slave cage) is blocked as the walk would block it.
+			if (best->site.kind == routines::SiteKind::Bed && best->y && !floorBed && !inUseRange(ok ? x : f.x, ok ? z : f.z))
 			{
 				++townStats_.blocked;
-				addBlock(r, goal, r.target, now + routines::kBlockTicks);
+				if (blockUseNode(best->site, toX, toZ, now))
+					addBlock(r, goal, r.target, now + routines::kBlockTicks);
 				routineBook_.release(id);
 				r.goal = 0;
 				r.target = {};
@@ -2759,7 +2760,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 				return;
 			}
 		}
-		if (ok && !atHome)
+		if (ok && !atHome && !floorBed)
 		{
 			f.x = x;
 			f.y = y;
@@ -2773,22 +2774,27 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 		{
 			runWeaponPrefix(id, goal); // lying down needs hasWeaponEquipped = 0 (a placed sleeper arrives past the adoption's sheathe)
 			f.asleep = true;
-			if (const routines::SiteEntry* bed = residentData_ != nullptr ? residentData_->sites.siteAt(best->site) : nullptr; bed != nullptr && !bed->synthetic)
+			if (const routines::SiteEntry* bed = residentData_ != nullptr ? residentData_->sites.siteAt(best->site) : nullptr; bed != nullptr && !bed->synthetic && !bed->floor)
 			{
 				// Contained in the bed (ARCHITECTURE rule 9): the one reference point is the bed's slot point from data, the target for sight and shots.
+				const std::uint8_t slot = bedSleepSlot(*bed, f.x, f.z, now); // the node picked from where the sleeper stands (its failed nodes skipped), before the point moves it
 				if (const std::optional<double> y = siteHeight(*bed))
 				{
-					f.x = bed->x;
+					const routines::BedNode at = slot < bed->nodes.size() ? bed->nodes[slot] : routines::BedNode{bed->x, bed->z};
+					f.x = at.x;
 					f.y = *y;
-					f.z = bed->z;
+					f.z = at.z;
 				}
-				f.enterMachine(bed->site.object, bed->piece);
+				f.enterMachine(bed->site.object, bed->piece, 0, slot);
 			}
 			r.lastSleep = gameHoursNow;
 			mirrorFighter(id);
 		}
-		if (best->face && ok)
+		if (floorBed && f.asleep)
 		{
+			f.yaw = floorSleepYaw(id, r.since);
+			mirrorFighter(id);
+		} else if (best->face && ok) {
 			f.yaw = std::atan2(best->faceX - f.x, best->faceZ - f.z);
 			mirrorFighter(id);
 		}
@@ -2802,24 +2808,27 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 	// (layout) bed is reached at a use node or within use range of its origin or not at all: one the walk stalls short of is given up by the 12 h release.
 	// lastSleep follows the sleeper, so the moment it wakes is the last write.
 	if (bedGoal && best->site.kind == routines::SiteKind::Bed && !f.walking()
-		&& (best->y && navigation_ != nullptr ? std::hypot(f.x - toX, f.z - toZ) <= kReach || inUseRange(f.x, f.z)
-			: std::hypot(f.x - toX, f.z - toZ) <= kBedArrive || ticksSince(now, r.since) >= kBedSettleTicks))
+		&& (best->y && navigation_ != nullptr ? inUseRange(f.x, f.z) : inUseRange(f.x, f.z) || ticksSince(now, r.since) >= kBedSettleTicks))
 	{
 		if (!f.asleep)
 		{
 			runWeaponPrefix(id, goal);
 			f.asleep = true;
-			if (const routines::SiteEntry* bed = residentData_ != nullptr ? residentData_->sites.siteAt(best->site) : nullptr; bed != nullptr && !bed->synthetic)
+			if (const routines::SiteEntry* bed = residentData_ != nullptr ? residentData_->sites.siteAt(best->site) : nullptr; bed != nullptr && !bed->synthetic && !bed->floor)
 			{
 				// Contained in the bed (ARCHITECTURE rule 9): the one reference point is the bed's slot point from data, the target for sight and shots.
+				const std::uint8_t slot = bedSleepSlot(*bed, f.x, f.z, now); // the node picked from where the sleeper stands (its failed nodes skipped), before the point moves it
 				if (const std::optional<double> y = siteHeight(*bed))
 				{
-					f.x = bed->x;
+					const routines::BedNode at = slot < bed->nodes.size() ? bed->nodes[slot] : routines::BedNode{bed->x, bed->z};
+					f.x = at.x;
 					f.y = *y;
-					f.z = bed->z;
+					f.z = at.z;
 				}
-				f.enterMachine(bed->site.object, bed->piece);
+				f.enterMachine(bed->site.object, bed->piece, 0, slot);
 			}
+			if (floorBed)
+				f.yaw = floorSleepYaw(id, r.since);
 			++townStats_.slept;
 			f.clearRoute();
 			mirrorFighter(id);
@@ -2840,7 +2849,7 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 			{
 				const state::GroundPoint& end = route.points.back();
 				const bool shortOfBed = best->site.kind == routines::SiteKind::Bed && best->y && route.approach
-					&& std::hypot(end.x - toX, end.z - toZ) > kReach && !inUseRange(end.x, end.z);
+					&& !inUseRange(end.x, end.z);
 				if (shortOfBed)
 				{
 					// a real bed it cannot reach: blocked below, not slept beside
@@ -2875,7 +2884,8 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 			// a member that cannot reach them simply stands where it is.)
 			++townStats_.noRoute;
 			++townStats_.blocked;
-			addBlock(r, goal, r.target, now + routines::kBlockTicks);
+			if (blockUseNode(best->site, toX, toZ, now))
+				addBlock(r, goal, r.target, now + routines::kBlockTicks);
 			routineBook_.release(id);
 			if (goal == routines::task::RunAroundTown)
 			{
@@ -2892,11 +2902,20 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 		}
 	}
 	// Standing at a table spot: face the table (a seat looks at the table it serves; a chair with no table would keep its yaw). A seat is
-	// reached as near as the navmesh allows (kSeatTolerance).
-	if (best->face && !f.walking() && !f.asleep && std::hypot(f.x - toX, f.z - toZ) <= std::max(kReach, routines::kSeatTolerance))
+	// reached by the use range (routines::atUseRange).
+	if (best->face && !f.walking() && !f.asleep && routines::atUseRange(0.0, toX, toZ, f.x, f.z))
 	{
-		const double yaw = std::atan2(best->faceX - f.x, best->faceZ - f.z);
-		if (std::fabs(yaw - f.yaw) > 0.01)
+		const bool guardNode = best->site.kind == routines::SiteKind::GuardNode;
+		double yaw = std::atan2(best->faceX - f.x, best->faceZ - f.z);
+		bool turn = true;
+		if (guardNode)
+		{
+			// Type 2 node (rwh.428): on arrival, once, the first sensed character, else the stored direction.
+			turn = faceOnce(id, r.since);
+			if (const std::optional<double> sensed = turn ? sensedFaceYaw(f) : std::nullopt)
+				yaw = *sensed;
+		}
+		if (turn && std::fabs(yaw - f.yaw) > 0.01)
 		{
 			f.yaw = yaw;
 			mirrorFighter(id);
@@ -2942,6 +2961,15 @@ void Simulation::scoreMember(flecs::entity member, flecs::entity squad, bool pla
 const routines::SiteEntry* Simulation::siteEntry(const routines::Site& site) const
 {
 	return residentData_ != nullptr ? residentData_->sites.siteAt(site) : nullptr;
+}
+
+void Simulation::addTestBuilding(const routines::BuildingSpec& spec)
+{
+	if (gameData_ == nullptr)
+		return;
+	if (residentData_ == nullptr)
+		residentData_ = std::make_shared<ResidentData>(*gameData_);
+	residentData_->sites.add(spec);
 }
 
 const routines::LayoutLibrary* Simulation::interiorLayouts() const
@@ -3083,6 +3111,26 @@ std::optional<state::FighterMachineUse> Simulation::machineUse(std::uint64_t mem
 	return std::nullopt;
 }
 
+bool Simulation::faceOnce(std::uint64_t memberId, std::uint64_t goalSince)
+{
+	// Saved in RunStates (v153): a load mid-arrival must not turn the member again.
+	std::uint64_t& faced = facedSince_[memberId];
+	if (faced == goalSince + 1)
+		return false;
+	faced = goalSince + 1;
+	return true;
+}
+
+std::optional<double> Simulation::sensedFaceYaw(const state::Fighter& f) const
+{
+	if (combat_ == nullptr)
+		return std::nullopt;
+	for (const state::SightRecord& record : f.sight)
+		if (const state::Fighter* other = combat_->find(record.target); other != nullptr && perception::sensedNow(f, record.target))
+			return std::atan2(other->x - f.x, other->z - f.z);
+	return std::nullopt;
+}
+
 std::optional<Simulation::Pose> Simulation::pose(std::uint64_t memberId) const
 {
 	if (combat_ == nullptr)
@@ -3100,7 +3148,7 @@ std::optional<Simulation::Pose> Simulation::pose(std::uint64_t memberId) const
 		primeSiteIndex(); // a loaded sleeper's bed is in the index before the first scorer pass too (writeDynamic runs before bedViews)
 		const state::Routine* routine = member.get<state::Routine>();
 		const routines::SiteEntry* bed = routine != nullptr ? routineSite(routine->target) : nullptr;
-		if (bed != nullptr && bed->site.kind == routines::SiteKind::Bed && !bed->synthetic && bed->hasY)
+		if (bed != nullptr && bed->site.kind == routines::SiteKind::Bed && !bed->synthetic && bed->hasY && !bed->floor)
 		{
 			// sleepinbed lays the body along the model's Z, sleeponfloor along its X (client clip probe, 2026-11-04): a 90 deg turn more puts
 			// the floor sleeper's head where a bed's is. UNSURE: which end of a bedroll is the pillow (-90 deg assumes the bed's).
@@ -3108,7 +3156,7 @@ std::optional<Simulation::Pose> Simulation::pose(std::uint64_t memberId) const
 			constexpr double kQuarter = 1.57079632679489662;
 			// The body lies on the use node itself, a few units above the floor (kinspect bed_seat_pose.md 2), not on the floor (the
 			// client drew it under the mattress).
-			const routines::BedNode node = routines::bedNodeNear(*bed, f.x, f.z);
+			const routines::BedNode node = routines::bedNodeAt(*bed, f.machineUse.slot, f.x, f.z);
 			return Pose{node.x, node.y, node.z, std::atan2(node.faceX, node.faceZ) - (clip == routines::kClipSleepOnFloor ? kQuarter : 0.0), clip};
 		}
 		return Pose{f.x, f.y, f.z, f.yaw, std::string(routines::kClipSleepOnFloor)};
@@ -3123,10 +3171,22 @@ std::optional<Simulation::Pose> Simulation::pose(std::uint64_t memberId) const
 		const routines::SiteEntry* chair = nullptr;
 		homeSitAt(i, &chair);
 		if (chair != nullptr && chair->site.kind == routines::SiteKind::Machine)
+		{
+			const routines::UsePick node = routines::pickUseNode(chair->nodes, f.x, f.z);
+			if (node.index != routines::kNoNode)
+				return Pose{node.node.x, chair->hasY ? node.node.y : f.y, node.node.z, faceYaw, chair->clip};
 			return Pose{chair->x, chair->hasY ? chair->y : f.y, chair->z, faceYaw, chair->clip};
+		}
 		if (chair != nullptr)
 			return Pose{chair->x, chair->hasY ? chair->y : f.y, chair->z, faceYaw, chair->clip.empty() ? std::string(routines::kClipSittingChair) : chair->clip};
 		return Pose{f.x, f.y, f.z, f.yaw, std::string(routines::kClipSittingIdle)};
+	}
+	if (const state::Routine* routine = member.get<state::Routine>(); routine != nullptr && routine->goal == routines::task::SitOnThrone)
+	{
+		const routines::SiteEntry* throne = residentData_->sites.siteAt({static_cast<routines::SiteKind>(routine->target.kind), routine->target.object, routine->target.slot});
+		if (throne == nullptr)
+			return std::nullopt;
+		return Pose{throne->x, throne->hasY ? throne->y : f.y, throne->z, faceYaw, std::string(routines::kClipSittingChair)};
 	}
 	// seatedAt held a BarSeat, so the seat is the member's own.
 	const routines::Site own = routineBook_.held(combat_->members()[i].id);
@@ -3179,7 +3239,7 @@ const Simulation::TurretPost* Simulation::turretPostOf(std::uint64_t key) const
 			if (kworld::doorKey(kworld::placementId(placed)) == key)
 			{
 				if (const std::optional<ResidentData::TurretInfo> info = turretInfoOf(*gameData_, placed))
-					post = TurretPost{info->x, info->y, info->z, info->yaw, info->gunSid};
+					post = TurretPost{info->x, info->y, info->z, info->yaw, info->gunSid, info->nodes};
 				break;
 			}
 		found = turretPosts_.emplace(key, std::move(post)).first;
@@ -3314,6 +3374,46 @@ bool Simulation::cageTaken(const routines::SiteEntry& cage) const
 		if (m.fighter.cageBuilding == cage.site.object && m.fighter.cageSlot == cage.site.slot)
 			return true;
 	return false;
+}
+
+std::string_view Simulation::cagePieceSid(const routines::SiteEntry& cage) const
+{
+	if (!cage.record.empty())
+		return cage.record;
+	const BuildingSite* building = world_.buildingSite(cage.site.object);
+	return building != nullptr ? std::string_view(building->buildingSid) : std::string_view();
+}
+
+bool Simulation::cageRestrains(const routines::SiteEntry& cage) const
+{
+	const std::string_view sid = cagePieceSid(cage);
+	return gameData_ != nullptr && !sid.empty() && functionalityFlag(*gameData_, sid, routines::kFunctionCage, "restrains movement", false);
+}
+
+bool Simulation::restrainedByCage(const state::Fighter& who) const
+{
+	if (who.cageBuilding == 0 || residentData_ == nullptr)
+		return false;
+	for (const routines::SiteEntry* entry : residentData_->sites.sitesOf(who.cageBuilding, routines::SiteKind::Cage))
+		if (entry->site.slot == who.cageSlot)
+			return cageRestrains(*entry);
+	return false;
+}
+
+std::uint64_t Simulation::cageOccupantSelected(std::uint64_t id) const
+{
+	if (combat_ == nullptr || (id & routines::kSiteIdFlag) != 0)
+		return 0;
+	const routines::SiteEntry* cage = cageOf(id);
+	if (cage == nullptr || !cageTaken(*cage))
+		return 0;
+	const std::string_view sid = cagePieceSid(*cage);
+	if (gameData_ == nullptr || sid.empty() || !functionalityFlag(*gameData_, sid, routines::kFunctionCage, "occupant selection", false))
+		return 0;
+	for (const CombatArena::Member& m : combat_->members())
+		if (m.fighter.cageBuilding == cage->site.object && m.fighter.cageSlot == cage->site.slot)
+			return m.id;
+	return 0;
 }
 
 std::string Simulation::putInCageRefusal(std::uint64_t actor, std::uint64_t key) const
@@ -3484,7 +3584,7 @@ bool Simulation::homeSitAt(std::size_t i, const routines::SiteEntry** seat) cons
 	{
 		// A reserved chair or machine: seated / at work once at it (the walk ends within kReach of it); not yet there, the member stands.
 		const routines::SiteEntry* chair = routineSite(routine->target);
-		if (chair == nullptr || std::hypot(f.x - chair->x, f.z - chair->z) > routines::kSeatTolerance)
+		if (chair == nullptr || !chair->arrivedAt(f.x, f.z))
 			return false;
 		if (seat != nullptr)
 			*seat = chair;
@@ -3514,12 +3614,27 @@ bool Simulation::seatedAt(std::size_t i, double* faceYaw) const
 		if (!homeSitAt(i, &chair))
 			return false;
 		if (faceYaw != nullptr)
-			*faceYaw = chair == nullptr ? f.yaw : chair->hasIn ? std::atan2(chair->inX - chair->x, chair->inZ - chair->z) : std::atan2(chair->faceX, chair->faceZ);
+		{
+			// A machine works facing its nearest node's q x forward (vf+0x478), toward the origin only with no node; a chair has its own facing.
+			const routines::UsePick node = chair != nullptr ? routines::pickUseNode(chair->nodes, f.x, f.z) : routines::UsePick{};
+			*faceYaw = chair == nullptr ? f.yaw : node.index != routines::kNoNode ? std::atan2(node.node.faceX, node.node.faceZ)
+				: chair->hasIn ? std::atan2(chair->inX - chair->x, chair->inZ - chair->z) : std::atan2(chair->faceX, chair->faceZ);
+		}
+		return true;
+	}
+	// 255 SIT_ON_THRONE: seated once at its throne slot; the pose faces the throne's +Z (rwh.312 section 5, k16.6.935).
+	if (routine != nullptr && routine->goal == routines::task::SitOnThrone)
+	{
+		const routines::SiteEntry* throne = residentData_->sites.siteAt({static_cast<routines::SiteKind>(routine->target.kind), routine->target.object, routine->target.slot});
+		if (throne == nullptr || throne->site.kind != routines::SiteKind::Throne || f.dead || f.walking() || !routines::atUseRange(0.0, throne->x, throne->z, f.x, f.z))
+			return false;
+		if (faceYaw != nullptr)
+			*faceYaw = std::atan2(throne->faceX, throne->faceZ);
 		return true;
 	}
 	if (residentData_->seatsOfTable.empty() || routine == nullptr || routine->goal != routines::task::RelaxInTownPackage || f.dead || f.walking())
 		return false;
-	// The member's own seat (kenshi-k16.6.32): the one it holds in the book, a BarSeat of a table of its bar; seated once within kSeatTolerance of it.
+	// The member's own seat (kenshi-k16.6.32): the one it holds in the book, a BarSeat of a table of its bar; seated once within its use range.
 	const routines::Site held = routineBook_.held(combat_->members()[i].id);
 	if (held.kind != routines::SiteKind::BarSeat)
 		return false;
@@ -3527,7 +3642,7 @@ bool Simulation::seatedAt(std::size_t i, double* faceYaw) const
 	if (seats == residentData_->seatsOfTable.end() || held.slot >= seats->second.size())
 		return false;
 	const std::array<double, 2>& seat = seats->second[held.slot];
-	if (std::hypot(f.x - seat[0], f.z - seat[1]) > routines::kSeatTolerance)
+	if (!routines::atUseRange(0.0, seat[0], seat[1], f.x, f.z))
 		return false;
 	if (navigation_ != nullptr) // a seat's own storey: the mesh has the floors the pose's y names
 	{
@@ -3921,6 +4036,65 @@ bool Simulation::cageTaken(const routines::Site& site) const
 	return false;
 }
 
+// The blocked flags of an object's nodes (the building's map: every character reads and writes the same one).
+std::vector<bool> Simulation::useNodesBlocked(std::uint8_t kind, std::uint64_t object, std::uint16_t slot, std::size_t count, std::uint64_t now, bool* any) const
+{
+	std::vector<bool> blocked(count, false);
+	for (std::size_t i = 0; i < count; ++i)
+	{
+		const auto found = useNodeBlocks_.find({kind, object, slot, i});
+		blocked[i] = found != useNodeBlocks_.end() && found->second > now;
+		if (any != nullptr && blocked[i])
+			*any = true;
+	}
+	return blocked;
+}
+
+routines::BedNode Simulation::useWalkPoint(std::uint8_t kind, std::uint64_t object, std::uint16_t slot, const std::vector<routines::BedNode>& nodes, double x, double z,
+	const routines::BedNode& use) const
+{
+	const std::vector<bool> blocked = useNodesBlocked(kind, object, slot, nodes.size(), clockTick());
+	return routines::walkPoint(nodes, x, z, &blocked, use);
+}
+
+// The node of a real bed a sleeper takes: the resolver's pick with the bed's failed nodes out.
+std::uint8_t Simulation::bedSleepSlot(const routines::SiteEntry& bed, double x, double z, std::uint64_t now) const
+{
+	const std::vector<bool> blocked = useNodesBlocked(static_cast<std::uint8_t>(bed.site.kind), bed.site.object, bed.site.slot, bed.nodes.size(), now);
+	const routines::UsePick pick = routines::pickUseNode(bed.nodes, x, z, &blocked);
+	return pick.index != routines::kNoNode && pick.index < 0xFF ? static_cast<std::uint8_t>(pick.index) : std::uint8_t{0xFF};
+}
+
+bool Simulation::blockUseNode(const routines::Site& site, double x, double z, std::uint64_t now)
+{
+	const routines::SiteEntry* entry = residentData_ != nullptr ? residentData_->sites.siteAt(site) : nullptr;
+	return entry == nullptr || blockUseNodeOf(static_cast<std::uint8_t>(site.kind), site.object, site.slot, entry->nodes, x, z, now);
+}
+
+bool Simulation::blockUseNodeOf(std::uint8_t kind, std::uint64_t object, std::uint16_t slot, const std::vector<routines::BedNode>& nodes, double x, double z,
+	std::uint64_t now)
+{
+	// addBlockedTarget (140796ed0): the node nearest the failed position within 20 u is marked; the whole target is blocked when no node is
+	// free after it (and, ours, when no node is within reach of the position or there is no alternative node, so a failure never loops).
+	if (nodes.size() < 2)
+		return true;
+	std::size_t failed = routines::kNoNode;
+	double nearest = 20.0;
+	for (std::size_t i = 0; i < nodes.size(); ++i)
+		if (const double d = std::hypot(nodes[i].x - x, nodes[i].z - z); d <= nearest)
+		{
+			nearest = d;
+			failed = i;
+		}
+	if (failed == routines::kNoNode)
+		return true;
+	std::erase_if(useNodeBlocks_, [now](const auto& b) { return b.second <= now; });
+	useNodeBlocks_[{kind, object, slot, failed}] = now + routines::kBlockTicks;
+	bool any = false;
+	const std::vector<bool> blocked = useNodesBlocked(kind, object, slot, nodes.size(), now, &any);
+	return std::all_of(blocked.begin(), blocked.end(), [](bool b) { return b; });
+}
+
 std::optional<Simulation::SiteChoice> Simulation::pickSite(const state::Routine& r, std::uint64_t id, std::uint16_t goal, std::uint64_t key,
 	routines::SiteKind kind, double pickRoll, std::uint64_t now, double anchorX, double anchorZ, std::optional<std::array<double, 2>> nearestTo,
 	bool realOnly) const
@@ -3939,8 +4113,7 @@ std::optional<Simulation::SiteChoice> Simulation::pickSite(const state::Routine&
 			return;
 		if (cageTaken(site))
 			return;
-		const routines::Claim* held = routineBook_.holder(site);
-		if (held != nullptr && held->owner != id)
+		if (routineBook_.blockedFor(site, id))
 			return;
 		// A sleeper keeps its bed when the plain and the secure bed goal swap (OURS: a re-roll moved a sleeper to another bedroll unwoken).
 		if (site == mine && (r.goal == goal || (bedTask(r.goal) && bedTask(goal))))
@@ -3989,8 +4162,31 @@ std::optional<Simulation::SiteChoice> Simulation::pickSite(const state::Routine&
 			kind = routines::SiteKind::ShopkeeperNode;
 		// A piece with no floor of its own (a table, a counter, a synthetic bed, a home point) stands on its building's floor (BuildingSite::groundY).
 		const BuildingSite* building = world_.buildingSite(key);
+		const state::Fighter* who = combat_ != nullptr ? combat_->find(id) : nullptr;
+		const double fromX = who != nullptr ? who->x : anchorX;
+		const double fromZ = who != nullptr ? who->z : anchorZ;
 		for (const routines::SiteEntry* entry : residentData_->sites.sitesOf(key, kind))
-			offer(entry->site, entry->x, entry->z, entry->hasY ? std::optional<double>(entry->y) : building != nullptr ? std::optional<double>(building->groundY) : std::nullopt, entry->synthetic);
+		{
+			double x = entry->x;
+			double z = entry->z;
+			std::optional<double> y = entry->hasY ? std::optional<double>(entry->y) : building != nullptr ? std::optional<double>(building->groundY) : std::nullopt;
+			// The use node nearest the character, the object's failed nodes out (the shared blocked map, addBlockedTarget; all blocked: node 0). A bed's
+			// spot is its own pick (neighbours' and taken nodes are out of it, routines::bedPieces) until one of its nodes has failed.
+			if (!entry->nodes.empty())
+			{
+				bool any = false;
+				const std::vector<bool> blocked = useNodesBlocked(static_cast<std::uint8_t>(entry->site.kind), entry->site.object, entry->site.slot, entry->nodes.size(), now, &any);
+				if (kind != routines::SiteKind::Bed || (entry->nodes.size() > 1 && any))
+				{
+					const routines::UsePick node = routines::pickUseNode(entry->nodes, fromX, fromZ, &blocked);
+					x = node.node.x;
+					z = node.node.z;
+					if (kind == routines::SiteKind::Bed ? entry->hasNodeY : entry->hasY)
+						y = node.node.y;
+				}
+			}
+			offer(entry->site, x, z, y, entry->synthetic);
+		}
 	}
 	if (free.empty())
 		return std::nullopt;
@@ -4073,10 +4269,19 @@ void Simulation::stepRoutines()
 			}
 			if (gunner.mount.mounted() && (post == nullptr || post->key != gunner.mount.building) && !(gunner.playerControlled && entity.has<state::InteractTask>()))
 				combat_->dismountTurret(members[i].id);
-			else if (post != nullptr && !gunner.mount.mounted() && !gunner.walking() && std::hypot(gunner.x - post->x, gunner.z - post->z) <= kMountReach
-				&& std::fabs(gunner.y - post->y) <= kInteractReachY)
-				if (const kdata::Record* gun = gameData_->find(post->gunSid); gun != nullptr)
-					combat_->mountTurret(members[i].id, post->key, post->x, post->y, post->z, post->yaw, combat_->data().makeTurretGun(*gameData_, *gun));
+			else if (post != nullptr && !gunner.mount.mounted() && !gunner.walking())
+			{
+				// The node nearest the gunner (the shared resolver); a post with no node keeps its own point and facing.
+				const std::vector<bool> blocked = useNodesBlocked(kUseKindTurret, post->key, 0, post->nodes.size(), clockTick());
+				const routines::UsePick node = routines::pickUseNode(post->nodes, gunner.x, gunner.z, &blocked);
+				const double nx = node.index != routines::kNoNode ? node.node.x : post->x;
+				const double ny = node.index != routines::kNoNode ? node.node.y : post->y;
+				const double nz = node.index != routines::kNoNode ? node.node.z : post->z;
+				const double yaw = node.index != routines::kNoNode ? std::atan2(node.node.faceX, node.node.faceZ) : post->yaw;
+				if (std::hypot(gunner.x - nx, gunner.z - nz) <= kMountReach && std::fabs(gunner.y - ny) <= kInteractReachY)
+					if (const kdata::Record* gun = gameData_->find(post->gunSid); gun != nullptr)
+						combat_->mountTurret(members[i].id, post->key, nx, ny, nz, yaw, combat_->data().makeTurretGun(*gameData_, *gun));
+			}
 		}
 		// The running routine's preconditions are rechecked every look (kinspect s63: a goal's task ends when its preconditions fail), not
 		// when the routine's own timer comes round - a bed holds that timer for hours. The bed is the one goal with a recheck so far:
@@ -4109,8 +4314,8 @@ void Simulation::stepRoutines()
 					fails = true;
 			}
 			// The bed slot is no longer free for it: another member holds the claim.
-			if (const routines::Claim* claim = routineBook_.holder(fromState(routine->target)))
-				fails = fails || claim->owner != members[i].id;
+			const routines::Site slot = fromState(routine->target);
+			fails = fails || (routineBook_.holders(slot) > 0 && routineBook_.held(members[i].id) != slot);
 			if (fails)
 			{
 				if (attacked)

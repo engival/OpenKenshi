@@ -47,6 +47,7 @@
 #include <optional>
 #include <stdexcept>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -73,7 +74,7 @@ const char* const kColumns = "ours\tours_int\tours_sea\tours_shallow\tours_swim\
 	"\tsl_ground\tsl_top\tsl_int\tst_ground\tst_top\tst_int\tship_sl_ground\tship_sl_top\tship_sl_int\tship_st_ground\tship_st_top\tship_st_int"
 	"\tdd_slivers\tdd_straight\tdd_sl_ground\tdd_sl_top\tdd_sl_int\tdd_st_ground\tdd_st_top\tdd_st_int\tdd_fold_pairs\tdd_fold_area\tdd_open_edges\tdd_tile_open"
 	"\tdd_steps\tdd_links\tdd_comps\tdd_island_area\tdd_cut_area"
-	"\tstraight_poly\tship_straight_poly\tone_way\tfold_int\tfold_int_area"; // the old in-polygon definition of straight, kept for comparison (kenshi-k16.7.390)
+	"\tstraight_poly\tship_straight_poly\tone_way\tfold_int\tfold_int_area\tstair_tops\tstair_area\tstair_unlabelled"; // the old in-polygon definition of straight, kept for comparison (kenshi-k16.7.390)
 // the D rows' columns after x z source name px pz: the same dd_ counts, one doodad placement each
 constexpr double kDoodadMargin = 2.0; // u: a polygon lies on a doodad when its centre is within the record's reach plus this of the placement
 
@@ -352,6 +353,9 @@ struct Row
 	std::size_t intN = 0, intRef = 0, intOff = 0;
 	double intWorst = 1.0;
 	std::size_t offmesh = 0;
+	std::size_t stairTops = 0; // stair-top hotspots (the tagged polygons joined through links) and the area of their polygons (u2, xz)
+	double stairArea = 0;
+	std::size_t stairUnlabelled = 0; // hotspot polygons with no floor label (bits 12..14 clear): the bake labels every hotspot
 	std::size_t intCut = 0, intSealed = 0, useN = 0, useEdge = 0, useNone = 0, useIsland = 0, useOff = 0, useSealed = 0, shipUseOff = 0;
 };
 
@@ -661,7 +665,8 @@ int main(int argc, char** argv)
 							polys += static_cast<std::size_t>(tile->header->polyCount);
 							tiles.push_back(tile);
 						}
-						Dsu dsu(polys), dsuShut(polys);
+						Dsu dsu(polys), dsuShut(polys), dsuStair(polys);
+						std::vector<std::size_t> stairPolys;
 						std::vector<double> areas(polys, 0.0);
 						std::vector<int> zoneSite(polys, -1); // per live polygon: the doodad site it lies on
 						std::vector<int> boundarySite; // per boundaryList entry
@@ -778,6 +783,12 @@ int main(int argc, char** argv)
 								// the class the bake tagged (knav::kTopFlag / kInteriorFlag); a door polygon has neither tag: a door is a top
 								const bool door = poly.getArea() == static_cast<unsigned>(knav::Area::DoorOpen) || poly.getArea() == static_cast<unsigned>(knav::Area::DoorClosed);
 								const std::size_t cls = (poly.flags & knav::kInteriorFlag) ? 2 : ((poly.flags & knav::kTopFlag) || door) ? 1 : 0;
+								if (poly.flags & knav::kStairTopFlag)
+								{
+									row.stairArea += area;
+									row.stairUnlabelled += knav::floorOfFlags(poly.flags) < 0;
+									stairPolys.push_back(at);
+								}
 								const bool thin = sliver(ring.xz, area);
 								row.slivers += thin;
 								row.sliverBy[cls] += thin;
@@ -821,6 +832,8 @@ int main(int argc, char** argv)
 									if (otherPoly->flags == 0)
 										continue;
 									dsu.join(at, base[other] + static_cast<std::size_t>(otherPoly - other->polys));
+									if ((poly.flags & knav::kStairTopFlag) && (otherPoly->flags & knav::kStairTopFlag))
+										dsuStair.join(at, base[other] + static_cast<std::size_t>(otherPoly - other->polys));
 									// every door shut: a keyed door's polygon joins nothing
 									if (!doorPolys[tile][static_cast<std::size_t>(p)] && !doorPolys[other][static_cast<std::size_t>(otherPoly - other->polys)])
 										dsuShut.join(at, base[other] + static_cast<std::size_t>(otherPoly - other->polys));
@@ -948,6 +961,12 @@ int main(int argc, char** argv)
 						std::vector<double> parts;
 						components(dsu, areas, parts);
 						row.comps = parts.size();
+						{
+							std::set<std::size_t> roots;
+							for (const std::size_t at : stairPolys)
+								roots.insert(dsuStair.find(at));
+							row.stairTops = roots.size();
+						}
 						row.island = outsideLargest(parts);
 						// reach: what joins the zone's largest component (its ground), with the doors open and with every door a wall
 						const std::size_t ground = largestRoot(dsu, areas), groundShut = largestRoot(dsuShut, areas);
@@ -1090,7 +1109,7 @@ int main(int argc, char** argv)
 				for (const auto* by : { &row.sliverBy, &row.straightBy, &row.shipSliverBy, &row.shipStraightBy })
 					std::printf("\t%zu\t%zu\t%zu", (*by)[0], (*by)[1], (*by)[2]);
 				dd.print();
-				std::printf("\t%zu\t%zu\t%zu\t%zu\t%.3f\n", row.straightPoly, row.shipStraightPoly, row.oneWay, row.foldInt, row.foldIntArea);
+				std::printf("\t%zu\t%zu\t%zu\t%zu\t%.3f\t%zu\t%.1f\t%zu\n", row.straightPoly, row.shipStraightPoly, row.oneWay, row.foldInt, row.foldIntArea, row.stairTops, row.stairArea, row.stairUnlabelled);
 				// D: one row per doodad placement that holds any of the counts (the report names them)
 				for (std::size_t i = 0; i < perSite.size() && (row.state == "ok" || row.state == "noship"); ++i)
 					if (perSite[i].any())

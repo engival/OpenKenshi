@@ -1505,6 +1505,9 @@ next tick, and the link is TCP.
     the patch: the client applies it only when it holds exactly `version - 1`, and its copy then takes
     `version`. Anything else is dropped (a NAV_TILE is coming). Rebuilds and patches share one
     per-tile counter on the server, so every change bumps it by one.
+    A polygon's flags carry the original's floor under it (bits 12..14 = floor + 1, 0 outdoors) and the stair-top hotspot (0x800).
+    The floor view reads them (`knav::NavQuery::floorAt`). Layout and rule: NAVMESH_CACHE.md "Floor label". A door patch keeps the
+    floor bits.
   **Implemented (2026-10-31).** `knav::NavMesh` owns the counter (`tileVersion`, 1 as baked; +1 per door repaint that changed the tile
   and per `replaceTiles` rebuild) and a log of the last 64 patches per tile (`tilePatches`). NAV_TILE carries the tile's current
   version and its blob with the current door paint on the door polygons (`tileBlob`), so a tile sent late is already painted. A
@@ -1824,11 +1827,12 @@ The original's right-click menu offers an entry only when its gate passes (the T
 | 18 | use strength on a cage (action 20) | as 16, and `id`'s strength beats 3 x the lock's hardness now (`bruteBreaks`) |
 | 19 | lock a door (order 60 action 21; kenshi-k16.6.816, client-approved 2026-11-25, kenshi-8vju) | `target` is a **door id** (INTERACTABLES kind 1): the door is shut (state 1), `id`'s faction owns it (`isObjectMine`), and `id` can act (not dead or KO'd). Exactly the order's own gates |
 | 20 | unlock a door (order 60 action 11) | as 19, but the door is locked (state 2) and owned. A broken door (3) answers neither bit |
-| 21-31 | reserved | 0 now; later non-character targets |
+| 21 | pick a lock (order 60 action 3; kenshi-k16.6.914, approved on kenshi-k16.6.912) | `target` is a **door id** whose door is locked (state 2), or a **BUILDING id** whose own lock is locked (Safe, Weapon Cabinet, Metal Chest, any building with a lock), and `id` can act (not dead, KO'd, down or carried). Ownership is not tested (the original's row is never greyed). Can come with bit 20 on an owned locked door. The trailing pickChance says what the roll is |
+| 22-31 | reserved | 0 now; later non-character targets |
 
-**Range rule** (client ask 1, 2026-11-13): bits 0-15 gate a **character** target, bits 16-31 a **non-character** target (a cage key or a door id), so a reply is unambiguous whatever `target` was. Order 99 with `target` = a cage key needs a character in the session's view caged in that building (else `bad_target`); `id` is any player character, caged or not. A cage that is not locked answers 0. Order 99 with `target` = a door id (any door in the world; no view test) answers bits 19 / 20 only; a non-owner, an open or broken door, or an actor that cannot act answers 0. No trailing pickChance (bit 16 is clear).
+**Range rule** (client ask 1, 2026-11-13): bits 0-15 gate a **character** target, bits 16-31 a **non-character** target (a cage key, a door id or a BUILDING id), so a reply is unambiguous whatever `target` was. Order 99 with `target` = a cage key needs a character in the session's view caged in that building (else `bad_target`); `id` is any player character, caged or not. A cage that is not locked answers 0. Order 99 with `target` = a door id (any door in the world; no view test) answers bits 19 / 20 / 21; a non-owner, an open or broken door, or an actor that cannot act answers 0 for bits 19 / 20, and a door that is not locked or an actor that is dead, KO'd, down or carried answers no bit 21. Order 99 with `target` = a BUILDING id that has a lock (a container, no view test; same as a door id) answers bit 21 only; no lock or an unlocked one answers 0.
 
-**Trailing `f32 pickChance`** (0..0.9), present **only when bit 16 is set** (a decoder reads it when the body is 4 bytes longer than the fixed part): `pickChance(level, lockpicking)` of `id`, less the caged-picker penalty (10 skill points when `id` itself is caged: `kCagePickSkillPenalty`), the very roll order 60 action 18 makes. The client shows `int(chance x 1000) x 0.1` as "90%". A pure query as before.
+**Trailing `f32 pickChance`** (0..0.9), present **only when bit 16 or bit 21 is set** (a decoder reads it when the body is 4 bytes longer than the fixed part; a reply has only one of the two, the targets differ). **Bit 21:** `pickChance(lock level, lockpicking)` of `id`, the roll action 3 makes, set to 0 when chance x 100 < `minimum lockpick chance` (GLOBAL CONSTANTS, 0.05) x 100, as the original's building branch (rwh178 §4-5). **Bit 16:** `pickChance(level, lockpicking)` of `id`, unclamped, less the caged-picker penalty (10 skill points when `id` itself is caged: `kCagePickSkillPenalty`), the very roll order 60 action 18 makes. The client shows `int(chance x 1000) x 0.1` as "90%". A pure query as before.
 
 A talk sent anyway still answers event 10 `nothing_to_say` when no root passes (the world may change between query and click). A query is pure: it queues no event, starts no conversation, and shifts no hash.
 

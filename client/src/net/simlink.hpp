@@ -511,6 +511,7 @@ namespace simlink
 		// MENU_ENTRIES (61): the answer to order 99 menu_query, to the asking session only; entries is a bitset of the right-click entries that
 		// apply (bit 0 Talk To, the rest reserved). Consumed by the caller (deque, like events), so a stale reply is still seen and can be dropped.
 		// A cage key as target (kenshi-k16.2.105.1): bit 16 pick lock, 17 use tools, 18 use strength; pickChance (-1: none) trails the bit-16 frame.
+		// A door or a locked building container (Safe, Weapon Cabinet, Metal Chest): bit 21 pick lock (order 60 action 3), its pickChance trails (bit 16 or 21).
 		// A door as target (kenshi-3k8m): bit 19 Lock (order 60 action 21), bit 20 Unlock (order 60 action 11), set only for the player's own door.
 		static constexpr uint32_t kMenuLockBit = 19, kMenuUnlockBit = 20;
 		static constexpr uint8_t kActionLockDoor = 21, kActionUnlockDoor = 11;

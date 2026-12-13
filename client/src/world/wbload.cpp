@@ -357,6 +357,9 @@ void WorldBuildings::setProps(const std::vector<Prop>& props)
 		b.partCount = shell->second.count;
 		b.height = shell->second.height;
 		b.nameId = shell->second.nameId;
+		b.firstNode = shell->second.firstNode;	// the use nodes by the BUILDING's own id (machineSlot space 1)
+		b.nodeCount = shell->second.nodeCount;
+		b.animation = shell->second.animation;
 		const uint32_t index = (uint32_t)data_.instances.size();
 		propMeshes_[p.id] = index;
 		propList_.push_back(index);

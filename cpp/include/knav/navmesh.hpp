@@ -519,6 +519,10 @@ public:
 		PolyLoc& out, const TravelFilter& travel = {}) const;
 	// True when a walkable polygon exists within the half extents of `point`.
 	bool onMesh(const Point& point, const Point& halfExtents) const;
+	// The floor label of the polygon nearest `point` within the half extents, any area, doors and cut polygons included (docs/formats/NAVMESH_CACHE.md
+	// "Floor label"): floor 0..4, -1 outdoors; stairTop: a stair-top hotspot polygon. False: no polygon there. The client's floor view and the sim
+	// read the label from here (kenshi-ffmi.126).
+	bool floorAt(const Point& point, const Point& halfExtents, int& floor, bool& stairTop) const;
 	// One movement step: from the walkable point nearest `from` (within the half extents), straight
 	// towards `to` over the polygons `travel` allows, stopping at the mesh boundary (Detour's
 	// moveAlongSurface slides along an edge it meets). `out` is on the surface, y included.

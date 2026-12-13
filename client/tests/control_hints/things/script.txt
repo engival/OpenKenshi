@@ -1,20 +1,26 @@
-100 hints thing @T:2:Grog~-50560,-1200#1@
-110 hints thing @T:2:Grog~-50560,-1200#1@ label
-120 thingclick label @T:2:Grog~-50560,-1200#2@
-130 thingclick shift label @T:2:Grog~-50560,-1200#3@
-140 thingclick @T:2:Grog~-50560,-1200#4@
-150 thingclick right @T:2:Grog~-50560,-1200#1@
-160 thingclick shift right @T:2:Grog~-50560,-1200#1@
-200 hints thing @T:5:~-50619,-1249@
-210 thingclick right @T:5:~-50619,-1249@
-220 thingclick shift right @T:5:~-50619,-1249@
-230 thingclick @T:5:~-50619,-1249@
-300 hints thing @T:4:~-51866,-397@
-310 thingclick @T:4:~-51866,-397@
-320 thingclick right @T:4:~-51866,-397@
-330 thingclick shift right @T:4:~-51866,-397@
-400 hints thing @T:1:~-50616,-1157@
-410 thingclick shift right @T:1:~-50616,-1157@
-420 thingclick right @T:1:~-50616,-1157@
-430 thingclick @T:1:~-50616,-1157@
+# The door block runs first and on one script frame: its state is the fixture's (closed) and nothing has been ordered that could walk the Carrier through it, so the hints line and the three clicks cannot see the door flip between them (kenshi-k16.2.588).
+90 hints thing @thing:door:~-50616,-1157@
+90 thingclick shift right @thing:door:~-50616,-1157@
+90 thingclick right @thing:door:~-50616,-1157@
+90 thingclick @thing:door:~-50616,-1157@
+100 hints thing @thing:item:Grog~-50560,-1200#1@
+110 hints thing @thing:item:Grog~-50560,-1200#1@ label
+119 echo grogL2=@thing:item:Grog~-50560,-1200#2@
+120 thingclick label @thing:item:Grog~-50560,-1200#2@
+129 echo grogL3=@thing:item:Grog~-50560,-1200#3@
+130 thingclick shift label @thing:item:Grog~-50560,-1200#3@
+140 thingclick @thing:item:Grog~-50560,-1200#1@
+149 echo grogR=@thing:item:Grog~-50560,-1200#1@
+150 thingclick right @thing:item:Grog~-50560,-1200#1@
+159 echo grogS=@thing:item:Grog~-50560,-1200#1@
+160 thingclick shift right @thing:item:Grog~-50560,-1200#1@
+200 hints thing @thing:bed:~-50619,-1249@
+210 thingclick right @thing:bed:~-50619,-1249@
+220 thingclick shift right @thing:bed:~-50619,-1249@
+230 thingclick @thing:bed:~-50619,-1249@
+300 hints thing @thing:producer:~-51866,-397@
+310 thingclick @thing:producer:~-51866,-397@
+320 thingclick right @thing:producer:~-51866,-397@
+330 thingclick shift right @thing:producer:~-51866,-397@
+
 500 quit

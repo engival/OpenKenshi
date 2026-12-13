@@ -29,7 +29,7 @@ SCRIPT=$OUT/check.txt
 # TRADE_REPLY_KEY=1: answer through the dialogue UI (its number key picks the option, as a click on the row does: both call dact.choose, uihost.cpp) instead of `reply 0`.
 REPLY="reply 0" REPLY_UP="dump clock"
 [ -z "${TRADE_REPLY_KEY:-}" ] || { REPLY="key $TRADE_REPLY_KEY down"; REPLY_UP="key $TRADE_REPLY_KEY up"; }
-# The Hub barman is character 4679 of the playtest save (indoors at -51247 2662): `interact id=4679 6` talks to him, the Wanderer walks up and the
+# The Hub barman is the character named Barman of the playtest save (indoors at -51247 2662): `interact id=@char:Barman@ 6` talks to him, the Wanderer walks up and the
 # trade opens. The Copper is the first cell of the player's main grid; a right-click on it moves it to the trader's stock (a sale), it lands at
 # container cell 7,10, and a right-click there takes it back (a purchase). Escape closes the window; talking again re-opens it.
 # Since ksim 1a02e93ad (kenshi-k16.5.50) a Talk opens his reply menu, not the trade: 0 the trade line (a random text, line 182-gamedata.quack), 1 "No, sorry." (184).
@@ -43,7 +43,7 @@ cat > "$SCRIPT" <<EOF
 18 set yaw 20
 22 set pitch -50
 40 set simspeed 5
-60 interact id=4679 6
+60 interact id=@char:Barman@ 6
 300 dump clock
 310 $REPLY
 312 $REPLY_UP
@@ -59,7 +59,7 @@ cat > "$SCRIPT" <<EOF
 2000 dump trade
 2020 dump trails
 2040 screenshot $OUT/trade_sold.png
-2200 mouse gear 4678 grid container 7 10
+2200 mouse gear @trade:stock@ grid container 7 10
 2202 mouse down right
 2204 mouse up right
 2600 dump trade
@@ -68,7 +68,7 @@ cat > "$SCRIPT" <<EOF
 2704 key ESCAPE up
 2800 screenshot $OUT/trade_closed.png
 2890 set simspeed 5
-2900 interact id=4679 6
+2900 interact id=@char:Barman@ 6
 3300 dump clock
 3310 $REPLY
 3312 $REPLY_UP

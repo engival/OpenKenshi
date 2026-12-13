@@ -4,12 +4,11 @@
 #   orbit D held: the camera turns round the standing character; "boom:" per frame
 #   custom  SCRIPT=file: script lines after the follow setup (dump shapes X Z R thin lists thin props; set dist D sets the follow distance)
 #   walk  W held 4 s ("boom:" per frame); SCEN=other.kscen puts the character elsewhere / facing elsewhere
-# The followed character is the Wanderer: the script names it @Wanderer@ and a probe run (charids.sh) fills its id in (exit 4 when the scenario has none).
+# The followed character is the Wanderer: the script names it @char:Wanderer@ (a run-time token; the run ends, exit 2, when the scenario has none).
 . "$(dirname "${BASH_SOURCE[0]}")/../../tools/help.sh"; help_flag "$@"
 set -u
 export KCLIENT_FRAMELOG=boom	# the "boom" log lines this test parses are opt-in (kenshi-jvhw)
 . "$(dirname "${BASH_SOURCE[0]}")/../need_data.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/../charids.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=$(cd "$here/../../.." && pwd)
 . "$tree/client/tools/server_bin.sh"	# pick_server: KSIM_SERVER, else the shared master build, else this build dir's (kenshi-k16.2.306.1)
@@ -25,8 +24,8 @@ d=$out/$mode
 mkdir -p "$d"
 {
 	echo "10 set animate 1"
-	echo "100 select id=@Wanderer@"
-	echo "110 follow char id=@Wanderer@"
+	echo "100 select id=@char:Wanderer@"
+	echo "110 follow char id=@char:Wanderer@"
 	if [ "$mode" = custom ]; then
 		# SCRIPT=file: its lines follow the follow-char setup (frame numbers from 120)
 		cat "${SCRIPT:?SCRIPT file}"
@@ -56,8 +55,7 @@ mkdir -p "$d"
 pid=$!
 for i in $(seq 240); do grep -q "^listening" "$d/server.log" && break; ps -p $pid > /dev/null || break; sleep 0.5; done
 server_listening "$d/server.log" $pid $port
-if ! probe_char_ids "$build" "$tree" "$port" "$d/ids.txt"; then echo "run.sh: id probe found no characters (see $d/idprobe.log)" >&2; kill "$pid" 2>/dev/null; exit 4; fi
-charids_fill "$d/script.tmpl" "$d/ids.txt" "$d" "$d/script.txt" || { kill "$pid" 2>/dev/null; exit 4; }
+sed "s|OUTDIR|$d|g" "$d/script.tmpl" > "$d/script.txt"
 (cd "$tree" && timeout 400 nice -n 10 client/tools/headless.sh -- stdbuf -oL "$build/kclient" --simlink 127.0.0.1:$port --debug --script "$d/script.txt" > "$d/client.log" 2>&1)
 rc=$?
 kill $pid 2>/dev/null; wait $pid 2>/dev/null

@@ -565,6 +565,7 @@ public:
 	// the props by the next setProps. A moved or turned platform (the editor's orbit, k16.2.433.1) moves its instance in place instead: the props are
 	// rebuilt only when the sim's things change, so the instance setProps added is where the platform follows the character.
 	void setEditor(bool on, const double pos[3] = nullptr, const float q[4] = nullptr);
+	bool occupantSelection(uint64_t key, const std::string& recordSid) const { return data_.cageOccupantKeys.count(key) != 0 || data_.cageOccupantRecords.count(recordSid) != 0; }	// a cage BUILDING record whose functionality has `occupant selection` (kenshi-k16.2.594)
 	bool playerCageName(const std::string& recordSid, std::string& name) const;	// a player-built BUILDING record that is a cage (function 8): its name; the put-in target is the wire BUILDING id (kenshi-jhqmm)
 	bool isShopCounter(const std::string& sid) const { return data_.shopCounters.count(sid) != 0; }
 	bool hasMesh(uint64_t id) const { return propMeshes_.count(id) != 0; }
@@ -575,7 +576,10 @@ public:
 	// The interior furniture instance a container's wire tail names, -1 when this build has no such piece (an older server, a layout not joined)
 	int layoutPieceInstance(uint64_t building, uint32_t piece) const;
 	// The slot a body in a machine draws at (CHAR_DYNAMIC machine tail, kenshi-2g4v): world point, yaw, the functionality's clip name ("" none)
+	int machineInstance(uint8_t space, uint64_t building, uint16_t piece) const;
 	bool machineSlot(uint8_t space, uint64_t building, uint16_t piece, uint8_t slot, double pos[3], double& yaw, std::string& clip) const;
+	// Every use node of the machine's record as a world point, in the record's own order (the numbered slot of machineSlot); empty: no such machine. `dump machine`'s node list (kenshi-k16.2.587).
+	std::vector<std::array<double, 3>> machineNodes(uint8_t space, uint64_t building, uint16_t piece) const;
 	// kenshi-mmqt1: a world point in the machine's mesh frame (mesh units, before the part offset: what partGeometry's bounds are in) and the xz / y box of the
 	// machine's drawn parts there; false: the machine is not in this build / not loaded / has no loaded part. `dump machine`'s Bip01-in-the-mesh check.
 	bool machineMeshBox(uint8_t space, uint64_t building, uint16_t piece, const double world[3], double local[3], double mn[3], double mx[3]) const;

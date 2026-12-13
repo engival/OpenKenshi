@@ -34,18 +34,6 @@ run_live()
 	(cd "$tree" && timeout 580 nice -n 10 client/tools/headless.sh -- stdbuf -oL "$build/kclient" --simlink 127.0.0.1:$port --debug --set key.floor_up=Period --set key.floor_down=Comma ${KSET[@]+"${KSET[@]}"} --script "$d/script.txt" > "$d/client.log" 2>&1)
 	kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 }
-# The wire id of a scenario's character (the sim's instance counter: it shifts with whatever the world load creates first, kenshi-k16.2.257), read once
-# per scenario from a `dump chars`. `dump cut` takes an id, not a name.
-idof()
-{
-	local scen=$1 name=$2 d=$out/ids_$1
-	if [ ! -f "$d/client.log" ]; then
-		mkdir -p "$d"
-		printf '10 set animate 1\n300 dump chars\n320 quit\n' > "$d/script.txt"
-		run_live "$d" "$scen"
-	fi
-	grep -o "^char [0-9]* \"$name\"" "$d/client.log" | head -1 | grep -o '[0-9]*'
-}
 # The shown level's sequence: the start level (the session starts on 3) and each "view A -> B" target, e.g. "3 0 1".
 views() { { echo 3; grep -o "floor: view [0-9] -> [0-9]" "$1/client.log" | sed 's/.*-> //'; } | tr '\n' ' ' | sed 's/ $//'; }
 # the number of cut dump lines that say a character is hidden (label or body), and how many dumps there were
@@ -88,7 +76,7 @@ run_case()
 {
 	local name=$1 scen=$2 follow=$3 d=$out/$1 lead f want last
 	want_case "$name" || return 0
-	lead=$(idof "$scen" Wanderer)
+	lead=@char:Wanderer@
 	mkdir -p "$d"
 	{
 		echo "10 set animate 1"
@@ -122,7 +110,7 @@ run_snap()
 {
 	local name=$1 lead=$2 keys=$3 engage=$4 start=$5 prefollow=$6 want=$7 noinv=${8:-0} d=$out/$1 id pre
 	want_case "$name" || return 0
-	id=$(idof order_sounds Wanderer)
+	id=@char:Wanderer@
 	mkdir -p "$d"
 	{
 		echo "10 set animate 1"
@@ -173,7 +161,7 @@ elif [[ "$(views "$out/reengage_Z")" == "3 0 "* ]]; then echo "PASS start_engage
 run_stairs_walk()
 {
 	local d=$out/stairs_walk id
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		open; climb
 		dumps 900 1440 60 "$id"
@@ -191,7 +179,7 @@ run_stairs_walk()
 run_stairs_click()
 {
 	local d=$out/stairs_click id
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		open; climb
 		dumps 900 1440 60 "$id"
@@ -221,7 +209,7 @@ run_stairs_click()
 run_stairs_down()
 {
 	local d=$out/stairs_down id f
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		open; climb
 		echo "1480 move -50578 1142 -1246"
@@ -239,7 +227,7 @@ run_stairs_down()
 run_stairs_shots()
 {
 	local d=$out/stairs_shots id f
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		open; climb
 		for f in $(seq 800 8 1100); do echo "$f screenshot $d/climb-$f.png"; done
@@ -262,7 +250,7 @@ run_stairs_shots()
 run_deck_edge()
 {
 	local d=$out/deck_edge id
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		open; climb
 		echo "1000 move -50550 1140 -1266"	# rest on the deck at the stair top (the user's pre-click spot)
@@ -281,7 +269,7 @@ run_deck_edge()
 run_deck_click()
 {
 	local d=$out/deck_click id
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		open; climb
 		echo "900 dump floor"
@@ -309,7 +297,7 @@ MID="-50598 1097 -1280"
 run_stop_midflight_up()
 {
 	local d=$out/stop_midflight_up id
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		open; echo "700 move $MID"
 		dumps 760 2000 60 "$id"	# the walk to the mid-flight goal, then the stand
@@ -321,7 +309,7 @@ run_stop_midflight_up()
 run_stop_midflight_down()
 {
 	local d=$out/stop_midflight_down id
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		open; climb
 		dumps 900 1440 60 "$id"
@@ -336,7 +324,7 @@ run_stop_midflight_down()
 run_reverse_midflight()
 {
 	local d=$out/reverse_midflight id
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		open; echo "700 move -50553 1131 -1275"	# onto the flight past the up line (wire y 1131, floor 1, in the zone: the view flips up), a stand
 		dumps 760 1200 60 "$id"
@@ -352,7 +340,7 @@ run_reverse_midflight()
 run_step_ends_follow()
 {
 	local d=$out/step_ends_follow id f
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		openZ; climb
 		dumps 900 1200 60 "$id"	# the invariant before the step
@@ -374,7 +362,7 @@ run_step_ends_follow()
 run_step_up_ends_follow()
 {
 	local d=$out/step_up_ends_follow id
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		openZ
 		echo "650 key PERIOD down"; echo "651 key PERIOD up"
@@ -389,7 +377,7 @@ run_step_up_ends_follow()
 run_two_subjects()
 {
 	local d=$out/two_subjects wid bid
-	wid=$(idof order_sounds Wanderer); bid=$(idof order_sounds Beep); mkdir -p "$d"
+	wid=@char:Wanderer@; bid=@char:Beep@; mkdir -p "$d"
 	{
 		open; climb
 		dumps 900 1200 60 "$wid"
@@ -409,7 +397,7 @@ run_two_subjects()
 run_follow_lost()
 {
 	local d=$out/follow_lost id f
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		open; climb
 		dumps 900 1200 60 "$id"
@@ -426,7 +414,7 @@ run_follow_lost()
 run_start_indoors()
 {
 	local d=$out/start_indoors id
-	id=$(idof sunshafts_bar Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		echo "10 set animate 1"
 		dumps 100 400 60 "$id"
@@ -446,7 +434,7 @@ run_start_indoors()
 run_other_building()
 {
 	local d=$out/other_building id a b
-	id=$(idof journey_walk Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		echo "10 set animate 1"; echo "100 key 1 down"; echo "101 key 1 up"; echo "110 key Z down"; echo "112 key Z up"
 		echo "125 move -51200 2640"	# into the Bar
@@ -469,7 +457,7 @@ run_other_building()
 run_stairs_stop_click()
 {
 	local d=$out/stairs_stop_click id
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		open; climb
 		echo "1000 move -50550 1140 -1266"
@@ -490,7 +478,7 @@ run_stairs_stop_click()
 run_stairs_rungs()
 {
 	local d=$out/stairs_rungs id f=700 n
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	leg() { local rung=$1 x y; x=$(awk "BEGIN{printf \"%.2f\", -50543 - 4.45 * ($rung - 1)}"); y=$(awk "BEGIN{printf \"%.2f\", 1140.2 - 3.9 * ($rung - 1)}"); echo "$f move $x $y -1276"; echo "$((f+101)) dump floor"; echo "$((f+102)) dump cut id=$id"; f=$((f+120)); }
 	{
 		openZ
@@ -524,7 +512,7 @@ run_stair_follow()
 {
 	local name=$1 opt=$2 want=$3 lastglob=$4 d=$out/$1 id
 	want_case "$name" || return 0
-	id=$(idof order_sounds Wanderer); mkdir -p "$d"
+	id=@char:Wanderer@; mkdir -p "$d"
 	{
 		echo "10 set animate 1"
 		echo "100 key 1 down"
@@ -559,8 +547,7 @@ run_stair_follow stair_follow_off off '^3 0$' '*shown 0/1*'
 run_roof_open_ground()
 {
 	local name=roof_open_ground d=$out/roof_open_ground lead
-	lead=$(idof roof_guard Wanderer)	# the lead's wire id moves with the scenario (a probe run of roof_guard: kenshi-k16.2.313)
-	[ -n "$lead" ] || { echo "FAIL $name: no Wanderer in roof_guard's dump chars"; fail=1; return; }
+	lead=@char:Wanderer@	# the lead's wire id moves with the scenario (a probe run of roof_guard: kenshi-k16.2.313)
 	mkdir -p "$d"
 	{
 		echo "10 set animate 1"
@@ -572,17 +559,18 @@ run_roof_open_ground()
 		echo "304 key COMMA down"
 		echo "305 key COMMA up"
 		echo "310 dump chars"
+		echo "311 echo leadid=$lead"
 		echo "320 dump cut id=$lead"
 		echo "330 dump floor"
 		echo "340 quit"
 	} > "$d/script.txt"
 	run_live "$d" roof_guard
 	local actual feet cut
-	actual=$(grep -o '^char [0-9]* "Wanderer"' "$d/client.log" | head -1 | grep -o '[0-9]*')	# the lead's wire id is the sim's instance counter (k16.2.257): the check names the id it used
-	feet=$(grep -A1 "^cut id $lead " "$d/client.log" | grep "label feet")
-	cut=$(grep -A1 "^cut id $lead " "$d/client.log" | head -1)
-	if [ "$actual" != "$lead" ]; then echo "FAIL $name: the Wanderer's wire id is '$actual', the script uses $lead (the idof probe and the case ran different worlds)"; fail=1
-	elif [[ "$cut" != *"indoors 0"* ]] || [[ "$cut" != *"floor 0 "* ]] || [[ "$feet" != *"cutHides 1;"* ]] || [[ "$feet" != *"ray no hit within 8 u"* ]] || [[ "$feet" == *"roof -1;"* ]]
+	actual=$(sed -n "s/^script echo: leadid=//p" "$d/client.log" | head -1)	# the id the token resolved to in this run
+	[ -n "$actual" ] || { echo "FAIL $name: the Wanderer token did not resolve (see $d/client.log)"; fail=1; return; }
+	feet=$(grep -A1 "^cut id $actual " "$d/client.log" | grep "label feet")
+	cut=$(grep -A1 "^cut id $actual " "$d/client.log" | head -1)
+	if [[ "$cut" != *"indoors 0"* ]] || [[ "$cut" != *"floor 0 "* ]] || [[ "$feet" != *"cutHides 1;"* ]] || [[ "$feet" != *"ray no hit within 8 u"* ]] || [[ "$feet" == *"roof -1;"* ]]
 	then echo "FAIL $name: the fixture is not the case (want indoors 0, floor 0, cutHides 1, no shape under the feet, a roofBuilding match): $cut | $feet"; fail=1
 	elif [[ "$feet" == *"hidden 0" ]]; then echo "PASS $name"
 	else echo "FAIL $name: the character on open ground beside a low building is hidden: $feet"; fail=1; fi
@@ -596,8 +584,7 @@ run_tower_spiral()
 {
 	local name=tower_spiral d=$out/tower_spiral lead f wire want
 	want_case "$name" || return 0
-	lead=$(idof watchtower_spiral Wanderer)
-	[ -n "$lead" ] || { echo "FAIL $name: no Wanderer in watchtower_spiral's dump chars"; fail=1; return; }
+	lead=@char:Wanderer@
 	mkdir -p "$d"
 	{
 		echo "10 set animate 1"

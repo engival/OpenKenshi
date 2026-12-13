@@ -1,15 +1,15 @@
 # k16.6.132 / 165: cage_prisoner; the Wanderer attacks the Slaver boss; guard 4 (the first Slaver guard the scenario spawns) and guard 5 (the
-# second) are followed. The ids come from the runner's id probe (charids.sh: @Name@, @Name#N@ the Nth of that name).
+# second) are followed. The ids are run-time tokens (@char:Name@, @char:Name#N@ the Nth of that name).
 # Wire log (dump wire: tick, flags, drawn bit, appearance version, items by section) every 30 frames, every 5 around the sheathe; the follow camera on guard 4, then guard 5.
 # The sim's timing differs between runs (guard 4's sheathe fell at frame 470 and at 515), so the shots are dense over the window.
 10 set animate 1
-100 select id=@Wanderer@
+100 select id=@char:Wanderer@
 # the follow waits for the guards: a non-player character reaches the client's decoder in the world's first dynamic chunks, not at frame 0 (a
 # loaded run had it after frame 110 and the follow aborted the script, k16.2.308); the camera is set before the first shot of guard 4
 120 set dist 90
-350 follow char id=@Slaver guard#1@
+350 follow char id=@char:Slaver guard#1@
 150 dump chars
-160 attack id=@Slaver boss@
+160 attack id=@char:Slaver boss@
 200 dump wire Slaver guard
 230 dump wire Slaver guard
 260 dump wire Slaver guard
@@ -128,7 +128,7 @@
 590 screenshot OUTDIR/guard4_f0590.png
 600 screenshot OUTDIR/guard4_f0600.png
 610 screenshot OUTDIR/guard4_f0610.png
-640 follow char id=@Slaver guard#2@
+640 follow char id=@char:Slaver guard#2@
 650 set dist 90
 700 screenshot OUTDIR/guard5_f0700.png
 720 screenshot OUTDIR/guard5_f0720.png

@@ -685,7 +685,7 @@ bool SimLinkDecoder::frame(uint16_t type, const uint8_t* p, size_t n)
 		m.id = r.u64();
 		m.target = r.u64();
 		m.entries = r.u32();
-		if (!r.bad && (m.entries & (1u << 16))) { m.pickChance = r.f32(); }	// a cage's pick lock: the actor's chance per roll
+		if (!r.bad && (m.entries & ((1u << 16) | (1u << 21)))) { m.pickChance = r.f32(); }	// a cage's pick lock (bit 16) or a building lock's / door's (bit 21): the actor's chance per roll
 		if (!r.bad) { menuEntries.push_back(m); }
 		break;
 	}

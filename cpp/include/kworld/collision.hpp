@@ -131,6 +131,13 @@ struct WorldShape
 	// The exe's collision group 9 (floor-0 default part: `building floor` 0, not stairs, not `is unwalkable roof`, the building not furniture; kinspect navgroups_static.md): the one group the
 	// interior seed's ray hits (rwh.370). Walls of such a part are in it.
 	bool group9 = false;
+	// The original's floor of a walkable building part (`building floor`, clamped 0..3 as the exe's part loader 14055f6e0 stores it; with stairPart:
+	// PhysX group 15+N, else 9+N; kinspect camera_rts.md section 6). -1: not a floor (furniture, an unwalkable roof, a door, foliage, a feature).
+	// The navmesh floor label reads it (kenshi-ffmi.126).
+	std::int8_t floor = -1;
+	// The part this shape came from: its index among the building's chosen parts (one PhysX actor in the exe; the auto floor's 70 % stairs line is
+	// measured on the actor's box, so the shapes of one part go together). -1: not from a part (a mask, a boundary, foliage, a feature).
+	std::int16_t partIndex = -1;
 	// The building's interior volume, on every shape of a walkable building with an interior mask whose BUILDING `interior terrain` is 0: one convex
 	// plane set per mask box, the volume being their union (a Longhouse's mask is three boxes of different yaw and height). The bake does not rasterise
 	// the terrain inside it, so the interior floor stands alone (kenshi-rwh.90: "building interior includes terrain for generating navmesh", default

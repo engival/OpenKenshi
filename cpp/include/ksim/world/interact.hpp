@@ -88,6 +88,7 @@ inline constexpr std::uint8_t kLockDoorAction = 21;
 // MENU_ENTRIES bits for a door target (order 99): 19 Lock (action 21), 20 Unlock (action 11); each is the order's own gate.
 inline constexpr std::uint32_t kMenuLockDoor = 1u << 19;
 inline constexpr std::uint32_t kMenuUnlockDoor = 1u << 20;
+inline constexpr std::uint32_t kMenuPickLock = 1u << 21; // order 60 action 3 on a locked door or container; the reply carries pickChance
 // Order 60's trailing flags (SIMLINK.md section 13). Action 5 loot: bit 0 = open (the walk ends without taking anything; the
 // body's or container's INVENTORY + ITEM_GRID are then kept current for the looter's session). Other bits: bad_value.
 inline constexpr std::uint8_t kInteractFlagOpen = 1;
@@ -142,6 +143,8 @@ inline constexpr double characterReach(double footprintRadius, bool down, bool s
 // (`function`, routines.hpp kFunction*), 20 when the record or the field is missing, x1 while the actor moves and x2 once it
 // stands still - the same rule the targets above carry as reach / reachStopped. A cage 25 (50 stopped), a storage 25, a bed 15.
 double functionalityReach(const kdata::GameData&, std::string_view pieceSid, std::int32_t function, bool stopped, double missing = 20.0) noexcept;
+// A bool of the piece's functionality record of that `function` (`occupant selection`, `restrains movement`); `missing` when the piece, the function or the key is absent.
+bool functionalityFlag(const kdata::GameData&, std::string_view pieceSid, std::int32_t function, std::string_view key, bool missing) noexcept;
 // A character walking a route stops at a closed or locked door within this many xz units of its centre (when its route passes
 // within kDoorPassReach of the door's slab). UNSURE: the original's approach points are not read.
 inline constexpr double kDoorStopReach = 14.0; // plus two ticks of the walker's speed: it must stop before the mat (the paint blocks a locked one)
@@ -267,7 +270,8 @@ bool doorOrderArrived(const InteractTarget& target, const state::Fighter& who, s
 
 // The door, ground item or fighter with this id; kind None if there is none.
 // `sim`: resolves a bed's site id (routines::siteId); null in the callers that never see one.
-InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* arena, std::uint64_t id, const class Simulation* sim = nullptr);
+InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* arena, std::uint64_t id, const class Simulation* sim = nullptr,
+	const state::Fighter* actor = nullptr);
 
 // isObjectMine: the door's building faction is the actor's (state::Allegiance). The faction-owns-it branch of the original
 // (bought player buildings) is not modelled.

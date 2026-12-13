@@ -5,8 +5,11 @@
 //   - the join: kind 12 id = BUILDING id, kind 4 (a producer entity) id = BUILDING id, kind 3 (a placed container) id = BUILDING id;
 //   - a furnace is kind 12 (not kind 3), its contents an INVENTORY under its id; a fully automatic producer's BUILDING row is Working with bit 11;
 //   - a turret's kind 12 key is the key the mounted gunner carries (Fighter::mount.building: the CHAR_DYNAMIC mounted tail and event 49 use it);
+//   - a body in a PLAYER-BUILT bed (machine tail space 1, kenshi-k16.6.926): the tail names the BUILDING id and the slot of the node nearest the body,
+//     from the same node table a world piece uses, here the second of the Bed's two nodes (a fix that leaves slot 0xFF or node 0 fails);
 //   - the view moved away: event 11 for each id, and no BUILDING row for a machine outside the bounds.
 
+#include "ksim/ai/routines.hpp"
 #include "ksim/combat/combat.hpp"
 #include "ksim/core/simulation.hpp"
 #include "ksim/economy/machines.hpp"
@@ -18,6 +21,7 @@
 
 #include "test_util.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -74,6 +78,7 @@ struct Seen
 	std::map<std::uint64_t, Row> rows;
 	std::set<std::uint64_t> left;
 	std::set<std::uint64_t> inventories;
+	std::map<std::uint64_t, std::vector<std::uint8_t>> machineTails; // CHAR_DYNAMIC with bit 26: the last 12 bytes (space, building, piece, slot)
 };
 
 void parse(const std::vector<std::uint8_t>& bytes, Seen& seen)
@@ -127,6 +132,8 @@ void parse(const std::vector<std::uint8_t>& bytes, Seen& seen)
 		} else if (type == ks::kEvent) {
 			if (at<std::uint16_t>(body, 8) == 11)
 				seen.left.insert(at<std::uint64_t>(body, 10));
+		} else if (type == ks::kDynamic && body.size() > 12 && (at<std::uint32_t>(body, 40) & ks::kFlagInMachine) != 0) {
+			seen.machineTails[at<std::uint64_t>(body, 8)].assign(body.end() - 12, body.end());
 		} else if (type == ks::kInventory) {
 			seen.inventories.insert(at<std::uint64_t>(body, 8));
 		}
@@ -353,6 +360,37 @@ int main()
 			}
 		}
 		test::require(camp12 >= machines12, "every camp machine without a producer entity is sent");
+
+		// ---- a body in a player-built two-node bed (space 1): the slot is the node nearest the body, by the BUILDING's own id ----
+		{
+			const kdata::Record* bed = nullptr;
+			for (const kdata::Record* r : gd->byType(kworld::itemTypeByName("BUILDING")))
+				if (r->name == "Bed")
+					bed = r;
+			test::require(bed != nullptr && routines::useNodePoses(*gd, *bed).size() == 2, "the Bed BUILDING with two use nodes");
+			const std::array<double, 4> upright{1.0, 0.0, 0.0, 0.0};
+			const std::vector<routines::BedNode> nodes = routines::useNodeFrames(*gd, *bed, upright, {-1.0, 0.0, 0.0}, kCampX + 60.0, 0.0, kCampZ + 60.0);
+			test::require(nodes.size() == 2, "two node frames");
+			const kdata::Record* bandit = nullptr;
+			for (const kdata::Record* r : gd->byType(kworld::itemTypeByName("CHARACTER")))
+				if (r->name == "Dust Bandit")
+					bandit = r;
+			std::uint64_t rng = 6;
+			state::Fighter f = combatData->makeFighter(*gd, bandit->stringID, "", rng);
+			f.x = nodes[1].x;
+			f.z = nodes[1].z;
+			const std::uint64_t sleeper = sim.spawnFighter(std::move(f)).get<state::Id>()->value;
+			const std::uint8_t slot = routines::builtNodeSlot(*gd, *bed, upright, kCampX + 60.0, 0.0, kCampZ + 60.0, nodes[1].x, nodes[1].z);
+			test::require(slot == 1, "a body at the Bed's second node takes slot 1");
+			const_cast<CombatArena*>(sim.combat())->find(sleeper)->enterMachine(7777001, 0xFFFF, 1, slot);
+			focus(sim, kCampX, kCampZ);
+			link.send();
+			const auto tail = link.seen.machineTails.find(sleeper);
+			test::require(tail != link.seen.machineTails.end(), "the sleeper's CHAR_DYNAMIC carries bit 26");
+			std::uint64_t buildingId = 0;
+			std::memcpy(&buildingId, tail->second.data() + 1, 8);
+			test::require(tail->second[0] == 1 && buildingId == 7777001 && tail->second[11] == 1, "the machine tail: space 1, the BUILDING id, slot 1 (the second node)");
+		}
 
 		// ---- the view leaves: event 11 for each id, the rows go with them ----
 		focus(sim, farMachine->x, farMachine->z);

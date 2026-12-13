@@ -7,14 +7,12 @@ animal voices unverified there; the bird's hit on the Wanderer posts `Impact Imp
 (cage_prisoner: world guards shoot with hand crossbows: `Attack Weapons=Crossbow`, impacts, parries, hit voices), `female.txt`
 (female_fight, kenshi-h2v.29.28: the Dust bandit is `female=1`, so a landed hit posts `VO_Get_Hit VO_Races=Human_Female`), `goat.txt` (goat_fight,
 kenshi-h2v.29.28: a six-character katana squad attacks one wounded wild Goat: `VO_Creature_Take_Damage` and `VO_Creature_Die`, both voiced). The scripts
-name characters (`@Dust bandit@`, `@Slaver boss@`, `@Goat@`, ...) and run.sh fills their ids from a probe of the fresh scenario (`client/tests/charids.sh`,
-`OUT/ids.txt`; kenshi-k16.2.308), so the numbers in the lines quoted below are one run's, not constants.
+name characters (`@char:Dust bandit@`, `@char:Slaver boss@`, `@char:Goat@`, ...) and the client resolves them when the line runs (README "Id tokens"), so the numbers in the lines quoted below are one run's, not constants.
 
 The female and animal voices (kenshi-h2v.29.28), both verified with the run.sh modes:
 
 - `beak` (kenshi-k16.2.315): the beak world fights on its own - the first hit lands inside the world's first second and downs the Wanderer, who
-  is then eaten (eat damage grows his wounds with no wire event). The id probe is a client session too, and the sim ticks while it is connected,
-  so the beak mode probes the ids on a throwaway server and runs the measured client against a fresh one; the measured run then opens with
+  is then eaten (eat damage grows his wounds with no wire event). The sim ticks while a client is connected, so the measured client must be the first to join (no id probe runs the world before it); the measured run opens with
   `combat sound: tick <T> object <Wanderer id> Impact Impacts=HtH_Impacts at 0.02 s`, `audio: object <Wanderer id> switch Impacts = HtH_Impacts`,
   `event Impact (3257506471): 397.3 u, 1 voices` and `world sound 52946379: voice 6 ...`. The bird's natural weapon counts as held (the
   `HtH_Impacts` branch, not `HtH_Impacts_Robot`, as an unarmed attacker gets). One hit is all this world lands, so the drawn `VO_Get_Hit`

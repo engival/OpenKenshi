@@ -35,8 +35,10 @@ DoorPaint doorPaint(const DoorSetting& setting) noexcept
 void paintDoor(dtNavMesh& mesh, dtPolyRef polyRef, const DoorSetting& setting)
 {
 	const DoorPaint paint = doorPaint(setting);
+	unsigned short old = 0;
+	mesh.getPolyFlags(polyRef, &old);
 	mesh.setPolyArea(polyRef, paint.area);
-	mesh.setPolyFlags(polyRef, paint.flags);
+	mesh.setPolyFlags(polyRef, static_cast<unsigned short>(paint.flags | (old & kFloorMask))); // the floor label stays
 }
 
 } // namespace knav

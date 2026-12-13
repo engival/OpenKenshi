@@ -1,7 +1,7 @@
 # Locked shackles menu (kenshi-h2v.15.2.1): scenarios/shackled_escape, Picker (squad 2, key 2) wears locked shackles. Run: client/tests/shackles/run.sh pick OUT
 # Pixels are 720p; frames ~60 Hz. Select Picker, open the inventory, hold-right on the worn shackles: three rows, then Pick Lock.
 200 dump chars
-250 select id=@Picker@
+250 select id=@char:Picker@
 300 key I down
 305 key I up
 400 dump windows
@@ -11,8 +11,8 @@
 600 mouse down right
 660 dump windows
 670 screenshot OUTDIR/menu.png
-# release on Pick Lock (row 1: 0 title, 1 Pick Lock)
-680 mouse itemmenu 1
+# release on Pick Lock (a context menu opened at the boots cell, 720p: Unlock Shackles, Use Tools, Use Strength at y 450 / 475 / 500)
+680 mouse at 560 450
 690 mouse up right
 900 screenshot OUTDIR/picking.png
 2400 screenshot OUTDIR/later.png

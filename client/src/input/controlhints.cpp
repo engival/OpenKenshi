@@ -116,6 +116,15 @@ static bool selection_carries(const SimView& sim)
 	return std::any_of(sel.begin(), sel.end(), [&](uint64_t s) { return carries(sim, s); });
 }
 
+// Incapacitated (kenshi-k16.2.591, rwh.429): KO'd, dead, down (SIMLINK CHAR_DYNAMIC prone) or carried. The original never sends an attack from player input
+// on such a body (the cursor filter runs before the Ctrl rule): a right click is search / loot, there is no knock-out and no Attack row.
+static bool incap(const SimView& sim, uint64_t id)
+{
+	const auto ch = sim.decoder().chars.find(id);
+	if (ch == sim.decoder().chars.end()) { return false; }
+	return (ch->second.cur.flags & (simlink::kKO | simlink::kDead | simlink::kProne)) || ch->second.cur.carriedBy != 0;
+}
+
 // char_act (moved here from pick.cpp, kenshi-86qh: the character resolver's inner helper; the click, the cursor and the hint list all read it).
 // What a right click on character id does, and its cursor (the exe's character handler 1407fb410; kinspect findings/cursors.md rows C1-C22):
 // ours dead: search, loot (C9); ours hurt: med, first aid (C10); ours down and not carried, someone else selected: lift, carry (C13); ours carried
@@ -139,7 +148,7 @@ CharAct char_act(const SimView& sim, const Characters& chars, uint64_t id, bool 
 	const uint64_t actor = sneak_actor(sim);
 	if (!sim.isPlayer(id))
 	{
-		if (flags & (simlink::kKO | simlink::kDead)) { return { "search", 5 }; }
+		if (incap(sim, id)) { return { "search", 5 }; }
 		// sneaking: a hostile that has not seen the actor is the knock-out (order 60 action 14, the red fist); one that has seen it is attacked as
 		// without sneak; a non-hostile is used as without sneak (SIMLINK SEEN_BY client rule, user 2026-11-11; Ctrl still forces the attack)
 		if (actor && !ctrl && (flags & simlink::kHostile)) { return seen_by(sim, actor, id) ? CharAct{ "attk", kAttack } : CharAct{ "knockout", 14 }; }
@@ -323,7 +332,7 @@ void character_hints(Hover& h, const Pick& p, const Context& ctx)
 			h.actions.push_back(sj);
 		}
 	}
-	if (!mine && !ctx.ctrl && a.action != kAttack && !(sim.decoder().chars.count(id) && (sim.decoder().chars.at(id).cur.flags & (simlink::kKO | simlink::kDead))))
+	if (!mine && !ctx.ctrl && a.action != kAttack && !incap(sim, id))
 	{
 		Action f;	// Ctrl forces the attack on anyone alive (MINE: the original's is the hold menu's Attack)
 		f.gesture = Gesture::kCtrlRightClick;
@@ -719,7 +728,7 @@ namespace
 {
 // The hold-RMB menu rows (step 9, DESIGN 4: the deleted menu_items): every row is a HoldRight action with menu set, in the order the menu shows them; the title is
 // Hover::menuTitle. A row whose order cannot be done is left out, never greyed. The row's log is the "sim menu:" line's text ("<what> <id>").
-void menu_row(Hover& h, const char* kind, const std::string& text, const std::string& what, uint64_t id, std::function<bool()> run)
+void menu_row(Hover& h, const char* kind, const std::string& text, const std::string& what, uint64_t id, std::function<bool()> run, int percent = -1)
 {
 	Action m;
 	m.gesture = Gesture::kHoldRight;
@@ -727,10 +736,16 @@ void menu_row(Hover& h, const char* kind, const std::string& text, const std::st
 	m.label = text;
 	m.menu = true;
 	m.menuText = text;
+	m.percent = percent;
 	m.log = what + " " + std::to_string(id);
 	m.run = std::move(run);
 	h.actions.push_back(m);
 }
+
+// Pick Lock on a locked door or building container (MENU_ENTRIES bit 21, kenshi-k16.6.912): the server's answer decides; unanswered (-1), the lock's state does.
+// Its value column is the chance as the original's int(chance x 1000) x 0.1, red at 0 and still clickable (rwh178 section 4).
+static bool pick_lock_row(const Context& ctx) { return ctx.entries < 0 || (ctx.entries & (1 << 21)); }
+static int pick_percent(const Context& ctx) { return ctx.entries >= 0 && ctx.pickChance >= 0 ? (int)(std::floor(ctx.pickChance * 1000.0f) * 0.1f) : -1; }
 
 void character_menu(Hover& h, uint64_t id, const Context& ctx)
 {
@@ -738,6 +753,7 @@ void character_menu(Hover& h, uint64_t id, const Context& ctx)
 	const auto ch = sim.decoder().chars.find(id);
 	const bool known = ch != sim.decoder().chars.end();
 	const bool down = known && (ch->second.cur.flags & (simlink::kKO | simlink::kDead));
+	const bool incapacitated = incap(sim, id);
 	h.menuTitle = char_name(id, ctx);
 	const auto order = [co = ctx.charOrder, id](int action) { return [co, id, action] { return co && co(id, action, false); }; };
 	const auto bodyguard = [&] { menu_row(h, "menu_bodyguard", "Bodyguard", "bodyguard", id, [cj = ctx.charJob, id] { return cj && cj(45, id); }); };
@@ -754,11 +770,11 @@ void character_menu(Hover& h, uint64_t id, const Context& ctx)
 			if (ctx.entries < 0 || (ctx.entries & 1)) { menu_row(h, "menu_talk", "Talk", "talk", id, order(6)); }
 			bodyguard();
 		}
-		menu_row(h, "menu_attack", "Attack", "attack", id, order(kAttack));
+		if (!incapacitated) { menu_row(h, "menu_attack", "Attack", "attack", id, order(kAttack)); }
 		// Stealth KO stays offered for every living, standing target while a selected character sneaks (user 2026-11-11)
-		if (!down && sneak_actor(sim)) { menu_row(h, "menu_stealth_ko", "Stealth KO", "stealth ko", id, order(14)); }
+		if (!incapacitated && sneak_actor(sim)) { menu_row(h, "menu_stealth_ko", "Stealth KO", "stealth ko", id, order(14)); }
 	}
-	if (down) { menu_row(h, "menu_loot", "Loot", "loot", id, order(5)); }
+	if (incapacitated) { menu_row(h, "menu_loot", "Loot", "loot", id, order(5)); }
 	// first aid (needs a kit in the medic's inventory; the server answers otherwise): anyone down, and our own when hurt
 	if (down || (sim.isPlayer(id) && sim.health(id, ctx.chars) < 1.0f)) { menu_row(h, "menu_first_aid", "First aid", "first aid", id, order(10)); }
 	// carrying (order 60 action 8 lifts a KO'd / dead character, 13 puts the carried one down; the server picks the carrier for 13)
@@ -803,7 +819,7 @@ void thing_menu(Hover& h, uint64_t id, const Context& ctx)
 		if (t->state == simlink::Interactable::kLocked)
 		{
 			// a locked box: the pick (order 60 action 3, SIMLINK's kind 3 lock); "Take all" stays so the sim answers the loot itself
-			menu_row(h, "menu_lockpick", "Pick Lock", "lockpick", id, order(3));
+			if (pick_lock_row(ctx)) { menu_row(h, "menu_lockpick", "Pick Lock", "lockpick", id, order(3), pick_percent(ctx)); }
 			menu_row(h, "menu_take_all", "Take all", "take all", id, order(5));
 		}
 		else
@@ -822,7 +838,7 @@ void thing_menu(Hover& h, uint64_t id, const Context& ctx)
 		// from the door's state or owner, so an unanswered query (-1) offers neither (kenshi-3k8m)
 		if (ctx.entries >= 0 && (ctx.entries & (1u << simlink::SimLinkDecoder::kMenuLockBit))) { menu_row(h, "menu_lock", "Lock", "lock", id, order(simlink::SimLinkDecoder::kActionLockDoor)); }
 		if (ctx.entries >= 0 && (ctx.entries & (1u << simlink::SimLinkDecoder::kMenuUnlockBit))) { menu_row(h, "menu_unlock", "Unlock", "unlock", id, order(simlink::SimLinkDecoder::kActionUnlockDoor)); }
-		if (t->state == simlink::Interactable::kLocked) { menu_row(h, "menu_lockpick", "Pick Lock", "lockpick", id, order(3)); }
+		if (t->state == simlink::Interactable::kLocked && pick_lock_row(ctx)) { menu_row(h, "menu_lockpick", "Pick Lock", "lockpick", id, order(3), pick_percent(ctx)); }
 		if (shut) { menu_row(h, "menu_bash", "Bash", "bash", id, order(12)); }
 	}
 }

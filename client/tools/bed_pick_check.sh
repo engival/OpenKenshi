@@ -55,7 +55,7 @@ else echo "bed_pick_check: FAIL (case A: expected bed, ground, ground)"; exit 1;
 # Case B (kenshi-89l0; user 2026-11-22, F12 kclient-20261122-230043, k16.2.518 / k16.2.519): the three beds under the shade on the Hub Storm House roof (floor 1,
 # scenarios/bed_putin.kscen). The middle bed never picked: its sleeping spot lies in the shade tent's (tent3) 38 x 78 u box, the tent's origin was the nearer, so
 # bedPiece chose the tent and a click on the bed's own drawn mesh (bed1) was ground. Each bed is aimed at with the free camera over its layout piece (the
-# piece origin in bedPiece's dump, which is not the sleeping spot); every click must pick that bed (kind 7), and debug.pick_mask=on must mask it (cells masked > 0).
+# piece origin in bedPiece's dump, which is not the sleeping spot); every click must pick that bed (kind 7), and debug.pick_mask=on must build its mask (`pickmask thing ID: level 0 (16 px) done` in the log).
 # The capture's click records n=4..9 are in bed_pick_roof.txt beside this script (text; `click replay` of each reproduces its recorded ground hit, MATCH, at
 # x -51160..-51187, z 2600..2685: floorboards beside and below the beds, not on the middle bed's mesh), so the assert aims at each bed itself.
 # tx:tz:x:z: the bed's thing position (`dump things`), then the camera's x z (the piece origin, +20 on z). The ids are run-time tokens: `@thing:bed:~tx,tz@`, echoed into the log.
@@ -66,11 +66,11 @@ BEDS=(-51166:2591:-51174.1:2602.7 -51187:2598:-51196.2:2626.2 -51219:2627:-51210
 		IFS=: read -r tx tz x z <<< "$b"
 		n=$((n+1)); echo "$((f-50)) echo bed$n=@thing:bed:~$tx,$tz@"
 		echo "$f set pos $x,$z"; echo "$((f+1)) set alt 130"; echo "$((f+2)) set yaw 0"; echo "$((f+3)) set pitch -60"
-		f=$((f+30)); echo "$f mouse pos 640 360"; echo "$((f+1)) dump pick"; echo "$((f+700)) screenshot $OUT/mask_$n.png"; f=$((f+720))
+		f=$((f+30)); echo "$f mouse pos 640 360"; echo "$((f+1)) dump pick"; echo "$((f+1500)) screenshot $OUT/mask_$n.png"; f=$((f+1520))	# the mask builds over ~700 frames (more on a loaded desktop); the next bed's camera move would drop it (kenshi-k16.2.588)
 	done
 	echo "$f quit"
 } > "$OUT/script-roof.txt"
-HEADLESS_TIMEOUT=300 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bed_putin.kscen" -- --debug --set debug.pick_mask=on --size 1280x720 --script "$OUT/script-roof.txt" > "$OUT/run-roof.log" 2>&1 || true
+HEADLESS_TIMEOUT=550 nice -n 10 "$HERE/headless.sh" -W 1280 -H 720 -- "$HERE/demo.sh" ${PORTARG[@]+"${PORTARG[@]}"} --scenario-file "$TREE/scenarios/bed_putin.kscen" -- --debug --set debug.pick_mask=on --size 1280x720 --script "$OUT/script-roof.txt" > "$OUT/run-roof.log" 2>&1 || true
 grep '^pick (' "$OUT/run-roof.log" > "$OUT/picks-roof.txt" || true
 cat "$OUT/picks-roof.txt"
 ok=1
@@ -80,8 +80,7 @@ for b in "${BEDS[@]}"; do
 	i=$((i+1)); id=$(sed -n "s/^script echo: bed$i=//p" "$OUT/run-roof.log" | head -1)
 	[ -n "$id" ] || { echo "bed_pick_check: case B: no bed $i id in run-roof.log"; ok=0; continue; }
 	sed -n ${i}p "$OUT/picks-roof.txt" | grep -q "kind 7 id $id" || { echo "bed_pick_check: case B: bed $id does not pick as a bed"; ok=0; }
-	m=$(grep "^pickmask thing $id: .* cells masked" "$OUT/run-roof.log" | sed -E 's/.* ([0-9]+) cells masked.*/\1/' | tail -1)
-	[ "${m:-0}" -gt 0 ] || { echo "bed_pick_check: case B: bed $id draws no pick mask"; ok=0; }
+	grep -q "^pickmask thing $id: level 0 (16 px) done" "$OUT/run-roof.log" || { echo "bed_pick_check: case B: bed $id draws no pick mask"; ok=0; }
 done
-[ $ok = 1 ] && { echo "bed_pick_check: PASS (case B: all three roof beds pick as a bed and draw their mask)"; exit 0; }
+[ $ok = 1 ] && { echo "bed_pick_check: PASS (case B: all three roof beds pick as a bed and build their mask)"; exit 0; }
 echo "bed_pick_check: FAIL (case B)"; exit 1

@@ -2,11 +2,11 @@ hints: bed "Bed": 2 actions
   Right click  sleep  "Sleep in Bed"
   Shift+Right click  sleep_queue  "Sleep in Bed (queued after the current orders)"
 click hint: lift
-sim click: character @Sleeper@ lift (8): sent
+sim click: character @char:Sleeper@ lift (8): sent
 hints: bed "Bed": 2 actions
   Right click  put_in_bed  "Put in Bed"
   Shift+Right click  put_in_bed_queue  "Put in Bed (queued after the current orders)"
 click hint: put_in_bed
-sim click: put in bed @thing:bed@: sent
+sim click: put in bed @thing:bed:~-50619,-1249@: sent
 click hint: put_in_bed_queue
-sim click: put in bed @thing:bed@ (queued): sent
+sim click: put in bed @thing:bed:~-50619,-1249@ (queued): sent

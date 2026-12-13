@@ -1,7 +1,8 @@
 # The 15 s test cap, part 1 (kenshi-k16.15.55; docs/INTENT.md, docs/RUNBOOK.md "Test cap"). Included right after enable_testing():
 # redefines add_test(NAME ... COMMAND ...) so every later test runs under tools/test_cpu_wrap.py, which appends the test's CPU seconds
 # (user+sys of its process tree) to ${KSIM_TEST_CPU_LOG}. (TEST_LAUNCHER does not do this: CMake reads it from targets only, and several
-# tests run `cmake -P` scripts.) Part 2, the check test, is at the end of CMakeLists.txt. Without Python or on Windows: plain add_test.
+# tests run `cmake -P` scripts. For the same reason it never reached these wrapped tests: the wrapper puts tests/yield_to_worker.sh
+# in the command itself, kenshi-k16.15.165.) Part 2, the check test, is at the end of CMakeLists.txt. Without Python or on Windows: plain add_test.
 find_package(Python3 COMPONENTS Interpreter)
 set(KSIM_TEST_CPU_LOG ${CMAKE_BINARY_DIR}/test_cpu.tsv)
 if(Python3_Interpreter_FOUND AND NOT WIN32)
@@ -21,6 +22,9 @@ function(add_test)
 		set(a "${ARGV${i}}")
 		if(wrap_next)
 			list(APPEND out ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/../tools/test_cpu_wrap.py ${ARGV1} ${KSIM_TEST_CPU_LOG})
+			if(KSIM_DEV_PATHS)	# dev checkouts: the memory launcher runs between the wrapper and the test (it execs the test, so CPU is the test's)
+				list(APPEND out ${CMAKE_SOURCE_DIR}/tests/yield_to_worker.sh)
+			endif()
 			if(TARGET "${a}")
 				set(a "$<TARGET_FILE:${a}>")
 			endif()
