@@ -22,12 +22,14 @@ pick_server "$tree" "$build/cpp/OpenKenshi-server"	# 'server: shared PATH' / 'se
 server=$SERVER
 nav_zones_args hub5	# the cases stay at the Hub (kenshi-4mmy4): a dev server holds 25 zones resident and starts in seconds
 fail=0
+HUB_ZONES=18,30,22,36	# hub5 (18..22 x 30..34) plus the zone row 35..36 (the Squin tower is zone 18,35). other_building (z 3561) and tower_spiral (z 4841) are inside hub5 already: their move_to REJECTED no_route (kenshi-k16.2.584 round 2) is not the zone set
 
 # --- harness -------------------------------------------------------------------------------------------------------------------------------
 # start a scenario's server and run $d/script.txt against it; server.log and client.log land in $d
 run_live()
 {
 	local d=$1 scen=${2:-order_sounds} pid i port nz=("${NAVZ[@]+"${NAVZ[@]}"}")
+	[ -n "${ZONES:-}" ] && [ "${#nz[@]}" -gt 0 ] && nz=(--nav-zones "$ZONES")	# a case that walks past hub5 names the zone box it needs (kenshi-k16.2.584: other_building, tower_spiral, the Squin tower)
 	[ "$scen" = roof_guard ] && nz=()	# roof_guard stands at (68394,-71032), far from the Hub: its Wanderer needs the whole world
 	start_server_on_free_port "$d/server.log" "$server" ${SRV_ARGS[@]+"${SRV_ARGS[@]}"} ${nz[@]+"${nz[@]}"} --listen 127.0.0.1:@PORT@ --scenario-file "$tree/scenarios/$scen.kscen" --debug-view	# a fresh port per start (kenshi-k16.2.358)
 	pid=$SERVER_PID; port=$SERVER_PORT
@@ -445,7 +447,7 @@ run_other_building()
 		dumps 1080 2800 60 "$id"
 		echo "2860 quit"
 	} > "$d/script.txt"
-	run_live "$d" journey_walk
+	ZONES=$HUB_ZONES run_live "$d" journey_walk
 	a=$(grep -o "floortrace .* building [0-9]* floor" "$d/client.log" | grep -v ' building 0 ' | head -1 | grep -o 'building [0-9]*')
 	b=$(grep -o "floortrace .* building [0-9]* floor" "$d/client.log" | tail -1 | grep -o 'building [0-9]*')
 	if [ -z "$a" ] || [ -z "$b" ] || [ "$a" = "$b" ] || [ "$b" = "building 0" ]; then echo "FAIL other_building: the fixture is not the case (want the wire in one building, then another): first '$a', last '$b'"; fail=1; return; fi
@@ -470,11 +472,9 @@ run_stairs_stop_click()
 	run_live "$d"
 	finish stairs_stop_click "$d" '^3 0 1 0$' '*shown 0/1*(following)*level 0'	# base: 3 0 1 0 1 (the flicker; findings/kenshi-k16.2.236.8.4.3/before)
 }
-# stairs_rungs (kenshi-k16.2.538; the user's rungs, 2026-11-30): the lead is walked rung by rung with the RTS camera centred on it (the free camera of a played
-# session, Z), a stand and a dump on each landing. The Storm House flight: rung n is the tread n - 1 rises below the top tread, x = -50543 - 4.45 (n - 1), y = 1140.2 - 3.9 (n - 1),
-# z -1276 (the flight runs along -x downward; the footprint z -1284 .. -1268). The lines: "L <rung> shown S" is the view at the rung's stand; every landing's `dump floor` and the
-# per-change latch lines are in client.log. Expected 3 0 1 0 1: 0 on rungs 6 and 5, 1 from rung 4 on (the up hotspot, disabled on the way up and over the deck), 1 on the deck 18 u
-# clear, then the walk back down passes the lip's dead band and flips to 0 on rung 1, and the walk up again shows 1 at the lip. kfloor_test asserts each rung alone.
+# stairs_rungs: the lead is walked rung by rung (the user's rung positions of kenshi-k16.2.538, kept as stand points) up the flight, over the deck and back down and up
+# again, with the RTS camera centred on it. The rule is the navmesh label + the hotspot direction rule (kenshi-k16.2.584, floorfollow.hpp): the walk up shows 1 from the
+# hotspot's first polygon (the 70 % line), the deck shows 1, the walk back down shows 0 on entering the hotspot from the landing, the walk up again 1. Expected 3 0 1 0 1.
 run_stairs_rungs()
 {
 	local d=$out/stairs_rungs id f=700 n
@@ -492,10 +492,27 @@ run_stairs_rungs()
 	} > "$d/script.txt"
 	run_live "$d"
 	grep -E "^floor: (view|latch)" "$d/client.log" | awk '/view/ || NR % 8 == 0' | head -60	# the flips with the latch's feet beside them
-	# up on rung 4 (feet 52.7), disabled on the way up and over the deck, down on rung 1 past the dead band (67.66) on the walk back from the deck, up again at the lip
 	finish stairs_rungs "$d" '^3 0 1 0 1$' '*(following)*'
 }
-for c in stairs_rungs stairs_walk stairs_shots stairs_down stairs_click stairs_stop_click deck_click deck_edge stop_midflight_up stop_midflight_down reverse_midflight step_ends_follow step_up_ends_follow two_subjects follow_lost start_indoors other_building; do
+# camera_midflight (kenshi-k16.2.584): the lead stands on the hotspot mid-flight going up (shown 1), the camera moves to Beep outside (0), then back to the lead: the
+# state is reset by the subject change, so the first hotspot polygon the model sees shows its label (1). 3 0 1 0 1, one change per switch.
+run_camera_midflight()
+{
+	local d=$out/camera_midflight wid bid
+	wid=@char:Wanderer@; bid=@char:Beep@; mkdir -p "$d"
+	{
+		open; echo "700 move -50553 1131 -1275"
+		dumps 760 1200 60 "$wid"
+		echo "1260 follow char Beep"
+		dumps 1320 1500 60 "$bid"
+		echo "1560 follow char Wanderer"
+		dumps 1620 1800 60 "$wid"
+		echo "1860 quit"
+	} > "$d/script.txt"
+	run_live "$d"
+	finish camera_midflight "$d" '^3 0 1 0 1$' '*(following)*level 1'
+}
+for c in stairs_rungs stairs_walk stairs_shots stairs_down stairs_click stairs_stop_click deck_click deck_edge stop_midflight_up stop_midflight_down reverse_midflight step_ends_follow step_up_ends_follow two_subjects camera_midflight follow_lost start_indoors other_building; do
 	if want_case "$c"; then run_$c; fi
 done
 
@@ -554,15 +571,18 @@ run_roof_open_ground()
 		echo "20 set pos 68394,-71032"
 		echo "21 set alt 1300"
 		echo "22 set pitch -60"
+		# The Wanderer walks to open ground over the Longhouse 27290's real floor 1 (the navmesh's lowest floor-1 polygon, y 1240.1; kenshi-k16.2.584 round 3):
+		# the fixture needs the feet above the cut plane yet outdoors (68320,-71032: terrain 1242.5, 2 u over the plane, outside the walls).
 		echo "300 key COMMA down"
 		echo "301 key COMMA up"
 		echo "304 key COMMA down"
 		echo "305 key COMMA up"
-		echo "310 dump chars"
-		echo "311 echo leadid=$lead"
-		echo "320 dump cut id=$lead"
-		echo "330 dump floor"
-		echo "340 quit"
+		echo "320 move 68320 -71032"	# a move before the COMMA steps is a bad script command (no lead yet)
+		echo "710 dump chars"
+		echo "711 echo leadid=$lead"
+		echo "720 dump cut id=$lead"
+		echo "730 dump floor"
+		echo "740 quit"
 	} > "$d/script.txt"
 	run_live "$d" roof_guard
 	local actual feet cut
@@ -575,6 +595,52 @@ run_roof_open_ground()
 	elif [[ "$feet" == *"hidden 0" ]]; then echo "PASS $name"
 	else echo "FAIL $name: the character on open ground beside a low building is hidden: $feet"; fail=1; fi
 }
+# stairs_trace (kenshi-k16.2.584; the navmesh's hotspot rule on three staircases): FOOT, MID (a hotspot polygon) and LANDING, from kfloor_tiles --regions. The lead climbs to the landing,
+# comes down to the foot, climbs onto the hotspot and turns back, climbs to the landing, comes down onto the hotspot from the landing and turns back up. The shown levels must be
+# 3 0 1 0 1 0 1 0 1: one change per crossing and no flap (a climb from below shows the upper floor from the hotspot, a descent from the landing shows the lower floor).
+# stairs_trace NAME SCENARIO ZONES T0 "FOOT" "MID" "LANDING" [PRE: script lines before the first climb]
+run_stairs_trace()
+{
+	local name=$1 scen=$2 zones=$3 t=$4 foot=$5 mid=$6 land=$7 pre=${8:-} known=${9:-} d=$out/$1 lead
+	want_case "$name" || return 0
+	lead=@char:Wanderer@; mkdir -p "$d"
+	{
+		echo "10 set animate 1"; echo "100 key 1 down"; echo "101 key 1 up"; echo "110 key Z down"; echo "112 key Z up"
+		[ -z "$pre" ] || echo "$pre"
+		echo "$t move $land"; echo "$((t + 550)) move $foot"; echo "$((t + 1100)) move $mid"; echo "$((t + 1350)) move $foot"
+		echo "$((t + 1700)) move $land"; echo "$((t + 2250)) move $mid"; echo "$((t + 2400)) move $land"
+		dumps $((t + 40)) $((t + 3000)) 40 "$lead"
+		echo "$((t + 3060)) quit"
+	} > "$d/script.txt"
+	ZONES=$zones run_live "$d" "$scen"
+	finish "$name" "$d" '^3 0 1 0 1 0 1 0 1$' '*(following)*level 1' "${known:-}"
+	echo "  $name nav trace: $(grep -c '^floor: nav' "$d/client.log") polygon-state changes, $(grep -c '^floor: view' "$d/client.log") shown-floor changes"
+}
+run_hub_bar_trace() { run_stairs_trace hub_bar_trace storm_stairs "$HUB_ZONES" 150 "-51150 1601 2601" "-51127 1630 2624" "-51172 1646 2651" ""; }
+run_squin_trace() { run_stairs_trace squin_trace squin_tower 17,34,19,36 150 "-61473 437 16379" "-61478 443 16320" "-61560 458 16289"; }
+run_storm_trace() { run_stairs_trace storm_trace order_sounds "$HUB_ZONES" 700 "-50597 1096 -1283" "-50553 1131 -1282" "-50534 1139 -1282" "125 move -50616 -1130
+400 move -50616 -1200"; }
+for c in hub_bar_trace squin_trace storm_trace; do if want_case "$c"; then run_${c/_trace/}_trace; fi; done
+# navfloor_shots (kenshi-k16.2.584 round 2): a building with no interior slab takes its floor heights from the navmesh labels (WorldBuildings::fillNavFloors). The lead at the foot (floor 0),
+# then on the landing (floor 1): one shot each, and the `navfloor:` log lines say which buildings took a navmesh height.
+run_navfloor_shots()
+{
+	local name=$1 scen=$2 zones=$3 land=$4 d=$out/$1
+	want_case "$name" || return 0
+	mkdir -p "$d"
+	{
+		echo "10 set animate 1"; echo "100 key 1 down"; echo "101 key 1 up"; echo "110 key Z down"; echo "112 key Z up"
+		# no camera set here: any `set pos/alt/pitch` ends the Z follow, and with it the floor follow (the view stays 0); the Z camera frames the building from outside
+		echo "400 screenshot $d/floor0.png"
+		echo "420 move $land"
+		echo "1300 screenshot $d/floor1.png"
+		echo "1320 dump floor"; echo "1340 quit"
+	} > "$d/script.txt"
+	ZONES=$zones run_live "$d" "$scen"
+	echo "$name: $(grep -c '^kclient: navfloor:.*starts at' "$d/client.log") floors took the navmesh height, $(grep -c '^kclient: navfloor:.*no cut' "$d/client.log") with no polygons: $(grep -m3 '^kclient: navfloor' "$d/client.log" | tr '\n' '|')"
+}
+if want_case hub_bar_shots; then run_navfloor_shots hub_bar_shots storm_stairs "$HUB_ZONES" "-51172 1646 2651"; fi
+if want_case squin_shots; then run_navfloor_shots squin_shots squin_tower 17,34,19,36 "-61560 458 16289"; fi
 # --- tower_spiral: the Hub Watchtower's spiral stair, up to floor 3 and back (kenshi-0ahkq; fix D kenshi-k16.2.547, sim fix E kenshi-k16.6.877 / kenshi-sn8ia) ----------
 # watchtower_spiral: the Wanderer on the Watchtower's ground floor (4104-D-TwoStorey.mod at -51773, 4841; floors 0/1/2/3 at y 1778 / 1902 / 1963 / 2064). Moves carry their height
 # (move X Y Z, Positions rule 6); the sim routes them up the stair. Two assertions: (1) the WIRE floor (`dump cut`, "wire floor N") runs 0 1 2 3 2 1 0 (sn8ia: it stuck at 1 before
@@ -600,7 +666,7 @@ run_tower_spiral()
 		echo "4650 dump chars"
 		echo "4660 quit"
 	} > "$d/script.txt"
-	run_live "$d" watchtower_spiral
+	ZONES=$HUB_ZONES run_live "$d" watchtower_spiral
 	wire=$(grep -o "wire floor [0-9] over the shown" "$d/client.log" | awk '{print $3}' | uniq | tr '\n' ' ' | sed 's/ $//')
 	want='0 1 2 3 2 1 0'
 	if [ "$wire" = "$want" ]; then echo "PASS $name wire floors: $wire"

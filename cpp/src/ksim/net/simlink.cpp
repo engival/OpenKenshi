@@ -1158,10 +1158,12 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 				if (ctx_.log && nav != nullptr)
 				{
 					const state::Fighter& fighter = *arena->find(id);
-					char line[480];
-					std::snprintf(line, sizeof(line), "move_no_route id=%llu seq=%u from=(%.1f %.1f %.1f) click=(%.1f %s %.1f) radius=%.1f why=%s check=\"%s\"",
+					char line[900];
+					std::snprintf(line, sizeof(line), "move_no_route id=%llu seq=%u from=(%.1f %.1f %.1f) click=(%.1f %s %.1f) radius=%.1f why=%s check=\"%s\" plainFailed=%d outOfNodes=%d %s",
 						static_cast<unsigned long long>(id), seq, fighter.x, fighter.y, fighter.z, goalX, yValid ? std::to_string(y).c_str() : "-", goalZ,
-						arena->data().pathRadius(fighter), std::string(state::aiReasonName(route.failure)).c_str(), std::string(route.check.empty() ? std::string_view("none named") : route.check).c_str());
+						arena->data().pathRadius(fighter), std::string(state::aiReasonName(route.failure)).c_str(), std::string(route.check.empty() ? std::string_view("none named") : route.check).c_str(),
+						route.plainFailed ? 1 : 0, route.outOfNodes ? 1 : 0,
+						nav->refusalDetail({fighter.x, fighter.y, fighter.z}, goalX, goalZ, yValid ? std::optional<double>(y) : std::nullopt, arena->data().body(fighter).radius).c_str());
 					ctx_.log(line);
 				}
 				reject = "no_route";

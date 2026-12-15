@@ -757,7 +757,11 @@ bool WorldBuildings::instanceRay(uint32_t index, const double origin[3], const d
 
 const WorldBuildings::BInfo* WorldBuildings::infoFor(uint32_t bi)
 {
-	if (const auto it = binfo_.find(bi); it != binfo_.end()) { return &it->second; }
+	if (const auto it = binfo_.find(bi); it != binfo_.end())
+	{
+		if (!it->second.navTried && nav && it->second.hasBounds) { fillNavFloors(bi, it->second); }
+		return &it->second;
+	}
 	const BuildingInstance& b = data_.instances[bi];
 	float maskMn[3] = { 1e30f, 1e30f, 1e30f }, maskMx[3] = { -1e30f, -1e30f, -1e30f }, groundMn[3] = { 1e30f, 1e30f, 1e30f }, groundMx[3] = { -1e30f, -1e30f, -1e30f };
 	float interiorLow[4] = { 1e30f, 1e30f, 1e30f, 1e30f };	// lowest point of the interior parts of each floor
@@ -806,13 +810,51 @@ const WorldBuildings::BInfo* WorldBuildings::infoFor(uint32_t bi)
 		info.mn[a] = mask ? maskMn[a] : groundMn[a];
 		info.mx[a] = mask ? maskMx[a] : groundMx[a];
 	}
-	// A floor starts at its interior slab. Most buildings have none (the interior mesh holds every storey with `building floor` 0, the shell parts of a floor start
-	// at the ground), so the interior's height is split evenly between the floors instead.
+	// A floor starts at its interior slab. Most buildings have none (the interior mesh holds every storey with `building floor` 0): that floor has no slab height
+	// (1e30), and the navmesh's floor label answers instead (kenshi-k16.2.584 retired the even split of the interior's height, world/retired/).
 	for (int f = 1; f <= b.maxFloor && f < 4; f++)
 	{
-		info.floorY[f] = interiorLow[f] < 1e29f ? interiorLow[f] : info.hasBounds ? info.mn[1] + (info.mx[1] - info.mn[1]) * f / (b.maxFloor + 1) : 1e30f;
+		info.floorY[f] = interiorLow[f] < 1e29f ? interiorLow[f] : 1e30f;
 	}
 	return &binfo_.emplace(bi, info).first->second;
+}
+
+void WorldBuildings::fillNavFloors(uint32_t bi, BInfo& info)
+{
+	const BuildingInstance& b = data_.instances[bi];
+	const int top = std::min<int>(b.maxFloor, 3);
+	bool missing = false;
+	for (int f = 1; f <= top; f++) { missing = missing || info.floorY[f] > 1e29f; }
+	if (!missing) { info.navTried = true; return; }
+	const double sc = b.scale * std::max({ b.stretch[0], b.stretch[1], b.stretch[2] });
+	const double r = std::hypot(std::max(std::abs(info.outerMn[0]), std::abs(info.outerMx[0])), std::max(std::abs(info.outerMn[2]), std::abs(info.outerMx[2]))) * sc;
+	float minY[4];
+	const auto inside = [&](double x, double z)
+	{
+		const double w[3] = { x, b.y, z };
+		double l[3];
+		toLocal(b, w, l);
+		return l[0] >= info.outerMn[0] && l[0] <= info.outerMx[0] && l[2] >= info.outerMn[2] && l[2] <= info.outerMx[2];
+	};
+	if (nav->floorHeights(inside, b.x - r, b.z - r, b.x + r, b.z + r, minY) != ClientNav::Reach::kYes) { return; }	// tiles not streamed: ask again
+	info.navTried = true;
+	bool took = false;
+	for (int f = 1; f <= top; f++)
+	{
+		if (info.floorY[f] <= 1e29f) { continue; }
+		if (minY[f] > 1e29f)
+		{
+			fprintf(stderr, "kclient: navfloor: %s (instance %u): no navmesh polygon labelled floor %d inside its box, no cut for that floor\n", data_.names[b.nameId].c_str(), bi, f);
+			continue;
+		}
+		const double w[3] = { b.x, (double)minY[f], b.z };
+		double l[3];
+		toLocal(b, w, l);
+		info.floorY[f] = (float)l[1];
+		took = true;
+		fprintf(stderr, "kclient: navfloor: %s (instance %u): floor %d starts at local y %.2f (navmesh world y %.2f, no slab)\n", data_.names[b.nameId].c_str(), bi, f, l[1], (double)minY[f]);
+	}
+	if (took) { navFloorBuildings_++; }
 }
 
 std::string WorldBuildings::recordOf(uint64_t key) const
@@ -1139,7 +1181,7 @@ bool WorldBuildings::lightVolumes(const double cam[3], double radius, size_t max
 		{
 			const int s = shownOf(bi);
 			const BInfo* info = s < std::min<int>(b.maxFloor, 3) ? infoFor(bi) : nullptr;
-			if (info && info->hasBounds) { v.cutY = info->floorY[s + 1] - 4; }
+			if (info && info->hasBounds && info->floorY[s + 1] < 1e29f) { v.cutY = info->floorY[s + 1] - 4; }
 		}
 		out.push_back(std::move(v));
 		if (out.size() >= max) { break; }

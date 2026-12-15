@@ -20,6 +20,7 @@
 #include "world/meshclip.hpp"
 #include "assets/dds.hpp"
 #include "world/floorfollow.hpp"
+#include "world/clientnav.hpp"
 #include "render/drawstats.hpp"
 #include "render/detail.hpp"
 #include "assets/materials.hpp"
@@ -325,7 +326,14 @@ public:
 	int subjectFloor = 0;		// the wire's floor
 	int subjectRoof = -1;		// roofBuilding(sim position, wire key) with the indoors bit clear: the building whose roof deck it stands on, -1 none
 	bool hasSubjectPos = false;	// the subject's sim position this frame
+	// The navmesh's floor label under the subject's sim position (ClientNav::floorAt, set per frame by logicframe; kenshi-k16.2.584): subjectNav false = no polygon
+	// near or the tile not streamed (the model falls back to the wire's floor).
+	bool subjectNav = false;
+	int subjectNavFloor = -1;	// the polygon's floor label, -1 outdoors
+	bool subjectNavHot = false;	// the polygon is a stair-top hotspot
+	const ClientNav* nav = nullptr;	// the client's navmesh: the floor label for a point or a click (floorAt, floorOfInstance); null: the slab table only
 	double subjectPos[3] = {};
+	double simSeconds = 0;	// the sim's render tick in seconds (SimView::tick / kTickRate), set beside subjectPos: the floor model's stop rule clock; 0 = unknown
 	bool following = false;	// the camera follows a character: the auto floor follows `lead` (camera_rts.md 6); not following, the level is the player's alone
 	float xray[4] = {};	// the occluder cone, set per frame: the focus character relative to the camera, the cone's widest radius (0: off)
 	// The cone's exemption (kenshi-k16.2.405.1): the building the camera is in or that is cut open (sliced) never fades: its foundation, furniture and floor
@@ -402,7 +410,7 @@ public:
 	// The camera subject's floor from the model (ff::FloorFollow::autoFloor), -1 when it is not followed or `id` is not the subject: char_cut_hidden asks it
 	// for the subject instead of the wire's floor (kenshi-k16.2.236.15), so a followed lead is hidden only by a manual step above its floor.
 	int modelFloor(uint64_t id) const { return view_.subject() == id ? view_.autoFloor() : -1; }
-	const ff::FloorFollow::LatchInfo& latchInfo() const { return view_.latchInfo(); }	// the stair latch's state for the F12 sidecar (k16.2.236.8.4.3)
+	const ff::FloorFollow::Info& navInfo() const { return view_.info(); }	// the model's last navmesh reading and decision, for the F12 sidecar's floor line
 	int focus() const { return focus_; }	// the building named in floorStatus, -1 = none
 	// R = +1, F = -1. Always live (k16.2.24.1 / h2v.24: the original keeps the selector available at all times): with a sliced or peeked building it
 	// steps from the level clamped to that building's top, else the global level 0..3 alone; either way the level is what an order's click ray cuts at
@@ -766,7 +774,8 @@ private:
 		bool hasBounds = false;
 		float mn[3] = {}, mx[3] = {};
 		float outerMn[3] = { 1e30f, 1e30f, 1e30f }, outerMx[3] = { -1e30f, -1e30f, -1e30f };	// every loaded part's bounds (walls and slabs reach past the mask)
-		float floorY[4] = { -1e30f, 1e30f, 1e30f, 1e30f };
+		float floorY[4] = { -1e30f, 1e30f, 1e30f, 1e30f };	// a floor with no interior slab takes the navmesh's height for its label (fillNavFloors), once its tiles are held
+		bool navTried = false;	// fillNavFloors has run to an answer (tiles held) for this building
 		float foundY = -1e30f;	// the solid zone's top (the parts' foundY): drawn opaque while the building is ghosted (kenshi-k16.2.412.3: the click ray hits it)
 	};
 	struct Job
@@ -852,11 +861,14 @@ private:
 	std::vector<std::pair<bool, int>> uploading_;	// (isMesh, id): Uploading, or Ready from a frame-lane create whose texture may still fail
 	void evict();
 	const BInfo* infoFor(uint32_t building);
+	// A floor with no slab: its height is the lowest walk height of the non-hotspot polygons labelled with it inside the building's box (ClientNav::floorHeights), cached in
+	// BInfo::floorY once the tiles are held (kenshi-k16.2.584 round 2). No such polygons: that floor has no cut, one log line names the building.
+	void fillNavFloors(uint32_t building, BInfo& info);
+public:
+	int navFloorBuildings() const { return navFloorBuildings_; }	// buildings that took a floor height from the navmesh (the trace's count)
+private:
+	int navFloorBuildings_ = 0;
 	int floorableOf(uint64_t key) const;
-	// The building's staircases' flights (ff::Flight), built once from their meshes; null until every staircase mesh is loaded (retry next frame), empty
-	// when the building has no `is stairs` part.
-	const std::vector<ff::Flight>* stairHots(uint32_t building);
-	static bool stairTopStep(const MeshEntry& m, const float offset[3], ff::Flight& flight, const std::vector<std::pair<const MeshEntry*, std::array<float, 3>>>& mates);	// measure one staircase's flight from its mesh
 	void updateFocus();
 	void logDrawn();	// one 'drawn:' line per change of the state the building pass draws (kenshi-sq6zz): the cuts' levels, the subject's indoors / roof / outside
 	int shownOf(uint32_t building) const;
@@ -906,7 +918,6 @@ private:
 	std::vector<float> fitGround_, fitRel_;
 	std::vector<uint32_t> needed_;
 	std::unordered_map<uint32_t, BInfo> binfo_;	// by building instance, once all its meshes are loaded
-	std::unordered_map<uint32_t, std::vector<ff::Flight>> stairs_;	// by building instance, once its staircases' meshes are loaded
 	std::unordered_map<uint32_t, float> construction_;	// by building instance: progress < 1
 	std::vector<int8_t> furnFloor_;			// per furniture instance: derived floor, -2 = not yet known
 	std::unordered_map<uint64_t, std::array<double, 3>> doorOffsets_;	// setDoors

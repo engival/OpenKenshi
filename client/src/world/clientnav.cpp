@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstdio>
 
+#include <DetourNavMesh.h>
+
 
 namespace
 {
@@ -125,6 +127,52 @@ ClientNav::Reach ClientNav::snap(const double at[3], double out[3], float halfXZ
 	knav::Point near;
 	if (!query_->nearestPoint(p, ext, near)) { return Reach::kNo; }
 	for (int k = 0; k < 3; k++) { out[k] = near[k]; }
+	return Reach::kYes;
+}
+
+ClientNav::Reach ClientNav::floorAt(const double at[3], int& floor, bool& hotspot) const
+{
+	if (!query_ || tileSize_ <= 0) { return Reach::kUnknown; }
+	const std::array<int32_t, 3> key = { (int32_t)std::floor((at[0] - origin_[0]) / tileSize_), (int32_t)std::floor((at[2] - origin_[1]) / tileSize_), 0 };
+	if (!held_.count(key)) { return Reach::kUnknown; }
+	const knav::Point p = { (float)at[0], (float)at[1], (float)at[2] };
+	const knav::Point ext = { kFloorXZ, kFloorY, kFloorXZ };
+	return query_->floorAt(p, ext, floor, hotspot) ? Reach::kYes : Reach::kNo;
+}
+
+ClientNav::Reach ClientNav::floorHeights(const std::function<bool(double, double)>& inside, double x0, double z0, double x1, double z1, float minY[4]) const
+{
+	if (!mesh_ || tileSize_ <= 0) { return Reach::kUnknown; }
+	for (int i = 0; i < 4; i++) { minY[i] = 1e30f; }
+	const int tx0 = (int)std::floor((x0 - origin_[0]) / tileSize_), tx1 = (int)std::floor((x1 - origin_[0]) / tileSize_);
+	const int tz0 = (int)std::floor((z0 - origin_[1]) / tileSize_), tz1 = (int)std::floor((z1 - origin_[1]) / tileSize_);
+	for (int tz = tz0; tz <= tz1; tz++)
+	{
+		for (int tx = tx0; tx <= tx1; tx++)
+		{
+			if (!held_.count({ tx, tz, 0 })) { return Reach::kUnknown; }
+			for (int layer = 0; layer < 4; layer++)
+			{
+				const dtMeshTile* t = mesh_->detour().getTileAt(tx, tz, layer);
+				if (!t || !t->header) { continue; }
+				for (int pi = 0; pi < t->header->polyCount; pi++)
+				{
+					const dtPoly& poly = t->polys[pi];
+					if (poly.getType() != DT_POLYTYPE_GROUND || poly.vertCount == 0) { continue; }
+					const int f = knav::floorOfFlags(poly.flags);
+					if (f < 0 || f > 3 || (poly.flags & knav::kStairTopFlag)) { continue; }
+					double cx = 0, cy = 0, cz = 0;
+					for (int v = 0; v < poly.vertCount; v++)
+					{
+						const float* vp = &t->verts[poly.verts[v] * 3];
+						cx += vp[0]; cy += vp[1]; cz += vp[2];
+					}
+					cx /= poly.vertCount; cy /= poly.vertCount; cz /= poly.vertCount;
+					if (inside(cx, cz)) { minY[f] = std::min(minY[f], (float)cy); }
+				}
+			}
+		}
+	}
 	return Reach::kYes;
 }
 

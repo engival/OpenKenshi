@@ -5,7 +5,6 @@
 #include "kworld/collision_area.hpp"
 
 #include <cstddef>
-#include <string>
 #include <vector>
 
 namespace knav
@@ -21,23 +20,17 @@ struct FloorLabelStats
 	std::size_t stairTops = 0; // faces tagged stairTop
 	std::size_t outdoorsOnPart = 0; // faces over a part but outside its building's interior-mask volume
 	std::size_t byFloor[6]{}; // faces by label: [0] outdoors, [1 + N] floor N
-};
-
-// a generated interior and the id of its building (AreaBuilding::id; empty: every building's parts, as for the world mesh)
-struct FloorMesh
-{
-	native::Mesh* mesh = nullptr;
-	std::string owner;
+	std::size_t partTrisCulled = 0; // part triangles cut by another building's interior space (the interior cull)
 };
 
 // The original's floor under every face (exe auto floor 140801630, part loader 14055f6e0; kinspect camera_rts.md section 6). First the faces
 // a stairs part's 70 % line crosses (the interiors' faces, the world mesh's tops) are cut at that line. Then each face takes, from a ray down from
 // 10 u over its centre, the highest building part with a floor it hits (WorldShape::floor, ::partIndex): a floor part gives its floor, a stairs part its
 // floor, or floor + 1 and stairTop over the 70 % line. No part, or a centre outside the part's building's interior-mask volume (its entrance
-// steps): outdoors, -1. The world mesh takes every building's parts; an interior only its own building's (the Hub's wall 20,33/66 reaches into
-// the Watchtower's first flight and labelled a long face of it floor 0 from its centre, kenshi-k16.7.651). The cut goes through mesh_edit (links
-// carried by name, no weld needed; door faces are never cut). Call it before the interiors' doorway corners are gathered for the lattice: a cut
-// can put a corner on a doorway edge.
-FloorLabelStats labelFloors(native::Mesh& world, const std::vector<FloorMesh>& interiors, const kworld::AreaGeometry& area);
+// steps): outdoors, -1. The parts first take the interior cull: what of one building lies inside another's interior space is cut away (the Hub's
+// wall 20,33/66 reaches into the Watchtower's first flight and labelled a long face of it floor 0, kenshi-k16.7.651). The cut goes through mesh_edit
+// (links carried by name, no weld needed; door faces are never cut). Call it before the interiors' doorway corners are gathered for the lattice:
+// a cut can put a corner on a doorway edge.
+FloorLabelStats labelFloors(native::Mesh& world, const std::vector<native::Mesh*>& interiors, const kworld::AreaGeometry& area);
 
 } // namespace knav

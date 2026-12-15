@@ -2,7 +2,7 @@
 // with its drawn mesh). Format: docs/formats/COLLISION_FORMAT.md; the reference reader is tools/ogre_mesh.py (MeshSerializer v1.41, v1.8,
 // v1.100: a chunk is u16 id, u32 length with its own 6 bytes; the header chunk has no length, only a line; a parent's length is not trusted,
 // children are walked by id).
-#include "kworld/collision.hpp"
+#include "kworld/collision_file.hpp"
 #include "kworld/error.hpp"
 
 #include <algorithm>

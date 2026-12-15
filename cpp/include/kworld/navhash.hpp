@@ -6,17 +6,12 @@
 // This is our own code written from those notes.
 
 #include "kworld/foliage.hpp"
+#include "kworld/hashmix.hpp" // comb, F
 
 #include <cstdint>
 #include <span>
 
 namespace kworld {
-
-// The mix the game folds with: state ^ (value + 0x9e3779b9 + (state << 6) + (state >> 2)), all 32 bits. Order matters.
-std::uint32_t comb(std::uint32_t state, std::uint32_t value);
-
-// A float's hash word: (uint)(int64)value ^ 0xdeadbeef (truncate toward zero), after values >= 2^32 subtract 2^32 first.
-std::uint32_t F(float value);
 
 // A building's own hash: x, z, then the four orientation words, then 1 when destroyed (section 2).
 // The orientation words come from the game's rotation scratch buffer; every shipped one truncates to 0 (section 7:

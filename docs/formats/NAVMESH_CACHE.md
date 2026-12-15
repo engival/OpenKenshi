@@ -533,7 +533,7 @@ decks sit at exact deck values, e.g. 1555.0, not at terrain height).
   exactly on the surface; the trap needs a y that is off by more than the gap to a neighbouring floor (the `knav_coarse`
   y-snap case), so the small box stays the rule.
 
-## Floor label (`knav/travel.hpp`, `zone_floors.cpp`, `mesh_edit.hpp`; recipe 176, cut by name 178, own parts 179, kenshi-ffmi.126, user 2026-12-12)
+## Floor label (`knav/travel.hpp`, `zone_floors.cpp`, `mesh_edit.hpp`; recipe 176, cut by name 178, interior cull 180, kenshi-ffmi.126, user 2026-12-12)
 
 Every polygon carries the original's floor under it, for the client's floor view (user 2026-12-12: "the original floor data is
 the better source of information").
@@ -559,10 +559,11 @@ the better source of information").
     - It runs before the interiors' doorway corners are gathered for the lattice: a cut can put a corner on a doorway edge.
   - **Label.** Each face takes the label from a ray down from 10 u over its centre: the highest part with a floor that the ray hits
     (`WorldShape::floor`, `::partIndex`; the shapes of one part go together, as one PhysX actor).
-    - The zone mesh takes every building's parts. A generated interior takes only its own building's parts, for the cut too (179).
-      The original's ray takes any part, but a face is one sample at its centre: the Hub's wall (20,33/66) reaches into the
-      Watchtower's first flight, and a long face there took the wall's floor 0 from where its centre lies, off the walked line
-      (kenshi-k16.7.651).
+    - The parts first take the interior cull (MADE_WALL.md "Interiors: nothing from outside exists inside a building"; recipe 180,
+      kenshi-ffmi.129): what of one building's part lies inside another building's interior space (`kworld::interiorMaskVolumes`,
+      the bake's one test) is cut away, every facing, for the cut too. A part keeps its box, so its 70 % line is the whole part's;
+      a part cut away whole is dropped. Without it the Hub's wall (20,33/66), which reaches into the Watchtower's first flight,
+      gave a long face there its floor 0 (kenshi-k16.7.651; 179 had filtered an interior to its own building's parts instead).
     - A floor part gives N.
     - A stairs part gives N, or N+1 with `stairTop` over its 70 % line.
     - No part, or a centre outside the interior-mask volume of the part's building, gives outdoors (the entrance steps).

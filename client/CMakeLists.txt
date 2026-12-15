@@ -573,10 +573,16 @@ if(KCLIENT_DEV_TOOLS)
 	target_include_directories(kdl_test PRIVATE src)
 	target_compile_options(kdl_test PRIVATE -Wall -Wextra)
 
-	# The floor view model's table-driven traces (floorfollow.hpp: the manual level, the auto floor, the stair latch): no GL, no data.
+	# The floor view model's table-driven traces (floorfollow.hpp: the navmesh label and the hotspot direction rule): no GL, no data.
 	add_executable(kfloor_test src/dev/tools/kfloor_test.cpp src/world/floorfollow.cpp)
 	target_include_directories(kfloor_test PRIVATE src)
 	target_compile_options(kfloor_test PRIVATE -Wall -Wextra)
+
+	# The navmesh floor label and the stair-top hotspot bits of a baked zone file (kenshi-k16.2.584): offline, no GL.
+	add_executable(kfloor_tiles src/dev/tools/kfloor_tiles.cpp)
+	target_include_directories(kfloor_tiles PRIVATE src)
+	target_link_libraries(kfloor_tiles PRIVATE knav RecastNavigation::Detour)
+	target_compile_options(kfloor_tiles PRIVATE -Wall -Wextra)
 
 
 	# The follow stream's parser (dev/followparse.cpp, docs/FOLLOW_STREAM.md) and the original's position store (dev/origstore.hpp): no game.

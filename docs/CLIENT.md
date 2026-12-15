@@ -198,35 +198,36 @@ The M1 free fly camera is a debug tool. All input reaches the sim as commands.
    the wheel and Home / End zoom the distance. The camera floats over the terrain (never below it).
    Roof / floor slicing (kinspect camera_rts.md 6, the original's; user 2026-11-04): any player character inside a
    building (selected or not) slices it; the camera plays no part. One universal visible floor (the floor diamond, R / F)
-   for every sliced building. **The floor view model** (`client/src/floorfollow.{hpp,cpp}`, `ff::FloorFollow`; the fable review kenshi-k16.2.236.9;
-   `WorldBuildings::updateFocus` builds one sample of the camera subject per frame and shows the level it returns): one rule, no event fires once
-   and is then trusted. While the camera follows a character (the V follow camera, or the RTS camera centred on one with F or a portrait double
-   click: the original's follow, k16.2.236.1) the shown level is the subject's *auto floor*, every frame (L3);
-   with the camera free it is the player's own level alone (h2v.24.6.2; the follow's end keeps the last shown level). There is no manual level while following: R / F / the diamond end the follow (L4/L5; `floor_step` in host/orders.cpp drops the centring, then `FloorFollow::step` sets the player's level), and in direct drive they are ignored (D2). The auto floor is resolved
-   every frame, in this order, from the subject's SIM position (never the drawn, interpolated one; its y is the standing ray's ground since kenshi-k16.2.344): (1) on a flight of stairs: the stair latch's floor, in the
-   flight's building whatever the wire says; (2) on a roof deck (the wire's indoors bit clear, `roofBuilding` names a building): that building's top
-   floor; (3) indoors on the wire: the wire's floor; (4) outdoors: 0. The wire's bits are the sample at the *render tick* the position is interpolated
-   at (`SimView::stateAt`), never the newest snapshot: the render clock runs a couple of ticks behind the sim and further behind after a stall, and the
-   newest floor let a floor the feet had not yet reached settle the stair latch's origin (the climb's 0/1/0/1 flap under load, kenshi-k16.2.236.17).
-   "On a flight" = the feet beside two adjacent full-width treads (the flight is the ordered tread list, `ff::Tread`) and within 1.5 rises (`kOnFlightRises`) of the height
-   interpolated between those two treads' centres, so a winding or spiral stair is followed around its bends (`kfloor_test` has a U-turn stair). **The stair hotspots** are the user's rules, rungs counted from the top, inclusive (user 2026-11-30, kenshi-k16.2.538, after the
-   old line-at-N-rises reading missed their click: "I'm on floor 0. I click on the 4th rung from the top. I expect 4,3,2,1 rungs to auto-flip me to floor 1. The
-   character that just moved into that hotspot is now latched to that hotspot, so the hotspot is disabled. I move out onto the roof a small distance. (a few
-   steps, clearing the stairwell), hotspot is reenabled. Now I'm on floor 1. The only visible stairs from this angle is 2 and 1. If I land on either of them, the floor should flip
-   back to 0. Hotspot is once again disabled."; and 14:08: "a VERY SMALL distance from the top is a non-activation, so just grazing by the top of the stairwell doesn't
-   cause a flip out"). Rung 1 is the top tread (the tread at `topY`; the deck's lip is about 0.8 rise above it), rung n the tread n - 1 rises (`Flight::rise`) below it,
-   its band half a rise either side. From the lower floor a landing on rung 4, 3, 2 or 1 (the feet above top - 3.5 rises, `kUpRungs`) flips to the upper; from the upper
-   floor a landing on rung 2 or 1 (the feet between top - 1.5 rises, `kDownRungs`, and the dead band) flips to the lower; the dead band is the lip, above top + 0.3 rise
-   (`kDeadRises`, about half a rise below the deck's edge): a path that grazes the stairwell's top flips nothing. Rung 5 from the lower floor and rung 3 from the upper floor are not
-   hotspots. `origin` is the floor the subject boarded from (first seen mid-flight: the wire floor); a landing is read at the boarding frame too. The
-   character that fired a hotspot is latched to it: **disabled for that character**, also after it left the flight, until its feet are `kClearTreads` (3) treads outside the
-   flight's footprint (on the roof deck or off the bottom) or a storey off the slope; a hotspot disabled still shows the floor under the feet at the flight's ends (the deck end above
-   the dead band: the upper; the foot tread, or `kClearTreads` rises back down from the up hotspot, which also re-arms it: the lower). The rules run for the
-   follow's subject alone, the V camera or the RTS camera centred on a character (the free camera of a played session). Events:
-   a change of subject resets the latch and its disabled hotspot; R / F / the diamond set the player's level and end the follow; a load
-   restores the player's level, and a followed restored subject shows its own floor. The old rules (the snap on engage, the auto threshold written once
-   per crossing, the stair hotspot and its quiet zone) are in `client/retired/floor_threshold_rules.cpp`, not compiled; `client/tests/floor_threshold/run.sh`
-   (live, per-frame hidden check) and `kfloor_test` (the model alone: every rung of the user's scenario, `client/src/dev/tools/kfloor_test.cpp`) assert on the shown sequence. The diamond shows the player's level and only
+   for every sliced building. **The floor view model** (`client/src/world/floorfollow.{hpp,cpp}`, `ff::FloorFollow`; kenshi-k16.2.584 / kenshi-ffmi.128, user 2026-12-12
+   "Floor label = the original game's floor data"; `WorldBuildings::updateFocus` builds one sample of the camera subject per frame and shows the level it returns):
+   one rule, no event fires once and is then trusted. While the camera follows a character (the V follow camera, or the RTS camera centred on one with F or a portrait double
+   click: the original's follow, k16.2.236.1) the shown level comes from the navmesh under its feet, every frame (L3);
+   with the camera free it is the player's own level alone (h2v.24.6.2; the follow's end keeps the last shown level). There is no manual level while following: R / F / the diamond end the follow (L4/L5; `floor_step` in host/orders.cpp drops the centring, then `FloorFollow::step` sets the player's level), and in direct drive they are ignored (D2).
+   **The floor label.** Every navmesh polygon carries the original's floor under it (NAVMESH_CACHE.md "Floor label": flag bits 12..14 = floor + 1, 0 outdoors; 0x800 = stair-top hotspot).
+   `ClientNav::floorAt(sim position)` reads both for the polygon nearest the subject's SIM feet (never the drawn, interpolated position; within 3 u in xz and 6 u in y;
+   `SimView::simPos`, its y the standing ray's ground). Shown level = the label; label -1 (outdoors) is the outdoors view (level 0, or the building's top floor on a roof deck: `roofBuilding`).
+   No polygon near, or the tile not streamed (outside the full-detail area): the wire's floor (indoors: the wire's floor, sampled at the *render tick* by `SimView::stateAt`, kenshi-k16.2.236.17;
+   a roof deck; else outdoors), and the previous polygon is forgotten.
+   **The stair hotspots** (user 2026-12-12, kenshi-ffmi.126): the hotspot is the stairs pieces above the original's 70 % line, up to the flat landing, labelled with the UPPER floor.
+   The hotspot logic runs only while auto-follow is on (a floor picked by hand ends the follow). The comparison is against the floor the UI shows, not the previous polygon (user 2026-12-13):
+   stepping onto a hotspot polygon (from a non-hotspot one) whose floor number differs from the shown floor shows the number (a climb from below: the upper floor from the 70 % line); when it
+   equals the shown floor (the descent from the landing) the feet's y is remembered and number - 1 shows only once the feet are `kHotspotDrop` = 6 u (`floorfollow.hpp`, mine, playtest-tunable)
+   below it while still on hotspot polygons, (only `kHotspotStopDrop` = 1 u once the character has stopped, the 0.5 s sim-time stop: one tread down and standing there shows the lower floor, a stop under 1 u does nothing), so a path rounding the corner where the landing meets the top hotspot polygon (landing -> hotspot -> landing at one height, kenshi-k16.7.647) fires
+   nothing; the decision holds while the feet stay on hotspot polygons (no per-polygon re-decision inside the region); with no previous
+   polygon known (a camera change, a gap) the label shows; off the hotspot the label shows. Turning back
+   mid-flight just follows the labels: no re-arm. **Debounce** (user decision kenshi-k16.2.596, option 1): every shown-floor change while following goes through it. The rule gives a
+   candidate level each sample; a candidate that differs from the shown level shows only once the feet are `kFloorSettle` = 3 u (`floorfollow.hpp`, mine, playtest-tunable) from the point where
+   it started (3D straight line) with the candidate unchanged all the way. A different candidate restarts the point; a return to the shown level drops it. **Stop rule**: a candidate also commits
+   once the feet have been still `kStillSeconds` = 0.5 s of SIM time (the render tick / 20, `WorldBuildings::simSeconds`: a stalled sim freezes it, so a stall never commits a jitter candidate) (a character that stops 2 u past a line must not keep the old floor). No debounce at the follow start, after a camera change or a gap in the
+   navmesh (no previous polygon), nor when not following. A change of the camera subject resets the state. Trace: dev builds (`--debug`) print `floor: nav poly label L hotspot H down D shown S (reason) feet x y z`
+   per change of any of them, and the always-on `drawn:` line carries `nav label L [hotspot] shown S` (or `no nav polygon`); the F12 sidecar's `floor nav` row has the last reading.
+   The click's and furniture's floor (`WorldBuildings::floorAt` / `floorOfInstance`) is the label at that point when a polygon is near, else the slab table (`BInfo::floorY`, the interior
+   slabs only: the even split of the interior's height that stood in for a missing slab is retired). A floor with no interior slab (most buildings) takes its height from the navmesh: the lowest
+   walk height of the non-hotspot polygons labelled with it inside the building's box (`WorldBuildings::fillNavFloors`, `ClientNav::floorHeights`), cached once the box's tiles are held; with no
+   such polygons that floor has no cut and one `navfloor:` log line names the building.
+   Pre-recipe-176 tiles carry no labels and are not supported. The height-band model (rungs, the stair latch, the cool-down) is in `client/src/world/retired/`, and the older rules
+   (snap on engage, the auto threshold) in `client/retired/floor_threshold_rules.cpp`, not compiled. `client/tests/floor_threshold/run.sh` (live: climb, descent, turn-back, camera change in the Storm House, per-frame hidden check) and `kfloor_test` (the model alone,
+   `client/src/dev/tools/kfloor_test.cpp`), and `kfloor_tiles` (labels and 0x800 read from a baked tile) assert on the shown sequence. The diamond shows the player's level and only
    R / F / the diamond write it; a hovered building's peek and a click through it use that level clamped to the building's
    top (h2v.24.6), and a step while a building is sliced or hovered starts from the clamped floor. Nobody inside anything: the control is idle
    (no target, never a building nobody is in) and the next way in takes its floor afresh. Floors count from 0. No

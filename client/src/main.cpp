@@ -1837,15 +1837,11 @@ static void shot_route(const std::string& shotPath, int frame)	// frame: app.fra
 	fprintf(f, "# wire position at the send (kenshi-4bps.1: not only move_to is logged any more).\n");
 	fprintf(f, "# shot\t%s\tframe\t%d\ttick\t%.2f\t%s\n", tsv_text(shotPath).c_str(), frame, app.sim.tick(), tsv_text(app.sim.status()).c_str());
 	{
-		// The floor view's stair latch (kenshi-k16.2.236.8.4.3): the feet's building-local y against the two switch lines, the origin floor and the level it shows, and
-		// the hotspot's consumed state: armed (hot) or disabled (it fired, and stays cold until the feet are a few steps clear of the stairwell).
-		const auto& li = app.buildings.latchInfo();
-		if (li.on)
-		{
-			fprintf(f, "floor\tlatch\ty\t%.2f\tup_edge\t%.2f\tdown_bottom\t%.2f\tdown_top\t%.2f\torigin\t%d\tshown\t%d\t%s\n", li.y, li.lowerLine, li.downBottom, li.upperLine, li.origin, li.side,
-				li.fired ? "disabled" : "armed");
-		}
-		else { fputs("floor\tlatch\toff\n", f); }
+		// The floor view's navmesh reading (kenshi-k16.2.584): the label under the followed character's feet, the hotspot bit, whether the hotspot was entered from its
+		// landing (shows label - 1) and the level shown.
+		const auto& ni = app.buildings.navInfo();
+		if (ni.valid) { fprintf(f, "floor\tnav\tlabel\t%d\thotspot\t%d\tdown\t%d\tshown\t%d\n", ni.label, ni.hot ? 1 : 0, ni.down ? 1 : 0, app.buildings.floorStatus().shown); }
+		else { fputs("floor\tnav\toff\n", f); }
 	}
 	std::vector<uint64_t> ids = app.sim.selected();
 	if (ids.empty()) { ids = app.sim.players(); }

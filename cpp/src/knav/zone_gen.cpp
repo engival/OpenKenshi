@@ -155,13 +155,13 @@ std::vector<GeneratedBuilding> generateBuildings(const kworld::AreaGeometry& are
 			const bool local = building.localShapes && building.localMask;
 			if (local)
 				in.pose = surfgen::Input::poseOf(building.placed);
-			// a named building's special case (zone_doors.hpp specialShapes): some of its shapes replaced by made ones
+			// a named building's special case (special/special.hpp specialShapes): some of its shapes replaced by made ones
 			const std::vector<kworld::WorldShape> replaced = local ? specialShapes(building) : std::vector<kworld::WorldShape>{};
 			for (const kworld::WorldShape& shape : !replaced.empty() ? replaced : local ? *building.localShapes : *building.shapes)
 				in.shapes.push_back(&shape);
 			for (const kworld::WorldShape& shape : local ? *building.localMask : *building.mask)
 				in.mask.push_back(&shape);
-			// a named building's special case (zone_doors.hpp): its wall as a ring of its own, open where the door crosses it
+			// a named building's special case (special/special.hpp): its wall as a ring of its own, open where the door crosses it
 			if (local)
 				if (const std::optional<RingWall> wall = specialRingWall(building))
 				{
@@ -833,9 +833,9 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		// before the lattice and the weld below, so they place the corners the cut makes; faces of different labels never merge after it. Before
 		// the doorway gather: a cut can put a corner on an interior's doorway edge (kenshi-k16.7.645)
 		{
-			std::vector<FloorMesh> insides;
+			std::vector<native::Mesh*> insides;
 			for (GeneratedBuilding& one : generated)
-				insides.push_back({ &one.interior, one.id });
+				insides.push_back(&one.interior);
 			const FloorLabelStats floors = labelFloors(world, insides, area);
 			local.floorParts = floors.parts;
 			local.floorStairs = floors.stairsParts;

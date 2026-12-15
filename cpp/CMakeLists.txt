@@ -218,11 +218,26 @@ find_package(Threads REQUIRED)
 set(KWORLD_REF_TOOLS "${CMAKE_CURRENT_SOURCE_DIR}/../tools"
 	CACHE PATH "Python reference tools (terrain.py, kmod.py, global_pathing.py)")
 
-add_library(kworld
+# korig: the original-data readers, the game's files as it reads them and nothing of ours on top (user 2026-12-13, kenshi-ffmi.132: "we should be
+# maintaining a "load from original kenshi data" lib, and any of our processing should be seperate files"). The merged load order, zones and their
+# placements, the heightmap, the building part pick, collision files and drawn-mesh shells. Tools that only look at the original data (kenshi-lab
+# bldaudit) link this alone; kworld's processing links it.
+add_library(korig
 	src/kworld/heightmap.cpp
 	src/kworld/gamedata.cpp
 	src/kworld/loadorder.cpp
 	src/kworld/zones.cpp
+	src/kworld/buildingparts.cpp
+	src/kworld/buildingmaterials.cpp
+	src/kworld/hashmix.cpp
+	src/kworld/collision_file.cpp
+	src/kworld/ogremesh.cpp
+)
+target_include_directories(korig PUBLIC include)
+target_link_libraries(korig PUBLIC kdata kutil)
+kdata_warnings(korig)
+
+add_library(kworld
 	src/kworld/towns.cpp
 	src/kworld/townpopulate.cpp
 	src/kworld/worldstate.cpp
@@ -240,10 +255,8 @@ add_library(kworld
 	src/kworld/hull_tree.cpp
 	src/kworld/layouts.cpp
 	src/kworld/navhash.cpp
-	src/kworld/buildingparts.cpp
 	src/kworld/navhash_source.cpp
 	src/kworld/ogreskeleton.cpp
-	src/kworld/ogremesh.cpp
 )
 target_include_directories(kworld PUBLIC include)
 # The source tree's fixup tables as the last fallback of kworld::fixupFilePath (env, then simdata/fixups beside the exe, then these): road fixups
@@ -258,7 +271,7 @@ if(KSIM_BAKE_DATA_PATH)
 endif()
 # stb_image (PNG only) decodes biomemap.png; vendored, public domain / MIT.
 target_include_directories(kworld SYSTEM PRIVATE third_party/stb)
-target_link_libraries(kworld PUBLIC kdata kutil kwall)
+target_link_libraries(kworld PUBLIC korig kdata kutil kwall)
 kdata_warnings(kworld)
 
 add_executable(kworld_survey tools/kworld_survey.cpp)
@@ -1970,6 +1983,13 @@ add_library(knav
 	src/knav/zone_gen.cpp
 	src/knav/zone_doors.cpp
 	src/knav/zone_floors.cpp
+	src/knav/special/registry.cpp
+	src/knav/special/ring_wall.cpp
+	src/knav/special/upper_ring.cpp
+	src/knav/special/made_shapes.cpp
+	src/knav/special/outpost_s4_1111/entry.cpp
+	src/knav/special/made_nav.cpp
+	src/knav/special/storm_house_3384/entry.cpp
 	src/knav/mesh_edit.cpp
 	src/knav/seeds.cpp
 	src/knav/route.cpp
@@ -2287,6 +2307,11 @@ add_executable(knav_ground_tops tests/knav_ground_tops.cpp)
 target_link_libraries(knav_ground_tops PRIVATE knav)
 kdata_warnings(knav_ground_tops)
 add_test(NAME knav_ground_tops COMMAND knav_ground_tops)
+add_executable(knav_special_made_nav tests/knav_special_made_nav.cpp)
+target_link_libraries(knav_special_made_nav PRIVATE knav)
+target_include_directories(knav_special_made_nav PRIVATE src/knav)
+kdata_warnings(knav_special_made_nav)
+add_test(NAME knav_special_made_nav COMMAND knav_special_made_nav)
 add_executable(knav_cull tests/knav_cull.cpp)
 target_link_libraries(knav_cull PRIVATE knav)
 kdata_warnings(knav_cull)
@@ -4688,6 +4713,7 @@ add_test(NAME ksim_town_repopulate COMMAND ksim_town_repopulate)
 set(KSIM_SLOW_TESTS
 	kworld_hull_planes # world-wide gather plus the brute-force reference (kenshi-k16.7.620)
 	knav_stair_top # two uncached recipe-176 zone bakes: ~15 s quiet, 60 s+ in CI ksim 14b5f983 (kenshi-jla2z)
+	ksim_hub_spiral_down_sim # Simulation on a resident 25-zone runtime mesh: 7.5 s quiet, 134 s in CI ksim e3c31f0e (kenshi-5vfxb)
 	ksim_road_route # 71..146 s in CI ksim 0ac5fb8e..a385c1d3 and final 0ac5fb8e (kenshi-oc59h); walk changes name it in tq
 	ksim_tile_swap_replan # 62..174 s in CI ksim 0ac5fb8e..a385c1d3 and final 0ac5fb8e (kenshi-oc59h)
 	ksim_player_idle_stays # 135 s in the worker lane (kenshi-k16.6.18)
@@ -4957,6 +4983,24 @@ target_compile_definitions(knav_hub_spiral PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_hub_spiral)
 add_test(NAME knav_hub_spiral COMMAND knav_hub_spiral)
 set_tests_properties(knav_hub_spiral PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(knav_hub_spiral_down tests/knav_hub_spiral_down.cpp)
+target_link_libraries(knav_hub_spiral_down PRIVATE ksim RecastNavigation::Detour)
+target_compile_definitions(knav_hub_spiral_down PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_hub_spiral_down)
+add_test(NAME knav_hub_spiral_down COMMAND knav_hub_spiral_down)
+set_tests_properties(knav_hub_spiral_down PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(knav_hub_spiral_labels tests/knav_hub_spiral_labels.cpp)
+target_link_libraries(knav_hub_spiral_labels PRIVATE ksim RecastNavigation::Detour)
+target_compile_definitions(knav_hub_spiral_labels PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_hub_spiral_labels)
+add_test(NAME knav_hub_spiral_labels COMMAND knav_hub_spiral_labels)
+set_tests_properties(knav_hub_spiral_labels PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(ksim_hub_spiral_down_sim tests/ksim_hub_spiral_down_sim.cpp)
+target_link_libraries(ksim_hub_spiral_down_sim PRIVATE ksim RecastNavigation::Detour)
+target_compile_definitions(ksim_hub_spiral_down_sim PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_hub_spiral_down_sim)
+add_test(NAME ksim_hub_spiral_down_sim COMMAND ksim_hub_spiral_down_sim)
+set_tests_properties(ksim_hub_spiral_down_sim PROPERTIES SKIP_RETURN_CODE 77)
 
 # kenshi-k16.6.253: no character of cage_prisoner (spawn, then 60 game s of the fight) stands inside a solid prop's collision (tests/prop_clip.hpp, usable by any scenario test).
 

@@ -810,6 +810,7 @@ static void logic_paths(FramePacket& pk)
 		// positions feeding one decision, kenshi-k16.2.236.9 section 2).
 		app.buildings.subjectId = tracked;
 		app.buildings.hasSubjectPos = tracked && app.sim.simPos(tracked, app.buildings.subjectPos);
+		app.buildings.simSeconds = app.sim.tick() > 0 ? app.sim.tick() / SimView::kTickRate : 0.0;	// the floor model's stop rule runs on sim time: no new tick, no time passes (kenshi-k16.2.584 round 6)
 		{
 			// The wire's floor / indoors / building at the render tick (stateAt), not `cur`: the position is interpolated at the render clock, which sits
 			// behind the newest snapshot and further behind after a stall, and reading the newest bits let a floor the feet had not reached settle the
@@ -822,6 +823,15 @@ static void logic_paths(FramePacket& pk)
 			app.buildings.subjectFloor = known ? (int)st.floor : 0;
 			app.buildings.subjectRoof = known && !app.buildings.subjectIndoors && app.buildings.hasSubjectPos
 				? app.buildings.roofBuilding(app.buildings.subjectPos, st.building) : -1;
+		}
+		app.buildings.nav = &app.nav;
+		{
+			// The navmesh's floor label under the subject's sim feet (ClientNav::floorAt, kenshi-k16.2.584): no polygon near or an unstreamed tile = no sample
+			int label = -1; bool hot = false;
+			const bool got = app.buildings.hasSubjectPos && app.nav.floorAt(app.buildings.subjectPos, label, hot) == ClientNav::Reach::kYes;
+			app.buildings.subjectNav = got;
+			app.buildings.subjectNavFloor = got ? label : -1;
+			app.buildings.subjectNavHot = got && hot;
 		}
 		app.buildings.logFloor = app.opt.debug;	// the floor view's line (updateFocus, KCLIENT_DEV_TOOLS builds)
 		const auto leadCh = app.sim.decoder().chars.find(lead);

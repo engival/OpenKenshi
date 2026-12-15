@@ -1,7 +1,7 @@
 // The floor label (docs/formats/NAVMESH_CACHE.md "Floor label") on a made building: a floor-0 slab, a stairs part (42 deg ramp, 56 u rise, floor 0)
 // and a floor-1 deck, all inside one interior-mask box, plus an entrance step (floor 0) outside the box.
 //  - the ramp is cut at the stairs part's 70 % line; the piece above is floor 1 with stairTop, the piece below floor 0;
-//  - the slab is floor 0, the deck floor 1, the step outdoors; another building's part over the ramp does not label the interior;
+//  - the slab is floor 0, the deck floor 1, the step outdoors; another building's part over the ramp is culled (the interior cull);
 //  - after nativeTiles the polygon flags carry floor + 1 in bits 12..14 and 0x800 on the hotspot only; no polygon spans the line;
 //  - NavQuery::floorAt reads them back;
 //  - the cut keeps the mesh joined (mesh_edit carries the links by name): an uncut neighbour takes the crossing corner, a partner of another length
@@ -143,15 +143,15 @@ int main()
 		area.buildings.back().shapes = shapes;
 		area.buildings.back().mask = mask;
 		// another building's floor-0 part 2.4 u over the upper ramp's centre (the Hub's wall in the Watchtower's first flight, kenshi-k16.7.651):
-		// the interior's faces take their own building's parts only
+		// it lies inside the test building's interior space, so the interior cull takes it away whole
 		auto wall = std::make_shared<std::vector<kworld::WorldShape>>();
 		wall->push_back(partShape({ { { kXa, 150, kZ0 }, { kXb, 150, kZ0 }, { kXb, 150, z1 }, { kXa, 150, z1 } } }, 0, 0, false));
 		area.buildings.emplace_back();
 		area.buildings.back().id = "wall";
 		area.buildings.back().shapes = wall;
 
-		const knav::FloorLabelStats stats = knav::labelFloors(world, { { &interior, "test" } }, area);
-		test::require(stats.parts == 5 && stats.stairsParts == 1, "five parts, one stairs");
+		const knav::FloorLabelStats stats = knav::labelFloors(world, { &interior }, area);
+		test::require(stats.partTrisCulled == 2 && stats.parts == 4 && stats.stairsParts == 1, "the wall culled, four parts, one stairs");
 		test::require(stats.facesCut == 1 && stats.facesUncut == 0, "the ramp is cut once");
 		test::require(interior.faces.size() == 4, "slab, ramp below, ramp above, deck");
 		test::require(world.faces[0].floor == -1, "the entrance step outside the mask is outdoors");

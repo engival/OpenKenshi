@@ -1,7 +1,7 @@
 #include "kworld/buildingparts.hpp"
 
 #include "kdata/gamedata.hpp"
-#include "kworld/navhash.hpp"
+#include "kworld/hashmix.hpp"
 
 #include <algorithm>
 #include <utility>

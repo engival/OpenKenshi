@@ -6778,7 +6778,7 @@ std::vector<Cutter> cuttersOfArea(const kworld::AreaGeometry& area, const kworld
 	};
 	for (const kworld::AreaBuilding& b : area.buildings)
 	{
-		const std::vector<kworld::WorldShape> special = b.shapes ? specialGroundShapes(b) : std::vector<kworld::WorldShape>{};	// a named building's made ramp (zone_doors.hpp, kenshi-ffmi.77)
+		const std::vector<kworld::WorldShape> special = b.shapes ? specialGroundShapes(b) : std::vector<kworld::WorldShape>{};	// a named building's made ramp (special/special.hpp, kenshi-ffmi.77)
 		if (area.replacedByMadeWall(b.placed))	// a placed wall block a made wall stands in for (docs/MADE_WALL.md)
 			continue;
 		if (b.shapes)

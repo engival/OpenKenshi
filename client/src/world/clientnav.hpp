@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -41,6 +42,13 @@ public:
 	// and the server's own snap decides (it also prefers the walker's own set first, route.cpp:72-81).
 	static constexpr float kSnapXZ = 6, kSnapY = 4;	// MINE: a floor's drawn top sits well within this of its navmesh polygon; the terrain's can be coarser, and then nothing snaps
 	Reach snap(const double at[3], double out[3], float halfXZ = kSnapXZ, float halfY = kSnapY) const;
+	// The navmesh's floor label at a position (kenshi-k16.2.584; NAVMESH_CACHE.md "Floor label"): `floor` = the polygon's floor, -1 outdoors, `hotspot` = a stair-top
+	// polygon (knav::kStairTopFlag). kUnknown: the tile is not streamed (or no mesh yet); kNo: no polygon within kFloorXZ / kFloorY of the point.
+	static constexpr float kFloorXZ = 3, kFloorY = 6;
+	Reach floorAt(const double at[3], int& floor, bool& hotspot) const;
+	// The lowest walk height of each floor's polygons (label 0..3, hotspot polygons left out) whose centroid `inside` takes, over the tiles meeting the xz rectangle.
+	// kUnknown: a tile of the rectangle is not streamed (ask again later); kYes: minY[label] is the world height, 1e30 for a label with no polygon.
+	Reach floorHeights(const std::function<bool(double, double)>& inside, double x0, double z0, double x1, double z1, float minY[4]) const;
 	// Can a character at `from` walk to `to`? kUnknown when `from` is outside the streamed tiles or the search ran out of nodes.
 	Reach reach(const double from[3], const double to[3]) const;
 

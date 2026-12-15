@@ -1,0 +1,7 @@
+# squin_tower (kenshi-k16.2.584): the Wanderer on the ground floor of the Squin tower's stair (zone 18,35: its hotspots at -61478 443 16320, the landing -61560 458 16289), alone.
+KSCEN 2
+scenario title=Squin%20tower%20stair setup=The%20Wanderer%20stands%20at%20the%20foot%20of%20the%20Squin%20tower%27s%20stair. look_for=Walk%20up%20and%20down%3A%20the%20floor%20view%20changes%20once%20per%20crossing%20of%20the%20hotspot. bead=kenshi-k16.2.584 metrics=bodies_down
+source save=playtest game=1.0.68 radius=0 centre=-61473.0,16379.0 leader=Wanderer
+clock day=1 hour=11 minute=0
+squad id=1 name=Wanderer faction=204-gamedata.base player=1 money=0
+char id=1 squad=1 name=Wanderer template=1533662-rebirth.mod faction=204-gamedata.base x=-61473.0 y=437.0 z=16379.0 yaw=0 leader=1 player=1

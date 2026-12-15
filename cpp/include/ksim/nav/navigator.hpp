@@ -412,7 +412,7 @@ public:
 	std::uint64_t doorPaints() const noexcept { return doorPaints_; }
 
 	// Swaps navmesh tiles in place (a tile patch); the revision change drops the no-route cache.
-	void replaceTiles(const std::vector<knav::TileCoord>& removed, std::vector<knav::BakedTile> added) const { if (!removed.empty() || !added.empty()) ++tileEpoch_; mesh_.replaceTiles(removed, std::move(added)); }
+	void replaceTiles(const std::vector<knav::TileCoord>& removed, std::vector<knav::BakedTile> added) const { if (!removed.empty() || !added.empty()) ++tileEpoch_; swapTiles(removed, std::move(added)); }
 	std::uint64_t tileEpoch() const noexcept override { return tileEpoch_; }
 	// setCoverage loads a zone or two a tick; the epoch moves once the loading has drained (the original's nav msg 0xb fires once per drained batch,
 	// rwh.304), which Simulation::syncNavCoverage calls here on a tick that changed no coverage. A direct replaceTiles moves it at once.
@@ -421,6 +421,9 @@ public:
 	// invalidation came ~4 s after the load popup closed).
 	static constexpr int kSettleQuiet = 40;
 	void coverageTick(bool changed) const noexcept { if (changed) quietTicks_ = 0; else if (swapPending_ && ++quietTicks_ >= kSettleQuiet) settleTiles(); }
+	// The refusal log's detail (kenshi-k16.7.654): key=value text for a route that was refused: the start and goal polygons and their connected sets,
+	// whether the clearance components refuse the pair at `radius`, tile epoch, door paints, tiles in and age (s) of the last swap. Cold path.
+	std::string refusalDetail(const knav::Position& from, double toX, double toZ, std::optional<double> toY, double radius) const;
 	const NavStats& stats() const noexcept { return stats_; }
 	const knav::NavMesh& mesh() const noexcept { return mesh_; }
 	const knav::Walker& walker() const noexcept { return walker_; }
@@ -796,6 +799,13 @@ private:
 	void applyStood(const std::vector<kworld::ZoneCell>& zones) const;
 	mutable std::vector<StoodBuilding> stood_;
 	mutable std::uint64_t tileEpoch_ = 0;
+	mutable std::chrono::steady_clock::time_point lastSwapAt_{};
+	mutable std::size_t lastSwapAdded_ = 0, lastSwapRemoved_ = 0;
+	void swapTiles(const std::vector<knav::TileCoord>& removed, std::vector<knav::BakedTile> added) const
+	{
+		if (!removed.empty() || !added.empty()) { lastSwapAt_ = std::chrono::steady_clock::now(); lastSwapAdded_ = added.size(); lastSwapRemoved_ = removed.size(); }
+		mesh_.replaceTiles(removed, std::move(added));
+	}
 	mutable bool swapPending_ = false;
 	mutable int quietTicks_ = 0;
 

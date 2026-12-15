@@ -3491,7 +3491,7 @@ bool NavQuery::buildComponents(float radius, int budget) const
 			return build.tileBase[tile] + poly;
 		};
 		bool paused = false;
-		for (; !build.linked && build.tile < nav.getMaxTiles() && !paused; ++build.tile, build.poly = 0)
+		for (; !build.linked && build.tile < nav.getMaxTiles() && !paused; paused || (++build.tile, build.poly = 0, false)) // a pause keeps the tile and polygon it stopped at (a break would run the increment and skip the tile's rest)
 		{
 			const dtMeshTile* tile = nav.getTile(build.tile);
 			if (tile->header == nullptr)

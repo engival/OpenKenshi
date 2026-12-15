@@ -81,7 +81,7 @@ std::shared_ptr<const std::vector<Volume>> maskVolume(const kworld::AreaBuilding
 	return volume;
 }
 
-std::vector<Part> gatherParts(const kworld::AreaGeometry& area)
+std::vector<Part> gatherParts(const kworld::AreaGeometry& area, std::size_t& culled)
 {
 	std::vector<Part> parts;
 	for (std::size_t bi = 0; bi < area.buildings.size(); ++bi)
@@ -123,6 +123,56 @@ std::vector<Part> gatherParts(const kworld::AreaGeometry& area)
 			}
 		}
 	}
+	// The interior cull (MADE_WALL.md "Interiors: nothing from outside exists inside a building"; user 2026-12-08: "Any outside building that tries to
+	// exist inside 'interrior space', should get chopped up and culled. No navmesh, no art."), the bake's one test (kworld::interiorMaskVolumes, as
+	// ground.cpp cuttersOfArea): another building's part triangles inside a building's interior space are cut away, so no face there takes its floor
+	// (the Hub's wall 20,33/66 in the Watchtower's first flight, kenshi-k16.7.651). Every facing, not only the tops: the ray hits an underside too, and
+	// nothing here needs a closed solid. A part keeps its box (its 70 % line is the exe's, from the whole part); a part cut away whole is dropped.
+	struct Space
+	{
+		std::size_t building = 0;
+		P3 mn{ 1e30, 1e30, 1e30 }, mx{ -1e30, -1e30, -1e30 };
+		kworld::InteriorMaskVolumes volumes;
+	};
+	std::vector<Space> spaces;
+	for (std::size_t bi = 0; bi < area.buildings.size(); ++bi)
+	{
+		const kworld::AreaBuilding& b = area.buildings[bi];
+		if (!b.mask || b.mask->empty() || b.nav.wallGate)
+			continue;
+		Space sp;
+		sp.building = bi;
+		for (const kworld::WorldShape& s : *b.mask)
+			for (int a = 0; a < 3; ++a)
+			{
+				sp.mn[a] = std::min(sp.mn[a], (double)s.min[a]);
+				sp.mx[a] = std::max(sp.mx[a], (double)s.max[a]);
+			}
+		sp.volumes = kworld::interiorMaskVolumes(*b.mask, b.maskMesh.get());
+		spaces.push_back(std::move(sp));
+	}
+	for (Part& p : parts)
+		for (const Space& sp : spaces)
+		{
+			if (sp.building == p.building || p.mx[0] < sp.mn[0] || p.mn[0] > sp.mx[0] || p.mx[1] < sp.mn[1] || p.mn[1] > sp.mx[1] || p.mx[2] < sp.mn[2] || p.mn[2] > sp.mx[2])
+				continue;
+			std::vector<Tri> kept;
+			std::vector<P3> outside;
+			for (const Tri& t : p.tris)
+			{
+				outside.clear();
+				if (!kworld::cutTriangleOutsideInteriorMask(sp.volumes, t, outside))
+				{
+					kept.push_back(t);
+					continue;
+				}
+				++culled;
+				for (std::size_t k = 0; k + 2 < outside.size(); k += 3)
+					kept.push_back({ outside[k], outside[k + 1], outside[k + 2] });
+			}
+			p.tris.swap(kept);
+		}
+	std::erase_if(parts, [](const Part& p) { return p.tris.empty(); });
 	return parts;
 }
 
@@ -344,25 +394,20 @@ void label(native::Mesh& m, const std::vector<const Part*>& parts, FloorLabelSta
 
 } // namespace
 
-FloorLabelStats labelFloors(native::Mesh& world, const std::vector<FloorMesh>& interiors, const kworld::AreaGeometry& area)
+FloorLabelStats labelFloors(native::Mesh& world, const std::vector<native::Mesh*>& interiors, const kworld::AreaGeometry& area)
 {
 	FloorLabelStats stats;
-	const std::vector<Part> parts = gatherParts(area);
+	const std::vector<Part> parts = gatherParts(area, stats.partTrisCulled);
 	stats.parts = parts.size();
 	std::vector<const Part*> all;
 	for (const Part& p : parts)
 		all.push_back(&p);
 	cutAtLevels(world, all, stats);
 	label(world, all, stats);
-	for (const FloorMesh& one : interiors)
+	for (native::Mesh* m : interiors)
 	{
-		std::vector<const Part*> own;
-		for (const Part& p : parts)
-			if (area.buildings[p.building].id == one.owner)
-				own.push_back(&p);
-		const std::vector<const Part*>& use = one.owner.empty() ? all : own;
-		cutAtLevels(*one.mesh, use, stats);
-		label(*one.mesh, use, stats);
+		cutAtLevels(*m, all, stats);
+		label(*m, all, stats);
 	}
 	for (const Part& p : parts)
 		stats.stairsParts += p.stairs;

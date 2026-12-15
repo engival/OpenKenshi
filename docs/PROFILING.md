@@ -683,3 +683,41 @@ Each lump is now on a tick of its own, so the other ticks carry them: the other-
 The 1x target (1 Hz within 2 ms of the others) is missed by 0.8 ms (2.8 ms). The others' p99 is higher (39 -> 50 ms at 1x): the load differed (6 against 8-9 at the start) and the lumps moved onto them; I did not separate the two. At 5x the gap is mostly the combat arena.
 
 **Hash / saves.** The state hash moves for a long run (each crew and pass runs on another tick), but no pinned test moved: 18 of 18 through `tools/wtest.sh` pass with no repin (ksim_crime, ksim_gates, ksim_discovery_start, ksim_faction, ksim_shopping, ksim_determinism, ksim_slice_load_parity, ksim_save, ksim_save_stamps, ksim_load_pose, ksim_board_save, ksim_regions_determinism, ksim_gate_heft_hole, ksim_dialogue_book / recruit / econ / compare; `ksim_gate_crew` is fenced off, Disabled, and was not run). No saved timer changes meaning: the passes are keyed on the absolute tick, nothing is stored (a load mid-second runs each crew on its own tick, as a straight run does: `forSquadsInSlice` reads the squad list, which a load invalidates).
+
+## Navmesh bake: what buildings cost (kenshi-ffmi.138, 2026-12-13)
+
+Question (user 2026-12-13): would code-defined building cutouts and interiors (floors, a stair ramp, a door, a box volume) in place of the collision meshes make the world bake faster, tried on the most common building? Measured with two switches on branch `helper/nav-proc-timing` (off by default, output unchanged): `KNAV_DROP_BUILDINGS=SID[,SID]` (`*`: all) in `knav_bake` drops every placement of those BUILDING records from the gather; `KNAV_BUILDING_TIMES=1` prints each building's surface-generator (surfgen) time, shape and triangle count. This is an upper bound on what a code-defined building can save: a dropped building also costs nothing in the ground pass.
+
+**Recipe.** On dev (16 cores, idle), `knav_bake --no-cache --threads 1 --world DIR --regions RX RZ RX RZ`, at most 3 jobs at a time, 3 runs each, user CPU seconds from `/usr/bin/time` (runs 9 at a time spread up to 14 %; at 3 at a time ±1 s).
+
+| region (4 x 4 zones) | as it is | no Small Shack | no buildings | buildings' share |
+|---|---|---|---|---|
+| 11,4: Heft (1,501 gathered buildings, 24 Small Shacks) | 41.6 | 41.6 | 33.2 | 8.4 s, 20 % |
+| 5,8: the Hub (725, 28 Small Shacks) | 61.9 | 61.9 | 58.9 | 3 s, 5 % |
+| 3,12: Ancient Citadel country (48, none) | 42.5 | 42.9 | 35.9 | 6.6 s, 15 % |
+
+(medians of 3; "gathered buildings" counts every placed object the gather keeps, walls and furniture included.)
+
+- **The most common building (Small Shack, 195 placements, 132 collision triangles) does not show:** dropping all of it moves nothing past the ±1 s noise. Its surfgen is 5 ms a placement; the whole world's copies are about 1-3 s of CPU. Its collision is already as small as a code-made one would be.
+- **The building cost sits in a few large types.** Heft: the 5 Outpost s-III / s-IV placements are 6.1 s of the 8.4 s (surfgen about 1.0-1.1 s each: 2,730 / 3,982 triangles; the s-IV with its special-case entry, `knav/special/`); the 7 Storm Houses about 0.3 s (noise). 3,12: the Ancient Citadel and 4 Citadel Ruins are 5.5 s of 6.6. Other surfgen per placement: Ancient Lab 0.3 s, Watchtower 0.09-0.19 s, Storm House 12-16 ms. World placements of the heavy ones: Outpost s-III 54, s-IV 39, Citadel 7 + Ruin 8, Ancient Lab 17, Watchtower 83. Estimate (UNSURE, from these per-placement costs): about 2-3 CPU minutes of the world bake are those types.
+- **The ground pass is the bake.** Per region (`KSIM_NAV_GEN_LOG`, 32 windows): simplify 12-22 s, cut 7-14 s, tops 5-8 s, trim 1.5-3 s, everything else under 1 s; simplify alone is 30-38 % of the bake. With every building dropped a region still takes 33-59 s. Logged zone bakes (484 in kinspect findings server logs) agree: surfaces 216 s, ground 3,155 s, tiles 63 s.
+- **Caching one interior per building type** (the tilt question, kenshi-ffmi.137) can save at most the surfgen share: about 6 % of zone bakes, most of it the outposts.
+
+Read: code-made building shapes would not change the world bake's time for common buildings; if the bake is to get faster, the ground pass (simplify, cut) is where the time is. Code-made shapes may still be worth it for what they produce (the original's merged navmesh, kinspect `findings/navmerge/`), not for speed.
+
+## Navmesh bake: the ground pass by stage (kenshi-ffmi.142, 2026-12-13)
+
+Question (user 2026-12-13): would the made-nav base solids (kenshi-ffmi.141) speed the ground cut, or is simplify the bigger cost? Region 11,4 (Heft, 32 windows, 7 Storm Houses), dev, `knav_bake --no-cache --threads 1`, `KSIM_NAV_GEN_LOG=1`, one run each (±5 % between parallel runs). Simplify's own split: two more stderr lines under the same switch (`knav: simplify split`, `knav: simplify tail`), measurement only.
+
+| ground stage, s | as is | Storm House dropped | every building dropped |
+|---|---|---|---|
+| simplify | 12.0 | 12.6 | 11.8 |
+| cut | 6.6 | 6.7 | 6.1 |
+| tops | 5.4 | 5.5 | 5.3 |
+| trim | 1.3 | 1.7 | 1.3 |
+| grid, link, merge, prune | 0.7 | 0.8 | 0.7 |
+| ground total / region CPU | 26.0 / 43.0 | 27.2 / 41.8 | 25.1 / 33.2 |
+
+- **The cut is not buildings.** All 7 Storm Houses fall in 2 windows: dropped, their cut moves 641 -> 596 ms (one window 303 -> 259, the other unchanged). Every building dropped takes the region's cut from 6.6 to 6.1 s: with no building, 10,710 cutters (287k triangles) are left, nearly all foliage (rocks, trees: the largest cutter in 30 of 32 windows). A box-plus-planes base can save at most the 0.5 s.
+- **Simplify is the drain.** Of 11.4 s ground simplify: drain (the greedy vertex removal) 9.0 s, loop index 0.8, border classify 0.65; tops simplify 0.8, retrim 0.2. The grid hands it 1.27 M vertices; it removes 971k (77 %) with 7.7 M `evaluate` calls (about 8 per removal, 1.2 µs each).
+- Read: the lever is the vertex count the grid starts with (most of it is flat ground thrown away again), then the cost per `evaluate` (it builds its ring, ear-clips and allocates on every call). Buildings move neither.
