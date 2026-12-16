@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <set>
+#include <tuple>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -1716,42 +1717,30 @@ bool WorldBuildings::machineSlot(uint8_t space, uint64_t building, uint16_t piec
 	const BuildingInstance& b = data_.instances[(size_t)index];
 	const float q[4] = { b.qw, b.qx, b.qy, b.qz };
 	clip = data_.animNames[b.animation < data_.animNames.size() ? b.animation : 0];
-	double face[3];
-	if (b.nodeCount > 0)
+	// SIMLINK machine tail (kenshi-k16.6.948): slot = the index of the use node the body is in, in the record's own order, for every body on a node (a machine with one
+	// node sends 0). 0xFF = no node: the body is in the machine but on none of its nodes; it draws at the machine's own origin (piece 0xFFFF: the building's origin, else the
+	// piece's origin), facing as the body's yaw (a cage put-in is the one sender). No nearest-node pick. A numbered slot the record has no node for is the same "no node",
+	// logged once, never node 0. `yaw` is in / out: the body's own yaw on entry, left alone for no node.
+	if (slot == 0xFF || slot >= b.nodeCount)
 	{
-		// slot 0xFF = one slot: the node nearest the piece's origin (xz, the first of equals), which is the sim's own choice for a lone body (routines bedPieces);
-		// it is node 0 whenever the record has one node. A numbered slot is the record's own order.
-		uint32_t pick = slot < b.nodeCount ? slot : 0;
-		if (slot == 0xFF)
+		if (slot != 0xFF)
 		{
-			double best = 1e30;
-			for (uint32_t k = 0; k < b.nodeCount; k++)
-			{
-				const BuildingSet::Node& c = data_.nodes[b.firstNode + k];
-				const double cl[3] = { c.pos[0] * b.scale, c.pos[1] * b.scale, c.pos[2] * b.scale };
-				double cr[3];
-				rotate(q, cl, cr);
-				const double dd = std::hypot(cr[0], cr[2]);
-				if (dd < best - 1e-6) { best = dd; pick = k; }
-			}
+			static std::set<std::tuple<uint8_t, uint64_t, uint16_t, uint8_t>> logged;
+			if (logged.emplace(space, building, piece, slot).second) { evlog::add("machineslot", -1, 0, "machine %llu piece %u: slot %u past its %u use nodes, drawn as no node (machine origin, body yaw)", (unsigned long long)building, (unsigned)piece, (unsigned)slot, (unsigned)b.nodeCount); }
 		}
-		const BuildingSet::Node& n = data_.nodes[b.firstNode + pick];
-		const double local[3] = { n.pos[0] * b.scale, n.pos[1] * b.scale, n.pos[2] * b.scale };
-		double r[3];
-		rotate(q, local, r);
-		for (int a = 0; a < 3; a++) { pos[a] = (a == 0 ? b.x : a == 1 ? b.y : b.z) + r[a]; }
-		// node.q composed under the instance's: world = q * nodeQ, applied to -X
-		const double nx[3] = { -1, 0, 0 };
-		double inner[3];
-		rotate(n.quat, nx, inner);
-		rotate(q, inner, face);
-	}
-	else
-	{
 		pos[0] = b.x; pos[1] = b.y; pos[2] = b.z;
-		const double pz[3] = { 0, 0, 1 };
-		rotate(q, pz, face);
+		return true;
 	}
+	const BuildingSet::Node& n = data_.nodes[b.firstNode + slot];
+	const double local[3] = { n.pos[0] * b.scale, n.pos[1] * b.scale, n.pos[2] * b.scale };
+	double r[3];
+	rotate(q, local, r);
+	for (int a = 0; a < 3; a++) { pos[a] = (a == 0 ? b.x : a == 1 ? b.y : b.z) + r[a]; }
+	// node.q composed under the instance's: world = q * nodeQ, applied to -X
+	const double nx[3] = { -1, 0, 0 };
+	double inner[3], face[3];
+	rotate(n.quat, nx, inner);
+	rotate(q, inner, face);
 	yaw = std::atan2(face[0], face[2]);
 	return true;
 }

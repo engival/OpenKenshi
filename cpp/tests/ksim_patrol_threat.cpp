@@ -88,8 +88,9 @@ int main(int argc, char** argv)
 		}
 		attacking = attackers.size();
 
-		// The patrol: the world squad of template 1532649 nearest the player (ids shift with the data, so no fixed character id).
-		const state::Fighter& playerNow = *playerOf(sim); // `player` above is a reference into storage the ticks may have moved: read it afresh
+		// The patrol: the world squad of template 1532649 nearest the Fogmen (ids shift with the data, so no fixed character id; the Fogmen stand beside
+		// "the patrol" of the claim, and the nearest to the player may be a Holy Army squad across a wall from them).
+		const state::Fighter& playerNow = *fighterOf(sim, membersOf(sim, fog).front().get<state::Id>()->value); // the first Fogman (`player` above is a reference into storage the ticks may have moved)
 		std::uint64_t paladinId = 0;
 		double nearest = 1.0e18;
 		ecsOf(sim).each([&](flecs::entity squad, const state::SquadInstance& instance, const Detail& detail)

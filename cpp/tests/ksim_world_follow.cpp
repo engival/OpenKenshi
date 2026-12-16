@@ -383,7 +383,9 @@ void scenario(const kworld::LoadOrder& order, const std::shared_ptr<const Combat
 	std::cout << "in 1200 ticks the leader came within " << closest << " u of the destination (" << startToTarget << " at the start); token off the leader by at most "
 		<< worstToken << ", members at most " << worstSpread << " from the leader\n";
 	test::require(closest < startToTarget - 100.0 || closest < 60.0, "the leader walked toward the destination");
-	test::require(worstToken <= 8.0, "the token is the leader (written every second)");
+	// Written every second, so it lags the leader by up to one second of its own run (the write's phase in the second is the stagger's, not
+	// the test's): the old flat 8 u held only for a slow leader sampled right after the write.
+	test::require(worstToken <= std::max(8.0, sim.combat()->runSpeed(*leader) + 1.0), "the token is the leader (written every second)");
 	test::require(worstSpread <= 160.0, "the members keep up with the leader");
 	for (std::size_t k = 0; k < chosen.members.size(); ++k)
 	{

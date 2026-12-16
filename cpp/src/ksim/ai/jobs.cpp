@@ -33,7 +33,7 @@ constexpr JobType kJobTypes[] =
 	{58, "Medic", 1, false, 0, 0, true},
 	{60, "Repairing (robot)", 1, false, 57, 0, false},
 	{61, "Attacking target unprovoked", 1, false, 16, 0, true},
-	{87, "Operating machine", 1, true, 0, 0, false},
+	{87, "Operating machine", 1, true, 0, 0, true},
 	{95, "Repairing", 1, false, 125, 0, false},
 	{97, "Training", 1, true, 0, 0, false},
 	{98, "Sleeping", 1, false, 153, 0, false},
@@ -189,8 +189,12 @@ std::string Simulation::checkJobOrder(const JobOrder& order) const
 			if (extra == nullptr || !extra->executor)
 				return "unsupported";
 		}
-		if (stored->targeted)
+		if (stored->type == 87)
 		{
+			// Operating machine: a player bench by Id, or 0 for whichever free bench has queued work (kenshi-k16.6.963).
+			if (order.target != 0 && !isCraftBench(order.target))
+				return "bad_target";
+		} else if (stored->targeted) {
 			const state::Fighter* target = order.target != 0 ? combat_->find(order.target) : nullptr;
 			if (target == nullptr || target->dead || order.target == order.character)
 				return "bad_target";
@@ -314,6 +318,11 @@ void Simulation::stepJobs()
 				return f.orderTarget == jobs.runTarget;
 			case 31:
 				return f.followTarget == jobs.runTarget;
+			case 87:
+			{
+				const state::InteractTask* task = actor.get<state::InteractTask>();
+				return task != nullptr && task->action == static_cast<std::uint8_t>(InteractAction::Use) && task->target == jobs.runTarget;
+			}
 			}
 			return false;
 		};
@@ -327,6 +336,7 @@ void Simulation::stepJobs()
 			case 57:
 			case 58:
 			case 250:
+			case 87:
 				cancelOrders(id);
 				break;
 			case 16:
@@ -371,7 +381,8 @@ void Simulation::stepJobs()
 			{
 				runningRow = rowIndex(jobs.running);
 				// The row was removed, or JOBS went off under it: the goal is dropped at this replan.
-				if (runningRow == jobs.rows.size() || !allowed(jobs.rows[runningRow]))
+				if (runningRow == jobs.rows.size() || !allowed(jobs.rows[runningRow])
+					|| (jobs.runType == 87 && !benchWorkable(id, jobs.runTarget))) // the bench ran dry of queued work, filled up or was taken
 				{
 					dropGoal();
 					owned = false;
@@ -482,6 +493,11 @@ void Simulation::stepJobs()
 					return planMedic(true);
 				case 58:
 					return planMedic(false);
+				case 87:
+				{
+					const std::uint64_t bench = jobBenchFor(id, row.target);
+					return bench != 0 ? Plan{87, bench, {}, false} : Plan{};
+				}
 				case 125:
 				{
 					const auto [task, building] = planEngineer(id);
@@ -532,6 +548,9 @@ void Simulation::stepJobs()
 				case 58:
 				case 250:
 					beginInteract(id, plan.target, static_cast<std::uint8_t>(InteractAction::FirstAid), 0, std::move(plan.points), plan.approach);
+					break;
+				case 87:
+					beginInteract(id, plan.target, static_cast<std::uint8_t>(InteractAction::Use), 0, {}, false);
 					break;
 				case 16:
 					apply(Command::fighterAttack(state::Id{id}, state::Id{plan.target}));

@@ -1973,6 +1973,7 @@ int main()
 			test::require(!hurt(), "a fighter that only targets is hurt (the bit is its attackers' aggression)");
 			psim.tick();
 			psim.setClockTick(psim.clockTick() + 301);
+			attacker.target = 0; // the tick let the player answer the servant (the Hub's town changed with kenshi-k16.7.668): the case is that nobody targets it now
 			test::require(!hurt(), "hurt held after the attacker stopped");
 			body.target = 0;
 			attacker.target = id;
@@ -3702,7 +3703,7 @@ int main()
 					e.set<ksim::state::InteractTask>({turretSite->id, static_cast<std::uint8_t>(ksim::InteractAction::Use), 0, 0});
 			});
 			// the arc's middle: toward +z, where the victim stands; mountTurret also puts the gunner in the turret machine (bit 26)
-			test::require(arena->mountTurret(rw.duel.player, kTurretKey, shooter->x, shooter->y, shooter->z, 0.0, shooter->ranged), "mountTurret refused the gunner");
+			test::require(arena->mountTurret(rw.duel.player, kTurretKey, shooter->x, shooter->y, shooter->z, 0.0, shooter->ranged, 0xFF), "mountTurret refused the gunner");
 			std::promise<int> portPromise;
 			ks::ServerOptions options;
 			options.onListening = [&portPromise](int listening) { portPromise.set_value(listening); };

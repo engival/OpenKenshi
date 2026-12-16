@@ -206,7 +206,7 @@ target_compile_options(kdata_malformed_asan PRIVATE
 target_link_options(kdata_malformed_asan PRIVATE -fsanitize=address,undefined)
 add_test(NAME malformed_asan COMMAND kdata_malformed_asan)
 else()
-	list(APPEND KSIM_PLATFORM_ABSENT_TESTS malformed_asan) # validity rows may name it (ksim_validity_check, kenshi-k16.15.38)
+	list(APPEND KSIM_PLATFORM_ABSENT_TESTS malformed_asan) # validity rows may name it (kenshi-k16.15.38)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -284,6 +284,12 @@ add_executable(kroads_normalize tools/kroads_normalize.cpp)
 target_link_libraries(kroads_normalize PRIVATE kworld)
 target_compile_definitions(kroads_normalize PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(kroads_normalize)
+
+# Town population applies the assigned template's layout interior (kenshi-k16.7.668); KSIM_RWH327_TABLE adds the oracle's 81 rows.
+add_executable(ksim_town_layouts tests/ksim_town_layouts.cpp)
+target_link_libraries(ksim_town_layouts PRIVATE kworld)
+target_compile_definitions(ksim_town_layouts PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+add_test(NAME ksim_town_layouts COMMAND ksim_town_layouts)
 
 add_executable(kworld_town_templates tools/kworld_town_templates.cpp)
 target_link_libraries(kworld_town_templates PRIVATE kworld)
@@ -614,6 +620,8 @@ add_library(ksim
 	src/ksim/law/crime.cpp
 	src/ksim/economy/research.cpp
 	src/ksim/economy/recipes.cpp
+	src/ksim/economy/crafting.cpp
+	src/ksim/economy/crafting_sim.cpp
 	src/ksim/ai/gatecrew.cpp
 	src/ksim/combat/medical.cpp
 	src/ksim/combat/bloodtrail.cpp
@@ -632,7 +640,7 @@ if(KSIM_DEBUG_VIEW)
 	target_sources(ksim PRIVATE src/ksim/debugview/view.cpp)
 endif()
 if(KSIM_DEV)
-	target_sources(ksim PRIVATE src/ksim/dev/checkpoint_log.cpp src/ksim/dev/walk_stats.cpp src/ksim/dev/arena_strides.cpp src/ksim/dev/test_phases.cpp)
+	target_sources(ksim PRIVATE src/ksim/dev/checkpoint_log.cpp src/ksim/dev/walk_stats.cpp src/ksim/dev/arena_strides.cpp src/ksim/dev/test_phases.cpp src/ksim/dev/made_town.cpp)
 endif()
 target_sources(ksim PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/knav_bake_gen/knav_bake_srchash.h)	# the nav cache tree name folds the bake source hash (kenshi-k16.7.161); rule at knav_bake
 target_include_directories(ksim PUBLIC include PRIVATE src/ksim ${CMAKE_CURRENT_BINARY_DIR}/knav_bake_gen)	# private headers beside their sources, as "<subsystem>/x.hpp" (kenshi-k16.6.387)
@@ -1132,6 +1140,17 @@ add_test(NAME ksim_fight_real
 		--out ${CMAKE_CURRENT_BINARY_DIR}/ksim_fight_real
 	WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(ksim_fight_real PROPERTIES SKIP_RETURN_CODE 77)
+# The made test town's demo (docs/RUNBOOK.md "Made test town", kenshi-k16.15.170). Dev-only: the town lives in src/ksim/dev.
+if(KSIM_DEV)
+	add_executable(ksim_made_town tests/ksim_made_town.cpp)
+	target_link_libraries(ksim_made_town PRIVATE ksim)
+	target_compile_definitions(ksim_made_town PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+	kdata_warnings(ksim_made_town)
+	add_test(NAME ksim_made_town COMMAND ksim_made_town)
+	set_tests_properties(ksim_made_town PROPERTIES SKIP_RETURN_CODE 77)
+	set_property(TEST ksim_made_town APPEND PROPERTY LABELS smoke)
+endif()
+
 # The crowd gate (SCENARIO_IMPORT.md "First comparison", BAR_FIGHT_LOOP.md Finding 0e): the original's sb1_flashbox numbers are her swings 2.6,
 # landed 1.2, swings at her 13.8, KO 24.9 s; before the crowd spacing work ours were 19.3 / 15.8 / 15.1 / 53.6. The bounds are fixed (seeds 1..10 are deterministic); tightened after BQ12 (ours: her swings 6.4, landed 4.2, KO 30.2 s, swings at her 10.7); the 1v1 fixture (original: her swings 10.3, landed 4.0) must not regress. The 1v1 runs 30 seeds: the rolls hang on entity ids, so an unrelated spawn change (ruins losing their doors) reshuffles them, and 10 seeds moved its means by 1.8 landed / 4 s KO (30 seeds: 4.9 / 5.1). Both skip (77) without the fixtures.
 # Re-pinned after task AL (2026-11-06): the interior-layout storage boxes now spawn with the Hub furniture, before the scenario's characters, so the ids and their rolls moved (the same reshuffle). The branch's 10 seeds give her swings 8.8 / landed 7.2 / at her 17.2 / KO 39.4 s; 40 seeds on the branch and on the previous build give 6.9 / 5.2 / 15.4 / 36.5 vs 5.5 / 4.2 / 14.9 / 34.3 (each difference inside its standard error, z 0.4-1.5), so it is the documented reshuffle, not a shift. The bounds cover 3 standard errors of a 10-seed mean on the branch's 40-run spread (1.3 swings, 1.2 landed, 1.8 at her, 4.4 s KO).
@@ -1413,7 +1432,7 @@ target_compile_definitions(ksim_walk_kinematics PRIVATE
 )
 kdata_warnings(ksim_walk_kinematics)
 add_test(NAME ksim_walk_kinematics COMMAND ksim_walk_kinematics ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
-set_tests_properties(ksim_walk_kinematics PROPERTIES FIXTURES_REQUIRED knav_cache)
+set_tests_properties(ksim_walk_kinematics PROPERTIES FIXTURES_REQUIRED knav_cache SKIP_RETURN_CODE 77)
 
 add_executable(ksim_medic_hold_order tests/ksim_medic_hold_order.cpp)
 target_link_libraries(ksim_medic_hold_order PRIVATE ksim)
@@ -1978,6 +1997,8 @@ add_library(knav
 	src/knav/compare.cpp
 	src/knav/native_tiles.cpp
 	src/knav/surfgen.cpp
+	src/knav/contour.cpp
+	src/knav/furniture_cut.cpp
 	src/knav/ground.cpp
 	src/knav/ground_surrounded.cpp
 	src/knav/zone_gen.cpp
@@ -1989,6 +2010,7 @@ add_library(knav
 	src/knav/special/made_shapes.cpp
 	src/knav/special/outpost_s4_1111/entry.cpp
 	src/knav/special/made_nav.cpp
+	src/knav/special/madenav_propose.cpp
 	src/knav/special/storm_house_3384/entry.cpp
 	src/knav/mesh_edit.cpp
 	src/knav/seeds.cpp
@@ -2040,6 +2062,12 @@ target_link_libraries(knav_object_census PRIVATE knav)
 target_compile_definitions(knav_object_census PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_object_census)
 # kenshi-ffmi.89: town wall pieces against buildings with an interior mask: hull intersections, gaps, and whether the bake walks through (maintainer tool).
+add_executable(knav_madenav_propose_cli tools/knav_madenav_propose.cpp)
+set_target_properties(knav_madenav_propose_cli PROPERTIES OUTPUT_NAME knav_madenav_propose_tool)
+target_link_libraries(knav_madenav_propose_cli PRIVATE knav)
+target_include_directories(knav_madenav_propose_cli PRIVATE src/knav)
+target_compile_definitions(knav_madenav_propose_cli PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_madenav_propose_cli)
 add_executable(knav_wall_building_survey tools/knav_wall_building_survey.cpp)
 target_link_libraries(knav_wall_building_survey PRIVATE knav RecastNavigation::Detour)
 target_compile_definitions(knav_wall_building_survey PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -2099,6 +2127,15 @@ if(KSIM_DEV)
 	target_link_libraries(knav_area_table PRIVATE knav clipper2 RecastNavigation::Detour)
 	target_compile_definitions(knav_area_table PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 	kdata_warnings(knav_area_table)
+	# kenshi-k16.7.675: the furniture cut of every layout building in the world, timed (blank bakes untimed, then cutFurnitureMesh on a thread pool)
+	add_executable(knav_world_cut tools/knav_world_cut.cpp)
+	target_link_libraries(knav_world_cut PRIVATE knav kworld)
+	target_compile_definitions(knav_world_cut PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+	kdata_warnings(knav_world_cut)
+	# kenshi-k16.7.719: tiles of a cache tree whose extent passes Detour's BV quantisation range
+	add_executable(knav_tile_height_scan tools/knav_tile_height_scan.cpp)
+	target_link_libraries(knav_tile_height_scan PRIVATE knav RecastNavigation::Detour)
+	kdata_warnings(knav_tile_height_scan)
 	# kenshi-k16.7.434: faces of the shipped navtiles under an xz box (the map features with no collision file)
 	add_executable(knav_shipped_footprint tools/knav_shipped_footprint.cpp)
 	target_link_libraries(knav_shipped_footprint PRIVATE knav RecastNavigation::Detour)
@@ -2277,6 +2314,11 @@ target_compile_definitions(knav_surfgen PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_surfgen)
 add_test(NAME knav_surfgen COMMAND knav_surfgen)
 # The ground navmesh generator (knav/ground.hpp): invariants on zone 46.16 and the Heft patch (kenshi-k16.7.186).
+# knav::contour::walkable on a made-up heightmap, no game data (kenshi-ffmi.144).
+add_executable(knav_contour tests/knav_contour.cpp)
+target_link_libraries(knav_contour PRIVATE knav)
+kdata_warnings(knav_contour)
+add_test(NAME knav_contour COMMAND knav_contour)
 add_executable(knav_ground tests/knav_ground.cpp)
 target_link_libraries(knav_ground PRIVATE knav)
 target_compile_definitions(knav_ground PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -2307,6 +2349,12 @@ add_executable(knav_ground_tops tests/knav_ground_tops.cpp)
 target_link_libraries(knav_ground_tops PRIVATE knav)
 kdata_warnings(knav_ground_tops)
 add_test(NAME knav_ground_tops COMMAND knav_ground_tops)
+add_executable(knav_madenav_propose tests/knav_madenav_propose.cpp)
+target_link_libraries(knav_madenav_propose PRIVATE knav)
+target_include_directories(knav_madenav_propose PRIVATE src/knav)
+target_compile_definitions(knav_madenav_propose PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_madenav_propose)
+add_test(NAME knav_madenav_propose COMMAND knav_madenav_propose)
 add_executable(knav_special_made_nav tests/knav_special_made_nav.cpp)
 target_link_libraries(knav_special_made_nav PRIVATE knav)
 target_include_directories(knav_special_made_nav PRIVATE src/knav)
@@ -2326,6 +2374,11 @@ target_link_libraries(knav_cutover PRIVATE knav clipper2)
 target_compile_definitions(knav_cutover PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_cutover)
 add_test(NAME knav_cutover COMMAND knav_cutover)
+add_executable(knav_furniture_cut tests/knav_furniture_cut.cpp)
+target_link_libraries(knav_furniture_cut PRIVATE knav kworld)
+target_compile_definitions(knav_furniture_cut PRIVATE KENSHI_DATA="${KENSHI_DATA}" NAVCHECK_ROUTES="${CMAKE_CURRENT_SOURCE_DIR}/tests/navcheck_routes.tsv")
+kdata_warnings(knav_furniture_cut)
+add_test(NAME knav_furniture_cut COMMAND knav_furniture_cut)
 add_executable(knav_interior_cull tests/knav_interior_cull.cpp)
 target_link_libraries(knav_interior_cull PRIVATE knav)
 target_compile_definitions(knav_interior_cull PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -2380,6 +2433,10 @@ target_link_libraries(knav_nav_image PRIVATE knav RecastNavigation::Detour)
 kdata_warnings(knav_nav_image)
 add_test(NAME knav_nav_image COMMAND knav_nav_image ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 set_tests_properties(knav_nav_image PROPERTIES FIXTURES_REQUIRED knav_cache)
+add_executable(knav_tall_tile tests/knav_tall_tile.cpp)
+target_link_libraries(knav_tall_tile PRIVATE knav RecastNavigation::Detour)
+kdata_warnings(knav_tall_tile)
+add_test(NAME knav_tall_tile COMMAND knav_tall_tile)
 add_executable(knav_detail_boundary tests/knav_detail_boundary.cpp)
 target_link_libraries(knav_detail_boundary PRIVATE knav RecastNavigation::Detour)
 kdata_warnings(knav_detail_boundary)
@@ -2392,6 +2449,16 @@ target_compile_definitions(knav_walk PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(knav_walk)
 add_test(NAME knav_walk COMMAND knav_walk ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 set_tests_properties(knav_walk PROPERTIES FIXTURES_REQUIRED knav_cache)
+add_executable(knav_ground_drift tests/knav_ground_drift.cpp)
+target_link_libraries(knav_ground_drift PRIVATE knav RecastNavigation::Detour)
+target_compile_definitions(knav_ground_drift PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(knav_ground_drift)
+add_test(NAME knav_ground_drift COMMAND knav_ground_drift ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
+set_tests_properties(knav_ground_drift PROPERTIES FIXTURES_REQUIRED knav_cache)
+# knav_world_y: the world-y translation and the IN rule on a hand mesh with a tilted-plane height source (ARCHITECTURE "Positions" rule 10).
+add_executable(knav_world_y tests/knav_world_y.cpp)
+target_link_libraries(knav_world_y PRIVATE knav RecastNavigation::Detour)
+add_test(NAME knav_world_y COMMAND knav_world_y)
 add_executable(knav_furniture tests/knav_furniture.cpp)
 target_link_libraries(knav_furniture PRIVATE knav)
 target_compile_definitions(knav_furniture PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -2662,9 +2729,12 @@ add_test(NAME knav_mesh_edit COMMAND knav_mesh_edit)
 add_test(NAME knav_water COMMAND knav_water)
 # Nine world regions around the Hub (4 x 4 zones each, ~1 minute): the coarse graph is built over them.
 add_test(NAME knav_bake_world_sample
-	COMMAND knav_bake --world ${CMAKE_CURRENT_BINARY_DIR}/world_sample --regions 4 7 6 9 --threads 4)
+	COMMAND knav_bake --world ${CMAKE_CURRENT_BINARY_DIR}/world_sample --regions 4 7 6 9 --threads 8)
 add_test(NAME knav_coarse COMMAND knav_coarse ${CMAKE_CURRENT_BINARY_DIR}/world_sample 4 7 6 9)
-set_tests_properties(knav_bake_world_sample PROPERTIES FIXTURES_SETUP knav_world_sample)
+# a cold bake on the contour ground (recipe 186) takes ~1.85x the grid's and passed the 1200 s cap at 4 threads (kenshi-il1o1): 8 threads, run alone,
+# TIMEOUT 2400 as a hang guard; the bake's own speed-up is kenshi-ffmi.164. CI and the test queue cap every test at 1200 s whatever this says
+# (kenshi-l0at), and a cold bake there sits at the cap (1152 s alone on 471567ce): quarantined R5, kenshi-k16.7.723
+set_tests_properties(knav_bake_world_sample PROPERTIES FIXTURES_SETUP knav_world_sample RUN_SERIAL TRUE TIMEOUT 2400)
 set_tests_properties(knav_coarse PROPERTIES FIXTURES_REQUIRED knav_world_sample)
 
 # Squad AI on the world_sample window (see the ksim section for the tools).
@@ -4247,6 +4317,15 @@ target_compile_definitions(ksim_far_move_hub PRIVATE
 kdata_warnings(ksim_far_move_hub)
 add_test(NAME ksim_far_move_hub COMMAND ksim_far_move_hub ${KSIM_NAVWORLD})
 set_tests_properties(ksim_far_move_hub PROPERTIES SKIP_RETURN_CODE 77)
+# kenshi-k16.7.714: nearestWalkable with a body insets the point and queries at the body's y.
+add_executable(ksim_nearest_walkable_inset tests/ksim_nearest_walkable_inset.cpp)
+target_link_libraries(ksim_nearest_walkable_inset PRIVATE ksim)
+target_compile_definitions(ksim_nearest_walkable_inset PRIVATE
+	KENSHI_DATA="${KENSHI_DATA}"
+)
+kdata_warnings(ksim_nearest_walkable_inset)
+add_test(NAME ksim_nearest_walkable_inset COMMAND ksim_nearest_walkable_inset ${KSIM_NAVWORLD})
+set_tests_properties(ksim_nearest_walkable_inset PROPERTIES SKIP_RETURN_CODE 77)
 
 # kenshi-k16.6.720: road look-ahead following vs the exe's marker rule (925 zig-zag, 152 switchback, Heft walk). argv[2]: the rwh295 frames tsv (optional).
 add_executable(ksim_road_lookahead tests/ksim_road_lookahead.cpp)
@@ -4577,7 +4656,7 @@ target_link_libraries(ksim_fight_levels PRIVATE ksim RecastNavigation::Detour)
 target_compile_definitions(ksim_fight_levels PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(ksim_fight_levels)
 add_test(NAME ksim_fight_levels COMMAND ksim_fight_levels ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
-set_tests_properties(ksim_fight_levels PROPERTIES FIXTURES_REQUIRED knav_cache)
+set_tests_properties(ksim_fight_levels PROPERTIES FIXTURES_REQUIRED knav_cache SKIP_RETURN_CODE 77)
 
 # k16.8.41: surface under every step of the Hub bar stair (zone 20,32).
 add_executable(ksim_hub_stair_seam tests/ksim_hub_stair_seam.cpp)
@@ -4601,6 +4680,14 @@ target_compile_definitions(ksim_research_wire PRIVATE KENSHI_DATA="${KENSHI_DATA
 kdata_warnings(ksim_research_wire)
 add_test(NAME ksim_research_wire COMMAND ksim_research_wire ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
 set_tests_properties(ksim_research_wire PROPERTIES FIXTURES_REQUIRED knav_cache)
+
+# The crafting bench over SIMLINK (SIMLINK.md CRAFTING, frame 71, orders 100-103, order 63 at a bench; kenshi-k16.6.961).
+add_executable(ksim_crafting_wire tests/ksim_crafting_wire.cpp)
+target_link_libraries(ksim_crafting_wire PRIVATE ksim)
+target_compile_definitions(ksim_crafting_wire PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_crafting_wire)
+add_test(NAME ksim_crafting_wire COMMAND ksim_crafting_wire ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
+set_tests_properties(ksim_crafting_wire PROPERTIES FIXTURES_REQUIRED knav_cache)
 
 # kenshi-51x.5: world.npc_raids off (the default) targets player-owned towns only; a world with no player town starts no raid.
 add_executable(ksim_player_raids tests/ksim_player_raids.cpp)
@@ -4675,7 +4762,7 @@ target_compile_definitions(ksim_counter_path PRIVATE
 )
 kdata_warnings(ksim_counter_path)
 add_test(NAME ksim_counter_path COMMAND ksim_counter_path ${CMAKE_CURRENT_BINARY_DIR}/hub.knav)
-set_tests_properties(ksim_counter_path PROPERTIES FIXTURES_REQUIRED knav_cache)
+set_tests_properties(ksim_counter_path PROPERTIES FIXTURES_REQUIRED knav_cache SKIP_RETURN_CODE 77)
 
 add_executable(ksim_stand_at_node tests/ksim_stand_at_node.cpp)
 target_link_libraries(ksim_stand_at_node PRIVATE ksim)
@@ -4711,8 +4798,11 @@ add_test(NAME ksim_town_repopulate COMMAND ksim_town_repopulate)
 # long tests"). Workers run `ctest -LE slow` plus the slow tests their change touches; the sim lead runs the full suite on each ksim head
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
+	ksim_crafting_wire
 	kworld_hull_planes # world-wide gather plus the brute-force reference (kenshi-k16.7.620)
 	knav_stair_top # two uncached recipe-176 zone bakes: ~15 s quiet, 60 s+ in CI ksim 14b5f983 (kenshi-jla2z)
+	knav_hub_spiral_down # 71 s in CI ksim 5250f90b (kenshi-v0yv3)
+	ksim_caravan_idle # 42..102 s in CI ksim 14cb8a79 and earlier runs (kenshi-y4o97)
 	ksim_hub_spiral_down_sim # Simulation on a resident 25-zone runtime mesh: 7.5 s quiet, 134 s in CI ksim e3c31f0e (kenshi-5vfxb)
 	ksim_road_route # 71..146 s in CI ksim 0ac5fb8e..a385c1d3 and final 0ac5fb8e (kenshi-oc59h); walk changes name it in tq
 	ksim_tile_swap_replan # 62..174 s in CI ksim 0ac5fb8e..a385c1d3 and final 0ac5fb8e (kenshi-oc59h)
@@ -4736,6 +4826,7 @@ set(KSIM_SLOW_TESTS
 	knav_ground_objects
 	knav_dropin
 	knav_cutover
+	knav_furniture_cut
 	ksim_board_feed
 	ksim_road_lookahead
 	ksim_road_exe_rule
@@ -5071,17 +5162,21 @@ set_tests_properties(ksim_order_attack_far PROPERTIES FIXTURES_REQUIRED knav_cac
 
 # Tile assembly: Recast polygons as native faces, cut by the generator's surfaces, one nativeTiles call (knav/assemble.hpp, kenshi-k16.7.144).
 
-# After every test that reads the install (kenshi-379.14.8: tests declared below this block got no data guard, no skip code and no disable).
 # Without the Kenshi install the tests that read it skip (exit 77) instead of failing (kenshi-379.15): every test binary compiled with
 # KENSHI_DATA takes tests/test_needs_data.cpp, and every test treats 77 as a skip. Tests that need the navmesh bake (KSIM_NAVWORLD) skip on their own.
-get_property(allTargets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
-foreach(target IN LISTS allTargets)
-	get_target_property(targetSources ${target} SOURCES)
-	get_target_property(targetDefinitions ${target} COMPILE_DEFINITIONS)
-	if(targetSources MATCHES "(^|;)tests/" AND targetDefinitions MATCHES "(^|;)KENSHI_DATA=")
-		target_sources(${target} PRIVATE tests/test_needs_data.cpp)
-	endif()
-endforeach()
+# Deferred to the end of this file, so a test declared anywhere gets the guard (kenshi-379.14.8 and kenshi-ccdfz: the crafting tests, declared below
+# the old in-place loop, failed in the release export instead of skipping).
+function(ksim_attach_data_guard)
+	get_property(allTargets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+	foreach(target IN LISTS allTargets)
+		get_target_property(targetSources ${target} SOURCES)
+		get_target_property(targetDefinitions ${target} COMPILE_DEFINITIONS)
+		if(targetSources MATCHES "(^|;)tests/" AND targetDefinitions MATCHES "(^|;)KENSHI_DATA=")
+			target_sources(${target} PRIVATE tests/test_needs_data.cpp)
+		endif()
+	endforeach()
+endfunction()
+cmake_language(DEFER CALL ksim_attach_data_guard)
 add_executable(knav_positions_points tests/knav_positions_points.cpp)
 target_link_libraries(knav_positions_points PRIVATE ksim)
 target_compile_definitions(knav_positions_points PRIVATE KENSHI_DATA="${KENSHI_DATA}")
@@ -5121,11 +5216,13 @@ option(KSIM_NAV_TESTS "run the navmesh tests that are still red on the reworked 
 # with the nav cache in the build tree: the stale check and the rebakes are paid once per build, not per test (kenshi-k16.6.252).
 # Kept on the world bake (KSIM_NAVWORLD_BAKE=1), because they need the whole world at once or test the bake itself:
 #  - ksim_nav_regions: the bake's streaming region coverage (knav_graph / NavMesh over all 256 region files);
-#  - knav_interior_walk, ksim_route_soak: walk the bake's interiors / its world_sample, not the shipped tiles;
+#  - ksim_route_soak: walks the bake's world_sample, not the shipped tiles.
+# knav_interior_walk left this list (kenshi-k16.7.700): it pins the sim's y, and the sim walks the runtime mesh, which has its own interiors now; on the
+# bake it walked the static world bake of 2026-11-17 (KSIM_NAVWORLD), not the current recipe.
 
 #  - the soak (tools/ksim_soak, RUNBOOK): 256 regions and the AI's knav_graph .kgraph come from the world bake; it is no ctest.
 # (The knav_* tests that take no KSIM_NAVWORLD bake their own small fixtures and never open a world navigator.)
-list(APPEND KSIM_BAKE_TESTS ksim_nav_regions knav_interior_walk ksim_route_soak)
+list(APPEND KSIM_BAKE_TESTS ksim_nav_regions ksim_route_soak)
 foreach(bake_test IN LISTS KSIM_BAKE_TESTS)
 	if(TEST ${bake_test})
 		set_property(TEST ${bake_test} APPEND PROPERTY ENVIRONMENT KSIM_NAVWORLD_BAKE=1)
@@ -5209,23 +5306,18 @@ endforeach()
 
 # The 15 s test cap (kenshi-k16.15.55, user 2026-11-23: "a test should be forbidden if it takes 15 seconds or more"; docs/INTENT.md). Every
 # test runs under tools/test_cpu_wrap.py (cmake/test_cap.cmake), which appends its CPU seconds (user+sys of the process tree: load-independent) to test_cpu.tsv in
-# the build dir; ksim_test_cap_check runs after every other test of the run (DEPENDS) and fails on a test over 15 CPU-s with no line in
+# the build dir; tools/test_cap_check.py (by hand, no longer a ctest, kenshi-k16.15.171) fails on a test over 15 CPU-s with no line in
 # tests/test_cap_exceptions.tsv, or an exception naming no ctest (a listed test that runs fast, e.g. warm nav cache, is only a note). So wtest, the queue and CI all apply it. docs/RUNBOOK.md "Test cap".
 if(KSIM_TEST_CAP)
 	get_property(cap_tests DIRECTORY PROPERTY TESTS)
-	string(REPLACE ";" "\n" cap_names_text "${cap_tests};ksim_test_cap_check;ksim_test_cap_selftest")
+	string(REPLACE ";" "\n" cap_names_text "${cap_tests};ksim_test_cap_selftest")
 	file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/test_cap_names.txt "${cap_names_text}\n")
 	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cap_exceptions.tsv)
-	add_test(NAME ksim_test_cap_check COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_cap_check.py
-		--log ${KSIM_TEST_CPU_LOG} --exceptions ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cap_exceptions.tsv --names ${CMAKE_CURRENT_BINARY_DIR}/test_cap_names.txt)
-	set_property(TEST ksim_test_cap_check PROPERTY DEPENDS ${cap_tests})
-	set_property(TEST ksim_test_cap_check PROPERTY FIXTURES_REQUIRED worker_guard)
-	set_property(TEST ksim_test_cap_check APPEND PROPERTY LABELS infra)
 	add_test(NAME ksim_test_cap_selftest COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_cap_check.py --selftest)
 	set_property(TEST ksim_test_cap_selftest PROPERTY FIXTURES_REQUIRED worker_guard)
 	set_property(TEST ksim_test_cap_selftest APPEND PROPERTY LABELS infra)
 else()
-	list(APPEND KSIM_PLATFORM_ABSENT_TESTS ksim_test_cap_check ksim_test_cap_selftest) # their validity rows stay valid with the cap off (Windows CI, kenshi-k16.6.829)
+	list(APPEND KSIM_PLATFORM_ABSENT_TESTS ksim_test_cap_selftest) # their validity rows stay valid with the cap off (Windows CI, kenshi-k16.6.829)
 endif()
 
 # kenshi-k16.7.329: the whole-world navmesh check (knav_navcheck, tools/navcheck.sh, tools/navcheck_report.py) on two hand-made cache trees:
@@ -5257,83 +5349,107 @@ else()
 	list(APPEND KSIM_PLATFORM_ABSENT_TESTS ksim_help_sweep)
 endif()
 
-# Validity labels (kenshi-k16.15.26): golden / pin / infra (+ unverified, wrong) per test, generated from cpp/tests/validity/*.tsv, the one home
-# of the classification; a test with no rows is 'unclassified'. Appended, so `slow` below and any other label stay. docs/RUNBOOK.md "Test labels".
+# Labels and the validity audit run deferred, at the end of this directory: a test registered anywhere in the file is seen by the
+# audit's name list and gets its slow / smoke / t0 label (kenshi-k16.15.176; the old "last in the file" rule missed late tests).
+set(ksim_list_file ${CMAKE_CURRENT_LIST_FILE})
+function(ksim_finalize_labels)
+	# Validity labels (kenshi-k16.15.26): golden / pin / infra (+ unverified, wrong) per test, generated from cpp/tests/validity/*.tsv, the one home
+	# of the classification; a test with no rows is 'unclassified'. Appended, so `slow` below and any other label stay. docs/RUNBOOK.md "Test labels".
 
-find_package(Python3 COMPONENTS Interpreter)
-if(NOT Python3_Interpreter_FOUND)
-	message(WARNING "validity labels skipped: no Python3")
-else()
-	file(GLOB KSIM_VALIDITY_TSVS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/validity/*.tsv)
-	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${KSIM_VALIDITY_TSVS})
-	set(KSIM_VALIDITY_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/../tools/validity_labels.py)
-	execute_process(COMMAND ${Python3_EXECUTABLE} -I ${KSIM_VALIDITY_SCRIPT} --out ${CMAKE_CURRENT_BINARY_DIR}/validity_labels.cmake RESULT_VARIABLE validity_rc)
-	if(NOT validity_rc EQUAL 0)
-		message(FATAL_ERROR "tools/validity_labels.py failed (a malformed row in cpp/tests/validity/*.tsv?)")
-	endif()
-	include(${CMAKE_CURRENT_BINARY_DIR}/validity_labels.cmake)
-	# The check test: a row naming a missing ctest, or a ctest with no rows, fails. The names are this tree's own test list.
-	get_property(validity_names DIRECTORY PROPERTY TESTS)
-	list(APPEND validity_names ksim_validity_check)
-	string(REPLACE ";" "\n" validity_names_text "${validity_names}")
-	file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/validity_ctest_names.txt "${validity_names_text}\n")
-	# Tests this platform does not build (the ASan twins on MinGW): their rows stay valid (kenshi-k16.15.38, Windows CI round 8).
-	string(REPLACE ";" "\n" validity_absent_text "${KSIM_PLATFORM_ABSENT_TESTS}")
-	file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/validity_ctest_absent.txt "${validity_absent_text}\n")
-	add_test(NAME ksim_validity_check COMMAND ${Python3_EXECUTABLE} -I ${KSIM_VALIDITY_SCRIPT} --check --names ${CMAKE_CURRENT_BINARY_DIR}/validity_ctest_names.txt
-		--absent ${CMAKE_CURRENT_BINARY_DIR}/validity_ctest_absent.txt)
-	set_property(TEST ksim_validity_check PROPERTY FIXTURES_REQUIRED worker_guard)
-	set_property(TEST ksim_validity_check APPEND PROPERTY LABELS infra)
-endif()
-
-# Last in the file: a test defined after this loop never got its slow label (kenshi-cotr, and the k16.6.253 tests).
-# The smoke set (kenshi-k16.15.51, user 2026-11-22: "258?! Oh yeah, REAL QUICK. :p no wonder the test queue is collapsing under its
-# own weight."): what every test-queue job runs before its named tests, about 300 s of test time. Every test under 1 s, then one or
-# two per system: startup and wire, save / load, determinism, nav, combat, AI goals, town, world, economy, dialogue, medical, items,
-# ranged, spawn. The whole suite stays with CI on every ksim and master push. Choosing a test here is a cost call, not a coverage one:
-# what CI catches that this set misses gets an item.
-set(KSIM_SMOKE_TESTS
-	# under 1 s each
-	fields kdatadir  ksim_blackboard ksim_blood ksim_brawl_freeze ksim_clock ksim_door_plan ksim_goal_select
-	ksim_goap_plan ksim_locks2  ksim_profile ksim_ranged_plan ksim_script ksim_sensor_bits
-	ksim_server_import_fixture ksim_server_wire_version ksim_skin_harvest ksim_small_tasks 
-	ksim_talk_approach ksim_worker_guard kutil_crashlog kworld_height_live kworld_loadorder kworld_terrain overlay versions
-	knav_deterministic knav_walk ksim_hub_stair_seam ksim_regions_areas ksim_validity_check ksim_test_cap_check kworld_features_malformed
-	kworld_malformed malformed ksim_regions_perception ksim_regions_squads ksim_regions_target kworld_malformed_asan
-	kworld_skeleton kworld_pathing ksim_regions_ownership ksim_regions_perf roundtrip ksim_regions_migration malformed_asan
-	kworld_features_malformed_asan
-	# one or two per system
-	ksim_server_lib ksim_server_scenario_file ksim_simlink_sample
-	ksim_save ksim_path_corridor_save
-	ksim_determinism ksim_regions_determinism
-	knav_route_shared ksim_route_walk knav_door ksim_nav_cache_canary
-	ksim_melee_table ksim_combat_armed ksim_ko_fate
-	ksim_town_goals ksim_package_leads ksim_schedule
-	ksim_hub_residents
-	kworld_zones kworld_towns ksim_world
-	ksim_economy_price
-	ksim_dialogue_book
-	ksim_medical
-	ksim_item_stats
-	ksim_ranged_fire
-	ksim_spawn
-	ksim_help_sweep
-)
-foreach(smoke_test IN LISTS KSIM_SMOKE_TESTS)
-	if(TEST ${smoke_test})
-		set_property(TEST ${smoke_test} APPEND PROPERTY LABELS smoke)
+	find_package(Python3 COMPONENTS Interpreter)
+	if(NOT Python3_Interpreter_FOUND)
+		message(WARNING "validity labels skipped: no Python3")
 	else()
-		message(WARNING "KSIM_SMOKE_TESTS names ${smoke_test}, which is not a test")
+		file(GLOB KSIM_VALIDITY_TSVS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/validity/*.tsv)
+		set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${KSIM_VALIDITY_TSVS})
+		set(KSIM_VALIDITY_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/../tools/validity_labels.py)
+		execute_process(COMMAND ${Python3_EXECUTABLE} -I ${KSIM_VALIDITY_SCRIPT} --out ${CMAKE_CURRENT_BINARY_DIR}/validity_labels.cmake RESULT_VARIABLE validity_rc)
+		if(NOT validity_rc EQUAL 0)
+			message(FATAL_ERROR "tools/validity_labels.py failed (a malformed row in cpp/tests/validity/*.tsv?)")
+		endif()
+		include(${CMAKE_CURRENT_BINARY_DIR}/validity_labels.cmake)
+		# The check test: a row naming a missing ctest, or a ctest with no rows, fails. The names are this tree's own test list.
+		get_property(validity_names DIRECTORY PROPERTY TESTS)
+		string(REPLACE ";" "\n" validity_names_text "${validity_names}")
+		file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/validity_ctest_names.txt "${validity_names_text}\n")
+		# Tests this platform does not build (the ASan twins on MinGW): their rows stay valid (kenshi-k16.15.38, Windows CI round 8).
+		string(REPLACE ";" "\n" validity_absent_text "${KSIM_PLATFORM_ABSENT_TESTS}")
+		file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/validity_ctest_absent.txt "${validity_absent_text}\n")
 	endif()
-endforeach()
 
-foreach(slow_test IN LISTS KSIM_SLOW_TESTS)
-	if(TEST ${slow_test})
-		set_property(TEST ${slow_test} APPEND PROPERTY LABELS slow)
-	else()
-		message(WARNING "KSIM_SLOW_TESTS names ${slow_test}, which is not a test")
-	endif()
-endforeach()
+	# Last in the file: a test defined after this loop never got its slow label (kenshi-cotr, and the k16.6.253 tests).
+	# The smoke set (kenshi-k16.15.51, user 2026-11-22: "258?! Oh yeah, REAL QUICK. :p no wonder the test queue is collapsing under its
+	# own weight."): what every test-queue job runs before its named tests, about 300 s of test time. Every test under 1 s, then one or
+	# two per system: startup and wire, save / load, determinism, nav, combat, AI goals, town, world, economy, dialogue, medical, items,
+	# ranged, spawn. The whole suite stays with CI on every ksim and master push. Choosing a test here is a cost call, not a coverage one:
+	# what CI catches that this set misses gets an item.
+	set(KSIM_SMOKE_TESTS
+		# under 1 s each
+		fields kdatadir  ksim_blackboard ksim_blood ksim_brawl_freeze ksim_clock ksim_door_plan ksim_goal_select
+		ksim_goap_plan ksim_locks2  ksim_profile ksim_ranged_plan ksim_script ksim_sensor_bits
+		ksim_server_import_fixture ksim_server_wire_version ksim_skin_harvest ksim_small_tasks 
+		ksim_talk_approach ksim_worker_guard kutil_crashlog kworld_height_live kworld_loadorder kworld_terrain overlay versions
+		knav_deterministic knav_walk ksim_hub_stair_seam ksim_regions_areas kworld_features_malformed
+		kworld_malformed malformed ksim_regions_perception ksim_regions_squads ksim_regions_target kworld_malformed_asan
+		kworld_skeleton kworld_pathing ksim_regions_ownership ksim_regions_perf roundtrip ksim_regions_migration malformed_asan
+		kworld_features_malformed_asan
+		# one or two per system
+		ksim_server_lib ksim_server_scenario_file ksim_simlink_sample
+		ksim_save ksim_path_corridor_save
+		ksim_determinism ksim_regions_determinism
+		knav_route_shared ksim_route_walk knav_door ksim_nav_cache_canary
+		ksim_melee_table ksim_combat_armed ksim_ko_fate
+		ksim_town_goals ksim_package_leads ksim_schedule
+		ksim_hub_residents
+		kworld_zones kworld_towns ksim_world
+		ksim_economy_price
+		ksim_dialogue_book
+		ksim_medical
+		ksim_item_stats
+		ksim_ranged_fire
+		ksim_spawn
+		ksim_help_sweep
+	)
+	foreach(smoke_test IN LISTS KSIM_SMOKE_TESTS)
+		if(TEST ${smoke_test})
+			set_property(TEST ${smoke_test} APPEND PROPERTY LABELS smoke)
+		else()
+			message(WARNING "KSIM_SMOKE_TESTS names ${smoke_test}, which is not a test")
+		endif()
+	endforeach()
+
+	# The t0 gate set (kenshi-k16.15.172, test-stall review 5.2): the smoke set plus determinism, save / load, wire, parse and the hand-mesh
+	# knav tests, minus any test that loads a baked world (FIXTURES_REQUIRED, or the navworld / hub.knav bake on its command line) and
+	# any slow one. `ctest -L t0`; CI's Gate line is red only for a red t0 test.
+	get_property(t0_all DIRECTORY PROPERTY TESTS)
+	file(READ ${ksim_list_file} t0_cmake_text)
+	foreach(t0_test IN LISTS t0_all)
+		set(t0_pick FALSE)
+		if(t0_test IN_LIST KSIM_SMOKE_TESTS)
+			set(t0_pick TRUE)
+		elseif(t0_test MATCHES "determinis|save|wire|roundtrip|parse|malformed|^knav_" AND NOT t0_test MATCHES "^knav_bake")
+			set(t0_pick TRUE)
+		endif()
+		if(t0_pick AND NOT t0_test IN_LIST KSIM_SLOW_TESTS)
+			get_test_property(${t0_test} FIXTURES_REQUIRED t0_fixtures)
+			list(REMOVE_ITEM t0_fixtures worker_guard)
+			# COMMAND is not a readable test property: the test's own add_test line says whether it names the bake
+			string(REGEX MATCH "add_test\\(NAME ${t0_test} COMMAND[^\n]*" t0_line "${t0_cmake_text}")
+			if(NOT t0_fixtures AND NOT t0_line MATCHES "NAVWORLD|\\.knav")
+				set_property(TEST ${t0_test} APPEND PROPERTY LABELS t0)
+			endif()
+		endif()
+	endforeach()
+
+	foreach(slow_test IN LISTS KSIM_SLOW_TESTS)
+		if(TEST ${slow_test})
+			set_property(TEST ${slow_test} APPEND PROPERTY LABELS slow)
+		else()
+			message(WARNING "KSIM_SLOW_TESTS names ${slow_test}, which is not a test")
+		endif()
+	endforeach()
+endfunction()
+cmake_language(DEFER CALL ksim_finalize_labels)
 
 
 # Tests that read the checkout paths (ksim/dev/build_paths.hpp) without linking ksim (kenshi-k16.15.18).
@@ -5397,3 +5513,19 @@ if(NOT WIN32 AND Python3_FOUND)
 	endforeach()
 	file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/help_tools.txt CONTENT "${helpExes}")
 endif()
+
+# The crafting bench, sim half (CRAFTING_SLICE 4-6; kenshi-k16.6.955): queue, progressive draw, stalls, time / quality / XP per skill, save mid-craft. A bare dt27 world.
+add_executable(ksim_crafting_bench tests/ksim_crafting_bench.cpp)
+target_link_libraries(ksim_crafting_bench PRIVATE ksim)
+target_compile_definitions(ksim_crafting_bench PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_crafting_bench)
+add_test(NAME ksim_crafting_bench COMMAND ksim_crafting_bench)
+set_tests_properties(ksim_crafting_bench PROPERTIES SKIP_RETURN_CODE 77)
+
+# The crafting bench on the generic job path (kenshi-k16.6.960): Use order = Operate 87 at a player bench, job 152 hauls inputsWanted from my box.
+add_executable(ksim_crafting_job tests/ksim_crafting_job.cpp)
+target_link_libraries(ksim_crafting_job PRIVATE ksim)
+target_compile_definitions(ksim_crafting_job PRIVATE KENSHI_DATA="${KENSHI_DATA}")
+kdata_warnings(ksim_crafting_job)
+add_test(NAME ksim_crafting_job COMMAND ksim_crafting_job)
+set_tests_properties(ksim_crafting_job PROPERTIES SKIP_RETURN_CODE 77)

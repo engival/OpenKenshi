@@ -98,6 +98,27 @@ double Simulation::packWeight(std::uint64_t id) const
 	return weight;
 }
 
+double Simulation::carriedWeight(std::uint64_t id) const
+{
+	const state::Fighter* f = combat_ != nullptr ? combat_->find(id) : nullptr;
+	return packWeight(id) + (f != nullptr && f->carrying != 0 ? combat_->data().k.carryPersonWeight : 0.0);
+}
+
+void Simulation::refreshEncumbrance(std::uint64_t id)
+{
+	state::Fighter* f = combat_->find(id);
+	if (f == nullptr)
+		return;
+	const CombatConstants& k = combat_->data().k;
+	const double strength = f->skills.strength * CombatRules::effectiveStat(*f, CombatRules::kStatStrength);
+	const double ratio = encumbranceRatio(carryCapacity(strength, k.carryWeightMult, k.encumbranceBase), carriedWeight(id));
+	if (ratio != f->encumbrance)
+	{
+		f->encumbrance = ratio;
+		mirrorFighter(id);
+	}
+}
+
 bool Simulation::alliedTo(std::uint64_t a, std::uint64_t b) const
 {
 	const state::Fighter* first = combat_->find(a);
@@ -253,7 +274,7 @@ void Simulation::dropCarried(std::uint64_t carrierId)
 			emitRagdoll(carrier->carrying, 2);
 	}
 	carrier->carrying = 0;
-	carrier->encumbrance = 1.0;
+	refreshEncumbrance(carrierId);
 	fighterEntity(carrierId).remove<state::CarryStep>();
 	mirrorFighter(carrierId);
 }
@@ -450,7 +471,7 @@ void Simulation::removeFighter(std::uint64_t id)
 		{
 			const std::uint64_t carrierId = f->carriedBy;
 			carrier->carrying = 0;
-			carrier->encumbrance = 1.0;
+			refreshEncumbrance(carrierId);
 			fighterEntity(carrierId).remove<state::CarryStep>();
 			mirrorFighter(carrierId);
 		}
@@ -547,6 +568,18 @@ void Simulation::stepCarry()
 	flecs::world& ecs = ecsMutable();
 	const CombatConstants& k = combat_->data().k;
 	const auto& members = combat_->members();
+	// Everyone's encumbrance from the pack's weight (a carrier's is refreshed every tick below): staggered, one in 16 ticks each.
+	// Without game data there is nothing to weigh, and a value a fixture set by hand stays.
+	if (gameData_ != nullptr)
+	{
+		const std::uint64_t phase = clockTick() % kEncumbranceRefreshTicks;
+		std::vector<std::uint64_t> due;
+		for (const CombatArena::Member& member : members)
+			if (member.id % kEncumbranceRefreshTicks == phase)
+				due.push_back(member.id);
+		for (const std::uint64_t id : due)
+			refreshEncumbrance(id);
+	}
 	// A carried person whose carrier is gone (or no longer holds it) would stay unusable for ever: it lies where it was last
 	// carried to. removeFighter frees it at once; this catches any other way the pair came apart.
 	for (const CombatArena::Member& member : members)
@@ -692,7 +725,7 @@ void Simulation::stepCarry()
 					carried->unconscious = true;
 				}
 				f.carrying = 0;
-				f.encumbrance = 1.0;
+				refreshEncumbrance(id);
 				mirrorFighter(step.target);
 				// EVENT 48 cause 2 (task BG): the put-down releases the body into its ragdoll where the carrier stood. An ally
 				// put down while awake is not lying down, so it sends none.
@@ -713,9 +746,7 @@ void Simulation::stepCarry()
 			carried->yaw = f.yaw;
 			carried->velX = f.velX;
 			carried->velZ = f.velZ;
-			const double strength = f.skills.strength * CombatRules::effectiveStat(f, CombatRules::kStatStrength);
-			f.encumbrance = encumbranceRatio(carryCapacity(strength, k.carryWeightMult, k.encumbranceBase),
-				packWeight(id) + k.carryPersonWeight);
+			refreshEncumbrance(id);
 			mirrorFighter(step.target);
 		}
 		actor.set<state::CarryStep>(std::move(step));
@@ -1594,6 +1625,14 @@ void Simulation::stepSlaveTrade()
 					}
 					noteNpcImprisoned(bodyId, body->captorSid);
 					noteOwnedSlave(id, bodyId);
+					if (!(body->unconscious || body->down) && body->followTarget == 0 && navigation_ != nullptr)
+					{
+						// A captive that came round before the cuff is never carried, so the put-down's follow never runs: it follows its cuffer now (65, then 171).
+						apply(Command::fighterFollow(state::Id{bodyId}, state::Id{id}));
+						std::ostringstream line;
+						line << "capture 171 follow slave " << bodyId << " follows its cuffer " << id;
+						logTask(line.str());
+					}
 					combat_->forgiveHostile(id, bodyId); // a shackled slave is not re-engaged by the squad that chained it,
 					body->orderTarget = 0; // and a woken one has dropped its own attack order
 					combat_->dropTarget(bodyId);

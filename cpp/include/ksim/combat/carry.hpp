@@ -8,11 +8,11 @@
 // Lifting is interact action 8 on a KO'd or dead character (walk up, then LIFT); putting down is interact action 13 on the
 // carried character. Both are animation-driven in the original; the measured times are the constants below.
 //
-// Encumbrance (CharStats+0x190) so far exists only for a carrier: capacity = `carry weight mult` x strength (effective) x vf10 +
-// `encumbrance base`, W = the pack's weight + `carry person weight` (a fixed 30, not the body's), ratio = clamp01((capacity -
-// 0.05 W) / (0.95 W)); the run speed is (base - 11) x ratio + 11 (knav::Gait::encumbrance). The ratio of an ordinary pack (a
-// character that carries nobody) stays 1: weighing everyone's pack would change every fight (dodge, damage use it too) and
-// needs its own calibration against the replays. OPEN.
+// Encumbrance (CharStats+0x190) of everyone: capacity = `carry weight mult` x strength (effective) x vf10 +
+// `encumbrance base`, W = the pack's weight (+ `carry person weight` a fixed 30, not the body's, while carrying), ratio = clamp01((capacity -
+// 0.05 W) / (0.95 W)); the run speed is (base - 11) x ratio + 11 (knav::Gait::encumbrance).
+// One rule for everyone (Simulation::refreshEncumbrance): a carrier is refreshed every tick, anyone else every 16 ticks. Dodge
+// (-44 % at 171 % of capacity), MA, attack clip speed and strength XP read the same ratio.
 //
 // The NPC take-out (goals 223 -> 224): a resident of a building (a fighter inside it whose state::Allegiance is the faction that
 // owns the building's doors) that finds a KO'd non-member inside lifts it, walks it out through the door (the walker's door steps
@@ -39,6 +39,8 @@ inline constexpr double kForcedKoMinSeconds = 3.0;
 inline constexpr double kCapacityVf10 = 1.0;
 // The share of the weight that costs nothing (the exe's 0.05).
 inline constexpr double kEncumbranceFree = 0.05;
+// A character that carries nobody has its encumbrance recomputed every this many ticks (staggered by id).
+inline constexpr std::uint64_t kEncumbranceRefreshTicks = 16;
 // An NPC carrier that was asked to walk goes at move mode 1, capped at 55 units/s.
 inline constexpr double kCarryWalkCap = 55.0;
 // The door's inside and outside points lie this far from its centre (xz): the drop point 'outside + 1.1 x (outside - inside)'

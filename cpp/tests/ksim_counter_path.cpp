@@ -4,6 +4,7 @@
 // argv[1]: the Hub navmesh cache (`knav_bake`, ctest fixture knav_cache).
 
 #include "trade_rig.hpp"
+#include "test_class.hpp"
 #include "ksim/dev/build_paths.hpp"
 
 #include <cmath>
@@ -23,7 +24,7 @@ int main(int argc, char** argv)
 {
 	try
 	{
-		test::require(argc == 2, "usage: ksim_counter_path HUB.knav");
+		test::fixture(argc == 2, "usage: ksim_counter_path HUB.knav");
 		const kworld::LoadOrder order = kworld::vanillaLoadOrder(KENSHI_DATA);
 		const auto gd = std::make_shared<const kdata::GameData>(kworld::loadMergedGameData(order));
 		const std::shared_ptr<const CombatData> data = CombatData::build(*gd, KENSHI_DATA);
@@ -43,7 +44,7 @@ int main(int argc, char** argv)
 				barman = barman == 0 ? id.value : barman;
 			});
 		});
-		test::require(barman != 0, "the Hub's Bar blackmarket squad has a barman");
+		test::fixture(barman != 0, "the Hub's Bar blackmarket squad has a barman");
 		// The camera looks at the bar: the barman's zone is loaded (rwh.202 section 3: +-340 u round the player only, the Nobodies start is further off).
 		r.sim->enqueue(Command::setView(-50560.0, -1190.0));
 		r.tick(1200); // the barman walks to his post (ksim_barman_node)
@@ -57,7 +58,7 @@ int main(int argc, char** argv)
 		{
 			state::Fighter& f = r.fighter(who);
 			const auto at = nav->walker().snap({x, y, z}, 3.0);
-			test::require(at.has_value(), "a mesh point at the bar (" + std::to_string(x) + ", " + std::to_string(z) + ")");
+			test::fixture(at.has_value(), "a mesh point at the bar (" + std::to_string(x) + ", " + std::to_string(z) + ")");
 			f.x = at->x;
 			f.y = at->y;
 			f.z = at->z;
@@ -83,7 +84,7 @@ int main(int argc, char** argv)
 			if (c.useX > kCounterEast && c.useX < kCounterEast + 40.0 && c.useZ > kBarZ0 && c.useZ < kBarZ1)
 				behind.push_back({id.value, c.useX, c.useZ, c.locked});
 		});
-		test::require(!behind.empty(), "the Hub bar has stock east of the counter");
+		test::fixture(!behind.empty(), "the Hub bar has stock east of the counter");
 
 		// ---- a standing NPC is never pushed: the player walks through the barman at his node, within 3 u ----
 		{
@@ -93,9 +94,9 @@ int main(int argc, char** argv)
 			// Mesh points 14 u either side of him: the straight walk between them goes through him.
 			const auto from = nav->walker().snap({bx, man.y, bz - 14.0}, 4.0);
 			const auto to = nav->walker().snap({bx, man.y, bz + 14.0}, 4.0);
-			test::require(from && to, "a straight mesh line through the barman");
+			test::fixture(from && to, "a straight mesh line through the barman");
 			place(me, from->x, from->z, man.y);
-			test::require(r.moveTo(me, to->x, to->z).empty(), "the move order past the barman is accepted");
+			test::invariant(r.moveTo(me, to->x, to->z).empty(), "the move order past the barman is accepted");
 			// The barman's own errands (he walks to the shop door a few ticks in) are his; only a tick where he stands before and after counts.
 			double closest = 1.0e9;
 			double nudge = 0.0;
@@ -115,9 +116,9 @@ int main(int argc, char** argv)
 				}
 			}
 			std::printf("closest %.2f u over %d standing ticks, barman moved at most %.4f u in one\n", closest, standingTicks, nudge);
-			test::require(closest < 3.0, "the player passed within 3 u of the barman (closest " + std::to_string(closest) + ")");
-			test::require(nudge < 0.1, "the barman was pushed " + std::to_string(nudge) + " u by a passer-by");
-			test::require(onMesh(barman), "the barman stays on the mesh");
+			test::gameFact(closest < 3.0, "the player passed within 3 u of the barman (closest " + std::to_string(closest) + ")", "findings/rwh95_bar_counter_live.md");
+			test::gameFact(nudge < 0.1, "the barman was pushed " + std::to_string(nudge) + " u by a passer-by", "findings/rwh95_bar_counter_live.md");
+			test::invariant(onMesh(barman), "the barman stays on the mesh");
 		}
 
 		// ---- from the customer side, within the straight-line reach: the walk goes round, on the mesh, and arrives ----
@@ -128,7 +129,7 @@ int main(int argc, char** argv)
 				continue;
 			place(me, -50575.0, -1200.0);
 			const std::size_t seen = r.events.size();
-			test::require(open(box.id).empty(), "the open order on a box behind the counter is accepted");
+			test::invariant(open(box.id).empty(), "the open order on a box behind the counter is accepted");
 			double travelled = 0.0;
 			double px = r.fighter(me).x;
 			double pz = r.fighter(me).z;
@@ -150,16 +151,16 @@ int main(int argc, char** argv)
 					done = done || (r.events[i].kind == 13 && r.events[i].b == box.id);
 			}
 			const state::Fighter& f = r.fighter(me);
-			test::require(done, "the open order on box " + std::to_string(box.id) + " ended");
-			test::require(off == 0, "the walk to box " + std::to_string(box.id) + " left the mesh");
-			test::require(crossed == 0.0, "the walk to box " + std::to_string(box.id) + " went through the counter");
-			test::require(travelled > 40.0, "the order on box " + std::to_string(box.id) + " acted across the counter (walked " + std::to_string(travelled) + " u)");
+			test::invariant(done, "the open order on box " + std::to_string(box.id) + " ended");
+			test::invariant(off == 0, "the walk to box " + std::to_string(box.id) + " left the mesh");
+			test::gameFact(crossed == 0.0, "the walk to box " + std::to_string(box.id) + " went through the counter", "findings/rwh95_bar_counter_live.md");
+			test::gameFact(travelled > 40.0, "the order on box " + std::to_string(box.id) + " acted across the counter (walked " + std::to_string(travelled) + " u)", "findings/rwh95_bar_counter_live.md");
 			std::printf("box %llu: ended %.2f u from its use point\n", static_cast<unsigned long long>(box.id), std::hypot(f.x - box.x, f.z - box.z));
-			test::require(std::hypot(f.x - box.x, f.z - box.z) <= kArriveContainer && f.x > kCounterEast,
-				"the player ended at the use point of box " + std::to_string(box.id) + ", behind the counter (" + std::to_string(std::hypot(f.x - box.x, f.z - box.z)) + " u off)");
+			test::gameFact(std::hypot(f.x - box.x, f.z - box.z) <= kArriveContainer && f.x > kCounterEast,
+				"the player ended at the use point of box " + std::to_string(box.id) + ", behind the counter (" + std::to_string(std::hypot(f.x - box.x, f.z - box.z)) + " u off)", "findings/rwh95_bar_counter_live.md");
 			++walked;
 		}
-		test::require(walked > 0, "an unlocked box behind the counter");
+		test::fixture(walked > 0, "an unlocked box behind the counter");
 
 		// ---- a box on the customer side is opened without walking round ----
 		{
@@ -176,19 +177,19 @@ int main(int argc, char** argv)
 					counterBox = id.value;
 				}
 			});
-			test::require(counterBox != 0 && nearest < 20.0, "a box on the customer side of the counter");
+			test::fixture(counterBox != 0 && nearest < 20.0, "a box on the customer side of the counter");
 			const std::size_t seen = r.events.size();
-			test::require(open(counterBox).empty(), "the open order on the counter's own box is accepted");
+			test::invariant(open(counterBox).empty(), "the open order on the counter's own box is accepted");
 			r.tick(40);
 			bool done = false;
 			for (std::size_t i = seen; i < r.events.size(); ++i)
 				done = done || (r.events[i].kind == 13 && r.events[i].b == counterBox && r.events[i].result == 0);
-			test::require(done && r.fighter(me).x < -50560.0, "a box on the customer side opens from the customer side");
+			test::gameFact(done && r.fighter(me).x < -50560.0, "a box on the customer side opens from the customer side", "findings/rwh95_bar_counter_live.md");
 		}
 
 		// ---- two characters on one spot at the counter's west face: both stand on the mesh (standing, so neither is pushed) ----
 		{
-			test::require(r.members.size() >= 2, "the start squad has a second character");
+			test::fixture(r.members.size() >= 2, "the start squad has a second character");
 			const std::uint64_t other = r.members[1];
 			place(other, -50565.0, -1187.0);
 			place(me, -50565.0, -1187.0);
@@ -199,12 +200,12 @@ int main(int argc, char** argv)
 				off += onMesh(other) ? 0 : 1;
 				off += onMesh(me) ? 0 : 1;
 			}
-			test::require(off == 0, "a character left the mesh");
+			test::invariant(off == 0, "a character left the mesh");
 		}
 		std::cout << "ksim_counter_path ok (" << walked << " boxes behind the counter)\n";
 		return 0;
 	} catch (const std::exception& e) {
-		std::cerr << "ksim_counter_path: " << e.what() << "\n";
+		std::cerr << e.what() << "\n";
 		return 1;
 	}
 }

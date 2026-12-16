@@ -102,7 +102,6 @@ struct Squad
 	double x;
 	double z;
 };
-constexpr Squad kShekHq{"shek HQ", -88801.0, 15248.0};
 constexpr Squad kThieves{"Thieves Guild", -51773.0, 4846.0};
 constexpr Squad kHeft{"Slaver Shop", 68335.0, -71263.0};
 
@@ -267,6 +266,9 @@ void halves(const kworld::LoadOrder& order, const std::shared_ptr<const CombatDa
 	centreOn(sim, at.x, at.z);
 	runUntil(sim, [&] { return squadById(sim, squadId).has<state::SquadRoutine>(); }, 4000, "the squad was never promoted");
 
+	// A promoted member scores on its own phase (up to a look round after the promotion): the members not placed at promotion take their bed
+	// within the hour (a 6-bed Hideout's sixth bed was taken in the second half hour), so the beds are counted after one game hour.
+	sim.run(kTicksPerGameHour);
 	// 01:00: the Squad half is on the bed window (23-11), the Squad2 half is on the post window (23-11). Only a bed's worth of the
 	// Squad half sleeps; the others have a goal (the fallback), never nothing.
 	std::size_t asleepSquad = 0;
@@ -312,7 +314,7 @@ void halves(const kworld::LoadOrder& order, const std::shared_ptr<const CombatDa
 	}
 	std::printf("  14:00: %zu Squad and %zu Squad2 asleep\n", asleepSquad, asleepSquad2);
 	test::require(asleepSquad == 0, "the Squad half is up at 14:00 (its post window is 12-22)");
-	test::require(asleepSquad2 == beds, "the Squad2 half fills the beds by day (" + std::to_string(asleepSquad2) + ")");
+	test::require(asleepSquad2 == std::min(beds, squad2Half), "the Squad2 half fills the beds by day (" + std::to_string(asleepSquad2) + ")");
 	checkBedsHeld(sim, members, home, "14:00");
 
 	// Task CH group 3 (dt24_38 section 2): every member the scorer put on post 157 stands at one of its TOWN's outside nodes (the
@@ -340,7 +342,16 @@ void nightShiftAddon(const kworld::LoadOrder& order, const std::shared_ptr<const
 	Simulation sim = newGame(order);
 	enable(sim, combat);
 	const routines::PackageTable packages(*sim.gameData());
-	flecs::entity squad = squadIn(sim, kShekHq); // Guard building, residents: the addon merged in at T3a
+	// Guard building, residents: the addon merged in at T3a. Found by its package, the lowest squad id (the town populate
+	// decides which template each building holds, so no template and home point is fixed).
+	std::uint64_t squadId = 0;
+	ecsOf(sim).each([&](flecs::entity, const state::Id& id, const state::SquadInstance& candidate)
+	{
+		if ((squadId == 0 || id.value < squadId) && sim.ai()->registry().squad(candidate.templateSid).packageName == "Guard building, residents")
+			squadId = id.value;
+	});
+	test::require(squadId != 0, "a Guard building, residents squad exists");
+	flecs::entity squad = squadById(sim, squadId);
 	const state::SquadInstance instance = *squad.get<state::SquadInstance>();
 	const Mapping& mapping = sim.ai()->registry().squad(instance.templateSid);
 	test::require(mapping.behaviour == Behaviour::GuardShift, "Guard building, residents runs guard_shift");
@@ -361,9 +372,9 @@ void nightShiftAddon(const kworld::LoadOrder& order, const std::shared_ptr<const
 	sim.setClockTick(tickAt(2, 1, 0));
 	const state::Position at = *squad.get<state::Position>();
 	centreOn(sim, at.x, at.z);
-	runUntil(sim, [&] { return squadIn(sim, kShekHq).has<state::SquadRoutine>(); }, 4000, "Guard building, residents was never promoted");
+	runUntil(sim, [&] { return squadById(sim, squadId).has<state::SquadRoutine>(); }, 4000, "Guard building, residents was never promoted");
 	std::size_t asleep = 0;
-	for (const flecs::entity member : membersOf(sim, squadIn(sim, kShekHq)))
+	for (const flecs::entity member : membersOf(sim, squadById(sim, squadId)))
 	{
 		const state::Routine* routine = member.get<state::Routine>();
 		test::require(routine != nullptr && routine->goal != 0, "every guard has a goal at 01:00");

@@ -841,13 +841,13 @@ bool dumpOp(const Context& cx, const std::vector<std::string>& a)
 		const int index = it == sim.decoder().chars.end() ? -1 : sim.charIndex(id);
 		if (index < 0) { printf("machine-check %llu FAIL (no drawn character)\n", (unsigned long long)id); return true; }
 		const simlink::Dynamic& d = it->second.cur;
-		double slot[3] = {}, yaw = 0;
+		double slot[3] = {}, yaw = d.yaw;
 		std::string clip;
 		if (!(d.flags & simlink::kInMachine) || !d.hasMachine) { printf("machine-check %llu FAIL (bit 26 clear, flags 0x%x)\n", (unsigned long long)id, d.flags); return true; }
 		const bool ok = cx.buildings.machineSlot(d.mSpace, d.mBuilding, d.mPiece, d.mSlot, slot, yaw, clip);
 		{
 			const auto nodes = cx.buildings.machineNodes(d.mSpace, d.mBuilding, d.mPiece);
-			printf("machine-nodes %llu count %zu slot-sent %u", (unsigned long long)id, nodes.size(), (unsigned)d.mSlot);
+			printf("machine-nodes %llu count %zu slot-sent %s", (unsigned long long)id, nodes.size(), d.mSlot == 0xFF ? "no node (0xFF)" : std::to_string((unsigned)d.mSlot).c_str());
 			for (size_t k = 0; k < nodes.size(); k++) { printf(" | %zu: %.2f %.2f %.2f", k, nodes[k][0], nodes[k][1], nodes[k][2]); }
 			printf("\n");
 		}
@@ -855,7 +855,7 @@ bool dumpOp(const Context& cx, const std::vector<std::string>& a)
 		chars.nodeWorld((size_t)index, node);
 		const bool haveRoot = chars.boneWorld((size_t)index, "Bip01", root);
 		const double dxz = std::hypot(node[0] - slot[0], node[2] - slot[2]), dy = node[1] - slot[1];
-		printf("machine %llu building %llu piece %u slot %u resolved %d slot %.2f %.2f %.2f yaw %.2f clip \"%s\" | node %.2f %.2f %.2f dxz %.2f dy %+.2f | Bip01 %.2f %.2f %.2f (%.2f from slot xz) | pose tail %.2f %.2f %.2f yaw %.2f\n", (unsigned long long)id, (unsigned long long)d.mBuilding, (unsigned)d.mPiece, (unsigned)d.mSlot,
+		printf("machine %llu building %llu piece %u slot %s resolved %d slot %.2f %.2f %.2f yaw %.2f clip \"%s\" | node %.2f %.2f %.2f dxz %.2f dy %+.2f | Bip01 %.2f %.2f %.2f (%.2f from slot xz) | pose tail %.2f %.2f %.2f yaw %.2f\n", (unsigned long long)id, (unsigned long long)d.mBuilding, (unsigned)d.mPiece, d.mSlot == 0xFF ? "no node" : std::to_string((unsigned)d.mSlot).c_str(),
 			ok ? 1 : 0, slot[0], slot[1], slot[2], yaw, clip.c_str(), node[0], node[1], node[2], dxz, dy, root[0], root[1], root[2], haveRoot ? std::hypot(root[0] - slot[0], root[2] - slot[2]) : -1.0, d.pose[0], d.pose[1], d.pose[2], d.pose[3]);
 		// kenshi-mmqt1: Bip01 in the machine's mesh frame (mesh units) against the drawn parts' box: the root must lie inside it in xz (a bed: mid-mattress,
 		// the exe's (-1.4, 6.1, -0.4)). A machine with no loaded part skips the box (reported "n/a").

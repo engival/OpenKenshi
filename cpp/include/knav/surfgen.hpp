@@ -22,6 +22,7 @@
 
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -192,6 +193,24 @@ void resetStepTotals();
 
 // The generated interior surfaces of one building, world coordinates, faces convex in xz. Deterministic for one input.
 native::Mesh generate(const Input& input, const Settings& settings = {}, Report* report = nullptr);
+
+// The footprint rule of the cut, for the runtime furniture cutter (knav/furniture_cut.hpp, kenshi-k16.7.664): the xz regions of one shape that cut a
+// surface lying on y = a x + b z + c, as surfgen's cut stage sees them (a rise over the surface in (cutBase, characterHeight]; a PROJECTED shape at
+// every height). Convex polygons, counter-clockwise. `lo` / `hi`: the xz box the caller cares about (rejects early).
+class Obstruction
+{
+public:
+	explicit Obstruction(const kworld::WorldShape& shape);
+	~Obstruction();
+	Obstruction(Obstruction&&) noexcept;
+	std::vector<std::vector<std::array<double, 2>>> footprints(double a, double b, double c, const Settings& settings,
+		const std::array<double, 2>& lo, const std::array<double, 2>& hi) const;
+	// xz box of the shape's vertices
+	std::array<double, 4> box() const; // x0, z0, x1, z1
+private:
+	struct Impl;
+	std::unique_ptr<Impl> impl_;
+};
 
 // How far two meshes' seams (their `linked` edges) differ: points are sampled every `step` u along a linked edge of one mesh and matched to the nearest
 // linked edge of the other in the plan, both ways. xz = the largest plan distance, y = the largest height difference at the matched points (two surfaces

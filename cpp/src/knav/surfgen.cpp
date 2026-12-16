@@ -1249,6 +1249,29 @@ P3 rotate(const std::array<double, 4>& q, const P3& v, bool conj)
 
 } // namespace
 
+struct Obstruction::Impl
+{
+	Solid solid;
+};
+
+Obstruction::Obstruction(const kworld::WorldShape& shape) : impl_(new Impl{ makeSolid(shape) }) {}
+Obstruction::~Obstruction() = default;
+Obstruction::Obstruction(Obstruction&&) noexcept = default;
+
+std::array<double, 4> Obstruction::box() const
+{
+	const Solid& s = impl_->solid;
+	return { s.min[0], s.min[2], s.max[0], s.max[2] };
+}
+
+std::vector<std::vector<std::array<double, 2>>> Obstruction::footprints(double a, double b, double c, const Settings& settings,
+	const std::array<double, 2>& lo, const std::array<double, 2>& hi) const
+{
+	std::vector<Poly> out;
+	knav::surfgen::footprints(impl_->solid, Plane{ a, b, c }, settings.cutBase, settings.characterHeight, lo, hi, settings.barrierHalfWidth, out);
+	return out;
+}
+
 StepTotals& stepTotals()
 {
 	static StepTotals totals;
@@ -1544,6 +1567,15 @@ native::Mesh generate(const Input& input, const Settings& cfgIn, Report* report)
 	// shape never cuts the surface it is part of). A piece up to ownerTolerance off the surface's plane is cut against its OWN plane when it
 	// strays more than cutBase: against the surface's, two near-coplanar layers (a bridge deck's overlapping triangles, 0.03 - 0.08 u apart) each
 	// read the other as over it by more than cutBase and both lose the overlap (kenshi-k16.7.330).
+	// Whether each solid is a walkable one (input.stepShapes), once: a find per surface and solid was a third of zone 52,52's bake (kenshi-ffmi.164).
+	std::vector<char> solidStep(solids.size(), 0);
+	if (cfg.stepBase > cfg.cutBase)
+	{
+		std::vector<const kworld::WorldShape*> sortedSteps = input.stepShapes;
+		std::sort(sortedSteps.begin(), sortedSteps.end());
+		for (std::size_t sj = 0; sj < solids.size(); ++sj)
+			solidStep[sj] = std::binary_search(sortedSteps.begin(), sortedSteps.end(), solids[sj].shape);
+	}
 	for (Surface& s : surfaces)
 	{
 		std::vector<std::size_t> near, strays;
@@ -1560,9 +1592,12 @@ native::Mesh generate(const Input& input, const Settings& cfgIn, Report* report)
 			P2 gmin{ 1e30, 1e30 }, gmax{ -1e30, -1e30 };
 			std::vector<std::size_t> ownSolids;
 			std::map<std::size_t, std::vector<std::size_t>> ownTriangles;
+			// sorted for the membership tests below (kenshi-ffmi.164: a linear find per piece and per solid was a third of zone 52,52's bake)
+			std::vector<std::size_t> sortedGroup = group;
+			std::sort(sortedGroup.begin(), sortedGroup.end());
 			for (const std::size_t pi : s.pieces)
 			{
-				const bool inGroup = std::find(group.begin(), group.end(), pi) != group.end();
+				const bool inGroup = std::binary_search(sortedGroup.begin(), sortedGroup.end(), pi);
 				if (pieces[pi].triangle == SIZE_MAX)
 					ownSolids.push_back(pieces[pi].shape);
 				else if (inGroup)
@@ -1580,14 +1615,15 @@ native::Mesh generate(const Input& input, const Settings& cfgIn, Report* report)
 			}
 			for (auto& [shape, tris] : ownTriangles)
 				std::sort(tris.begin(), tris.end());
+			std::sort(ownSolids.begin(), ownSolids.end());
 			std::vector<Poly> cutters;
 			for (std::size_t sj = 0; sj < solids.size(); ++sj)
 			{
-				if (std::find(ownSolids.begin(), ownSolids.end(), sj) != ownSolids.end())
+				if (std::binary_search(ownSolids.begin(), ownSolids.end(), sj))
 					continue;
 				const auto skip = ownTriangles.find(sj);
 				const std::vector<std::size_t>* skipTriangles = skip != ownTriangles.end() ? &skip->second : nullptr;
-				const bool step = cfg.stepBase > cfg.cutBase && std::find(input.stepShapes.begin(), input.stepShapes.end(), solids[sj].shape) != input.stepShapes.end();
+				const bool step = solidStep[sj];
 				if (cfg.confirmBase > cfg.cutBase)
 				{
 					std::vector<Poly> real;

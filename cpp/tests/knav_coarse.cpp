@@ -182,20 +182,12 @@ int main(int argc, char** argv)
 			// Since 18289478 (no bake-time erosion: the wall band stays in the mesh as Area::Edge polygons) the corridor holds several
 			// times the polygons it did, and one plain Detour search runs out of its 4,096 nodes (OutOfNodes) about 3,950 u into this
 			// 4,000 u trip and returns a partial path. The mesh did not get worse: the search is bounded by design (that is what the coarse
-			// graph is for). The reference path is therefore chained: each partial path's end starts the next search, and the lengths add.
-			const knav::NavQuery plain(corridor);
-			knav::PathResult direct;
-			Point from = hub;
-			for (int hop = 0; hop < 8; ++hop)
-			{
-				const knav::PathResult part = plain.findPath(from, there, kReach);
-				direct.found = part.found;
-				direct.complete = part.complete;
-				direct.length += part.length;
-				if (part.complete || part.failure != knav::PathResult::Failure::OutOfNodes || part.points.empty())
-					break;
-				from = part.points.back();
-			}
+			// graph is for). The reference search therefore gets Detour's largest pool (65,535 nodes) and runs once. It used to be chained
+			// (each partial path's end started the next search), but a partial path ends at the node nearest the goal, which can be a
+			// pocket off the way: on the contour ground (kenshi-ffmi.144) the first search ended 300 u past a turn at -50688,1255 and the
+			// second walked back out of it, 5191 against 4374 in one search.
+			const knav::NavQuery plain(corridor, 65535);
+			const knav::PathResult direct = plain.findPath(hub, there, kReach);
 			std::cout << "plain Detour path on the corridor mesh (" << corridor.tiles().size() << " tiles): " << direct.length << "\n";
 			test::require(direct.complete, "no direct path on the corridor mesh");
 			// Lower bound 0.97, not 0.99 (lead, 2026-12-05, kenshi-k16.15.124): Detour's path runs through polygon portals and is not the shortest

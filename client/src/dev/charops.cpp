@@ -278,6 +278,9 @@ bool charsOp(const Context& cx, const std::string& op, const std::vector<std::st
 			const double wire = span > 0 ? std::hypot(ch.cur.pos[0] - ch.prev.pos[0], ch.cur.pos[2] - ch.prev.pos[2]) / span : 0.0;
 			printf("motion %llu t %.4f fwd %.2f lat %.2f wire %.2f combat %d dead %d at %.2f %.2f %.2f chars %zu\n", (unsigned long long)id, now, ch.cur.fwd, ch.cur.lat, wire,
 				(ch.cur.flags & simlink::kCombat) != 0, (ch.cur.flags & (simlink::kDead | simlink::kKO)) != 0, at[0], at[1], at[2], cx.chars.size());
+			// the wire's action (name, start tick, flag bits, speed) beside the motion: tells a sim that sends none from a client that drops it (kenshi-5awtn.34.1)
+			printf("wire-action %llu t %.4f tick %.0f action '%s' start %.0f flags %u speed %.2f\n", (unsigned long long)id, now, (double)ch.cur.tick,
+				ch.cur.action ? cx.sim.decoder().str(ch.cur.action).c_str() : "", (double)ch.cur.actionStart, (unsigned)ch.cur.actionFlags, (double)ch.cur.actionSpeed);
 		}
 		return true;
 	}

@@ -152,7 +152,8 @@ try
 		goalFound = route.found && !route.approach && route.points.size() >= 2 && std::hypot(route.points.back().x - goalX, route.points.back().z - goalZ) < 5.0;
 	}
 	test::require(goalFound, "a move goal 1000 u away with a full route");
-	sim.enqueue(Command::fighterMoveFar(state::Id{armed}, goalX, goalZ, me->y, 4242));
+	// The goal's own height (a click's, positions rule 3), not the member's: 1000 u off on a hillside the two differ by more than the click reach.
+	sim.enqueue(Command::fighterMoveFar(state::Id{armed}, goalX, goalZ, sim.groundHeight(goalX, goalZ).value_or(me->y), 4242));
 	sim.run(10);
 	test::require(me->routeSeq != 0 || me->taskRunning(), "the move order is running");
 	test::require(sim.weaponInHands(armed), "under a move order the weapon stays in the hand");

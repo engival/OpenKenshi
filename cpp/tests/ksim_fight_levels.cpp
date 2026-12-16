@@ -18,7 +18,7 @@
 
 #include "kworld/gamedata.hpp"
 
-#include "test_util.hpp"
+#include "test_class.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -95,7 +95,7 @@ struct Rig
 			if (r->name == "Escaped Servant")
 				servant = r;
 		}
-		test::require(servant != nullptr, "no Escaped Servant");
+		test::fixture(servant != nullptr, "no Escaped Servant");
 		arena.setNavigation(nav);
 	}
 
@@ -255,7 +255,7 @@ Wall findLedge(const MeshNavigator& nav)
 			}
 		}
 	}
-	test::require(bestRoom >= 40.0, "no ledge with 40 u of floor behind it near the Bar (best " + std::to_string(bestRoom) + ")");
+	test::fixture(bestRoom >= 40.0, "no ledge with 40 u of floor behind it near the Bar (best " + std::to_string(bestRoom) + ")");
 	return best;
 }
 
@@ -294,6 +294,9 @@ std::vector<StairLedge> findStairLedges(const MeshNavigator& nav, std::size_t mo
 				const auto nearest = nav.walker().snap(over, 256.0);
 				if (!nearest || std::fabs(nearest->y - r.at.y) <= 6.0)
 					continue;
+				// the premise: the ledge is on the upper floor with the stairs below it (another level, or a mesh point above the edge, is not this set-up)
+				if (std::fabs(r.at.y - kUpperY) > 8.0 || nearest->y >= r.at.y)
+					continue;
 				bool spread = true;
 				for (const StairLedge& other : found)
 					spread = spread && std::hypot(other.edge.x - r.at.x, other.edge.z - r.at.z) > 25.0;
@@ -314,11 +317,11 @@ int main(int argc, char** argv)
 {
 	try
 	{
-		test::require(argc == 2, "usage: ksim_fight_levels HUB.knav");
+		test::fixture(argc == 2, "usage: ksim_fight_levels HUB.knav");
 		const kdata::GameData gd = kworld::loadMergedGameData(KENSHI_DATA);
 		const std::shared_ptr<const CombatData> data = CombatData::build(gd, KENSHI_DATA);
 		const std::shared_ptr<MeshNavigator> nav = MeshNavigator::load(argv[1]);
-		test::require(nav != nullptr, "the Hub mesh did not load");
+		test::fixture(nav != nullptr, "the Hub mesh did not load");
 		const Wall wall = findLedge(*nav);
 		std::printf("ledge at (%.1f, %.1f) y %.1f, toward (%.2f, %.2f), %.1f u from the Bar\n", wall.x, wall.z, wall.y, wall.ux, wall.uz,
 			std::hypot(wall.x - kAreaX, wall.z - kAreaZ));
@@ -329,7 +332,7 @@ int main(int argc, char** argv)
 			for (int i = 0; i < 8; ++i)
 				rig.spawn(2.0 + 0.3 * i, 0.4 * i - 1.5, 0, false);
 			rig.run(600);
-			test::require(rig.failure.empty(), "pile: " + rig.failure);
+			test::invariant(rig.failure.empty(), "pile: " + rig.failure);
 			std::printf("ok  pile: eight fighters stacked at the ledge for 30 s, none crossed (y %.1f..%.1f)\n", rig.yLo, rig.yHi);
 		}
 
@@ -343,7 +346,7 @@ int main(int argc, char** argv)
 			for (int i = 0; i < 3; ++i)
 				rig.spawn(16.0 + 2.0 * i, 6.0 * i - 6.0, 1, true);
 			rig.run(1200);
-			test::require(rig.failure.empty(), "fight (seed " + std::to_string(seed) + "): " + rig.failure);
+			test::invariant(rig.failure.empty(), "fight (seed " + std::to_string(seed) + "): " + rig.failure);
 			std::printf("ok  fight seed %llu: 60 s, back to the ledge, held fighter %s, nobody changed level or teleported (y %.1f..%.1f)\n",
 				static_cast<unsigned long long>(seed), rig.me(held).dead ? "dead" : "alive", rig.yLo, rig.yHi);
 		}
@@ -358,7 +361,7 @@ int main(int argc, char** argv)
 				rig.me(id).koTimer = 1.0e6;
 			}
 			rig.run(600);
-			test::require(rig.failure.empty(), "bodies: " + rig.failure);
+			test::invariant(rig.failure.empty(), "bodies: " + rig.failure);
 			std::printf("ok  bodies: six knocked-out bodies piled at the ledge for 30 s, none crossed (y %.1f..%.1f)\n", rig.yLo, rig.yHi);
 		}
 		// ---- 4. put off the edge: correct() brings a fighter back to its own level ----
@@ -369,13 +372,13 @@ int main(int argc, char** argv)
 			rig.me(over).z = wall.z + wall.uz * 3.0;
 			rig.last[0] = rig.me(over);
 			rig.run(40);
-			test::require(rig.failure.empty(), "put off the edge: " + rig.failure);
+			test::invariant(rig.failure.empty(), "put off the edge: " + rig.failure);
 			std::printf("ok  put off the edge: 3 u past it, back on the upper floor (y %.1f..%.1f)\n", rig.yLo, rig.yHi);
 		}
 		// ---- 5. beside a stair flight: the fighter goes back to its own floor, not onto the stairs ----
 		{
 			const std::vector<StairLedge> ledges = findStairLedges(*nav, 3);
-			test::require(!ledges.empty(), "no stair-side ledge near the Bar");
+			test::fixture(!ledges.empty(), "no stair-side ledge on the upper floor with its stairs below it near the Bar");
 			for (const StairLedge& ledge : ledges)
 			{
 				for (const double past : {2.0, 6.0, 12.0})
@@ -393,14 +396,14 @@ int main(int argc, char** argv)
 					const bool ok = nav->walker().onMesh({f.x, f.y, f.z}) && std::fabs(f.y - ledge.edge.y) <= kStairSlack;
 					std::printf("%s  stair ledge (%.1f, %.1f) y %.1f, set %.0f u past the edge: now y %.1f, %.1f u back (the nearest point of the mesh at 3 u is on y %.1f)\n",
 						ok ? "ok " : "BAD", ledge.edge.x, ledge.edge.z, ledge.edge.y, past, f.y, std::hypot(f.x - ledge.edge.x, f.z - ledge.edge.z), ledge.nearestY);
-					test::require(ok, "a fighter set " + std::to_string(past) + " u past a stair-side ledge ended on y " + std::to_string(f.y) + ", not its own floor (y " + std::to_string(ledge.edge.y) + ")");
+					test::invariant(ok, "a fighter set " + std::to_string(past) + " u past a stair-side ledge ended on y " + std::to_string(f.y) + ", not its own floor (y " + std::to_string(ledge.edge.y) + ")");
 				}
 			}
 		}
 		std::printf("ksim_fight_levels: ok\n");
 		return 0;
 	} catch (const std::exception& e) {
-		std::cerr << "FAIL: " << e.what() << "\n";
+		std::cerr << e.what() << "\n";
 		return 1;
 	}
 }

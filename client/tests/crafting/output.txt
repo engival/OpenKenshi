@@ -1,0 +1,48 @@
+# crafting output (kenshi-k16.2.604.1): one entry run to completion at simspeed 64, then order 63 take 1 at the bench. Same scenario as full.txt. ~16000 frames (about 25 min headless).
+110 select id=@char:Wanderer@
+320 craft repeat @building:2033-gamedata.base#1@ 0
+400 craft queue @building:2033-gamedata.base#1@ 902-gamedata.base 926-gamedata.base 1
+520 interact id=@building:2033-gamedata.base#1@ 4
+600 craft put @char:Wanderer@ @building:2033-gamedata.base#1@ 42159-gamedata.base 5
+640 dump crafting
+650 set simspeed 64
+1600 dump crafting
+3200 dump crafting
+4800 dump crafting
+6400 dump crafting
+8000 dump crafting
+9600 dump crafting
+11200 dump crafting
+12800 dump crafting
+14000 dump crafting
+14200 dump crafting
+14400 dump crafting
+14600 dump crafting
+14800 dump crafting
+15000 dump crafting
+15200 dump crafting
+15220 craft take @char:Wanderer@ @building:2033-gamedata.base#1@ 902-gamedata.base 1
+15260 dump inv @char:Wanderer@
+15280 dump crafting
+15400 dump crafting
+15600 dump crafting
+15620 craft take @char:Wanderer@ @building:2033-gamedata.base#1@ 902-gamedata.base 1
+15660 dump inv @char:Wanderer@
+15680 dump crafting
+15800 dump crafting
+16000 dump crafting
+16020 craft take @char:Wanderer@ @building:2033-gamedata.base#1@ 902-gamedata.base 1
+16060 dump inv @char:Wanderer@
+16080 dump crafting
+16200 dump crafting
+16400 dump crafting
+16420 craft take @char:Wanderer@ @building:2033-gamedata.base#1@ 902-gamedata.base 1
+16460 dump inv @char:Wanderer@
+16480 dump crafting
+16600 dump crafting
+16800 dump crafting
+16820 craft take @char:Wanderer@ @building:2033-gamedata.base#1@ 902-gamedata.base 1
+16860 dump inv @char:Wanderer@
+16880 dump crafting
+17000 dump crafting
+17400 quit

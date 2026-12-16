@@ -40,6 +40,8 @@
 #include "ksim/world/interact.hpp"
 #include "ksim/save/creator.hpp"
 #include "ksim/dialogue/dialogue_events.hpp"
+#include "ksim/economy/crafting.hpp"
+#include "ksim/economy/recipes.hpp"
 #include "ksim/economy/economy.hpp"
 #include "ksim/ai/goap.hpp"
 #include "ksim/save/newgame.hpp"
@@ -238,6 +240,10 @@ struct WorldRuntime
 	std::map<std::uint64_t, double> memberScores_; // member Id -> its template's score, for a member with no record (token_fights.cpp; derived, not saved)
 	// Task BO: the (member, body) pairs a world task gave up on and the tick they may be tried again (derived, not saved).
 	std::map<std::pair<std::uint64_t, std::uint64_t>, std::uint64_t> worldTaskBlocks_;
+	// A walker a world task's walk abandoned as shut (WayShut) at one spot: how many times, which abandonment was counted (routeVersion), and until when
+	// its walks from there are refused (k16.8.59). Not saved: a load starts the count again.
+	struct WalkShut { double x = 0.0, z = 0.0; std::uint32_t count = 0; std::uint32_t version = 0; std::uint64_t until = 0; };
+	std::map<std::uint64_t, WalkShut> walkShut_;
 	// The per-node blocked map of object use (addBlockedTarget, Building +0x318, kenshi-k16.6.920): the object's own, shared by every character:
 	// (site kind, object key, slot, node index) -> the tick the node may be tried again (saved in RunStates from v153). Turret posts use kind kUseKindTurret.
 	std::map<std::tuple<std::uint8_t, std::uint64_t, std::uint16_t, std::size_t>, std::uint64_t> useNodeBlocks_;
@@ -829,7 +835,8 @@ public:
 		std::uint64_t squad;
 	};
 	void farFigures(const std::function<bool(double, double)>& wanted, std::vector<FarFigure>& out);
-	// The ground height under a point (the full map's terrain), nullopt without game data or the heightmap.
+	// The ground height under a point: W(x, z), kworld::Heightmap::groundHeight (the full map's terrain, sea plane clamped), the y a ground
+	// polygon reports (NavMesh::setGround); nullopt without game data or the heightmap.
 	std::optional<double> groundHeight(double x, double z) const;
 	// A zone building's absolute y (kworld::zoneBuildingY: node y + max(sea plane, the zone's 36 u height cache bilinear)); nullopt as groundHeight.
 	std::optional<double> buildingY(double x, double z, double nodeY, bool doorBuilding) const;
@@ -890,6 +897,55 @@ public:
 	// The first player faction's research state (research.hpp, CRAFTING_SLICE 2.3, 9.2): tech level, each record's state, the unlocked sets. Derived from
 	// completedResearch() and the data, never saved; recomputed when the list or the game data changes. Empty without game data.
 	const research::Snapshot& researchState() const;
+	// The crafting bench, sim half (CRAFTING_SLICE 4-6, crafting.hpp; kenshi-k16.6.955). The wire is CRAFTING 71 and orders 100-103 (+ 63 at a bench), SIMLINK.md "CRAFTING". `building` is
+	// the PlayerBuilding's Id; the bench component is made by the first call that names a built `function` 10 building. Every call answers "" for done or a
+	// reason (bad_target, not_allowed, bad_value, queue_full). No Operate path reaches a player building, so the operator is set here.
+	std::string craftQueue(std::uint64_t building, const std::string& recordSid, const std::string& gradeSid = {}); // one copy at the back
+	std::string craftUnqueue(std::uint64_t building, std::uint32_t uid); // no refund
+	std::string craftMove(std::uint64_t building, std::uint32_t uid, std::size_t index);
+	std::string craftRepeat(std::uint64_t building, bool on);
+	std::string setCraftOperator(std::uint64_t building, std::uint64_t character); // 0 = none
+	std::string craftAddInput(std::uint64_t building, const std::string& itemSid, std::uint32_t count); // the hauler's / the player's transfer into the input slots
+	std::uint32_t craftTakeOutput(std::uint64_t building, const std::string& itemSid, std::uint32_t count); // out of the output slot; the units taken
+	std::optional<state::CraftBench> craftBench(std::uint64_t building) const; // a copy; none when the building has no bench component
+	// The hours the front entry takes at the current operator (CRAFTING_SLICE 5.1), 0 when the bench has no front or no way to run.
+	double craftHoursOf(std::uint64_t building) const;
+	// The wire orders 100-103 and 63 at a bench (state-changing only through runCraftOrder; the check answers the reasons of SIMLINK section 11 and CRAFTING).
+	bool isCraftBench(std::uint64_t building) const; // a built `function` 10 building: the container of order 63 / 68 addressed at a bench
+	std::string checkCraftOrder(const CraftOrder& order) const;
+	std::string runCraftOrder(const CraftOrder& order);
+	// One bench of the player faction as CRAFTING 71 sends it (CRAFTING_SLICE 10.2); empty set without a player faction or a bench.
+	struct CraftView
+	{
+		struct Input
+		{
+			std::string item;
+			std::uint32_t held = 0;
+			double partial = 0.0;
+			double unitsPerProduct = 0.0;
+		};
+		struct Entry
+		{
+			std::uint32_t uid = 0;
+			std::string recipe, grade;
+			double progress = 0.0, hours = 0.0;
+			std::uint8_t flags = 0; // bit0 the front entry
+		};
+		std::uint64_t building = 0;
+		std::string record; // the BUILDING record (the craftable list is a function of it and the research)
+		std::uint8_t prodState = 3;
+		bool repeat = false;
+		std::uint64_t operatorId = 0;
+		double skill = 0.0, rate = 0.0; // rate: the front's progress per sim-second, 0 when it is not advancing
+		std::vector<Input> inputs;
+		std::string outItem;
+		std::uint32_t outCount = 0;
+		std::vector<Entry> queue;
+		std::uint32_t version = 0;
+	};
+	std::vector<CraftView> craftViews() const;
+	std::vector<recipes::Craftable> craftableOf(const std::string& buildingRecord) const;
+	std::vector<crafting::Want> craftInputsWanted(std::uint64_t building) const; // the hauler's request (4.6); empty for a building with no bench
 	// The BUILDING sids the research enables: the union of their `enable buildings`, deduplicated, in BUILDING record order,
 	// REMOVED records skipped. Empty without game data.
 	std::vector<std::string> unlockedBuildings(const std::vector<std::string>& research) const;
@@ -1809,6 +1865,14 @@ private:
 	// After the combat step (carry.cpp): sets Fighter::building from where every fighter stands (buildingAt), whichever way it got
 	// there. A dead or carried fighter keeps what it has. (The door-crossing rule is retired: retired/building_door_crossing.txt.)
 	void stepBuildings();
+	// After the producers (crafting_sim.cpp): every crafting bench's queue, draw, output and XP.
+	void stepCraftBenches();
+	std::uint64_t haulBenchFor(std::uint64_t member) const; // the nearest player bench a hauler (job 152) can feed now, 0 if none
+	std::uint64_t haulBoxFor(std::uint64_t member, std::uint64_t bench) const; // the nearest of my storage boxes holding something the bench wants
+	bool benchWorkable(std::uint64_t who, std::uint64_t building) const; // a built bench with queued work that `who` may operate now
+	std::uint64_t jobBenchFor(std::uint64_t member, std::uint64_t named) const; // job 87: the nearest workable bench (only `named` when not 0), 0 if none
+	void operateBench(std::uint64_t who, std::uint64_t bench); // the Use order's arrival at a player bench: who is its operator while the order re-asserts it
+	std::unordered_map<std::uint64_t, std::pair<std::uint64_t, std::uint64_t>> benchOrdered_; // bench id -> {operator, tick last asserted}; transient, a load re-asserts
 	// After the interactions (carry.cpp): the lift, carry and put-down timers (state::CarryStep), the carried following its
 	// carrier, the carrier's encumbrance.
 	void stepCarry();
@@ -2283,6 +2347,10 @@ private:
 	void mirrorFighter(std::uint64_t id);
 	// The weight of what a character owns (state::Inventory, ITEM `weight kg`; equipped pieces count), 0 without game data.
 	double packWeight(std::uint64_t id) const;
+	// W of GATES_CARRY_STATIC.md 5: the pack plus `carry person weight` while carrying. One rule for everyone.
+	double carriedWeight(std::uint64_t id) const;
+	// CharStats+0x190 from W and the effective strength (mirrors the fighter when it changed).
+	void refreshEncumbrance(std::uint64_t id);
 	// Whether two characters are allies: the same team or faction, or a faction relation of at least 50.
 	bool alliedTo(std::uint64_t a, std::uint64_t b) const;
 	// 1405ce1e0's notify (the generic put-down): a kidnap captive let go while awake, no friend of its carrier, force-notices the carrier
@@ -2656,6 +2724,7 @@ private:
 	const MeshNavigator* navTownVersionsFor_ = nullptr;
 	std::string navSidecar_;
 	std::optional<flecs::query<const state::TownState>> wtTownQuery_;
+	std::optional<flecs::query<const state::Id, const state::PlayerBuilding>> unbenchedQuery_; // built buildings without a CraftBench (stepCraftBenches attaches it)
 	std::optional<flecs::query<const state::Door>> doorQuery_; // the doors the sight rays read (a cached query: syncLineOfSight, k16.13.4)
 	std::unique_ptr<LineOfSight> los_; // the per-region collision hulls (task AZ); null until enabled
 	void rebuildLineOfSight(); // after a building stood: the sight index is built from the placements, so a running one is rebuilt (kenshi-k16.7.156)

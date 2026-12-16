@@ -827,6 +827,7 @@ int main(int argc, char** argv)
 			detour.version = p.detourVersion;
 			(void) cfg;
 			knav::NavMesh clientMesh = knav::NavMesh::fromParams(detour, std::move(tiles));
+			clientMesh.setGround(nav->mesh().ground()); // the client reads ground heights from the terrain too (ARCHITECTURE rule 10)
 			// setPolyFlags: repaint one door polygon on the client's mesh and read it back.
 			{
 				knav::PolyLoc loc;
@@ -3131,6 +3132,9 @@ int main(int argc, char** argv)
 			gait.mutableFighter(gait.duel.enemy).dead = true; // nobody to fight: the only motion is the drive's
 			gait.run(2);
 			const state::Fighter& p0 = gait.player();
+			// The server steps with the race's path radius (clearance from the mesh's walls, CombatData::pathRadius); the probe and the client must too,
+			// or a mesh-only walk goes on where the server's body stops at the wall (k16.7.707: leg 3 stopped dead 43 u short).
+			const double room = data->pathRadius(p0.raceSid);
 			// A heading with room to run: the longest free run of 3 s at 40 u/s from the start.
 			double heading = 0.0;
 			double best = -1.0;
@@ -3141,7 +3145,7 @@ int main(int argc, char** argv)
 				double travelled = 0.0;
 				for (int i = 0; i < 60; ++i)
 				{
-					const knav::StepResult r = nav->walker().drive(q, knav::Drive::Forward, h, 40.0, 0.05);
+					const knav::StepResult r = nav->walker().drive(q, knav::Drive::Forward, h, 40.0, 0.05, 0, room);
 					travelled += r.moved;
 					q = r.at;
 				}
@@ -3185,7 +3189,7 @@ int main(int argc, char** argv)
 					const knav::Drive mode = static_cast<knav::Drive>(server.drive);
 					// The client steps like the server: the server's combat runs `substeps` steps per tick (the client must know it).
 					for (int sub = 0; sub < kRigSubsteps; ++sub)
-						client = nav->walker().drive(client, mode, server.driveHeading, knav::gaitSpeed(g), speed, 0.05 / kRigSubsteps).at;
+						client = nav->walker().drive(client, mode, server.driveHeading, knav::gaitSpeed(g), speed, 0.05 / kRigSubsteps, knav::kGaitAcceleration, 0, room).at;
 					if (std::getenv("KGAIT_TRACE") != nullptr)
 						std::fprintf(stderr, "mode %d server speed %.3f client %.3f  pos d %.3f drive %d heading %.3f/%.3f\n", (int) leg.mode, server.forwardSpeed, speed, std::hypot(client.x - server.x, client.z - server.z), (int) server.drive, server.driveHeading, heading);
 					worst = std::max(worst, std::hypot(client.x - server.x, client.z - server.z));

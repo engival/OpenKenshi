@@ -465,7 +465,7 @@ public:
 	static bool inTurretArc(const state::Fighter& shooter, const state::Fighter& target) noexcept;
 	// Man a turret (task ds/turret, dt41_B): the gunner stands at the post and shoots with the turret's gun (`rangedFire` reads it). False for
 	// an unknown, dead or already mounted fighter. dismountTurret is the task's stop (the gun is released; the next task plans as usual).
-	bool mountTurret(std::uint64_t id, std::uint64_t building, double x, double y, double z, double yaw, const state::FighterRanged& gun);
+	bool mountTurret(std::uint64_t id, std::uint64_t building, double x, double y, double z, double yaw, const state::FighterRanged& gun, std::uint8_t slot);
 	void dismountTurret(std::uint64_t id);
 
 	// ---- the stealth KO (task ds/stealth-ko S4; stealth_ko.hpp, docs/reference/combat/STEALTH_KO.md) ----

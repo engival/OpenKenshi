@@ -34,6 +34,10 @@ namespace kdata {
 class GameData;
 }
 
+namespace kworld {
+class InteriorLayouts;
+}
+
 namespace ksim {
 
 class Simulation;
@@ -148,6 +152,8 @@ struct BuildingSite
 	std::string squadTemplate; // the placement's own squad template, `interior layout name` and label (zone GAMESTATE_BUILDING; T3d follow-up): "" = none
 	std::string interiorLayout;
 	std::string label;
+	std::vector<std::string> offeredLayouts; // the layout names the BUILDING offers (kworld::InteriorLayouts::offered): the town populate's layout test
+	std::int32_t handleS = 0; // the placement state's `handleS`: the town populate's candidate order (kworld::TownSiteIn::handleS)
 	// The placement's `owner faction ID` (its local GAMESTATE_BUILDING): the building's faction, "" = none (then the town's). The
 	// 153 / 239 bed ladder's allied test (TOWN_LIFE_SLICE 5.4) reads it.
 	std::string ownerFaction;
@@ -357,6 +363,8 @@ public:
 
 	// No templates, an empty load order: for tests of template-free state.
 	static World empty();
+	// A world of the game data's prefabs and relationships and no placements: the made test town (ksim/dev/made_town.hpp) stands its own buildings in it.
+	static World unplaced(const kdata::GameData& gameData, std::string_view dataDir);
 
 	const flecs::world& ecs() const noexcept { return ecs_; }
 
@@ -515,6 +523,7 @@ private:
 	std::vector<BuildingSite> furnitureCages_;
 	std::vector<kworld::PlacedInstance> placements_;
 	std::vector<kworld::TownVariantTemplates> townVariantTemplates_;
+	std::shared_ptr<const kworld::InteriorLayouts> layouts_; // the interiors.level layouts: the buildings' offered layout names (the town populate's layout test)
 	std::vector<std::string> baseTownTemplates_;
 	mutable std::unordered_map<std::uint64_t, std::uint32_t> buildingSiteByKey_; // built on first use (buildingSite)
 	mutable bool buildingSiteByKeyValid_ = false;

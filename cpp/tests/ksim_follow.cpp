@@ -490,7 +490,7 @@ int main(int argc, char** argv)
 			rig.follow(follower, victim);
 			double mx = 0.0;
 			double mz = 0.0;
-			test::require(rig.spotAt(kHubX, kHubZ, 200.0, mx, mz, 40), "no walk destination");
+			test::require(rig.spotAt(kHubX, kHubZ, 500.0, mx, mz, 59), "no walk destination"); // across the Hub from the walker: the order outlasts the 5 s (it ended in 3 s at 200 u on the contour ground)
 			Route route = nav->routeFrom({rig.at(walker).x, rig.at(walker).y, rig.at(walker).z}, mx, mz);
 			test::require(route.found, "no route for the walker");
 			rig.sim.enqueue(Command::fighterMoveTo(state::Id{walker}, std::move(route.points), std::move(route.heights), 5));
@@ -513,7 +513,7 @@ int main(int argc, char** argv)
 		// The failed-cone branch also senses an ally in combat (tgtCombat && sameBuilding); the sensed flags below assert what
 		// each member actually held, so the block checks the sight rule it names.
 		struct JoinCase { bool player; double distance; };
-		for (const JoinCase c : {JoinCase{true, 900.0}, JoinCase{false, 1000.0}, JoinCase{true, 999.0}, JoinCase{true, 1001.0}})
+		for (const JoinCase c : {JoinCase{true, 900.0}, JoinCase{false, 1000.0}, JoinCase{true, 999.0}, JoinCase{true, 1020.0}})
 		{
 			Rig rig(data, gd, nav);
 			const std::uint64_t victim = rig.spawn(kHubX, kHubZ);
@@ -546,7 +546,7 @@ int main(int argc, char** argv)
 				for (const std::uint64_t who : {facing, away, off})
 					test::require(sensedVictim[who] && rig.at(who).target == enemy, "a player member inside the pair range did not sense and join");
 			} else {
-				// an NPC, or a player pair at 1001 u (the pair rule is off): only the cone and reach sense it
+				// an NPC, or a player pair past 1000 u (the pair rule is off; 1020 so the scan-time pushes of a few u keep it past): only the cone and reach sense it
 				test::require(sensedVictim[facing] && rig.at(facing).target == enemy, "a member facing the fight 1000 away did not join");
 				test::require(!sensedVictim[away] && rig.at(away).target == 0, "a member facing away sensed the victim or joined");
 				test::require(!sensedVictim[off] && rig.at(off).target == 0, "a member 70 degrees off sensed the victim or joined");

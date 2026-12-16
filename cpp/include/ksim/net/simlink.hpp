@@ -699,6 +699,15 @@ private:
 	void writeTaskProgress(RecordWriter& out, std::uint64_t tick, const std::vector<Simulation::TaskProgressRow>& rows);
 	void writeDiscovered(RecordWriter& out, std::uint64_t tick, const std::vector<Simulation::DiscoveredPlace>& places);
 	void writeBuildings(RecordWriter& out, std::uint64_t tick, const std::vector<Simulation::BuildingView>& rows);
+	// CRAFTING 71: `rows` the whole set; `lists[i]` is the craftable list to send with row i (nullptr = none), `craftVersion[i]` its counter.
+	struct CraftOut
+	{
+		Simulation::CraftView view;
+		std::uint32_t craftVersion = 0;
+		bool listFollows = false;
+		std::vector<std::pair<std::string, std::string>> craftable;
+	};
+	void writeCrafting(RecordWriter& out, std::uint64_t tick, const std::vector<CraftOut>& rows);
 	void writeJobs(RecordWriter& out, std::uint64_t tick, const std::vector<std::pair<std::uint64_t, JobsView>>& lists);
 	void writeProspect(RecordWriter& out, std::uint64_t tick, const prospect::Result& result);
 	std::vector<Box> computeBounds() const;
@@ -787,6 +796,20 @@ private:
 	std::uint8_t progressLevel_ = 1; // order 98: 0 none, 1 the original's bars of the player's characters, 2 every task of the player's, 3 plus everyone in view
 	bool taskForce_ = false; // the level changed: the next tick sends the list whatever the change test says
 	std::unordered_map<std::uint64_t, std::uint32_t> machineRowsSent_; // BUILDING rows of machines / containers in view: version the client last heard
+	// CRAFTING: what the client last heard, per bench: the wire signature without progress, the front's progress and rate at the send tick, the craftable list and its counter.
+	struct CraftSent
+	{
+		std::uint64_t signature = 0;
+		std::uint32_t frontUid = 0;
+		double progress = 0.0, rate = 0.0;
+		std::uint64_t tick = 0;
+		std::vector<std::pair<std::string, std::string>> craftable;
+		std::uint32_t craftVersion = 0;
+	};
+	std::map<std::uint64_t, CraftSent> craftSent_;
+	std::uint64_t craftSentTick_ = 0;
+	std::vector<std::string> craftResearch_; // the research the cached craftable lists were made at
+	std::map<std::string, std::vector<std::pair<std::string, std::string>>> craftableCache_; // BUILDING record -> its list at craftResearch_
 	std::map<std::uint64_t, std::uint32_t> buildingsSent_; // BUILDING: each building's version as the client last heard it
 	std::map<std::uint64_t, JobsView> jobsSent_; // JOBS: each player character's list as the client last heard it
 	const std::unordered_map<std::uint64_t, std::uint64_t>* squadOf_ = nullptr; // character -> squad Id (the Simulation's cache), set each sendTick

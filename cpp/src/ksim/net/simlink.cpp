@@ -18,6 +18,7 @@
 #include "ksim/core/shackles.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -98,6 +99,7 @@ const char* typeName(std::uint16_t type)
 	case kTaskProgress: return "TASK_PROGRESS";
 	case kTrade: return "TRADE";
 	case kBuilding: return "BUILDING";
+	case kCrafting: return "CRAFTING";
 	case kBuildingGrid: return "BUILDING_GRID";
 	case kNewGameResult: return "NEW_GAME_RESULT";
 	case kNewGame: return "NEW_GAME";
@@ -1563,6 +1565,21 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 		}
 		if (!checkIds())
 			break;
+		if (sim_.isCraftBench(container))
+		{
+			// A crafting bench is a container of two grids: put (take 0) = into its input, take (take 1) = out of its output (SIMLINK CRAFTING).
+			CraftOrder bench;
+			bench.kind = 63;
+			bench.building = container;
+			bench.actor = actor;
+			bench.count = count;
+			bench.flag = take;
+			bench.recipe = item;
+			reject = sim_.checkCraftOrder(bench);
+			if (reject.empty())
+				commands.push_back(Command::craftOrder(bench));
+			break;
+		}
 		reject = sim_.checkTransfer(actor, container, item, count, take != 0);
 		if (reject.empty())
 			commands.push_back(Command::containerTransfer(state::Id{actor}, container, item, count, take != 0, seq));
@@ -1937,6 +1954,35 @@ bool Session::handleOrder(const std::uint8_t* payload, std::size_t size, RecordW
 			if (building == 0 && !commands.empty())
 				commands.back().value = 1; // the last member of a 97 building 0 ends the run in the sim (lastPlaced_)
 		}
+		break;
+	}
+	case 100: // craft_queue: building, recipe, grade, count (SIMLINK CRAFTING)
+	case 101: // craft_unqueue: building, uid
+	case 102: // craft_move: building, uid, index (0xFFFF last)
+	case 103: // craft_repeat: building, on
+	{
+		CraftOrder order;
+		order.kind = kind;
+		order.building = r.u64();
+		if (kind == 100)
+		{
+			order.recipe = r.str();
+			order.grade = r.str();
+			order.count = r.u16();
+		} else if (kind == 101 || kind == 102) {
+			order.uid = r.u32();
+			if (kind == 102)
+				order.index = r.u16();
+		} else {
+			order.flag = r.u8();
+		}
+		if (r.bad)
+			break;
+		text = "craft order " + std::to_string(kind) + " building=" + std::to_string(order.building) + " recipe=" + order.recipe
+			+ " uid=" + std::to_string(order.uid) + " count=" + std::to_string(order.count);
+		reject = sim_.checkCraftOrder(order);
+		if (reject.empty())
+			commands.push_back(Command::craftOrder(order));
 		break;
 	}
 	case 94: // build_pause: building, paused
@@ -3250,6 +3296,65 @@ void Session::writeBuildings(RecordWriter& out, std::uint64_t tick, const std::v
 	out.end();
 }
 
+void Session::writeCrafting(RecordWriter& out, std::uint64_t tick, const std::vector<CraftOut>& rows)
+{
+	const auto name = [this](const std::string& text) { return text.empty() ? 0u : strings_.intern(1, text); };
+	out.begin(kCrafting);
+	out.u64("tick", tick);
+	out.list("benches", rows.size(), 16);
+	for (const CraftOut& row : rows)
+	{
+		const Simulation::CraftView& v = row.view;
+		out.item();
+		out.u64("building", v.building);
+		out.u8("prodState", v.prodState);
+		out.u8("repeat", v.repeat ? 1 : 0);
+		out.u64("operator", v.operatorId);
+		out.f32("skill", static_cast<float>(v.skill));
+		out.f32("rate", static_cast<float>(v.rate));
+		out.list("inputs", v.inputs.size(), 8);
+		for (const Simulation::CraftView::Input& in : v.inputs)
+		{
+			out.item();
+			out.strid("item", name(in.item));
+			out.u16("held", static_cast<std::uint16_t>(std::min<std::uint32_t>(in.held, 65535)));
+			out.f32("partial", static_cast<float>(in.partial));
+			out.f32("unitsPerProduct", static_cast<float>(in.unitsPerProduct));
+		}
+		out.listEnd();
+		out.strid("outItem", name(v.outItem));
+		out.u16("outCount", static_cast<std::uint16_t>(std::min<std::uint32_t>(v.outCount, 65535)));
+		out.list("queue", v.queue.size(), 16);
+		for (const Simulation::CraftView::Entry& e : v.queue)
+		{
+			out.item();
+			out.u32("uid", e.uid);
+			out.strid("recipe", name(e.recipe));
+			out.strid("grade", name(e.grade));
+			out.f32("progress", static_cast<float>(e.progress));
+			out.f32("hours", static_cast<float>(e.hours));
+			out.u8("flags", e.flags);
+		}
+		out.listEnd();
+		out.u32("version", v.version);
+		out.u32("craftVersion", row.craftVersion);
+		out.u8("flags", row.listFollows ? 1 : 0);
+		if (row.listFollows)
+		{
+			out.list("craftable", row.craftable.size(), 16);
+			for (const auto& [recipe, grade] : row.craftable)
+			{
+				out.item();
+				out.strid("recipe", name(recipe));
+				out.strid("grade", name(grade));
+			}
+			out.listEnd();
+		}
+	}
+	out.listEnd();
+	out.end();
+}
+
 void Session::writeJobs(RecordWriter& out, std::uint64_t tick, const std::vector<std::pair<std::uint64_t, JobsView>>& lists)
 {
 	out.begin(kJobs);
@@ -4471,6 +4576,115 @@ void Session::sendTick(RecordWriter& out, bool initial)
 			}
 		});
 	}
+	// CRAFTING: the full set of the faction's benches, on connect and when one changed (the wire fields without the front's progress, or the
+	// progress left what the client extrapolates), at most once per sim-second (20 ticks). A bench that left the set drops out of the next frame.
+	std::vector<CraftOut> craftOut;
+	bool sendCrafting = false;
+	{
+		if (initial)
+		{
+			craftSent_.clear();
+			craftSentTick_ = 0;
+		}
+		if (researchNow != craftResearch_)
+		{
+			craftResearch_ = researchNow;
+			craftableCache_.clear();
+		}
+		std::vector<Simulation::CraftView> views = sim_.craftViews();
+		if (!views.empty() || !craftSent_.empty())
+		{
+			std::vector<CraftOut> rows;
+			std::map<std::uint64_t, std::uint64_t> signatures;
+			bool changed = views.size() != craftSent_.size();
+			for (Simulation::CraftView& v : views)
+			{
+				CraftOut row;
+				auto cached = craftableCache_.find(v.record);
+				if (cached == craftableCache_.end())
+				{
+					std::vector<std::pair<std::string, std::string>> list;
+					for (const recipes::Craftable& c : sim_.craftableOf(v.record))
+						list.emplace_back(c.sid, c.grade);
+					cached = craftableCache_.emplace(v.record, std::move(list)).first;
+				}
+				row.craftable = cached->second;
+				// The signature: everything on the wire but the front's progress (it moves every tick), the input partials, and the version
+				// (which steps with that progress).
+				std::uint64_t h = 1469598103934665603ULL;
+				const auto mix = [&h](std::uint64_t x) { h = (h ^ x) * 1099511628211ULL; };
+				const auto mixText = [&](const std::string& text) { for (const char c : text) mix(static_cast<unsigned char>(c)); mix(0xff); };
+				const auto mixBits = [&](double x) { mix(std::bit_cast<std::uint32_t>(static_cast<float>(x))); };
+				mix(v.prodState);
+				mix(v.repeat);
+				mix(v.operatorId);
+				mixBits(v.skill);
+				mixBits(v.rate);
+				for (const Simulation::CraftView::Input& in : v.inputs)
+				{
+					mixText(in.item);
+					mix(in.held);
+					mixBits(in.unitsPerProduct);
+				}
+				mixText(v.outItem);
+				mix(v.outCount);
+				for (const Simulation::CraftView::Entry& e : v.queue)
+				{
+					mix(e.uid);
+					mixText(e.recipe);
+					mixText(e.grade);
+					mixBits(e.hours);
+					mix(e.flags);
+					if ((e.flags & 1) == 0)
+						mixBits(e.progress);
+				}
+				const auto sent = craftSent_.find(v.building);
+				row.craftVersion = sent != craftSent_.end() ? sent->second.craftVersion : 1;
+				row.listFollows = sent == craftSent_.end();
+				if (sent == craftSent_.end() || sent->second.signature != h)
+					changed = true;
+				if (sent != craftSent_.end())
+				{
+					if (sent->second.craftable != row.craftable)
+					{
+						++row.craftVersion;
+						row.listFollows = true;
+						changed = true;
+					}
+					// The front's progress against what the client extrapolates from the last frame: a completion, a new front, a stall or an
+					// unqueue shows as a jump the signature cannot (a new front uid is in it already).
+					if (!v.queue.empty() && !changed)
+					{
+						const double expected = sent->second.progress + sent->second.rate * static_cast<double>(tick - sent->second.tick) * kTickSeconds;
+						if (std::fabs(v.queue.front().progress - expected) > 0.01)
+							changed = true;
+					}
+				}
+				row.view = std::move(v);
+				rows.push_back(std::move(row));
+				signatures[rows.back().view.building] = h;
+			}
+			if (initial || (changed && tick >= craftSentTick_ + kTaskNpcIntervalTicks))
+			{
+				sendCrafting = true;
+				craftOut = std::move(rows);
+				craftSentTick_ = tick;
+				std::map<std::uint64_t, CraftSent> now;
+				for (const CraftOut& row : craftOut)
+				{
+					CraftSent& c = now[row.view.building];
+					c.signature = signatures[row.view.building];
+					c.frontUid = row.view.queue.empty() ? 0 : row.view.queue.front().uid;
+					c.progress = row.view.queue.empty() ? 0.0 : row.view.queue.front().progress;
+					c.rate = row.view.rate;
+					c.tick = tick;
+					c.craftable = row.craftable;
+					c.craftVersion = row.craftVersion;
+				}
+				craftSent_ = std::move(now);
+			}
+		}
+	}
 	const std::shared_ptr<const prospect::Result> prospects = std::move(prospectDue_);
 	prospectDue_.reset();
 	std::vector<Entry> visible;
@@ -5443,6 +5657,8 @@ void Session::sendTick(RecordWriter& out, bool initial)
 			writeJobs(w, tick, jobsOut);
 		if (!buildingsOut.empty())
 			writeBuildings(w, tick, buildingsOut);
+		if (sendCrafting)
+			writeCrafting(w, tick, craftOut);
 		if (prospects != nullptr)
 			writeProspect(w, tick, *prospects);
 		if (slow)

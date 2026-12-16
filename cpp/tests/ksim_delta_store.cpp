@@ -38,12 +38,13 @@ struct Kept
 	std::string weaponSid;
 	std::vector<std::string> armour;
 	double strength = 0.0;
+	bool animal = false;
 	bool operator==(const Kept&) const = default;
 };
 
 Kept keptOf(const state::Fighter& f)
 {
-	Kept k{f.parts, f.blood, f.wounds, f.koTimer, f.unconscious, f.slaveState, f.captorSid, f.weapon.sid, {}, f.skills.strength};
+	Kept k{f.parts, f.blood, f.wounds, f.koTimer, f.unconscious, f.slaveState, f.captorSid, f.weapon.sid, {}, f.skills.strength, f.animal};
 	for (const state::FighterArmour& a : f.armour)
 		k.armour.push_back(a.sid);
 	return k;
@@ -109,11 +110,67 @@ void run(const kworld::LoadOrder& order, const std::shared_ptr<const CombatData>
 	for (const flecs::entity member : scene.control)
 		controlBefore.push_back(keptOf(fighterOf(sim, member)));
 
+	// An animal grown in detail keeps its age and its part scale through a record (k16.7.697): built at age 0.1, grown, stored, applied to a fresh build.
+	{
+		state::Fighter built = fighterOf(sim, scene.members[0]);
+		built.scaleMin = 0.4;
+		built.scaleMax = 1.0;
+		built.lifespan = 10.0;
+		built.age = 0.1;
+		built.dead = false;
+		combat->applyBodyScale(built, 1.0);
+		state::Fighter grown = built;
+		combat->growAnimal(grown, 1.0e6); // well into its growth
+		test::require(grown.age > built.age && grown.parts[0].maxHealth > built.parts[0].maxHealth, "the animal grew");
+		const std::optional<state::MemberDelta> record = state::MemberDelta::between(grown, built);
+		test::require(record && (record->mask & state::MemberDelta::kBody) != 0 && record->age == grown.age, "the grown animal's age is in its body record");
+		state::Fighter back = built;
+		record->applyTo(back);
+		test::require(back.age == grown.age && back.parts == grown.parts && back.bodyScale() == grown.bodyScale()
+			&& std::abs(back.maxBloodRace - grown.maxBloodRace) < 1.0e-9, "promoted, the animal has its age, part scale and blood max back");
+	}
+
 	leave(sim, scene);
+	// What a member the test did not touch may store (diagnosed on k16.7.694: dice key, den and template are the same at build and rebuild):
+	//  - a first-aid kit taken in hand (fists wielded, charges down): weapon / kit / skill bits, a real change of the member;
+	//  - an animal grows while it is in detail (age and so body scale, part health and blood max, CombatData::growAnimal): a body bit. The age is
+	//    not in the record, so the promoted animal is back at its build age: reported, not tested here.
+	// Never a body record of a human, and never a hurt, knocked out, dead, enslaved or renamed member.
+	// "Before" for such a member is what its record says (the state at the demotion).
+	const auto asDemoted = [](const state::MemberDelta* record, Kept& was, const std::string& what)
+	{
+		if (record == nullptr)
+			return;
+		test::require((record->mask & (state::MemberDelta::kSlave | state::MemberDelta::kLook)) == 0
+			&& ((record->mask & state::MemberDelta::kBody) == 0 || (was.animal && record->wounds.empty() && !record->unconscious && !record->dead)),
+			what + " stores no body record (an animal's growth aside), nothing hurt, knocked out, dead, enslaved or renamed");
+		if ((record->mask & state::MemberDelta::kBody) != 0)
+		{
+			was.parts = record->parts;
+			was.blood = record->blood;
+			was.wounds = record->wounds;
+			was.koTimer = record->koTimer;
+		}
+		if ((record->mask & state::MemberDelta::kWeapon) != 0)
+			was.weaponSid = record->weapon.sid;
+		if ((record->mask & state::MemberDelta::kSkills) != 0)
+			was.strength = record->skills.strength;
+		if ((record->mask & state::MemberDelta::kArmour) != 0)
+		{
+			was.armour.clear();
+			for (const state::FighterArmour& a : record->armour)
+				was.armour.push_back(a.sid);
+		}
+	};
 	for (std::size_t k = 0; k < scene.members.size(); ++k)
-		test::require(scene.members[k].has<state::MemberDelta>() == (k < kHurt), "a hurt member stores a record when its squad is demoted, an untouched one nothing");
-	for (const flecs::entity member : scene.control)
-		test::require(!member.has<state::MemberDelta>(), "an untouched member stores nothing");
+	{
+		if (k < kHurt)
+			test::require(scene.members[k].has<state::MemberDelta>(), "a hurt member stores a record when its squad is demoted");
+		else
+			asDemoted(scene.members[k].get<state::MemberDelta>(), before[k], "an untouched member");
+	}
+	for (std::size_t k = 0; k < scene.control.size(); ++k)
+		asDemoted(scene.control[k].get<state::MemberDelta>(), controlBefore[k], "a control member");
 	{
 		const state::MemberDelta& record = *scene.members[0].get<state::MemberDelta>();
 		// The wounded one bled on its way out of detail (the ticks between the wounding and the demotion): its blood is a little lower.
@@ -127,6 +184,9 @@ void run(const kworld::LoadOrder& order, const std::shared_ptr<const CombatData>
 	// A save of the demoted squad keeps the records.
 	const std::string path = std::string(KSIM_BINARY_DIR) + "/ksim_delta_store_test.ksav";
 	sim.saveGame(path);
+	std::vector<bool> saved; // which members hold a record in the saved world (the later round trips write their own)
+	for (const flecs::entity member : scene.members)
+		saved.push_back(member.has<state::MemberDelta>());
 	// The same world as a file of the previous version: it loads with every record kept.
 	{
 		const std::string old = std::string(KSIM_BINARY_DIR) + "/ksim_delta_store_prev.ksav";
@@ -152,16 +212,17 @@ void run(const kworld::LoadOrder& order, const std::shared_ptr<const CombatData>
 	}
 	for (std::size_t k = 0; k < scene.control.size(); ++k)
 	{
-		test::require(!scene.control[k].has<state::MemberDelta>() && keptOf(fighterOf(sim, scene.control[k])) == controlBefore[k], "an untouched member is its template build");
+		test::require(!scene.control[k].has<state::MemberDelta>() && keptOf(fighterOf(sim, scene.control[k])) == controlBefore[k], "an untouched member is as it stood at the demotion");
 		cleanSlate(fighterOf(sim, scene.control[k]), "an untouched member");
 	}
 
 	// A second round trip with nothing changed in between writes nothing new: the Fighters are the state, no record is stale.
 	leave(sim, scene);
 	for (std::size_t k = 0; k < scene.members.size(); ++k)
-		test::require(scene.members[k].has<state::MemberDelta>() == (k < kHurt), "the same members store a record again");
+		test::require(k >= kHurt || scene.members[k].has<state::MemberDelta>(), "the hurt members store a record again");
 	for (const flecs::entity member : scene.control)
-		test::require(!member.has<state::MemberDelta>(), "the untouched ones still store nothing");
+		test::require(member.get<state::MemberDelta>() == nullptr || (member.get<state::MemberDelta>()->mask & (state::MemberDelta::kSlave | state::MemberDelta::kLook)) == 0,
+			"the untouched ones still store nothing hurt");
 
 	// The saved one: loaded, it promotes the same members.
 	Simulation loaded = Simulation::loadGame(KENSHI_DATA, order, path, false, nullptr, RegionConfig{});
@@ -174,7 +235,7 @@ void run(const kworld::LoadOrder& order, const std::shared_ptr<const CombatData>
 	{
 		flecs::entity twin;
 		ecsOf(loaded).each([&](flecs::entity e, const state::Id& id) { twin = id.value == idOf(member) ? e : twin; });
-		test::require(twin.is_valid() && twin.has<state::MemberDelta>() == (twins.size() < kHurt), "the load keeps each member's record");
+		test::require(twin.is_valid() && twin.has<state::MemberDelta>() == saved[twins.size()], "the load keeps each member's record");
 		twins.push_back(twin);
 	}
 	Scene there = scene;

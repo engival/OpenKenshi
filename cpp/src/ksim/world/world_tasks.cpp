@@ -771,6 +771,22 @@ void Simulation::stepTorture()
 {
 	if (combat_ == nullptr || combat_->empty() || gameData_ == nullptr)
 		return;
+	// Task_UseCage's tick (140347950): a prisoner that used the cage itself is re-snapped to its stored node every tick. A put-in body has
+	// no node (slot 0xFF) and stays where it was put. A cage with fewer than 2 nodes has no stored node to snap to either (the use position
+	// is the origin there), though its slot is 0.
+	if (residentData_ != nullptr)
+		for (const CombatArena::Member& m : combat_->members())
+		{
+			const state::Fighter& body = m.fighter;
+			if (body.cageBuilding == 0 || body.dead || body.machineUse.slot == 0xFF)
+				continue;
+			const routines::SiteEntry* cage = residentData_->sites.siteAt({routines::SiteKind::Cage, body.cageBuilding, body.cageSlot});
+			if (cage == nullptr || cage->nodes.size() < 2 || body.machineUse.slot >= cage->nodes.size())
+				continue;
+			state::Fighter* snap = combat_->find(m.id);
+			snap->x = cage->nodes[body.machineUse.slot].x;
+			snap->z = cage->nodes[body.machineUse.slot].z;
+		}
 	std::vector<std::uint64_t> occupants;
 	std::vector<std::uint64_t> corpses;
 	for (const CombatArena::Member& m : combat_->members())
@@ -926,11 +942,36 @@ void Simulation::stepWorldTasks()
 		removeFighter(eaten);
 	for (auto it = eatenBites_.begin(); it != eatenBites_.end();)
 		it = combat_->find(it->first) == nullptr ? eatenBites_.erase(it) : std::next(it);
+	for (auto it = walkShut_.begin(); it != walkShut_.end();)
+		it = combat_->find(it->first) == nullptr ? walkShut_.erase(it) : std::next(it);
 
+	// A task's walk the walker abandoned as shut twice from one spot (kShutSpot) is refused for kBlockTicks: the task stands and the goal's own back-off
+	// takes it from there, instead of a new route every pass over the same wedge (k16.8.59). Called before the walk's clearRoute. True: refuse.
+	const auto walkShutRefused = [&](std::uint64_t id, const state::Fighter& f)
+	{
+		constexpr double kShutSpot = 30.0;
+		WalkShut& s = walkShut_[id];
+		if (s.count > 0 && std::hypot(f.x - s.x, f.z - s.z) > kShutSpot)
+			s = {};
+		if (!f.walking() && f.clearWhy == state::Fighter::kClearWayShut && f.routeVersion != s.version)
+		{
+			s.version = f.routeVersion;
+			s.x = f.x;
+			s.z = f.z;
+			if (++s.count >= 2)
+				s.until = now + kBlockTicks;
+		}
+		return now < s.until;
+	};
 	// True when the route ends where the walker already stands (the nearest walkable point to the target is here).
 	const auto walkTo = [&](std::uint64_t id, const state::Fighter& target)
 	{
 		state::Fighter& f = *combat_->find(id);
+		if (walkShutRefused(id, f))
+		{
+			f.clearRoute();
+			return false; // abandoned as shut twice from here: it stands
+		}
 		f.clearRoute();
 		if (navigation_ == nullptr)
 			return false;
@@ -953,6 +994,11 @@ void Simulation::stepWorldTasks()
 	const auto walkToWorld = [&](std::uint64_t id, double toX, double toY, double toZ)
 	{
 		state::Fighter& f = *combat_->find(id);
+		if (walkShutRefused(id, f))
+		{
+			f.clearRoute();
+			return false; // abandoned as shut twice from here: it stands
+		}
 		f.clearRoute();
 		if (navigation_ == nullptr)
 			return false;
@@ -1611,6 +1657,11 @@ void Simulation::stepWorldTasks()
 				aidProgress_.erase({id, r.chainTarget});
 				if (gaveUp)
 					worldTaskBlocks_[{id, r.chainTarget}] = now + kBlockTicks;
+				// The treatment interact outlives the Routine: a medic that gave up on a patient whose pool never rises (a KO'd slave) would treat on for ever and
+				// stay "on" it for the lift's wait (kenshi-k16.7.720), so it ends with the goal.
+				if (const state::InteractTask* treating = actor.get<state::InteractTask>();
+					treating != nullptr && treating->action == static_cast<std::uint8_t>(InteractAction::FirstAid) && treating->target == r.chainTarget)
+					cancelOrders(id);
 				endTask(); // a resident squad's member is handed back to the town scorer, a world squad's Routine is removed
 				continue;
 			}
@@ -2476,8 +2527,14 @@ void Simulation::stepWorldTasks()
 			}
 			if (f.walking())
 				continue;
-			f.x = cage->x; // the plain stand point; the machine tail below places the drawing (k16.6.731)
-			f.z = cage->z;
+			// Task_UseCage (order 0x6c, rwh428 q1): the shared resolver's nearest unblocked node, else the use position (the origin with no
+			// nodes); facing the node's own, else the building's. stepCageSnap re-snaps the body to that node every tick.
+			const routines::BedNode use = routines::walkPoint(cage->nodes, f.x, f.z, nullptr, {cage->occupantX(), cage->occupantZ(), 0.0, cage->faceX, cage->faceZ});
+			const std::uint8_t useSlot = routines::useSlot(routines::pickUseNode(cage->nodes, f.x, f.z)); // 0 for a one-node cage; 0xFF only for a cage that lists no node
+			f.x = use.x;
+			f.z = use.z;
+			if (cage->nodes.size() >= 2)
+				f.yaw = std::atan2(use.faceX, use.faceZ);
 			if (const std::optional<double> y = siteHeight(*cage))
 				f.y = *y; // contained in the cage (rule 9): the slot point from data
 			f.velX = 0.0;
@@ -2486,7 +2543,7 @@ void Simulation::stepWorldTasks()
 			f.cageBuilding = cage->site.object;
 			lockErase(false, cage->site.object); // the put-in locks the cage again (item28 b1)
 			f.cageSlot = cage->site.slot;
-			f.enterMachine(cage->site.object, cage->piece);
+			f.enterMachine(cage->site.object, cage->piece, 0, useSlot);
 			f.clearRoute();
 			f.drive = state::DriveMode::Stop;
 			f.driveStrafe = 0;
@@ -2835,6 +2892,125 @@ void Simulation::stepWorldTasks()
 				line << "store " << r.goal << " member " << id << " into building " << r.chainTarget << ": " << put << " items (first " << first << ")";
 				logTask(line.str());
 			}
+			endTask();
+			continue;
+		}
+		if (r.goal == routines::task::OperateAutomaticMachinery && craftBench(r.chainTarget).has_value())
+		{
+			// Job 152 at a player bench (CRAFTING_SLICE 4.6): carry what the bench wants from my storage into its input slots, or finished output (`out`) away to the pack, from which the storing goal takes it to a box (D20). One step per
+			// tick, decided from the live state: a pack that holds a wanted item walks to the bench and puts it in; else the nearest box that
+			// holds one is walked to and emptied of up to the wanted count; neither ends the task.
+			const std::vector<crafting::Want> wants = craftInputsWanted(r.chainTarget);
+			const state::Inventory* packed = actor.get<state::Inventory>();
+			const bool carrying = packed != nullptr && std::any_of(wants.begin(), wants.end(), [&](const crafting::Want& w) { return packed->carried(w.item) > 0; });
+			const std::optional<state::CraftBench> held = craftBench(r.chainTarget);
+			const bool takeOut = !carrying && held && std::any_of(held->out.items.begin(), held->out.items.end(), [](const state::Inventory::Entry& e) { return e.slot == state::Inventory::kCarried && e.count > 0; });
+			const std::uint64_t boxId = carrying || takeOut ? 0 : haulBoxFor(id, r.chainTarget);
+			flecs::entity box;
+			if (boxId != 0)
+				world_.each([&](flecs::entity entity, const state::Id& key, const state::Container&)
+				{
+					if (key.value == boxId)
+						box = entity;
+				});
+			const state::PlayerBuilding* pb = nullptr;
+			world_.each([&](const state::Id& key, const state::PlayerBuilding& value)
+			{
+				if (key.value == r.chainTarget)
+					pb = &value;
+			});
+			if ((wants.empty() && !takeOut) || pb == nullptr || (!carrying && !takeOut && !box.is_valid()) || f.dead || f.unconscious || f.down)
+			{
+				endTask();
+				continue;
+			}
+			const double toX = carrying || takeOut ? pb->x : box.get<state::Container>()->useX;
+			const double toY = carrying || takeOut ? pb->y : box.get<state::Container>()->useY;
+			const double toZ = carrying || takeOut ? pb->z : box.get<state::Container>()->useZ;
+			if (!f.walking() && std::hypot(f.x - toX, f.z - toZ) > kInteractReach)
+			{
+				if (static_cast<double>(ticksSince(now, r.since)) * kTickSeconds > kGiveUpSeconds)
+				{
+					worldTaskBlocks_[{id, r.chainTarget}] = now + kBlockTicks;
+					endTask();
+				} else if (inSlice(now, id)) {
+					walkToWorld(id, toX, toY, toZ);
+				} else {
+					mirrorFighter(id);
+				}
+				continue;
+			}
+			if (f.walking())
+				continue;
+			const grid::Rules rules(*gameData_);
+			state::Inventory mine = packed != nullptr ? *packed : state::Inventory{};
+			std::vector<state::Inventory::Entry> overflow = grid::settle(mine, rules, id);
+			int moved = 0;
+			if (takeOut)
+			{
+				for (const state::Inventory::Entry& entry : std::vector<state::Inventory::Entry>(held->out.items))
+				{
+					if (entry.slot != state::Inventory::kCarried)
+						continue;
+					for (std::uint32_t n = 0; n < entry.count; ++n)
+					{
+						state::Inventory::Entry one = loose(entry);
+						one.count = 1;
+						if (grid::autoplace(mine, rules, one) != 0)
+							break; // the pack is full: the rest waits for the next trip
+						craftTakeOutput(r.chainTarget, entry.itemSid, 1);
+						++moved;
+					}
+				}
+			} else if (carrying) {
+				for (const crafting::Want& want : wants)
+				{
+					const std::uint32_t n = std::min(want.upTo, mine.carried(want.item));
+					if (n == 0 || !craftAddInput(r.chainTarget, want.item, n).empty())
+						continue;
+					mine.takeCarried(want.item, n);
+					moved += static_cast<int>(n);
+				}
+			} else {
+				state::Inventory stock = *box.get<state::Inventory>();
+				grid::settle(stock, rules, boxId);
+				for (const crafting::Want& want : wants)
+				{
+					for (std::uint32_t took = 0; took < want.upTo; ++took)
+					{
+						const auto stack = std::find_if(stock.items.begin(), stock.items.end(), [&](const state::Inventory::Entry& entry)
+						{
+							return entry.slot == state::Inventory::kCarried && entry.itemSid == want.item && entry.count > 0;
+						});
+						if (stack == stock.items.end())
+							break;
+						state::Inventory::Entry one = loose(*stack);
+						one.count = 1;
+						if (grid::autoplace(mine, rules, one) != 0)
+							break;
+						if (--stack->count == 0)
+							stock.items.erase(stack);
+						++moved;
+					}
+				}
+				if (moved > 0)
+				{
+					++stock.version;
+					box.set<state::Inventory>(std::move(stock));
+				}
+			}
+			if (moved > 0)
+			{
+				++mine.version;
+				storeInventory(actor, id, std::move(mine), std::move(overflow));
+				std::ostringstream line;
+				line << "haul 152 member " << id << (carrying ? " into bench " : takeOut ? " out of bench " : " from box ") << (carrying || takeOut ? r.chainTarget : boxId) << ": " << moved << " items";
+				logTask(line.str());
+				if (carrying || takeOut)
+					endTask();
+				continue; // a pull goes on to the bench the next tick
+			}
+			worldTaskBlocks_[{id, r.chainTarget}] = now + kBlockTicks; // nothing moved (no room, refused): not this bench for a while
 			endTask();
 			continue;
 		}
@@ -4232,6 +4408,9 @@ void Simulation::stepWorldTasks()
 					}
 					res.stock = row.task == routines::task::LootContainer ? worldres::container284(buildings, *self, worldres::kStockReach, nullptr)
 																		  : worldres::machine92(buildings, *self, worldres::kStockReach, nullptr);
+					// 152's hauler half (kenshi-k16.6.960): a player bench that asks for inputs the member carries or my storage holds.
+					if (res.stock == 0 && row.task == routines::task::OperateAutomaticMachinery)
+						res.stock = haulBenchFor(memberId);
 					break;
 				}
 				case routines::task::LootFoodAndStuff: // 131: 243's finder (1408cb650) over the same food boxes

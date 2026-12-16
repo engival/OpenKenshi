@@ -470,6 +470,9 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	}
 	ground::Params params;
 	params.topOverlapCensus = wantWelded;
+	// KSIM_NAV_GROUND=grid: the grid-triangle ground and its simplifier, as before the contour ground (kenshi-ffmi.144; a comparison switch)
+	if (const char* groundMode = std::getenv("KSIM_NAV_GROUND"); groundMode != nullptr && std::string(groundMode) == "grid")
+		params.contour = false;
 	const bool logWindows = std::getenv("KSIM_NAV_GEN_LOG") != nullptr;
 	const double wx0 = config.originX + config.window.x0 * config.tileSize, wx1 = config.originX + (config.window.x1 + 1) * config.tileSize;
 	const double wz0 = config.originZ + config.window.z0 * config.tileSize, wz1 = config.originZ + (config.window.z1 + 1) * config.tileSize;
@@ -724,8 +727,11 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 		local.preWeldWorld = world;
 	// the generator's lattice (kenshi-k16.7.300): the corners on the tile grid before the pairing pass, so the tile converter rounds nothing
 	// and a corner wherever an edge crosses a tile line (kenshi-k16.7.306), so it cuts a face at its own corners
-	// the ground's own height at a point: the window grid's (the terrain, clamped to the sea plane, ground.cpp kSeaLevel)
-	const auto groundY = [&terrain](double x, double z) { return std::max(100.0, terrain.height(x, z)); };
+	// the ground's own height at a point: kworld's one ground height (the terrain over samples clamped to the sea plane)
+	const auto groundY = [&terrain](double x, double z) { return terrain.groundHeight(x, z); };
+	// the contour ground stands at that height and a top beside it at its own: the pairing pass declares a ground edge and a top edge up to
+	// half a unit apart in height (kenshi-ffmi.144)
+	const double weldStep = params.contour ? 0.5 : 0.0;
 	const ground::TileLines tileLines{ static_cast<double>(config.tileSize), config.originX, config.originZ };
 	// the doorways: the zone's mesh takes the interiors' doorway corners into its link edges; each interior then takes the zone's (below)
 	ground::LatticeLinks doorways;
@@ -755,7 +761,7 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	};
 	local.lattice = latticeWorld();
 	stepMesh("lattice: corners on the 1/64 u grid and on tile lines", world);
-	const ground::WeldStats weld = ground::weldMesh(world);
+	const ground::WeldStats weld = ground::weldMesh(world, 1e-3, 1e-3, weldStep);
 	local.collinearDropped = ground::dropCollinearWallVertices(world, 0.01, 0.05, tileLines);
 	stepMesh("weld, straight wall vertices dropped", world);
 	local.welded = weld.welded;
@@ -802,13 +808,15 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 	local.msGround = msSince(groundStart);
 	// the vertices that walkable faces surround on every side (kenshi-ffmi.31)
 	// The faces it makes have new inner edges; where one crosses a tile line the lattice pass gives it its corner, and the weld pairs the parts.
+	// The contour ground has no inner vertex to remove (its polygons are the tile squares' walkable parts, merged back): skipped (kenshi-ffmi.144).
 	ground::SurroundedParams surroundedParams;
 	surroundedParams.tiles = tileLines;
-	local.surrounded = ground::removeSurroundedVertices(world, surroundedParams);
+	if (!params.contour)
+		local.surrounded = ground::removeSurroundedVertices(world, surroundedParams);
 	if (local.surrounded.removed > 0 || local.surrounded.merged > 0 || local.surrounded.nudged > 0)
 	{
 		local.surroundedLattice = ground::latticeMesh(world, kGeneratedTileCell, 0.101, 1.0, tileLines, 0.04, nullptr, groundY, &local.lattice.lineAt);
-		ground::weldMesh(world);
+		ground::weldMesh(world, 1e-3, 1e-3, weldStep);
 		local.surrounded.facesAfter = world.faces.size();
 		local.groundFaces = world.faces.size();
 	}
@@ -859,7 +867,7 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 				doorways.edges.push_back(edge);
 		}
 		latticeWorld();
-		ground::weldMesh(world);
+		ground::weldMesh(world, 1e-3, 1e-3, weldStep);
 		local.groundFaces = world.faces.size();
 		stepWithInteriors("doors: one face per door from its collision slab, on the finished mesh and the interior; lattice and weld");
 	}
@@ -901,6 +909,8 @@ std::vector<BakedTile> bakeZone(const NavConfig& config, const kworld::Heightmap
 				local.interiorLattice.seamTaken += made.seamTaken;
 				local.interiorLattice.ledToLink += made.ledToLink;
 				local.interiorLattice.nearEdges += made.nearEdges;
+				local.interiorLattice.nearOneSide += made.nearOneSide;
+				local.interiorLattice.acrossTile += made.acrossTile;
 				local.interiorLattice.areaIn += made.areaIn;
 				local.interiorLattice.areaOut += made.areaOut;
 			}

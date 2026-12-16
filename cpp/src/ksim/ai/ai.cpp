@@ -719,6 +719,18 @@ void UtilityGroupLayer::advance(GroupContext& context, GroupResult& result) cons
 		return;
 	}
 
+	if (context.shut)
+	{
+		// The leader could not walk this goal's route (the walker's re-paths ran out in a wedge): the goal fails onto its cooldown and another is picked.
+		if (ai.goal == GoalKind::Raid)
+			failOrder(context, AiReason::Stuck, result);
+		else {
+			fail(context, ai.goal, ai.target, AiReason::Stuck, result);
+			select(context, result);
+		}
+		return;
+	}
+
 	const double dt = static_cast<double>(ticksSince(context.now, ai.lastStep)) * kTickSeconds;
 	const double before = ai.along;
 	// A wandering trader keeps its own pace; a carried squad's carrot keeps the Fighters' pace (combat.cpp paces them at kWalkSpeed).
@@ -750,6 +762,11 @@ void UtilityGroupLayer::advance(GroupContext& context, GroupResult& result) cons
 			failOrder(context, AiReason::Stuck, result);
 			return;
 		}
+		// A travel goal whose leader made no net progress toward the carrot for the whole freeze did not approach anything: the goal goes on
+		// cooldown like a failed route, so the pick does not plan the same walk again from the same spot (a re-plan reset `along` and the
+		// squad stood for ever, kenshi-k16.7.695). OURS: the exe's stuck handling is not decoded.
+		if (ai.goal == GoalKind::TravelTo)
+			fail(context, ai.goal, ai.target, AiReason::Stuck, result);
 		ai.along = ai.length;
 		endLeg(context, result, true);
 		return;
@@ -1314,7 +1331,11 @@ void UtilityGroupLayer::circuitSelect(GroupContext& context, GroupResult& result
 	if (!trip.staying && trip.town.id != 0)
 	{
 		const auto goal = std::find_if(towns_.begin(), towns_.end(), [&](const TownSite& town) { return town.entity == trip.town.id; });
-		if (goal != towns_.end() && !navigator_->covers(goal->x, goal->z) && (here == nullptr || here->entity != goal->entity)
+		const bool stuckOn = std::any_of(ai.cooldowns.begin(), ai.cooldowns.end(), [&](const state::GoalCooldown& entry)
+		{
+			return entry.kind == GoalKind::TravelTo && entry.target.id == trip.town.id;
+		});
+		if (goal != towns_.end() && !stuckOn && !navigator_->covers(goal->x, goal->z) && (here == nullptr || here->entity != goal->entity)
 			&& offMeshLeg(context, *goal, result))
 			return;
 	}
@@ -1897,6 +1918,7 @@ void AiSystem::squadStep(flecs::world& ecs, RegionEngine& engine, std::uint64_t 
 			context.carried = true;
 			context.holding = carry->second.holding;
 			context.slaveGap = carry->second.slaveGap;
+			context.shut = std::exchange(carry->second.shut, false);
 			context.x = carry->second.x;
 			context.z = carry->second.z;
 		}

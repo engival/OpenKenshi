@@ -312,8 +312,9 @@ int main(int argc, char** argv)
 			// entries dropped (every building there has a zone preset); towns outside the sample keep one squad per entry at the town point. Was
 			// 1069 (222 / 60 / 372) before stale zone town hands were rebound (Heng and most cities had no populate) and a `unique` character spawned
 			// once; 1490 (797 / 82 / 883) while a stale hand went to the nearest town within 2500 u, before every building bound by position
-			// (spawn.cpp bindTownHands, townbind_static.md Q1).
-			test::require(coverage.squads == 1477, "default world is not 1477 squads: " + std::to_string(coverage.squads));
+			// (spawn.cpp bindTownHands, townbind_static.md Q1); 1499 (865 resident, 399 bar) once a preset building is an entry candidate and a laid-out building
+			// is offered by the BUILDING (town layouts, kenshi-k16.7.668; +22 squads, kenshi-k16.7.691).
+			test::require(coverage.squads == 1499, "default world is not 1499 squads: " + std::to_string(coverage.squads));
 			test::require(coverage.squadsReal + coverage.squadsPlanned
 				+ coverage.squadsUnmapped == coverage.squads, "coverage does not add up");
 			test::require(coverage.squadsReal > 600 && coverage.packagesReal > 120,
@@ -361,7 +362,7 @@ int main(int argc, char** argv)
 			{
 				++positioned;
 			});
-			test::require(positioned == 1477, "a squad has no position: " + std::to_string(positioned));
+			test::require(positioned == 1499, "a squad has no position: " + std::to_string(positioned));
 			const auto firstDens = dens(first);
 			std::size_t dry = 0;
 			for (const auto& [x, z] : firstDens)

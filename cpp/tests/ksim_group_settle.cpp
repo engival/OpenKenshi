@@ -47,10 +47,67 @@ struct Trial
 	std::vector<double> after;           // path length after its own first stop
 	std::vector<double> travelYaw;       // the heading 0.7 s to 0.3 s before the stop
 	std::vector<double> length;          // the planned route's length (u)
+	std::vector<std::size_t> soloStop;   // the stop tick of the same member walking the same route alone
 	double cruise = 0.0;                 // the speed all of them hold mid-walk (u/s)
 };
 
 double pairDist(const Pos& a, const Pos& b) { return std::hypot(a.x - b.x, a.z - b.z); }
+
+// The first tick a walker is under 0.5 u/s after it moved (0 when it never stops).
+std::size_t stopOf(const std::vector<Pos>& tr)
+{
+	bool moved = false;
+	for (std::size_t t = 1; t < tr.size(); ++t)
+	{
+		const double v = pairDist(tr[t], tr[t - 1]) / kTickDt;
+		if (v > 5.0)
+			moved = true;
+		if (moved && v < 0.5)
+			return t;
+	}
+	return 0;
+}
+
+// One member alone on its route: the stop tick the group's member is judged against (same corner braking both ways).
+std::size_t soloStop(const std::shared_ptr<const CombatData>& data, const kdata::GameData& gd, const std::shared_ptr<MeshNavigator>& nav,
+	const std::string& sid, const Route& route, double x, double y, double z, double gx, double gz)
+{
+	Simulation sim = Simulation::load(KENSHI_DATA, 77);
+	CombatSettings settings;
+	settings.substeps = 2;
+	sim.setClockTick(tickAt(kNewGameDay, kNewGameHour, kNewGameMinute));
+	sim.enableCombat(data, settings);
+	sim.enableNavigation(nav);
+	std::uint64_t rng = 12345;
+	state::Fighter f = data->makeFighter(gd, sid, "", rng);
+	f.team = 0;
+	f.playerControlled = true;
+	f.skills.athletics = kAthletics;
+	f.yaw = std::atan2(gx - x, gz - z);
+	f.x = x;
+	f.y = y;
+	f.z = z;
+	const std::uint64_t id = sim.spawnFighter(std::move(f)).get<state::Id>()->value;
+	sim.enqueue(Command::fighterMoveTo(state::Id{id}, std::vector(route.points), std::vector(route.heights), 1, false, route.approach));
+	std::vector<Pos> tr;
+	const auto sample = [&]() { const state::Fighter& m = *sim.combat()->find(id); tr.push_back({m.x, m.z, m.yaw}); };
+	sample();
+	for (int t = 0; t < 20 * 40; ++t)
+	{
+		sim.run(1);
+		sample();
+		if (t > 40 && sim.combat()->find(id)->route.empty())
+		{
+			for (int k = 0; k < 40; ++k) // 2 s more, as the group's trial: the stop tick follows the route's end
+			{
+				sim.run(1);
+				sample();
+			}
+			break;
+		}
+	}
+	return stopOf(tr);
+}
 
 // One trial: `n` members on a line 70 u apart across `heading`, a click `reach` away along it. False when the Hub has no room for it.
 bool run(const std::shared_ptr<const CombatData>& data, const kdata::GameData& gd, const std::shared_ptr<MeshNavigator>& nav,
@@ -69,6 +126,10 @@ bool run(const std::shared_ptr<const CombatData>& data, const kdata::GameData& g
 	std::vector<state::GroundPoint> starts;
 	std::vector<double> startY;
 	std::vector<Route> routes;
+	// Planned for the members' own body, as a move order is (combat.cpp routeForBody): a radius-0 route hugs a wall's corner the body then
+	// grinds round (the contour ground's Hub, member 0 of the line of 3 held 3 s at the stall's block corner, kenshi-ffmi.144).
+	std::uint64_t bodyRng = 12345;
+	const Body body = data->body(data->makeFighter(gd, sid, "", bodyRng));
 	for (std::size_t i = 0; i < n; ++i)
 	{
 		const double off = (static_cast<double>(i) - (static_cast<double>(n) - 1.0) / 2.0) * 70.0;
@@ -88,7 +149,7 @@ bool run(const std::shared_ptr<const CombatData>& data, const kdata::GameData& g
 		}
 		if (!nav->walker().snap({gx, spot->y, gz}, 40.0))
 			return false;
-		Route route = nav->routeFrom({spot->x, spot->y, spot->z}, gx, gz);
+		Route route = nav->routeFrom({spot->x, spot->y, spot->z}, gx, gz, std::nullopt, false, body);
 		if (!route.found)
 			return false;
 		double length = 0.0; // open ground, as the oracle's: a route that bends round a building is not the group's walk
@@ -100,6 +161,9 @@ bool run(const std::shared_ptr<const CombatData>& data, const kdata::GameData& g
 		out.length.push_back(length);
 		starts.push_back({spot->x, spot->z});
 		startY.push_back(spot->y);
+		out.soloStop.push_back(soloStop(data, gd, nav, sid, route, spot->x, spot->y, spot->z, gx, gz));
+		if (out.soloStop.back() == 0)
+			return false;
 		routes.push_back(std::move(route));
 	}
 	Simulation sim = Simulation::load(KENSHI_DATA, 77);
@@ -159,19 +223,7 @@ bool run(const std::shared_ptr<const CombatData>& data, const kdata::GameData& g
 	for (std::size_t i = 0; i < n; ++i)
 	{
 		const std::vector<Pos>& tr = out.track[i];
-		bool moved = false;
-		std::size_t stop = 0;
-		for (std::size_t t = 1; t < tr.size(); ++t)
-		{
-			const double v = pairDist(tr[t], tr[t - 1]) / kTickDt;
-			if (v > 5.0)
-				moved = true;
-			if (moved && v < 0.5)
-			{
-				stop = t;
-				break;
-			}
-		}
+		const std::size_t stop = stopOf(tr);
 		if (stop == 0)
 			return false; // never stopped
 		out.stopTick[i] = stop;
@@ -243,7 +295,7 @@ Summary summarize(const Trial& t)
 	double hi = -1e9;
 	for (std::size_t i = 0; i < t.n; ++i)
 	{
-		const double late = static_cast<double>(t.stopTick[i]) * kTickDt - t.length[i] / t.cruise;
+		const double late = static_cast<double>(t.stopTick[i]) * kTickDt - static_cast<double>(t.soloStop[i]) * kTickDt;
 		lo = std::min(lo, late);
 		hi = std::max(hi, late);
 		s.maxAfter = std::max(s.maxAfter, t.after[i]);
@@ -312,7 +364,7 @@ void table(const Trial& t, const Summary& s)
 		lo = std::min(lo, st);
 		hi = std::max(hi, st);
 	}
-	std::printf("\n  first stop %.2f s, last stop %.2f s (spread after route length / %.0f u/s: %.2f s); walk pair min %.2f u; mean speed member 0 %.0f u/s over %.0f u\n", static_cast<double>(lo) * kTickDt, static_cast<double>(hi) * kTickDt, t.cruise, s.spread, s.walkMin, pairDist(t.track[0][0], t.track[0][t.stopTick[0]]) / (static_cast<double>(t.stopTick[0]) * kTickDt), pairDist(t.track[0][0], t.track[0][t.stopTick[0]]));
+	std::printf("\n  first stop %.2f s, last stop %.2f s (spread after own solo walk, cruise %.0f u/s: %.2f s); walk pair min %.2f u; mean speed member 0 %.0f u/s over %.0f u\n", static_cast<double>(lo) * kTickDt, static_cast<double>(hi) * kTickDt, t.cruise, s.spread, s.walkMin, pairDist(t.track[0][0], t.track[0][t.stopTick[0]]) / (static_cast<double>(t.stopTick[0]) * kTickDt), pairDist(t.track[0][0], t.track[0][t.stopTick[0]]));
 	std::printf("  post-stop movement per member:");
 	for (const double a : t.after)
 		std::printf(" %.2f", a);
@@ -370,7 +422,7 @@ int main(int argc, char** argv)
 			const Summary s = summarize(t);
 			if (print)
 				table(t, s);
-			check(s.spread <= 0.6, "N=" + std::to_string(n) + ": not everyone stopped within 0.6 s of the first (route length taken off)");
+			check(s.spread <= 0.6, "N=" + std::to_string(n) + ": not everyone stopped within 0.6 s of the first (own solo walk taken off)");
 			check(s.isolatedOff <= 1.0, "N=" + std::to_string(n) + ": a member with no goal within 8 u of another did not rest on its own goal (the settle moved it)");
 			check(s.maxAfter <= 0.5, "N=" + std::to_string(n) + ": a member moved more than 0.5 u after its stop");
 			check(s.crowdedMin >= 7.9, "N=" + std::to_string(n) + ": a pair whose goals are closer than 8 rests closer than 7.9");

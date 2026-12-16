@@ -198,6 +198,9 @@ public:
 	StepResult step(const Position& from, double dx, double dz, double radius = 0.0, const std::vector<DoorKey>& crossing = {},
 		const std::vector<std::uint64_t>& corridor = {}, bool slideAlong = false) const;
 
+	// True when `at` stands on polygon `ref` (a Detour ref; NavQuery::onPolygon) within `reach` of its surface.
+	bool onPolygon(std::uint64_t ref, const Position& at, double reach) const;
+
 	// Direct drive for dt seconds at `speed` units/s along `heading` (radians, 0 = +z, increasing
 	// towards +x, as the sim's yaw). Backward moves against the heading at kBackpedalFactor of the
 	// speed; the facing is the caller's business. `strafe` (-1 left, +1 right of the heading, i.e. -x at heading 0, SIMLINK order 20) adds a sideways

@@ -369,6 +369,27 @@ int main(int argc, char** argv)
 			const double strength = rig.f(player).skills.strength * CombatRules::effectiveStat(rig.f(player), CombatRules::kStatStrength);
 			const double expectedRatio = (rig.data->k.carryWeightMult * strength + 15.0 - 1.5) / 28.5;
 			test::require(expectedRatio < 1.0 && std::fabs(rig.f(player).encumbrance - expectedRatio) < 1e-9, "encumbrance at strength 10: " + std::to_string(rig.f(player).encumbrance) + " vs " + std::to_string(expectedRatio));
+			// A pack and the carried body are one W: pack kg + the fixed 30.
+			{
+				const kdata::Record* item = nullptr;
+				for (const kdata::Record* record : rig.gd->byType(kworld::itemTypeByName("ITEM")))
+				{
+					if (item == nullptr && record->floatOr("weight kg", 0.0f) >= 1.0f)
+						item = record;
+				}
+				test::require(item != nullptr, "the data has a weighted item");
+				state::Inventory pack;
+				pack.add(item->stringID, 2);
+				rig.entityOf(player).set<state::Inventory>(std::move(pack));
+				rig.tick(kEncumbranceRefreshTicks + 1);
+				const double weight = 2.0 * item->floatOr("weight kg", 0.0f) + rig.data->k.carryPersonWeight;
+				const double joint = encumbranceRatio(rig.data->k.carryWeightMult * strength + 15.0, weight);
+				test::require(std::fabs(rig.f(player).encumbrance - joint) < 1e-9 && joint < expectedRatio,
+					"pack + carried body is one W: " + std::to_string(rig.f(player).encumbrance) + " vs " + std::to_string(joint));
+				rig.entityOf(player).set<state::Inventory>(state::Inventory{});
+				rig.tick(kEncumbranceRefreshTicks + 1);
+				test::require(std::fabs(rig.f(player).encumbrance - expectedRatio) < 1e-9, "empty pack again: the body alone");
+			}
 			// The first walk's 400-tick cap can end it still at the unladen speed (the farthest route is as long as the mesh makes it): stop and settle, so the
 			// run below starts from rest and its peak is the encumbered speed, not the first walk's leftover speed less the ramp.
 			rig.sim->enqueue(Command::fighterStop(state::Id{player}, false));

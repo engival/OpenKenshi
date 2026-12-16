@@ -18,7 +18,7 @@ namespace simlink
 	constexpr uint32_t kMagic = 0x4D49534B;	// 'KSIM'
 	constexpr uint16_t kProtocol = 9;
 	enum FrameType : uint16_t { kHello = 1, kStrtab = 2, kError = 3, kPing = 4, kSnapBegin = 10, kSnapEnd = 11, kAppearance = 20, kDynamic = 21, kMedical = 22, kRoute = 23, kInteractable = 24, kInventory = 25, kDetect = 26, kItemQuality = 27, kItemGrid = 28, kItemStats = 29, kSquads = 30, kPlayerSquads = 31, kSaves = 32, kStarts = 33, kJobs = 34, kProspect = 35, kUnlocks = 36, kDiscovered = 37, kFactionRelations = 38, kTaskProgress = 39, kBuilding = 47, kBuildingGrid = 48, kCharStats = 49,
-		kClock = 40, kWeather = 41, kBounds = 42, kNavParams = 43, kNavTile = 44, kNavPolyFlags = 45, kEvent = 50, kTrade = 53, kScenarioList = 54, kScenarioStarted = 55, kScenarioMetrics = 56, kItemLock = 57, kBeams = 58, kSeenBy = 59, kDetectedBy = 60, kMenuEntries = 61, kNewGameResult = 62, kResearchState = 63, kCages = 64, kCameraStart = 65, kTownState = 66, kGameOptions = 67, kServerStatus = 68, kProfile = 70, kOrder = 100, kScenarioListReq = 102, kScenarioLoad = 103, kScenarioEnd = 104, kStartAbort = 105, kNewGame = 111 };
+		kClock = 40, kWeather = 41, kBounds = 42, kNavParams = 43, kNavTile = 44, kNavPolyFlags = 45, kEvent = 50, kTrade = 53, kScenarioList = 54, kScenarioStarted = 55, kScenarioMetrics = 56, kItemLock = 57, kBeams = 58, kSeenBy = 59, kDetectedBy = 60, kMenuEntries = 61, kNewGameResult = 62, kResearchState = 63, kCages = 64, kCameraStart = 65, kTownState = 66, kGameOptions = 67, kServerStatus = 68, kProfile = 70, kCrafting = 71, kOrder = 100, kScenarioListReq = 102, kScenarioLoad = 103, kScenarioEnd = 104, kStartAbort = 105, kNewGame = 111 };
 	enum Flag : uint32_t { kCombat = 1, kStealth = 2, kDrawn = 4, kKO = 8, kDead = 16, kProne = 32, kPlayer = 64, kCarryL = 128, kCarryR = 256, kYValid = 512,
 		kLowDetail = 1024, kBlockMode = 2048, kRun = 4096, kHold = 8192,
 		kHostile = 16384,	// hostile: the sim's fight test says it would fight this session's characters (never on our own)
@@ -64,7 +64,7 @@ namespace simlink
 		// mounted tail (sim 00f1d450), only while flag kMounted: the manned turret's placement, kworld::doorKey (the `building` key space)
 		uint64_t turret = 0;
 		// machine tail (sim bbdc07f98, k16.6.730), only while flag kInMachine, after the mounted tail: space 0 = building is a kworld::doorKey, 1 = a player-built
-		// BUILDING id; piece 0xFFFF = the building itself is the machine; slot 0xFF = one slot, node 0
+		// BUILDING id; piece 0xFFFF = the building itself is the machine; slot = the use node index; 0xFF = no node (drawn at the machine origin, body yaw; kenshi-k16.6.948)
 		uint8_t mSpace = 0, mSlot = 0xFF;
 		uint16_t mPiece = 0xFFFF;
 		uint64_t mBuilding = 0;
@@ -352,6 +352,28 @@ namespace simlink
 		struct Cage { uint64_t cage = 0; uint32_t record = 0; bool locked = false; uint16_t level = 0; float hardness = 0, maxHardness = 0; };
 		std::unordered_map<uint64_t, Cage> cages;
 		uint32_t cagesSerial = 0;	// counts CAGES frames
+		// CRAFTING (71, SIMLINK.md "CRAFTING", kenshi-k16.6.961): the owner faction's crafting benches, by building Id. Each frame is the FULL set and replaces the map:
+		// a bench that is gone from a frame is gone (no removal entry; n = 0 when the last leaves). A bench's craftable list arrives only when its craftVersion moved
+		// (flags bit 0); it is carried over from the last frame while the bench stays in the set and goes with it. Progress is extrapolated by the reader as
+		// progress + rate * (sim tick - tick) / 20 (sim-seconds: the clock's time scale and pause are already in the tick).
+		struct CraftIn { uint32_t item = 0; uint16_t held = 0; float partial = 0, unitsPerProduct = 0; };
+		struct CraftEntry { uint32_t uid = 0, recipe = 0, grade = 0; float progress = 0, hours = 0; uint8_t flags = 0; bool front() const { return flags & 1; } };
+		struct CraftPair { uint32_t recipe = 0, grade = 0; };
+		struct CraftBench
+		{
+			uint64_t tick = 0, building = 0, op = 0;	// tick: the frame's; op: the operator character (0 none)
+			uint8_t prodState = 0, repeat = 0, flags = 0;
+			float skill = 0, rate = 0;
+			std::vector<CraftIn> inputs;
+			uint32_t outItem = 0;
+			uint16_t outCount = 0;
+			std::vector<CraftEntry> queue;
+			uint32_t version = 0, craftVersion = 0;
+			std::vector<CraftPair> craftable;
+		};
+		std::unordered_map<uint64_t, CraftBench> crafting;
+		uint64_t craftingTick = 0;
+		uint32_t craftingSerial = 0;	// counts CRAFTING frames (an empty set counts too)
 		// CAMERA_START (65, SIMLINK.md "CAMERA_START", kenshi-cym.40.2.3): the imported save's camera and floor, once per session, no tick. flags bit 0:
 		// pos / rot / zoom valid; bit 1: floor valid. pos is the pivot (focus); rot (w, x, y, z) the pivot's world orientation, the original camera looking
 		// +Z; zoom as saved (negative: the eye's distance behind the pivot). Not world state: a reset does not clear it; the host consumes it by serial.
@@ -615,7 +637,11 @@ namespace simlink
 		uint32_t interact(std::vector<uint8_t>& out, const std::vector<uint64_t>& ids, uint64_t target, uint8_t action, bool queue, uint8_t flags = 0);	// SIMLINK 13 actions: 1 open, 2 close, 5 loot, 7 pick_up, 10 first_aid, ...; flags: the optional trailing byte (5 loot: bit 0 open), sent when not 0
 		uint32_t drop(std::vector<uint8_t>& out, uint64_t id, const std::string& item, uint16_t count);	// order 61: carried units of item (its stringID) to the ground
 		uint32_t equip(std::vector<uint8_t>& out, uint64_t id, const std::string& item, bool on);	// order 62: wield / wear a carried WEAPON or ARMOUR, or put it back
-		uint32_t transfer(std::vector<uint8_t>& out, uint64_t id, uint64_t container, const std::string& item, uint16_t count, bool take);	// order 63: within 16 u
+		uint32_t transfer(std::vector<uint8_t>& out, uint64_t id, uint64_t container, const std::string& item, uint16_t count, bool take);	// order 63: within 16 u (24 u at a crafting bench: take 0 into its input, take 1 out of its output)
+		uint32_t craftQueue(std::vector<uint8_t>& out, uint64_t building, const std::string& recipe, const std::string& grade, uint16_t count);	// order 100 (grade "" = none)
+		uint32_t craftUnqueue(std::vector<uint8_t>& out, uint64_t building, uint32_t uid);	// order 101
+		uint32_t craftMove(std::vector<uint8_t>& out, uint64_t building, uint32_t uid, uint16_t index);	// order 102 (0xFFFF = last)
+		uint32_t craftRepeat(std::vector<uint8_t>& out, uint64_t building, bool on);	// order 103
 		// Grid inventory (SIMLINK 9 ITEM_GRID): version / index address an entry of the (source) INVENTORY, answered `stale` when it changed; section 255 = autoplace
 		uint32_t moveItem(std::vector<uint8_t>& out, uint64_t id, uint32_t version, uint16_t index, uint8_t section, uint8_t x, uint8_t y, uint16_t count = 0);	// order 64 (id: a character or a container; count 0: the whole stack)
 		uint32_t arrange(std::vector<uint8_t>& out, uint64_t id, uint8_t section);	// order 65

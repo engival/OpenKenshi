@@ -3,6 +3,8 @@
 // blob was made from. decodeTile expands it to the same bytes as the blob it came from. docs/formats/NAVMESH_CACHE.md.
 #pragma once
 
+#include <DetourNavMesh.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -23,6 +25,15 @@ struct TileTemplate
 
 // The template a blob implies (its header; cellHeight 0.125 unless `cellHeight` says otherwise).
 TileTemplate tileTemplateOf(const std::vector<std::uint8_t>& blob, float cellHeight);
+
+// Detour reads a tile's BV tree through unsigned shorts at header.bvQuantFactor: a box is clamped to the tile and then cast, so a tile whose extent
+// in any axis times the factor passes 0xffff (1024 u at 64) wraps for every box that reaches its upper part and the polygons up there are found by
+// no query (kenshi-k16.7.719: a 1072 u cliff tile). capBvQuant lowers such a tile's factor to the largest that fits and rebuilds its BV tree; the
+// cell the tile's vertices lie on stays the factor it was made at, kept in header.userId (as float bits) once lowered. baseBvQuant reads it back.
+// Idempotent; false when the tile needed nothing.
+float baseBvQuant(const dtMeshHeader& h);
+bool capBvQuant(std::vector<std::uint8_t>& blob);
+bool bvNeedsCap(const std::vector<std::uint8_t>& blob); // capBvQuant would change it
 
 // Bytes of a compact tile by part (dev census).
 struct TileParts

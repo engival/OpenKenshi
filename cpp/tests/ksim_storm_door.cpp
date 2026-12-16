@@ -12,7 +12,7 @@
 #include "kworld/loadorder.hpp"
 
 #include "nav_source.hpp"
-#include "test_util.hpp"
+#include "test_class.hpp"
 
 #include <cmath>
 #include <algorithm>
@@ -76,7 +76,7 @@ int main(int argc, char** argv)
 {
 	try
 	{
-		test::require(argc == 2, "usage: ksim_storm_door NAVWORLD");
+		test::fixture(argc == 2, "usage: ksim_storm_door NAVWORLD");
 		const kworld::ZoneCell cell = kworld::zoneCellOf(kBarX, kBarZ);
 		if (!test::worldRegionReady(std::string(argv[1]), cell.x, cell.z))
 		{
@@ -97,7 +97,7 @@ int main(int argc, char** argv)
 			if (d.recordSid == "3392-TwoStorey.mod" && std::hypot(d.x - kBarX, d.z - kBarZ) < 20.0)
 				door = &d;
 		});
-		test::require(door != nullptr, "the Hub bar's door is in the world");
+		test::fixture(door != nullptr, "the Hub bar's door is in the world");
 		const double doorX = door->x;
 		const double doorZ = door->z;
 		struct Pt { double x, z; };
@@ -116,12 +116,12 @@ int main(int argc, char** argv)
 			const std::string what = std::string(leaving ? "out " : "in ") + std::to_string(int(from.x)) + "," + std::to_string(int(from.z)) + " -> "
 				+ std::to_string(int(to.x)) + "," + std::to_string(int(to.z)) + (doorState != 0 ? " (door shut)" : " (door open)") + ": ";
 			const auto spot = rig.nav->walker().snap({ from.x, leaving ? 1081.0 : 1089.0, from.z }, 40.0);
-			test::require(spot.has_value(), what + "no mesh at the start");
+			test::fixture(spot.has_value(), what + "no mesh at the start");
 			rig.put(from.x, spot->y, from.z);
 			rig.sim->run(2);
 			const state::Fighter& p = rig.player();
 			const Route route = rig.nav->routeFrom({ p.x, p.y, p.z }, to.x, to.z, leaving ? std::optional<double>(1088.8) : std::nullopt, false, 4.0, true);
-			test::require(route.found, what + "no route");
+			test::invariant(route.found, what + "no route");
 			double length = 0.0;
 			double middle = 1.0e9;
 			double px = p.x;
@@ -139,9 +139,9 @@ int main(int argc, char** argv)
 			}
 			// The original's live routes (rwh.198) cross the door plane anywhere on the leaf (z span 30 u, 2 of 20 within 1.5 u of the middle), so the
 			// bound is the leaf: the route passes through the doorway, not round the building. And they walk 0.91-1.63x the straight line to the click.
-			test::require(middle < 15.5, what + "the route passes the door " + std::to_string(middle) + " u off its middle (outside the leaf)");
+			test::gameFact(middle < 15.5, what + "the route passes the door " + std::to_string(middle) + " u off its middle (outside the leaf)", "findings/rwh198_route_waypoints_live.md");
 			const double straight = std::hypot(to.x - p.x, to.z - p.z);
-			test::require(length <= 1.65 * straight + 4.0, what + "the route is " + std::to_string(length) + " u for " + std::to_string(straight) + " u straight");
+			test::pin(length <= 1.65 * straight + 4.0, what + "the route is " + std::to_string(length) + " u for " + std::to_string(straight) + " u straight");
 			rig.sim->enqueue(Command::fighterMoveTo(state::Id{ rig.duel.player }, route.points, route.heights, ++rig.seq));
 			double walked = 0.0;
 			double lx = p.x;
@@ -159,22 +159,22 @@ int main(int argc, char** argv)
 				lx = me.x;
 				lz = me.z;
 				still = me.walking() && !opening && moved < 0.1 ? still + 1 : 0;
-				test::require(still <= 20, what + "pressed against the frame for a second at " + std::to_string(me.x) + ", " + std::to_string(me.z));
+				test::invariant(still <= 20, what + "pressed against the frame for a second at " + std::to_string(me.x) + ", " + std::to_string(me.z));
 				idle = !me.walking() && !opening ? idle + 1 : 0;
 				arrived = idle > 5;
 			}
-			test::require(arrived, what + "the walk never ended");
+			test::invariant(arrived, what + "the walk never ended");
 			const double left = std::hypot(rig.player().x - to.x, rig.player().z - to.z);
 			// A start inside the wall's clearance steps out to where the body fits (the original's r + 0.1, design call kenshi-k16.7.550): out and back
 			// is 2 r on top of the route, not a multiple of it.
-			test::require(left < 12.5, what + "ended " + std::to_string(left) + " u from the goal");
-			test::require(walked <= length + 2.0 * 4.0 + 10.0, what + "walked " + std::to_string(walked) + " u on a " + std::to_string(length) + " u route (backing off and retrying)");
+			test::pin(left < 12.5, what + "ended " + std::to_string(left) + " u from the goal");
+			test::pin(walked <= length + 2.0 * 4.0 + 10.0, what + "walked " + std::to_string(walked) + " u on a " + std::to_string(length) + " u route (backing off and retrying)");
 			++walks;
 		}
 		std::cout << "ksim_storm_door: " << walks << " walks through the Hub bar's door ok\n";
 		return 0;
 	} catch (const std::exception& e) {
-		std::cerr << "ksim_storm_door: " << e.what() << "\n";
+		std::cerr << e.what() << "\n";
 		return 1;
 	}
 }

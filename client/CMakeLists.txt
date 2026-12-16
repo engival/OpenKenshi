@@ -444,6 +444,7 @@ if(KCLIENT_DEV_TOOLS)
 		src/dev/beadpost.cpp
 		src/dev/animlab.cpp
 		src/dev/charops.cpp
+		src/dev/craftops.cpp
 		src/dev/sgowner.cpp
 		src/dev/pickboxes.cpp
 		src/dev/pickmask.cpp

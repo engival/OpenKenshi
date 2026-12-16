@@ -47,10 +47,19 @@ InteriorLayouts InteriorLayouts::load(const std::vector<std::string>& files)
 				{detail::readF32(t), detail::readF32(t + 4), detail::readF32(t + 8)},
 				{detail::readF32(t + 12), detail::readF32(t + 16), detail::readF32(t + 20), detail::readF32(t + 24)}});
 		}
+		if (layout.sid.size() > layout.building.size() + 1 && layout.sid.compare(0, layout.building.size(), layout.building) == 0 && layout.sid[layout.building.size()] == '-')
+			out.offered_[layout.building].push_back(layout.sid.substr(layout.building.size() + 1));
 		out.index_.emplace(layout.sid, out.layouts_.size());
 		out.layouts_.push_back(std::move(layout));
 	}
 	return out;
+}
+
+const std::vector<std::string>& InteriorLayouts::offered(std::string_view buildingSid) const
+{
+	static const std::vector<std::string> none;
+	const auto found = offered_.find(std::string(buildingSid));
+	return found == offered_.end() ? none : found->second;
 }
 
 const InteriorLayout* InteriorLayouts::find(std::string_view sid) const noexcept

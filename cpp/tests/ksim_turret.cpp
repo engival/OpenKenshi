@@ -85,8 +85,8 @@ int main()
 			target.z = targetZ;
 			arena.add(1, std::move(gunner));
 			arena.add(2, std::move(target));
-			require(arena.mountTurret(1, 77, 0.0, 0.0, 0.0, 0.0, gun), "the gunner mounts");
-			require(!arena.mountTurret(1, 78, 0.0, 0.0, 0.0, 0.0, gun), "a mounted gunner mounts nothing else");
+			require(arena.mountTurret(1, 77, 0.0, 0.0, 0.0, 0.0, gun, 0xFF), "the gunner mounts");
+			require(!arena.mountTurret(1, 78, 0.0, 0.0, 0.0, 0.0, gun, 0xFF), "a mounted gunner mounts nothing else");
 			perception::notice(*arena.find(1), 2);
 			perception::notice(*arena.find(2), 1);
 			const std::int32_t bolts = arena.find(1)->mount.gun.ammo;
@@ -117,16 +117,29 @@ int main()
 		require(!fight(400.0 * std::sin(100.0 * kPi / 180.0), 400.0 * std::cos(100.0 * kPi / 180.0), 6.0, &fired, &task, &moved) && fired == 0,
 			"a target 100 degrees off the facing was shot");
 
+		// ---- the machine-tail slot: the use node the resolver picked from the gunner's side (k16.6.931) ----
+		{
+			const std::vector<routines::BedNode> nodes{{-3.0, 0.0, 0.0, 1.0, 0.0}, {3.0, 0.0, 0.0, -1.0, 0.0}};
+			for (const std::uint8_t want : {std::uint8_t{0}, std::uint8_t{1}})
+			{
+				CombatArena arena(data, CombatSettings{}, 22);
+				arena.add(1, data->makeFighter(gd, bandit->stringID, "", rng));
+				const routines::UsePick node = routines::pickUseNode(nodes, nodes[want].x * 2.0, 0.0);
+				arena.mountTurret(1, 77, node.node.x, node.node.y, node.node.z, 0.0, gun, routines::useSlot(node));
+				require(arena.find(1)->machineUse.slot == want, "a gunner entering a two-node turret from one side sends that node's slot");
+			}
+		}
+
 		// ---- let go: told to, or moved off the post ----
 		{
 			CombatArena arena(data, CombatSettings{}, 21);
 			state::Fighter gunner = data->makeFighter(gd, bandit->stringID, "", rng);
 			gunner.team = 0;
 			arena.add(1, std::move(gunner));
-			arena.mountTurret(1, 77, 0.0, 0.0, 0.0, 0.0, gun);
+			arena.mountTurret(1, 77, 0.0, 0.0, 0.0, 0.0, gun, 0xFF);
 			arena.dismountTurret(1);
 			require(!arena.find(1)->mount.mounted() && !arena.find(1)->gun().armed(), "dismountTurret left the gunner mounted or armed");
-			arena.mountTurret(1, 77, 0.0, 0.0, 0.0, 0.0, gun);
+			arena.mountTurret(1, 77, 0.0, 0.0, 0.0, 0.0, gun, 0xFF);
 			arena.find(1)->x = 100.0; // knocked off the post
 			arena.step(0.05);
 			require(!arena.find(1)->mount.mounted(), "a gunner moved 100 u off its post kept the turret");
@@ -137,7 +150,7 @@ int main()
 			state::Fighter gunner = data->makeFighter(gd, bandit->stringID, "", rng);
 			gunner.team = 0;
 			arena.add(1, std::move(gunner));
-			arena.mountTurret(1, 77, 0.0, 0.0, 0.0, 0.0, gun);
+			arena.mountTurret(1, 77, 0.0, 0.0, 0.0, 0.0, gun, 0xFF);
 			require(arena.find(1)->mount.y == 0.0, "the mount keeps the post's height");
 			arena.step(0.05);
 			require(arena.find(1)->mount.mounted(), "a gunner at the post's height keeps the turret");

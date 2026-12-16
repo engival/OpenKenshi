@@ -94,7 +94,7 @@ void testOldSave(const kdata::GameData& gd, const std::shared_ptr<const CombatDa
 	std::uint64_t rng = 7;
 	state::Fighter f = data->makeFighter(gd, servant->stringID, "", rng);
 	f.hunger = 2.0;
-	f.enterMachine(77, 3); // v135's machine use: a previous-version file does not carry it
+	f.enterMachine(77, 3, 0, 0); // v135's machine use: a previous-version file does not carry it
 	const std::uint64_t id = sim.spawnFighter(std::move(f)).get<state::Id>()->value;
 	test::require(ecsFighter(sim, id)->machineUse.in(), "the ECS holds the machine use");
 

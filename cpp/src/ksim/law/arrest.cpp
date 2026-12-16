@@ -136,23 +136,21 @@ void Simulation::imprison(std::uint64_t carrierId, std::uint64_t bodyId, const r
 	state::Fighter* carrier = combat_->find(carrierId);
 	if (carrier == nullptr)
 		return;
-	const double carrierYaw = carrier->yaw;
 	dropCarried(carrierId);
 	if (state::Fighter* put = combat_->find(bodyId))
 	{
-		// The plain stand point: the cage's walk spot on the carrier's floor. The machine tail (enterMachine below) carries the slot and
-		// the client draws the prisoner from it (k16.6.731): no cage centre, no cage floor height here.
-		put->x = cage.x;
+		// The put-in places the body at the cage building's own origin (140330600 with the building's position getter, rwh428 q1), every cage
+		// record alike, and writes no orientation: the body keeps its facing. The machine tail carries no node (0xFF) for it: the client draws it at the cage origin.
+		put->x = cage.occupantX();
 		put->y = siteHeight(cage).value_or(put->y); // contained in the cage (rule 9): its slot point from data (layout y, else the placement's y)
-		put->z = cage.z;
-		put->yaw = carrierYaw;
+		put->z = cage.occupantZ();
 		put->velX = 0.0;
 		put->velZ = 0.0;
 		put->building = cage.site.object;
 		put->cageBuilding = cage.site.object;
 		lockErase(false, cage.site.object); // a prisoner put in auto-locks the cage (item28 b1)
 		put->cageSlot = cage.site.slot;
-		put->enterMachine(cage.site.object, cage.piece);
+		put->enterMachine(cage.site.object, cage.piece, 0, 0xFF); // the one 0xFF sender: no node
 		put->clearRoute();
 		put->forwardSpeed = 0.0;
 		put->lateralSpeed = 0.0;

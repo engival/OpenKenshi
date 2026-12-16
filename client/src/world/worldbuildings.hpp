@@ -585,6 +585,7 @@ public:
 	int layoutPieceInstance(uint64_t building, uint32_t piece) const;
 	// The slot a body in a machine draws at (CHAR_DYNAMIC machine tail, kenshi-2g4v): world point, yaw, the functionality's clip name ("" none)
 	int machineInstance(uint8_t space, uint64_t building, uint16_t piece) const;
+	// yaw is in / out: pass the body's own yaw; a numbered slot overwrites it with the node's facing, slot 0xFF (no node, kenshi-k16.6.948) leaves it
 	bool machineSlot(uint8_t space, uint64_t building, uint16_t piece, uint8_t slot, double pos[3], double& yaw, std::string& clip) const;
 	// Every use node of the machine's record as a world point, in the record's own order (the numbered slot of machineSlot); empty: no such machine. `dump machine`'s node list (kenshi-k16.2.587).
 	std::vector<std::array<double, 3>> machineNodes(uint8_t space, uint64_t building, uint16_t piece) const;

@@ -42,7 +42,7 @@ struct Prms
 	float orig[3];
 	float tileWidth, tileHeight;
 	std::int32_t maxTiles, maxPolys;
-	std::int32_t pad;
+	std::int32_t groundAtW; // NavConfig::groundAtW (1 / 0); the heightmap path is GMAP
 };
 static_assert(sizeof(Prms) == 112 && std::is_trivially_copyable_v<Prms>);
 
@@ -105,7 +105,7 @@ private:
 	unsigned carryLen_ = 0;
 };
 
-constexpr const char* kSectionIds[] = { "STMP", "PRMS", "ZONE", "TILE", "ORDR", "DATA", "DOOR", "SETS" }; // CSUM covers these, in this order
+constexpr const char* kSectionIds[] = { "STMP", "PRMS", "GMAP", "ZONE", "TILE", "ORDR", "DATA", "DOOR", "SETS" }; // CSUM covers these, in this order
 
 std::uint64_t pad8(std::uint64_t bytes) { return (bytes + 7) & ~std::uint64_t(7); }
 
@@ -154,10 +154,10 @@ std::shared_ptr<NavImage> NavImage::open(const std::string& path, const Expect& 
 	if (!image->file_.open(path, kContainerStamp, mode, err))
 		return nullptr;
 	const auto fail = [&](const std::string& why) -> std::shared_ptr<NavImage> { err = "nav image " + path + ": " + why; return nullptr; };
-	std::uint64_t sizes[9] = {};
-	const void* sec[9] = {};
-	constexpr const char* kIds[9] = { "STMP", "PRMS", "ZONE", "TILE", "ORDR", "DATA", "DOOR", "SETS", "CSUM" };
-	for (int i = 0; i < 9; ++i)
+	std::uint64_t sizes[10] = {};
+	const void* sec[10] = {};
+	constexpr const char* kIds[10] = { "STMP", "PRMS", "ZONE", "TILE", "ORDR", "DATA", "DOOR", "SETS", "CSUM", "GMAP" };
+	for (int i = 0; i < 10; ++i)
 	{
 		sec[i] = image->file_.section(kIds[i], &sizes[i]);
 		if (sec[i] == nullptr)
@@ -189,6 +189,8 @@ std::shared_ptr<NavImage> NavImage::open(const std::string& path, const Expect& 
 		return fail("SETS is shorter than its counts");
 	if (sizes[8] != 16)
 		return fail("CSUM has the wrong size");
+	if (sizes[9] == 0 || sizes[9] % 8 != 0 || static_cast<const char*>(sec[9])[sizes[9] - 1] != 0)
+		return fail("GMAP is not a padded, terminated path");
 
 	Prms prms;
 	std::memcpy(&prms, sec[1], sizeof prms);
@@ -208,6 +210,8 @@ std::shared_ptr<NavImage> NavImage::open(const std::string& path, const Expect& 
 	c.tilesX = prms.tilesX;
 	c.tilesZ = prms.tilesZ;
 	c.window = { prms.wx0, prms.wz0, prms.wx1, prms.wz1 };
+	c.groundAtW = prms.groundAtW != 0;
+	c.groundMap = static_cast<const char*>(sec[9]);
 	dtNavMeshParams& p = image->params_;
 	std::memcpy(p.orig, prms.orig, sizeof p.orig);
 	p.tileWidth = prms.tileWidth;
@@ -398,6 +402,9 @@ bool writeNavImage(const std::string& path, const NavMesh& mesh, RouteSets& sets
 	prms.tileHeight = dp.tileHeight;
 	prms.maxTiles = dp.maxTiles;
 	prms.maxPolys = dp.maxPolys;
+	prms.groundAtW = config.groundAtW ? 1 : 0;
+	std::vector<char> groundMap(config.groundMap.begin(), config.groundMap.end());
+	groundMap.resize(pad8(groundMap.size() + 1), 0); // terminated, whole words
 
 	std::array<std::uint64_t, kNavImageStampFields + kBodyFields> stamp{};
 	const auto identity = navImageStamp(info.recipe, info.worldKey);
@@ -415,6 +422,7 @@ bool writeNavImage(const std::string& path, const NavMesh& mesh, RouteSets& sets
 	std::vector<kutil::ImageFile::SectionData> sections;
 	sections.push_back({ "STMP", stamp.data(), stamp.size() * 8 });
 	sections.push_back({ "PRMS", &prms, sizeof prms });
+	sections.push_back({ "GMAP", groundMap.data(), groundMap.size() });
 	sections.push_back({ "ZONE", info.zones.data(), info.zones.size() * sizeof(NavImageZone) });
 	sections.push_back({ "TILE", tiles.data(), tiles.size() * sizeof(NavImageTile) });
 	sections.push_back({ "ORDR", orderWords.data(), padded(orderWords) });

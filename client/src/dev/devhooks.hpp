@@ -178,6 +178,7 @@ namespace dev
 	bool machineOp(const Context& cx, const std::vector<std::string>& args);	// the `machine id=N` script op: opens N's machine window (dev/debughost.cpp); false when args is not one
 	bool hintsOp(const Context& cx, const std::vector<std::string>& args);	// the `hints at X Y` / `hints kinds` script ops (dev/hintsop.cpp): the resolved control hints at a screen point, or the kind registry; false when args is not one
 	bool buildOp(const BuildHooks& h, const std::vector<std::string>& args);	// the `build ...` script op (dev/buildscript.cpp): the build window's placement driven from a script; false when args is not one
+	bool craftOp(const Context& cx, const std::string& op, const std::vector<std::string>& args);	// the crafting-bench ops (dev/craftops.cpp, kenshi-k16.2.604.1): `dump crafting`, `craft queue|unqueue|move|repeat|put|take ...`; false when not one of them
 	bool charsOp(const Context& cx, const std::string& op, const std::vector<std::string>& args);	// the chars / anim ops (dev/charops.cpp): `dump contacts|feet|bones|anim|idle|motion|bars`, `log feet|hits` (op "dump" or "log"); false when not one of them
 	void footFrame(const Context& cx, double dt);	// every frame: the `log feet` lines (dev/charops.cpp)
 	bool debugOp(const Context& cx, const std::vector<std::string>& args);	// the `debug weather|weff|time` script ops (dev/debughost.cpp; main.cpp calls it only under KCLIENT_DEBUG_VIEW): false when args is not one of them
@@ -284,6 +285,7 @@ namespace dev
 	inline bool hintsOp(const Context&, const std::vector<std::string>&) { return false; }
 	inline bool debugOp(const Context&, const std::vector<std::string>&) { return false; }
 	inline bool physicsOp(const Context&, const std::string&, const std::vector<std::string>&) { return false; }
+	inline bool craftOp(const Context&, const std::string&, const std::vector<std::string>&) { return false; }
 	inline bool charsOp(const Context&, const std::string&, const std::vector<std::string>&) { return false; }
 	inline void footFrame(const Context&, double) {}
 	inline void shotSidecars(const Context&, const std::string&) {}

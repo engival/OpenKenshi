@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The 15 s test cap (kenshi-k16.15.55; user 2026-11-23, docs/INTENT.md). Runs as the ctest `ksim_test_cap_check`, last in a run.
+"""The 15 s test cap (kenshi-k16.15.55; user 2026-11-23, docs/INTENT.md). Run by hand after a run (no longer a ctest).
   test_cap_check.py --log test_cpu.tsv --exceptions cpp/tests/test_cap_exceptions.tsv --names ctest_names.txt
 The log (tools/test_cpu_wrap.py, "<test>\t<cpu_s>\t<ctest pid>" per run) holds CPU seconds; only lines of this ctest's pid count, so a
 reused build dir's old lines never fail a later run. Fails on:

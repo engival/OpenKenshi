@@ -2056,6 +2056,7 @@ struct MemberDelta
 	bool rightArmOk = true;
 	bool leftArmOk = true;
 	bool down = false;
+	double age = -1.0; // kBody, save v155: the animal's age (it grows in detail; the body scale and the part maxima follow it); < 0 = not stored (an older record)
 	std::uint8_t slaveState = 0;
 	std::string captorSid;
 	double slaveStamp = -1.0; // save v107
@@ -2073,7 +2074,7 @@ struct MemberDelta
 		MemberDelta delta;
 		if (now.parts != built.parts || now.blood != built.blood || now.wounds != built.wounds
 			|| now.koTimer != built.koTimer || now.unconscious != built.unconscious || now.dead != built.dead
-			|| now.rightArmOk != built.rightArmOk || now.leftArmOk != built.leftArmOk || now.down != built.down)
+			|| now.rightArmOk != built.rightArmOk || now.leftArmOk != built.leftArmOk || now.down != built.down || now.age != built.age)
 		{
 			delta.mask |= kBody;
 			delta.parts = now.parts;
@@ -2085,6 +2086,7 @@ struct MemberDelta
 			delta.rightArmOk = now.rightArmOk;
 			delta.leftArmOk = now.leftArmOk;
 			delta.down = now.down;
+			delta.age = now.age;
 		}
 		if (now.slaveState != built.slaveState || now.captorSid != built.captorSid || now.slaveStamp != built.slaveStamp)
 		{
@@ -2140,6 +2142,13 @@ struct MemberDelta
 			f.rightArmOk = rightArmOk;
 			f.leftArmOk = leftArmOk;
 			f.down = down;
+			if (age >= 0.0)
+			{
+				// the parts stored carry this age's scale already; the race blood max was set at the build age
+				const double from = f.bodyScale();
+				f.age = age;
+				f.maxBloodRace = f.minBlood + (f.maxBloodRace - f.minBlood) / std::max(from, 1.0e-6) * f.bodyScale();
+			}
 		}
 		if ((mask & kSlave) != 0)
 		{
@@ -2182,6 +2191,8 @@ struct MemberDelta
 			ar(self.rightArmOk);
 			ar(self.leftArmOk);
 			ar(self.down);
+			if (ar.version >= kAnimalAgeVersion)
+				ar(self.age);
 		}
 		if ((self.mask & kSlave) != 0)
 		{
@@ -3479,6 +3490,72 @@ struct BoardStates
 	}
 };
 
+// A crafting bench's queue and stock (CRAFTING_SLICE 2.1, 4; ds/k16.6.955). On the PlayerBuilding entity of a built `function` 10 building; made
+// by the first order that names the bench. DEVIATION D6: the input and output stock are two Inventory members here, not the slice's MachineIn /
+// MachineOut wrappers (one component, one save block). `operatorId` is set through Simulation::setCraftOperator: no Operate path reaches a
+// player building yet (InteractKind has no PlayerBuilding).
+struct CraftEntry
+{
+	std::uint32_t uid = 0;
+	std::uint8_t kind = 0; // 0 item, 1 armour, 2 crossbow, 3 robotics limb, 4 weapon, 5 backpack
+	std::string recordSid;
+	std::string gradeSid; // a weapon's MATERIAL_SPECS_WEAPON grade, "" otherwise
+	double progress = 0.0; // 0..1; stays with the entry
+
+	template <typename Archive, typename Self>
+	static void fields(Archive& ar, Self& self)
+	{
+		ar(self.uid);
+		ar(self.kind);
+		ar(self.recordSid);
+		ar(self.gradeSid);
+		ar(self.progress);
+	}
+};
+
+struct CraftPartial
+{
+	std::string itemSid;
+	double value = 0.0; // the drawn-but-unused fraction of an ingredient
+
+	template <typename Archive, typename Self>
+	static void fields(Archive& ar, Self& self)
+	{
+		ar(self.itemSid);
+		ar(self.value);
+	}
+};
+
+struct CraftBench
+{
+	static constexpr std::string_view kName = "CraftBench";
+	std::vector<CraftEntry> queue; // front = 0, the only entry that progresses
+	bool repeat = false;
+	std::uint32_t nextUid = 1;
+	std::vector<CraftPartial> partials;
+	std::uint8_t critState = 2; // of the front entry: 2 not rolled, 0 no crit, 1 crit
+	std::uint64_t operatorId = 0;
+	std::uint8_t prodState = 3; // 0 out of resources / 1 output full / 2 working / 3 queue empty / 4 cannot craft
+	std::uint32_t version = 1;
+	Inventory in;
+	Inventory out;
+
+	template <typename Archive, typename Self>
+	static void fields(Archive& ar, Self& self)
+	{
+		ar(self.queue);
+		ar(self.repeat);
+		ar(self.nextUid);
+		ar(self.partials);
+		ar(self.critState);
+		ar(self.operatorId);
+		ar(self.prodState);
+		ar(self.version);
+		ar(self.in);
+		ar(self.out);
+	}
+};
+
 // What a save holds besides the Clock and Ids singletons. Adding a saved
 // component, relationship or singleton is one entry here (plus a save
 // format version bump, docs/formats/RUNTIME_SAVE.md).
@@ -3486,7 +3563,7 @@ using SavedComponents = TypeList<FactionState, TownState, SquadInstance,
 	CharacterInstance, Position, Mover, GroupAI, FactionAI, Fighter, Door, GroundItem, Inventory,
 	InteractTask, OrderQueue, Allegiance, DoorStep, Container, CarryStep, TakeOut, GateCrew, CrimeRecord,
 	PlayerFaction, PlayerSquad, Jobs, ProspectTask, PlayerBuilding, PlayerTown, TraderStock, TraderTrip, MemberRole, Routine, SquadRoutine, Producer, CorpseDecay, Conversation, DialogueMemory, ItemNode,
-	TownStock, EconomyProducer, CaravanOrder, SupplyBoard, CropPlot, TalkHold, MemberDelta, MemberSlot, StragglerOf, ExtraTown>;
+	TownStock, EconomyProducer, CaravanOrder, SupplyBoard, CropPlot, TalkHold, MemberDelta, MemberSlot, StragglerOf, ExtraTown, CraftBench>;
 using SavedRelations = TypeList<MemberOf, Relation>;
 using SavedSingletons = TypeList<Scheduler, StandInGroups, PlayerAreas, WildernessState,
 	FactionEvents, DoorOverrides, ViewFocus, WeatherRegions, GatesGone, DialogueShown, BuildingLooks, EconomySettings,

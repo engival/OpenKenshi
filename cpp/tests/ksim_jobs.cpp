@@ -344,7 +344,7 @@ void rules()
 {
 	// kind 0 or unknown types never become rows
 	test::require(jobType(153) == nullptr && jobType(1) == nullptr && jobType(0) == nullptr, "a kind 0 type has an Appendix A entry");
-	test::require(jobType(58) != nullptr && jobType(58)->executor && jobType(87) != nullptr && !jobType(87)->executor && jobType(250)->executor, "the table's executor flags");
+	test::require(jobType(58) != nullptr && jobType(58)->executor && jobType(87) != nullptr && jobType(87)->executor && jobType(250)->executor, "the table's executor flags");
 
 	state::Jobs jobs;
 	// the replacement type is applied: First aid becomes Medic, Attacking target becomes Attacking enemies
@@ -462,7 +462,7 @@ int main(int argc, char** argv)
 			requireReason(r.add({p1}, 999), "bad_value", "a type with no TaskData");
 			requireReason(r.add({p1}, 153), "unsupported", "a kind 0 type (Going to bed)");
 			requireReason(r.add({p1}, 98), "unsupported", "Sleeping (replaced by a kind 0 type)");
-			requireReason(r.add({p1}, 87, p2), "unsupported", "Operating machine: no executor yet");
+			requireReason(r.add({p1}, 87, p2), "bad_target", "Operating machine: a character is not a bench");
 			requireReason(r.add({p1}, 152, p2), "unsupported", "Operating automatic machine: no executor yet");
 			requireReason(r.add({p1}, 124, 0), "unsupported", "Hauling to: no executor yet");
 			requireReason(r.add({p1}, 45, 0), "bad_target", "Bodyguard with no target");

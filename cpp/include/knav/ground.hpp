@@ -42,6 +42,11 @@
 #include "kworld/collision_area.hpp"
 #include "kworld/heightmap.hpp"
 
+namespace knav::solid
+{
+struct Solid;	// knav/special/convex_solid.hpp
+}
+
 namespace knav::ground
 {
 
@@ -55,6 +60,12 @@ struct Grid
 	// slope rule cuts a too steep triangle by (Params::slopeRefine).
 	std::vector<double> half;
 	double halfAt(int i2, int j2) const { return half[(std::size_t)j2 * (2 * nx - 1) + i2]; }
+	// The contour ground's samples (Params::contour, kenshi-ffmi.144): the same half-step samples with one more all round where the heightmap has
+	// them (the slope mask's central differences then agree across a window's rim), fineNx * fineNz from fineX0, fineZ0, spacing step / 2.
+	// Empty: none (a hand-made grid; the generator then builds the grid triangles).
+	std::vector<double> fine;
+	int fineNx = 0, fineNz = 0;
+	double fineX0 = 0, fineZ0 = 0;
 };
 
 // An obstacle the ground is cut by: one collision shape (a building part, a mask box, a rock), world triangles. The ground under it is
@@ -77,10 +88,11 @@ struct Cutter
 	bool prebuilt = false;
 	std::vector<std::array<std::array<double, 3>, 2>> seam;
 	std::array<double, 3> min{}, max{};
-	// The building's interior-mask carver (rwh381, the exe's 1403c4390): the planes of the convex hull of its mask shapes (inside is n . p <= d).
-	// Set, the cutter has no triangles: a ground piece whose centre lies inside the hull (+-0.1 u, no height window) is dropped, whatever its
-	// height over the ground; `min` / `max` are the hull's box.
-	std::shared_ptr<const std::vector<std::array<float, 4>>> carve;
+	// The building's interior-mask carver (rwh381, the exe's 1403c4390): one convex solid per mask shape, as the exe hulls each shape alone (rwh406:
+	// the carve is their union, an L or V mask keeps its hollow). Set, the cutter has no triangles: the ground is cut along each solid's planes and
+	// the part inside any is removed, no height window (kenshi-ffmi.161, user 2026-12-15: "Proper cuts only"; the exe drops a whole piece by its
+	// centre, which on the contour ground's large polygons takes or leaves tens of units). `min` / `max` are the box of all the shapes.
+	std::shared_ptr<const std::vector<solid::Solid>> carve;
 	// The same building's interior space by its mask parts (kworld::interiorMaskVolumes), what the interior cull tests against (kenshi-k16.7.585).
 	std::shared_ptr<const kworld::InteriorMaskVolumes> maskParts;
 	// An interior's floor (interiorFloorCutter): its doorway edges (`linked`, no face across). The ground this cutter leaves beside one is that edge's other side (the
@@ -95,6 +107,22 @@ Material materialOfLabel(const std::string& label);
 
 struct Params
 {
+	// The contour ground (user 2026-12-13/14, kenshi-ffmi.143 / .144; helper CONTOUR_MESH.md "v2"): the ground is the heightmap's walkable part as
+	// convex polygons on the nav tile squares (knav/contour.hpp), not the grid triangles. No height test: every corner takes the terrain's height
+	// (the 18 u samples, Grid::fine), the client projects onto the surface. The cut and the tops read the same terrain; the polygons merge back
+	// within their own piece only, a ground face that shares no edge with anything goes, and the ground takes no simplifier. Off, or a Grid with
+	// no fine samples: the grid triangles and the rules below (slopeDeg .. trimAfterSimplify), as before.
+	bool contour = true;
+	double contourSlopeDeg = 40.5;
+	double contourTol = 4;
+	double contourTile = 256;	// the nav tile: the contour's squares, from kworld::kWorldMin
+	// The contour ground after the cut (kenshi-ffmi.144): an inner vertex of one contour piece goes when the surface without it stays within this of
+	// its height, then the piece's edges flip to the Delaunay choice. The cut's lines left long chains of points that the merge could only fan to, and
+	// Detour's A* (nodes at portal middles) took the fans' corridors: Hub routes ran 4.6 % long at p90 against the grid ground. 0: off.
+	double contourFlatten = 4;
+	// The contour ground's border after the cut (Gen::simplifyContour): the simplifier's rules, and a point goes only within this of the line
+	// between its neighbours (xz). The cut left every outline's chain of points; the 100 u2 corner rule alone shut passages a body fit through.
+	double contourBorderDepth = 0.5;
 	double slopeDeg = 40;
 	// A grid triangle over the slope limit that has a walkable neighbour (across an edge) is not dropped whole: it is cut in four on its edges' middle
 	// samples (Grid::half: the terrain between the grid's samples) and the pieces within the limit stay, so the ground reaches to where the terrain
@@ -183,7 +211,8 @@ struct Stats
 	std::size_t topCollinearDropped = 0;	// materialRule: collinear outline vertices dropped from building tops
 	std::size_t removedRim = 0, removedTerrain = 0;	// border removals by rule
 	std::size_t refusedLoop = 0, refusedCorridor = 0, refusedDepth = 0;	// convex removals a guard refused, counted per evaluation (a vertex is evaluated more than once)
-	std::size_t flattened = 0, flips = 0;	// loopOnly: inner vertices thrown away, Delaunay flips
+	std::size_t flattened = 0, flips = 0;	// loopOnly / contourFlatten: inner vertices thrown away, Delaunay flips
+	std::size_t unpinned = 0;	// contourFlatten: vertices straight on the line between two contour pieces thrown away (Gen::unpinSeam)
 	std::size_t refusedGround = 0;	// concave removals refused because the cap would lie over other ground (kenshi-k16.7.307), per evaluation
 	double msGrid = 0, msSimplify = 0, msMerge = 0, msPrune = 0;
 	std::size_t cutters = 0, cutGroundTris = 0, piecesKept = 0, piecesDropped = 0, cutVertices = 0, tjunctions = 0, slivers = 0, clipFailed = 0;
@@ -227,6 +256,10 @@ struct Stats
 	// per face of the output mesh: 1 = its component holds a seed on a ground face or meets an interior seam; 0 = it stays only because it reaches the
 	// window rim (undecided: cullUnseeded)
 	std::vector<std::uint8_t> faceSeeded;
+	// Params::contour
+	std::size_t contourSquares = 0, contourMixed = 0, contourPolygons = 0, contourTolReduced = 0, contourBroken = 0;	// broken: bridge failures, forced ears, broken loops (0)
+	double contourEaten = 0;	// walkable area the straightening gave up, u2
+	std::size_t contourUnlinked = 0;	// ground faces dropped: no shared edge, no link, no rim
 };
 
 // Seeds: xz points. Output in world coordinates; rim edges are marked `linked` (a seam to the next window). Cutters in the order given
@@ -305,7 +338,9 @@ struct WeldStats
 // (declared). The generator makes its seams on shared vertices, so `on` is the cut's own tolerance, not a reach: what is left to split are the
 // points the door cut and the rim stitch put on a neighbour's edge. Generic: no building case. Faces keep their order (a face left with fewer
 // than three edges is dropped).
-WeldStats weldMesh(native::Mesh& m, double on = 1e-3, double onHeight = 1e-3);
+// `step` (kenshi-ffmi.144): a ground edge and a top edge are declared with their ends up to `step` apart in height (the contour ground stands at
+// the terrain's height, a top beside it at its own; a sliver of ground along a top's border met it 0.1 - 0.3 u off and stayed a wall both sides).
+WeldStats weldMesh(native::Mesh& m, double on = 1e-3, double onHeight = 1e-3, double step = 0);
 
 struct LatticeStats
 {
@@ -322,6 +357,8 @@ struct LatticeStats
 	std::size_t shortEdges = 0; // edges under `join` long whose two ends were made one column (kenshi-k16.7.307)
 	std::size_t ledToLink = 0; // ends of a linked edge led into the edge across
 	std::size_t nearEdges = 0; // corners within `join` of an edge that passes outside their lattice cell: in its way too (kenshi-k16.7.310; an edge and a corner at any two heights, counted before the `layer` test)
+	std::size_t nearOneSide = 0; // runs with such corners on both sides of their line: led through the nearest one's side only (kenshi-ffmi.144)
+	std::size_t acrossTile = 0; // pairs whose two parts lie in two tiles (a step beside a tile line): unpaired, walls of their tiles (kenshi-ffmi.144)
 	std::size_t earsCut = 0; // corners a face gave up to the sliver triangle that lay over them
 	std::size_t crossed = 0; // corners made where a face's outline crossed itself on the lattice
 	std::size_t linkSnapped = 0; // doorway corners moved onto the other mesh's (LatticeLinks::snap)

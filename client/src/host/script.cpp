@@ -677,6 +677,7 @@ void exec_cmd(const Cmd& cRaw)
 		if (menus.empty()) { printf("end_talk: no open menu\n"); }
 		else { app.sim.endTalk(menus.back()); }
 	}
+	else if ((c.op == "dump" || c.op == "craft") && dev::craftOp(dev_context(), c.op, a)) {}	// dump crafting, craft queue|unqueue|move|repeat|put|take (dev/craftops.cpp, kenshi-k16.2.604.1)
 	else if ((c.op == "dump" || c.op == "log") && dev::charsOp(dev_context(), c.op, a)) {}	// the chars / anim ops (dev/charops.cpp): dump contacts feet bones anim motion idle bars, log feet hits
 	else if (c.op == "dump" && !a.empty() && a[0] == "feetfloor" && (a.size() == 1 || (a.size() == 2 && (a[1] == "all" || a[1].starts_with("id=")))))
 	{

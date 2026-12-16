@@ -1,7 +1,7 @@
 #pragma once
 
 // World coordinate helpers. The constants and formulas copy the coordinate
-// table in docs/ARCHITECTURE.md and the zone mapping in
+// table in docs/formats/COORDINATES.md and the zone mapping in
 // docs/formats/WORLD_LAYOUT.md ("Zone files - zone.X.Y.zone").
 
 #include <cmath>

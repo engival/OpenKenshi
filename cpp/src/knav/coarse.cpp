@@ -388,21 +388,34 @@ std::optional<Cluster> computeCluster(const NavMesh& mesh, ClusterId id, const T
 				if (0xffff == otherNode)
 					continue;
 
-				// The far polygon's edge on this boundary, found by its link back.
+				// The far polygon's edge on this boundary, found by its link back: of its links back to this polygon, the one on the edge that
+				// overlaps this link's edge most. A polygon can hold several edges along one tile side that all link to one polygon across
+				// (kenshi-ffmi.144: the contour ground's corners on the tile lines); the last link back was the wrong edge as often as not, the
+				// pair was dropped from one side only, and the two clusters put the portal of one pair of nodes at two points (a hop 113 u
+				// along the border at the Hub, knav_coarse 4649 for base's 4346).
 				const dtPoly& farPoly = far->polys[iq];
-				int farEdge = -1;
-				for (unsigned back = farPoly.firstLink; back != DT_NULL_LINK; back = far->links[back].next)
-					if (far->links[back].ref == myRef)
-						farEdge = far->links[back].edge;
-				if (farEdge < 0)
-					continue;
 				const float* a = &tile->verts[3 * poly.verts[link.edge]];
 				const float* b = &tile->verts[3 * poly.verts[(link.edge + 1) % poly.vertCount]];
-				const float* c = &far->verts[3 * farPoly.verts[farEdge]];
-				const float* d = &far->verts[3 * farPoly.verts[(farEdge + 1) % farPoly.vertCount]];
-				const float low = std::max(std::min(a[axis], b[axis]), std::min(c[axis], d[axis]));
-				const float high = std::min(std::max(a[axis], b[axis]), std::max(c[axis], d[axis]));
-				if (high <= low)
+				int farEdge = -1;
+				float low = 0.0f;
+				float high = 0.0f;
+				for (unsigned back = farPoly.firstLink; back != DT_NULL_LINK; back = far->links[back].next)
+				{
+					if (far->links[back].ref != myRef)
+						continue;
+					const int e = far->links[back].edge;
+					const float* c = &far->verts[3 * farPoly.verts[e]];
+					const float* d = &far->verts[3 * farPoly.verts[(e + 1) % farPoly.vertCount]];
+					const float lo = std::max(std::min(a[axis], b[axis]), std::min(c[axis], d[axis]));
+					const float hi = std::min(std::max(a[axis], b[axis]), std::max(c[axis], d[axis]));
+					if (hi - lo > high - low)
+					{
+						farEdge = e;
+						low = lo;
+						high = hi;
+					}
+				}
+				if (farEdge < 0 || high <= low)
 					continue;
 
 				Widest here;

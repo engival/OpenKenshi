@@ -66,6 +66,11 @@ struct MadeSolid
 	std::vector<std::array<double, 3>> a, b;
 	double floor;
 };
+// One more convex prism of the interior volume (a mask of several boxes): the same four floor corners and four top corners as MadeNav's own.
+struct MadeVolume
+{
+	std::array<std::array<double, 3>, 4> bottom, top;
+};
 struct MadeNav
 {
 	std::vector<MadeNavPoly> polys;
@@ -74,6 +79,8 @@ struct MadeNav
 	// The base (kenshi-ffmi.141): what of the building eats the ground, as convex solids. The ground a ground triangle keeps is what of it lies
 	// outside all of them (convex_solid.hpp clip), in place of a cut by the building's collision shapes.
 	std::vector<MadeSolid> base;
+	// More prisms of the interior volume (kenshi-k16.7.669): the interior is `bottom`/`top` and all of these, their union.
+	std::vector<MadeVolume> volumes;
 };
 
 // One building's entry: keyed by BUILDING record id (PlacedInstance::buildingID), so every placement of the record gets it.

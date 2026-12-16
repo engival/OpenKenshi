@@ -557,6 +557,15 @@ void testKidnapperPeeler(Game& game)
 		entity.set<state::Allegiance>(state::Allegiance{"test-victim"});
 		victim = idOf(entity);
 	}
+	// The cage home's residents (kenshi-k16.7.668 gave the Heft shop its template's people: one lifts the downed victim out, PICKUP_INTRUDERS 223) and
+	// the wildlife near the scene sleep, as ksim_arrest_auto puts them to sleep: the case is the kidnappers' chain.
+	std::set<std::uint64_t> kidnappers;
+	for (const flecs::entity member : members)
+		kidnappers.insert(idOf(member));
+	for (const CombatArena::Member& m : sim.combat()->members())
+		if (!m.fighter.playerControlled && kidnappers.count(m.id) == 0 && m.id != victim
+			&& (m.fighter.homeBuilding == home.building || (m.fighter.animal && std::hypot(m.fighter.x - sx, m.fighter.z - sz) < 1000.0)))
+			fighterOf(sim, m.id)->asleep = true;
 	bool caged = false;
 	for (int i = 0; i < 8000 && !caged; ++i)
 	{

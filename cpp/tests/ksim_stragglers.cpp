@@ -53,7 +53,15 @@ Case prepare(bool medical, bool down = false)
 		f.unconscious = true;
 		f.koTimer = 1.0e6; // it does not wake before the squad is demoted
 	}
-	leave(sim, scene);
+	// The squad may take a while to demote (a homeless squad beside a town waits out its fights), and its AI walks a member back to the leader meanwhile:
+	// the member is held kApart from the leader until the squad is a token, as the setup says.
+	teleport(sim, scene.player, scene.farX, scene.farZ);
+	runUntil(sim, [&]
+	{
+		if (const state::Fighter* leader = sim.combat()->find(idOf(scene.members[0])); leader != nullptr && sim.combat()->find(idOf(member)) != nullptr)
+			teleport(sim, idOf(member), leader->x + kApart, leader->z);
+		return inArena(sim, scene.members) + inArena(sim, scene.control) == 0;
+	}, 3000, "the squads were never demoted");
 	return Case{std::move(box), sim, std::move(scene), member};
 }
 

@@ -1419,6 +1419,56 @@ std::optional<BakedTile> buildTile(const NavConfig& c, const std::vector<native:
 			polys.erase(polys.begin() + static_cast<std::ptrdiff_t>(bestB));
 			++stats.joined;
 		}
+		// Two polygons that meet over two edges in a row, split by a corner only they hold, are linked twice by Detour, and the funnel and
+		// getPortalPoints take the first link, which can be the short piece: the route is pulled to its end (ksim_storm_door on the contour
+		// ground, kenshi-ffmi.144: 155 u for 61, a corner 60 u off the way at -50652,-1067, where a 61 u edge was split 7 u from its end).
+		// Both polygons are convex, so the corner lies on the line between its neighbours in both; it leaves both and the two edges are one.
+		// The detail triangles at it fold onto the corner before it (it lies on their chord), so it goes only when its height is the
+		// chord's within kUnsplitRise: on the zone's ground 1 u (the contour ground keeps a slope break there: 0.54 u at that corner, and its
+		// inner vertices already go at Params::heightError), on a top or an interior a quarter (a stair's edge keeps its steps).
+		constexpr double kUnsplitRise = 0.25;
+		constexpr double kUnsplitRiseGround = 1.0;
+		std::map<int, std::vector<std::uint32_t>> users;
+		for (std::size_t p = 0; p < polys.size(); ++p)
+			for (const int corner : polys[p].piece.corners)
+				users[corner].push_back(static_cast<std::uint32_t>(p));
+		for (const auto& [v, at] : users)
+		{
+			if (at.size() != 2 || at[0] == at[1])
+				continue;
+			Piece& pa = polys[at[0]].piece;
+			Piece& pb = polys[at[1]].piece;
+			const std::size_t na = pa.corners.size(), nb = pb.corners.size();
+			if (pa.sliver || pb.sliver || na <= 3 || nb <= 3)
+				continue;
+			const std::size_t i = static_cast<std::size_t>(std::find(pa.corners.begin(), pa.corners.end(), v) - pa.corners.begin());
+			const std::size_t j = static_cast<std::size_t>(std::find(pb.corners.begin(), pb.corners.end(), v) - pb.corners.begin());
+			const int u = pa.corners[(i + na - 1) % na], w = pa.corners[(i + 1) % na];
+			if (pb.corners[(j + nb - 1) % nb] != w || pb.corners[(j + 1) % nb] != u || tile.cross(u, v, w) != 0
+				|| pa.kinds[(i + na - 1) % na].kind != pa.kinds[i].kind || pb.kinds[(j + nb - 1) % nb].kind != pb.kinds[j].kind)
+				continue;
+			const QuantVertex& qu = tile.verts[static_cast<std::size_t>(u)];
+			const QuantVertex& qv = tile.verts[static_cast<std::size_t>(v)];
+			const QuantVertex& qw = tile.verts[static_cast<std::size_t>(w)];
+			const double span = std::hypot(static_cast<double>(qw.x - qu.x), static_cast<double>(qw.z - qu.z));
+			const double t = span > 0.0 ? std::hypot(static_cast<double>(qv.x - qu.x), static_cast<double>(qv.z - qu.z)) / span : 0.0;
+			const bool ground = polys[at[0]].srcMesh == 0 && !polys[at[0]].top && polys[at[1]].srcMesh == 0 && !polys[at[1]].top;
+			if (std::fabs(qv.y - (qu.y + t * (qw.y - qu.y))) * kCellY > (ground ? kUnsplitRiseGround : kUnsplitRise))
+				continue;
+			// the edge leaving the corner before it now runs to the one after; the triangles at it fold onto the one before
+			const auto drop = [](Piece& piece, std::size_t at, int into)
+			{
+				const int gone = piece.corners[at];
+				piece.corners.erase(piece.corners.begin() + static_cast<std::ptrdiff_t>(at));
+				piece.kinds.erase(piece.kinds.begin() + static_cast<std::ptrdiff_t>(at));
+				for (auto& triangle : piece.triangles)
+					std::replace(triangle.begin(), triangle.end(), gone, into);
+				std::erase_if(piece.triangles, [](const std::array<int, 3>& tri) { return tri[0] == tri[1] || tri[1] == tri[2] || tri[2] == tri[0]; });
+			};
+			drop(pa, i, u);
+			drop(pb, j, w);
+			++stats.unsplit;
+		}
 	}
 	// Neighbours: the reversed edge; else, for a native edge with an opposite, the polygon edge cut from that opposite which
 	// overlaps this one most along it; else (not a wall) another polygon with the same edge the same way round (a folded

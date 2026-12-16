@@ -511,7 +511,7 @@ int main(int argc, char** argv)
 				{
 					Band& band = bands[t];
 					band.nav = ksim::MeshNavigator::openNative(KENSHI_DATA, { { 20, 32 } },
-						[&band](const std::string& line) { band.log.push_back(line); }, gameData.get(), cache);
+						[&band](const std::string& line) { test::petWatchdog(); band.log.push_back(line); }, gameData.get(), cache); // each baked zone logs a line: the lease follows a cold bake's progress, not wall time
 					band.blocks = walkBlocks(*band.nav, band.world, t * kRows / kBands, (t + 1) * kRows / kBands,
 						[](const knav::NavMesh&, const std::vector<kworld::ZoneCell>&) {});
 				} catch (const std::exception& e) {

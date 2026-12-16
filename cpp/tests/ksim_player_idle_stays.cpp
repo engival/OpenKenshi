@@ -116,7 +116,7 @@ try
 		for (int i = 0; i < 20000 && (me->routeSeq != 0 || me->taskRunning()); ++i)
 			sim.run(1);
 		test::require(me->routeSeq == 0, std::string(what) + ": the move order ended");
-		sim.run(40); // the order's end settles
+		sim.run(120); // the order's end settles (on the contour ground the body's one correction onto the mesh, about 2 u, lands ~80 ticks after the end; kenshi-k16.7.701)
 		const double x0 = me->x, z0 = me->z;
 		double drift = 0.0;
 		std::uint32_t routedTicks = 0;

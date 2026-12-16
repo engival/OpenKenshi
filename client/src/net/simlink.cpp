@@ -708,6 +708,40 @@ bool SimLinkDecoder::frame(uint16_t type, const uint8_t* p, size_t n)
 		if (!r.bad) { cages = std::move(v); cagesSerial++; }
 		break;
 	}
+	case kCrafting:	// tick, n x bench (SIMLINK "CRAFTING (type 71)"); the frame is the full set and replaces the map
+	{
+		const uint64_t tick = r.u64();
+		std::unordered_map<uint64_t, CraftBench> v;
+		for (uint16_t i = 0, n = r.u16(); i < n && !r.bad; i++)
+		{
+			CraftBench b;
+			b.tick = tick;
+			b.building = r.u64();
+			b.prodState = r.u8();
+			b.repeat = r.u8();
+			b.op = r.u64();
+			b.skill = r.f32();
+			b.rate = r.f32();
+			b.inputs.resize(r.bad ? 0 : r.u8());
+			for (CraftIn& in : b.inputs) { in.item = r.u32(); in.held = r.u16(); in.partial = r.f32(); in.unitsPerProduct = r.f32(); }
+			b.outItem = r.u32();
+			b.outCount = r.u16();
+			b.queue.resize(r.bad ? 0 : r.u16());
+			for (CraftEntry& e : b.queue) { e.uid = r.u32(); e.recipe = r.u32(); e.grade = r.u32(); e.progress = r.f32(); e.hours = r.f32(); e.flags = r.u8(); }
+			b.version = r.u32();
+			b.craftVersion = r.u32();
+			b.flags = r.u8();
+			if (b.flags & 1)
+			{
+				b.craftable.resize(r.bad ? 0 : r.u16());
+				for (CraftPair& p : b.craftable) { p.recipe = r.u32(); p.grade = r.u32(); }
+			}
+			else if (const auto old = crafting.find(b.building); old != crafting.end()) { b.craftable = old->second.craftable; }	// kept per building while it stays in the set
+			if (!r.bad) { v[b.building] = std::move(b); }
+		}
+		if (!r.bad) { crafting = std::move(v); craftingTick = tick; craftingSerial++; }
+		break;
+	}
 	case kCameraStart:	// flags u8, pos f64 x3, rot f32 x4 (w, x, y, z), zoom f32, floor u8 (no tick)
 	{
 		CameraStart c;
@@ -1277,7 +1311,7 @@ bool SimLinkDecoder::frame(uint16_t type, const uint8_t* p, size_t n)
 		}
 		if (e.kind == 9 && resetSeq && e.a == resetSeq)
 		{
-			chars.clear(); things.clear(); thingsSerial++; medical.clear(); inventories.clear(); detect.clear(); seenBy.clear(); detectedBy.clear(); jobs.clear(); research.clear(); unlocked.clear(); researchState = {}; discovered.clear(); relations.clear(); townStates.clear(); buildings.clear(); playerTowns.clear(); tasks.clear(); prospect = {}; squads.clear(); playerSquads = {}; weather.clear(); beamGroups.clear(); beamsTick = 0; bounds.clear(); trade = {}; itemStats.clear(); menus.clear(); cages.clear();
+			chars.clear(); things.clear(); thingsSerial++; medical.clear(); inventories.clear(); detect.clear(); seenBy.clear(); detectedBy.clear(); jobs.clear(); research.clear(); unlocked.clear(); researchState = {}; discovered.clear(); relations.clear(); townStates.clear(); buildings.clear(); playerTowns.clear(); tasks.clear(); prospect = {}; squads.clear(); playerSquads = {}; weather.clear(); beamGroups.clear(); beamsTick = 0; bounds.clear(); trade = {}; itemStats.clear(); menus.clear(); cages.clear(); crafting.clear();
 			resetSeq = 0;
 			resetSerial++;
 		}
@@ -1461,6 +1495,49 @@ uint32_t OrderWriter::transfer(std::vector<uint8_t>& out, uint64_t id, uint64_t 
 	w.str(item);
 	w.put(count);
 	w.put((uint8_t)take);
+	return seq_;
+}
+
+uint32_t OrderWriter::craftQueue(std::vector<uint8_t>& out, uint64_t building, const std::string& recipe, const std::string& grade, uint16_t count)
+{
+	Writer w(out, kOrder);
+	w.put(++seq_);
+	w.put((uint16_t)100);
+	w.put(building);
+	w.str(recipe);
+	w.str(grade);
+	w.put(count);
+	return seq_;
+}
+
+uint32_t OrderWriter::craftUnqueue(std::vector<uint8_t>& out, uint64_t building, uint32_t uid)
+{
+	Writer w(out, kOrder);
+	w.put(++seq_);
+	w.put((uint16_t)101);
+	w.put(building);
+	w.put(uid);
+	return seq_;
+}
+
+uint32_t OrderWriter::craftMove(std::vector<uint8_t>& out, uint64_t building, uint32_t uid, uint16_t index)
+{
+	Writer w(out, kOrder);
+	w.put(++seq_);
+	w.put((uint16_t)102);
+	w.put(building);
+	w.put(uid);
+	w.put(index);
+	return seq_;
+}
+
+uint32_t OrderWriter::craftRepeat(std::vector<uint8_t>& out, uint64_t building, bool on)
+{
+	Writer w(out, kOrder);
+	w.put(++seq_);
+	w.put((uint16_t)103);
+	w.put(building);
+	w.put((uint8_t)on);
 	return seq_;
 }
 

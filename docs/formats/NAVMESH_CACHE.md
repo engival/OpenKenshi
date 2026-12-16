@@ -9,6 +9,8 @@ The runtime base is moving to the shipped tiles, patched by this bake where the 
 
 Building and interior surfaces are to come from a geometric generator instead of this voxel bake, Recast kept behind a switch: design in NAVMESH_GENERATOR.md (kenshi-k16.7.131).
 
+Planned (user 2026-12-14): the world bake holds blank shells only, and the runtime cuts the furniture out of the loaded tiles. Design: NAV_BLANK_SHELLS.md (kenshi-ffmi.145); the tile cutter as built: NAV_BLANK_SHELLS.md section 6a (kenshi-k16.7.664).
+
 Our own file, not a Kenshi format. Written by `knav_bake`, read by `knav::NavMesh::load`
 (`cpp/include/knav/navmesh.hpp`). It holds the baked Detour tiles of a rectangle of zones.
 
@@ -282,12 +284,13 @@ test is exactly 40 degrees on this triangle (40.0655 here): the shipped hole say
 | Offset | Type | Field |
 |---|---|---|
 | 0 | `char[4]` | `KNAV` |
-| 4 | u32 | cache version, 5 (4 stored the raw Detour blob per tile, 3 had no door lists; both are still read; 2 had no water fields and all polygons area 0) |
+| 4 | u32 | cache version, 6 (5 had no ground fields; 4 stored the raw Detour blob per tile, 3 had no door lists; both are still read; 2 had no water fields and all polygons area 0) |
 | 8 | u32 | `DT_NAVMESH_VERSION` of the Detour that wrote the tiles (7 for 1.6.0); load refuses a mismatch |
 | 12 | f32 x 10 | cellSize, cellHeight, agentHeight, agentRadius, agentClimb, agentMaxSlope, tileSize, waterLevel, wadeDepth, swimDepth |
 | 52 | f64 x 2 | originX, originZ: world min corner of tile (0, 0) |
 | 68 | i32 x 2 | tilesX, tilesZ: the whole grid |
 | 76 | i32 x 4 | window x0, z0, x1, z1 (inclusive): the tiles this file bakes; every record lies inside it |
+| 92 | version 6: u8, u32 L, char[L] | `groundAtW` (1: the ground polygons stand at the terrain's height and a query needs a height source, ARCHITECTURE "Positions" rule 10) and `groundMap`, the heightmap the ground was baked on (absolute path, may be empty; `NavMesh::load` opens it when it exists). Versions 3-5 have no such field; the offsets below move by 5 + L |
 | 92 | u32 | tile count N |
 | 96 | version 5: f32 x 5 | the file's tile template: walkableHeight, walkableRadius, walkableClimb, bvQuantFactor (1 / cell size), cellHeight (0.125, the y quantum); versions 3-4 have no such field and the records start at 96 |
 | 96 / 116 | N records | `i32 x, i32 z, u32 size, u8 data[size]`, then (version 4+) `u32 doorCount` and `doorCount` x `u16 poly, u64 doorKey` (the tile's door polygons, ascending poly); ascending (z, x) |
@@ -1916,7 +1919,8 @@ target).
 | section | content | size (world, recipe 171) |
 |---|---|---|
 | `STMP` | image version, layout stamp (below), recipe, world key, manifest key (for the log), tile / polygon / door counts | < 1 KiB |
-| `PRMS` | `dtNavMeshParams` (origin, tile size, `maxTiles`, `maxPolys`), the `NavConfig` grid | < 1 KiB |
+| `PRMS` | `dtNavMeshParams` (origin, tile size, `maxTiles`, `maxPolys`), the `NavConfig` grid, `groundAtW` (i32, image version 2) | < 1 KiB |
+| `GMAP` | `NavConfig::groundMap`: the heightmap path the ground was baked on, NUL-terminated, zero-padded to whole words (image version 2, kenshi-ffmi.144) | < 1 KiB |
 | `ZONE` | per covered zone: zone index, cache key (`zoneCacheKey` as the manifest holds it), the stale-check decision and counts | 4096 x 32 B |
 | `TILE` | one record per tile in **Detour slot order**: `u64 dataOffset, u32 dataSize, u32 salt, u32 linksFreeList, u32 fullLinks, i32 x, i32 z, u32 version` | 1.30 M x 36 B = 47 MB |
 | `ORDR` | the slot indices sorted by (z, x): the order `tiles()` has today (the tile stream's mesh id and `save()` walk it) | 5 MB |

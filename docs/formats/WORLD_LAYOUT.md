@@ -2,7 +2,7 @@
 
 Zone and level files are ordinary GameData containers (see
 [MOD_FORMAT.md](MOD_FORMAT.md)); this doc covers what they contain and how they
-link together. Coordinates: see [Coordinate system](../ARCHITECTURE.md#coordinate-system).
+link together. Coordinates: see [COORDINATES.md](COORDINATES.md).
 
 Survey/validator: `tools/world_survey.py <Kenshi install dir>` (uses `tools/kmod.py`).
 

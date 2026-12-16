@@ -12,6 +12,7 @@
 #include "kworld/gamedata.hpp"
 #include "kworld/loadorder.hpp"
 #include "kworld/collision.hpp"
+#include "kworld/layouts.hpp"
 #include "kworld/towns.hpp"
 #include "kworld/townpopulate.hpp"
 
@@ -103,7 +104,7 @@ int main()
 		{
 			std::vector<kworld::PlacedInstance> placed = sim.world().placements();
 			kworld::CollisionLibrary library(KENSHI_DATA, *gd);
-			kworld::applyTownTemplates(*gd, kworld::Towns::join(*gd, KENSHI_DATA), library, placed, &found);
+			kworld::applyTownTemplates(*gd, kworld::Towns::join(*gd, KENSHI_DATA), kworld::InteriorLayouts::load(KENSHI_DATA), library, placed, &found);
 		}
 		std::set<std::string> accept;
 		for (const kworld::TownVariantTemplates& one : found)
@@ -147,7 +148,7 @@ int main()
 			for (kworld::PlacedInstance& instance : placed)
 				instance.townTemplate.clear();
 			kworld::CollisionLibrary library(KENSHI_DATA, *gd);
-			kworld::applyTownTemplates(*gd, kworld::Towns::join(*gd, KENSHI_DATA), library, placed);
+			kworld::applyTownTemplates(*gd, kworld::Towns::join(*gd, KENSHI_DATA), kworld::InteriorLayouts::load(KENSHI_DATA), library, placed);
 			for (const kworld::PlacedInstance& instance : placed)
 				base.push_back(instance.townTemplate);
 		}

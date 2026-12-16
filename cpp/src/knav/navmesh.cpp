@@ -4,6 +4,7 @@
 #include "knav/query_filter.hpp"
 
 #include "kworld/error.hpp"
+#include "kworld/heightmap.hpp"
 
 #include <DetourAlloc.h>
 #include <DetourCommon.h>
@@ -12,6 +13,7 @@
 #include <DetourNode.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <deque>
 #include <array>
 #include <atomic>
@@ -26,6 +28,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <optional>
 #include <queue>
@@ -56,7 +59,7 @@ namespace {
 static_assert(std::endian::native == std::endian::little, "cache files are little-endian");
 
 constexpr char kMagic[4] = { 'K', 'N', 'A', 'V' };
-constexpr std::uint32_t kCacheVersion = 5; // 5: compact tile records (tile_codec.hpp); 4: raw Detour blobs with door polygons; 3 (no doors) is still read
+constexpr std::uint32_t kCacheVersion = 6; // 6: the ground-at-W bit and the heightmap name after the window (NavConfig::groundAtW, kenshi-ffmi.144); 5: compact tile records (tile_codec.hpp); 4: raw Detour blobs with door polygons; 3 (no doors) is still read
 constexpr float kCodecCellHeight = 0.125f; // the y quantum of the generated tiles (native_tiles.cpp kCellY)
 constexpr int kMaxPathPolys = 4096;
 
@@ -82,16 +85,226 @@ float distance(const Point& a, const Point& b)
 		+ (a[2] - b[2]) * (a[2] - b[2]));
 }
 
+// ---- world heights (NavMesh::setGround, kenshi-ffmi.144) ----
+// A ground polygon's own y is a plane over its corners (the contour ground is flat across a 256 u tile), the world's is the terrain's. Every
+// height that leaves the query is the world's; Detour's own calls take a polygon ref and work in x z, so a world y may go into them as it is.
+
+// The box a world point looks for ground polygons in is this much taller (knav::kGroundDrift, held by test knav_ground_drift).
+constexpr float kMeshDrift = static_cast<float>(kGroundDrift);
+// How far up or down a point looks for the ground of its column when no level is within reach (nearestPoly, the IN rule): the whole world.
+constexpr float kColumnReach = 100000.0f;
+
+bool groundPoly(const dtPoly& poly) noexcept
+{
+	return poly.getType() == DT_POLYTYPE_GROUND && NavMesh::groundFlags(poly.flags);
+}
+
+// The world height of a point (x, meshY, z) of polygon `ref`.
+float worldY(const dtNavMeshQuery& query, const GroundHeights* ground, dtPolyRef ref, float x, float z, float meshY)
+{
+	if (ground == nullptr)
+		return meshY;
+	const dtMeshTile* tile = nullptr;
+	const dtPoly* poly = nullptr;
+	if (dtStatusFailed(query.getAttachedNavMesh()->getTileAndPolyByRef(ref, &tile, &poly)) || !groundPoly(*poly))
+		return meshY;
+	return static_cast<float>(ground->groundHeight(x, z));
+}
+
+// getPolyHeight in world y.
+bool polyHeight(const dtNavMeshQuery& query, const GroundHeights* ground, dtPolyRef ref, const float* at, float* height)
+{
+	if (dtStatusFailed(query.getPolyHeight(ref, at, height)))
+		return false;
+	*height = worldY(query, ground, ref, at[0], at[2], *height);
+	return true;
+}
+
+// closestPointOnPoly in world y.
+bool closestOn(const dtNavMeshQuery& query, const GroundHeights* ground, dtPolyRef ref, const float* at, float* out, bool* over)
+{
+	if (dtStatusFailed(query.closestPointOnPoly(ref, at, out, over)))
+		return false;
+	out[1] = worldY(query, ground, ref, out[0], out[2], out[1]);
+	return true;
+}
+
+// Whether a polygon from the kMeshDrift-taller box meets the asked box in world y: a ground polygon when its world height at its point nearest `at`
+// (x z) lies within the asked half height, any other when its own vertex y range meets the asked box (Detour's test). `closest` gets that nearest
+// point, in world y.
+bool meetsWorld(const dtNavMeshQuery& query, const GroundHeights& ground, const dtMeshTile* tile, const dtPoly& poly, dtPolyRef ref, const float* at,
+	const float* half, float* closest, bool* over)
+{
+	const bool onGround = groundPoly(poly);
+	if (!onGround)
+	{
+		float lo = FLT_MAX, hi = -FLT_MAX;
+		for (int k = 0; k < poly.vertCount; ++k)
+		{
+			lo = std::min(lo, tile->verts[poly.verts[k] * 3 + 1]);
+			hi = std::max(hi, tile->verts[poly.verts[k] * 3 + 1]);
+		}
+		if (hi < at[1] - half[1] || lo > at[1] + half[1])
+			return false;
+	}
+	if (dtStatusFailed(query.closestPointOnPoly(ref, at, closest, over)))
+		return false;
+	if (!onGround)
+		return true;
+	closest[1] = static_cast<float>(ground.groundHeight(closest[0], closest[2]));
+	return std::fabs(closest[1] - at[1]) <= half[1];
+}
+
+// findNearestPoly in world y: Detour's choice (over a polygon: the height difference less the climb; else the 3D distance) with each polygon's world
+// height. A ground polygon is looked for in a box kMeshDrift taller and counts when its world point is in the asked box; any other when its own box
+// meets the asked one (Detour's test).
+//
+// The IN rule (docs/ARCHITECTURE.md "Positions" rule 10): on the ground x z decides and y only chooses between stacked levels. A point with no level
+// within reach in y (a spawn, a save or a template copy with a stale y) finds the ground polygon of its column whose world point is nearest; `column`
+// says so. Without a height source (a hand mesh) Detour's test alone.
+bool nearestPoly(const dtNavMeshQuery& query, const GroundHeights* ground, const float* at, const float* halfExtents, const dtQueryFilter& filter,
+	dtPolyRef& ref, float* out, bool* column = nullptr)
+{
+	if (column != nullptr)
+		*column = false;
+	ref = 0;
+	if (ground == nullptr)
+		return !dtStatusFailed(query.findNearestPoly(at, halfExtents, &filter, &ref, out)) && ref != 0;
+	struct Nearest : dtPolyQuery
+	{
+		const dtNavMeshQuery& query;
+		const GroundHeights& ground;
+		const float* at;
+		const float* half;
+		float best = FLT_MAX;
+		dtPolyRef ref = 0;
+		float point[3] = {};
+		Nearest(const dtNavMeshQuery& q, const GroundHeights& g, const float* p, const float* h) : query(q), ground(g), at(p), half(h) {}
+		void process(const dtMeshTile* tile, dtPoly** polys, dtPolyRef* refs, int count) override
+		{
+			for (int i = 0; i < count; ++i)
+			{
+				float closest[3];
+				bool over = false;
+				if (!meetsWorld(query, ground, tile, *polys[i], refs[i], at, half, closest, &over))
+					continue;
+				float d;
+				if (over)
+				{
+					const float dy = std::fabs(at[1] - closest[1]) - tile->header->walkableClimb;
+					d = dy > 0.0f ? dy * dy : 0.0f;
+				} else {
+					d = dtVdistSqr(at, closest);
+				}
+				if (d < best)
+				{
+					best = d;
+					ref = refs[i];
+					dtVcopy(point, closest);
+				}
+			}
+		}
+	};
+	Nearest nearest(query, *ground, at, halfExtents);
+	const float wide[3] = { halfExtents[0], halfExtents[1] + kMeshDrift, halfExtents[2] };
+	if (dtStatusFailed(query.queryPolygons(at, wide, &filter, &nearest)))
+		return false;
+	if (nearest.ref != 0)
+	{
+		ref = nearest.ref;
+		dtVcopy(out, nearest.point);
+		return true;
+	}
+	struct Column : dtPolyQuery
+	{
+		const dtNavMeshQuery& query;
+		const GroundHeights& ground;
+		const float* at;
+		float best = FLT_MAX;
+		dtPolyRef ref = 0;
+		float point[3] = {};
+		Column(const dtNavMeshQuery& q, const GroundHeights& g, const float* p) : query(q), ground(g), at(p) {}
+		void process(const dtMeshTile*, dtPoly** polys, dtPolyRef* refs, int count) override
+		{
+			for (int i = 0; i < count; ++i)
+			{
+				float closest[3];
+				if (!groundPoly(*polys[i]) || dtStatusFailed(query.closestPointOnPoly(refs[i], at, closest, nullptr)))
+					continue;
+				closest[1] = static_cast<float>(ground.groundHeight(closest[0], closest[2]));
+				const float d = dtVdistSqr(at, closest);
+				if (d < best)
+				{
+					best = d;
+					ref = refs[i];
+					dtVcopy(point, closest);
+				}
+			}
+		}
+	};
+	Column under(query, *ground, at);
+	const float tall[3] = { halfExtents[0], kColumnReach, halfExtents[2] };
+	if (dtStatusFailed(query.queryPolygons(at, tall, &filter, &under)) || under.ref == 0)
+		return false;
+	ref = under.ref;
+	dtVcopy(out, under.point);
+	if (column != nullptr)
+		*column = true;
+	return true;
+}
+
+// queryPolygons around a world point, in world y: looked for in a box kMeshDrift taller, kept by meetsWorld (a polygon of another level, which the
+// taller box also finds, is not one of them).
+dtStatus polysAround(const dtNavMeshQuery& query, const GroundHeights* ground, const float* at, const float* halfExtents, const dtQueryFilter& filter,
+	dtPolyRef* refs, int* count, int max)
+{
+	if (ground == nullptr)
+		return query.queryPolygons(at, halfExtents, &filter, refs, count, max);
+	struct Collect : dtPolyQuery
+	{
+		const dtNavMeshQuery& query;
+		const GroundHeights& ground;
+		const float* at;
+		const float* half;
+		dtPolyRef* refs;
+		int count = 0;
+		int max;
+		bool full = false;
+		Collect(const dtNavMeshQuery& q, const GroundHeights& g, const float* p, const float* h, dtPolyRef* r, int m) : query(q), ground(g), at(p), half(h), refs(r), max(m) {}
+		void process(const dtMeshTile* tile, dtPoly** polys, dtPolyRef* found, int n) override
+		{
+			for (int i = 0; i < n; ++i)
+			{
+				float closest[3];
+				bool over = false;
+				if (!meetsWorld(query, ground, tile, *polys[i], found[i], at, half, closest, &over))
+					continue;
+				if (count >= max)
+				{
+					full = true;
+					return;
+				}
+				refs[count++] = found[i];
+			}
+		}
+	};
+	Collect collect(query, *ground, at, halfExtents, refs, max);
+	const float wide[3] = { halfExtents[0], halfExtents[1] + kMeshDrift, halfExtents[2] };
+	const dtStatus status = query.queryPolygons(at, wide, &filter, &collect);
+	*count = collect.count;
+	return dtStatusFailed(status) ? status : (collect.full ? (DT_SUCCESS | DT_BUFFER_TOO_SMALL) : DT_SUCCESS);
+}
+
 // findNearestPoly returns the closest point of any polygon whose bounding box
-// meets the query box, which can lie well outside it; keep only hits inside.
-bool snapToMesh(const dtNavMeshQuery& query, const Point& point, const Point& halfExtents,
+// meets the query box, which can lie well outside it; keep only hits inside. World y (nearestPoly); a column hit (the IN rule) at any y.
+bool snapToMesh(const dtNavMeshQuery& query, const GroundHeights* ground, const Point& point, const Point& halfExtents,
 	dtPolyRef& ref, Point& out, const dtQueryFilter& filter = dtQueryFilter())
 {
-	ref = 0;
-	if (dtStatusFailed(query.findNearestPoly(point.data(), halfExtents.data(), &filter, &ref, out.data())))
+	bool column = false;
+	if (!nearestPoly(query, ground, point.data(), halfExtents.data(), filter, ref, out.data(), &column))
 		return false;
 	return ref != 0 && std::fabs(out[0] - point[0]) <= halfExtents[0]
-		&& std::fabs(out[1] - point[1]) <= halfExtents[1] && std::fabs(out[2] - point[2]) <= halfExtents[2];
+		&& (column || std::fabs(out[1] - point[1]) <= halfExtents[1]) && std::fabs(out[2] - point[2]) <= halfExtents[2];
 }
 
 // A tile polygon whose detail triangles flag no edge as a polygon boundary crashes
@@ -316,6 +529,7 @@ void addToDetour(dtNavMesh& mesh, BakedTile& tile, bool share)
 	if (share)
 	{
 		trimResidentTile(tile);
+		capBvQuant(tile.data);
 		fillEmptyDetail(tile.data);
 		repairDetailEdges(tile.data.data(), tile.data.size());
 		if (dtStatusFailed(mesh.addTile(tile.data.data(), static_cast<int>(tile.data.size()), 0, 0, nullptr)))
@@ -328,6 +542,9 @@ void addToDetour(dtNavMesh& mesh, BakedTile& tile, bool share)
 		filled = tile.data;
 		fillEmptyDetail(filled);
 	}
+	if (filled.empty() && bvNeedsCap(tile.data))
+		filled = tile.data;
+	capBvQuant(filled);
 	const std::vector<std::uint8_t>& bytes = filled.empty() ? tile.data : filled;
 	auto* data = static_cast<unsigned char*>(dtAlloc(bytes.size(), DT_ALLOC_PERM));
 	std::memcpy(data, bytes.data(), bytes.size());
@@ -344,6 +561,25 @@ void addToDetour(dtNavMesh& mesh, BakedTile& tile, bool share)
 NavMesh::NavMesh(NavMesh&&) noexcept = default;
 NavMesh& NavMesh::operator=(NavMesh&&) noexcept = default;
 NavMesh::~NavMesh() = default;
+
+double TerrainHeights::groundHeight(double x, double z) const
+{
+	return terrain_.groundHeight(x, z);
+}
+
+void NavMesh::setGround(const kworld::Heightmap* terrain)
+{
+	terrainHeights_ = terrain == nullptr ? nullptr : std::make_unique<TerrainHeights>(*terrain);
+	ground_ = terrainHeights_.get();
+}
+
+const GroundHeights* NavMesh::groundForQuery() const
+{
+	if (ground_ == nullptr && config_.groundAtW)
+		throw kworld::Error("navmesh: the ground stands at the terrain's height (groundAtW) and the mesh has no height source (heightmap '"
+			+ config_.groundMap + "' not opened): NavMesh::setGround, or load with the data dir");
+	return ground_;
+}
 
 NavMesh NavMesh::fromTiles(const NavConfig& config, std::vector<BakedTile> tiles)
 {
@@ -373,7 +609,29 @@ NavMesh NavMesh::fromTiles(const NavConfig& config, std::vector<BakedTile> tiles
 	}
 	nav.countPolys();
 	nav.indexDoors();
+	nav.openGroundMap();
 	return nav;
+}
+
+// The heightmap the ground was baked on (config().groundMap), when this host has it; else a query refuses until the caller
+// gives a source (groundForQuery). Meshes made from one config share the opened map: a region reload does not read it again.
+void NavMesh::openGroundMap()
+{
+	if (!config_.groundAtW || config_.groundMap.empty() || !std::ifstream(config_.groundMap).good())
+		return;
+	static std::mutex lock;
+	static std::unordered_map<std::string, std::weak_ptr<const kworld::Heightmap>> opened;
+	{
+		const std::lock_guard<std::mutex> hold(lock);
+		std::weak_ptr<const kworld::Heightmap>& slot = opened[config_.groundMap];
+		loadedMap_ = slot.lock();
+		if (loadedMap_ == nullptr)
+		{
+			loadedMap_ = std::make_shared<const kworld::Heightmap>(kworld::Heightmap::open(config_.groundMap));
+			slot = loadedMap_;
+		}
+	}
+	setGround(loadedMap_.get());
 }
 
 NavMesh NavMesh::fromParams(const DetourParams& params, std::vector<BakedTile> tiles)
@@ -427,6 +685,7 @@ NavMesh NavMesh::fromImage(std::shared_ptr<NavImage> image)
 	if (dtStatusFailed(nav.mesh_->init(&params)))
 		throw kworld::Error("dtNavMesh::init failed");
 	nav.restoreImage(std::move(image));
+	nav.openGroundMap();
 	return nav;
 }
 
@@ -1178,7 +1437,7 @@ std::size_t NavMesh::prune(const std::vector<Point>& seeds, const Point& reach, 
 	{
 		dtPolyRef ref;
 		Point on;
-		if (snapToMesh(*query, seed, reach, ref, on))
+		if (snapToMesh(*query, groundForQuery(), seed, reach, ref, on))
 			roots.push_back(ref);
 	}
 	return cutUnreached(std::move(roots), keepWindowEdge);
@@ -1303,6 +1562,9 @@ void NavMesh::writeTiles(const std::string& path, const NavConfig& config, const
 	put<std::int32_t>(out, config.window.z0);
 	put<std::int32_t>(out, config.window.x1);
 	put<std::int32_t>(out, config.window.z1);
+	put<std::uint8_t>(out, config.groundAtW ? 1 : 0);
+	put<std::uint32_t>(out, static_cast<std::uint32_t>(config.groundMap.size()));
+	out.write(config.groundMap.data(), static_cast<std::streamsize>(config.groundMap.size()));
 	put<std::uint32_t>(out, static_cast<std::uint32_t>(tiles.size()));
 	const TileTemplate tmpl = tiles.empty() ? TileTemplate{} : tileTemplateOf(tiles.front().data, kCodecCellHeight);
 	put(out, tmpl.walkableHeight);
@@ -1356,7 +1618,7 @@ std::vector<BakedTile> NavMesh::readTiles(const std::vector<std::string>& paths,
 		if (!in || std::memcmp(magic, kMagic, sizeof(kMagic)) != 0)
 			throw kworld::Error("not a navmesh cache: " + path);
 		const auto version = get<std::uint32_t>(in);
-		if (version != kCacheVersion && version != 4 && version != 3)
+		if (version != kCacheVersion && version != 5 && version != 4 && version != 3)
 			throw kworld::Error("unsupported navmesh cache version");
 		if (get<std::uint32_t>(in) != DT_NAVMESH_VERSION)
 			throw kworld::Error("navmesh cache was baked with another Detour tile version");
@@ -1377,6 +1639,15 @@ std::vector<BakedTile> NavMesh::readTiles(const std::vector<std::string>& paths,
 		config.tilesX = get<std::int32_t>(in);
 		config.tilesZ = get<std::int32_t>(in);
 		config.window = { get<std::int32_t>(in), get<std::int32_t>(in), get<std::int32_t>(in), get<std::int32_t>(in) };
+		if (version >= 6)
+		{
+			config.groundAtW = get<std::uint8_t>(in) != 0;
+			const auto mapLength = get<std::uint32_t>(in);
+			if (mapLength > 4096)
+				throw kworld::Error("navmesh cache has a bad heightmap name: " + path);
+			config.groundMap.resize(mapLength);
+			in.read(config.groundMap.data(), mapLength);
+		}
 		const auto count = get<std::uint32_t>(in);
 		TileTemplate tmpl;
 		if (version >= 5)
@@ -1608,19 +1879,125 @@ bool corridorFits(const dtNavMeshQuery& query, ClearanceMap& cache, const std::v
 	return true;
 }
 
-// Where a route from `from` towards `to` crosses the portal left..right: the point of the portal on the straight line
-// (xz), or its nearer end when the line misses it. Detour places a node at the portal's middle, which on a polygon edge
-// 140 u long sends a 47 u walk to the far side of it and back (k16.6.16); this keeps the node on the way.
+// Takes the corridor straight over open ground (kenshi-ffmi.144). Detour scores its nodes at portal middles, so on a mesh with fine polygons along a
+// wall the search keeps to the wall where a straight line over the open ground beside it is shorter (Hub, -50574,2712 -> -50767,2425: 429 u for
+// 378, the corner at a building's end 70 u off the line). From each corner of the pulled path, a ray over the polygons to a later corner (the
+// farthest first, at most kSpliceReach on) that reaches it replaces the corridor between them, when every polygon on the ray is plain ground
+// (the cheapest area, no door: the costs can only fall) and every new portal lets the body through (corridorFits). Detour's
+// dtPathCorridor::optimizePathVisibility does the same for a walker on the move. The corridor's ends stay.
+constexpr int kSpliceReach = 12;
+constexpr int kSpliceMax = 8;
+void spliceVisible(const dtNavMeshQuery& query, ClearanceMap& cache, std::vector<dtPolyRef>& polys, int& count, const Point& start,
+	const Point& end, const dtQueryFilter& filter, const TravelFilter& travel, dtPolyRef endRef, bool exemptFirst)
+{
+	const dtNavMesh& nav = *query.getAttachedNavMesh();
+	const float plain = travel.cost[static_cast<std::size_t>(Area::Land)];
+	std::vector<float> corners(3ull * kMaxPathPolys);
+	std::vector<dtPolyRef> cornerRefs(kMaxPathPolys);
+	std::vector<dtPolyRef> ray(kMaxPathPolys);
+	std::vector<dtPolyRef> spliced;
+	for (int spliceCount = 0; spliceCount < kSpliceMax;)
+	{
+		int cornerCount = 0;
+		if (dtStatusFailed(query.findStraightPath(start.data(), end.data(), polys.data(), count, corners.data(), nullptr, cornerRefs.data(),
+				&cornerCount, kMaxPathPolys)) || cornerCount < 3)
+			return;
+		// the corridor index of each corner's polygon (the end's is the last), -1 when it is not on the corridor
+		const auto indexOf = [&](int corner, int from)
+		{
+			const dtPolyRef ref = corner == cornerCount - 1 ? polys[static_cast<std::size_t>(count - 1)] : cornerRefs[static_cast<std::size_t>(corner)];
+			for (int k = from; k < count; ++k)
+				if (polys[static_cast<std::size_t>(k)] == ref)
+					return k;
+			return -1;
+		};
+		bool changed = false;
+		for (int i = 0; i + 2 < cornerCount && !changed; ++i)
+		{
+			const int a = i == 0 ? 0 : indexOf(i, 0);
+			if (a < 0)
+				continue;
+			for (int j = std::min(cornerCount - 1, i + kSpliceReach); j >= i + 2 && !changed; --j)
+			{
+				dtRaycastHit hit{};
+				hit.path = ray.data();
+				hit.maxPath = static_cast<int>(ray.size());
+				const dtStatus status = query.raycast(polys[static_cast<std::size_t>(a)], &corners[3ull * i], &corners[3ull * j], &filter, 0, &hit);
+				if (dtStatusFailed(status) || (status & DT_BUFFER_TOO_SMALL) != 0 || hit.t != FLT_MAX || hit.pathCount < 1)
+					continue;
+				const int c = indexOf(j, a);
+				if (c < 0 || hit.path[hit.pathCount - 1] != polys[static_cast<std::size_t>(c)])
+					continue;
+				bool plainGround = true;
+				for (int k = 0; k < hit.pathCount && plainGround; ++k)
+				{
+					const dtMeshTile* tile = nullptr;
+					const dtPoly* poly = nullptr;
+					nav.getTileAndPolyByRefUnsafe(hit.path[k], &tile, &poly);
+					plainGround = !isDoorArea(poly->getArea()) && travel.cost[poly->getArea()] <= plain
+						&& std::find(polys.begin(), polys.begin() + a, hit.path[k]) == polys.begin() + a;
+				}
+				if (!plainGround)
+					continue;
+				// the new stretch with one polygon each side, so its joins are checked too
+				const int from = std::max(0, a - 1);
+				spliced.assign(polys.begin() + from, polys.begin() + a);
+				spliced.insert(spliced.end(), hit.path, hit.path + hit.pathCount);
+				if (c + 1 < count)
+					spliced.push_back(polys[static_cast<std::size_t>(c + 1)]);
+				if (!corridorFits(query, cache, spliced, static_cast<int>(spliced.size()), travel.radius, endRef, exemptFirst && from == 0))
+					continue;
+				spliced.assign(polys.begin(), polys.begin() + a);
+				spliced.insert(spliced.end(), hit.path, hit.path + hit.pathCount);
+				spliced.insert(spliced.end(), polys.begin() + c + 1, polys.begin() + count);
+				if (spliced.size() > polys.size())
+					polys.resize(spliced.size());
+				std::copy(spliced.begin(), spliced.end(), polys.begin());
+				count = static_cast<int>(spliced.size());
+				changed = true;
+			}
+		}
+		if (!changed)
+			return;
+		++spliceCount;
+	}
+}
+
+// The point of the portal left..right on the shortest way from `from` through it to `to` (xz): where the straight line crosses it, or, with both
+// on one side of its line, where the line to `to`'s mirror image crosses it; clamped to the portal. Detour places a node at the portal's middle,
+// which on a polygon edge 140 u long sends a 47 u walk to the far side of it and back (k16.6.16); this keeps the node on the way. The plain
+// crossing of the line was clamped to the wrong end when the line ran almost along the portal (a tile line beside the start, kenshi-ffmi.144: 22 u
+// the wrong way, and the clearance search took the other way round a Hub building, 393 u for 320).
 Point crossingOn(const float* left, const float* right, const Point& from, const Point& to)
 {
 	const float edgeX = right[0] - left[0];
 	const float edgeZ = right[2] - left[2];
-	const float lineX = to[0] - from[0];
-	const float lineZ = to[2] - from[2];
-	const float denom = edgeX * lineZ - edgeZ * lineX;
+	const float length2 = edgeX * edgeX + edgeZ * edgeZ;
 	float along = 0.5f;
-	if (std::fabs(denom) > 1e-6f)
-		along = std::clamp(((from[0] - left[0]) * lineZ - (from[2] - left[2]) * lineX) / denom, 0.0f, 1.0f);
+	if (length2 > 1e-12f)
+	{
+		// the signed distances of the two ends from the portal's line (times its length)
+		const float sideFrom = edgeX * (from[2] - left[2]) - edgeZ * (from[0] - left[0]);
+		float toX = to[0];
+		float toZ = to[2];
+		float sideTo = edgeX * (toZ - left[2]) - edgeZ * (toX - left[0]);
+		if ((sideFrom > 0.0f) == (sideTo > 0.0f))
+		{
+			toX += 2.0f * sideTo * edgeZ / length2;
+			toZ -= 2.0f * sideTo * edgeX / length2;
+			sideTo = -sideTo;
+		}
+		const float total = sideFrom - sideTo;
+		if (std::fabs(total) > 1e-9f)
+		{
+			const float s = sideFrom / total;
+			const float crossX = from[0] + s * (toX - from[0]);
+			const float crossZ = from[2] + s * (toZ - from[2]);
+			along = std::clamp(((crossX - left[0]) * edgeX + (crossZ - left[2]) * edgeZ) / length2, 0.0f, 1.0f);
+		} else {
+			along = std::clamp(((from[0] - left[0]) * edgeX + (from[2] - left[2]) * edgeZ) / length2, 0.0f, 1.0f);
+		}
+	}
 	Point at;
 	dtVlerp(at.data(), left, right, along);
 	return at;
@@ -1740,7 +2117,7 @@ void clearanceCorridor(const dtNavMeshQuery& query, ClearanceMap& cache, dtPolyR
 }
 
 // Moves `point` (on `ref`) over the surface until it is `distance` from every wall, or as far as a few steps get it.
-void pushOffWalls(const dtNavMeshQuery& query, dtPolyRef& ref, Point& point, float distance, const dtQueryFilter& filter)
+void pushOffWalls(const dtNavMeshQuery& query, const GroundHeights* ground, dtPolyRef& ref, Point& point, float distance, const dtQueryFilter& filter)
 {
 	const dtQueryFilter walls = wallFilter();
 	for (int round = 0; round < 4; ++round)
@@ -1777,7 +2154,7 @@ void pushOffWalls(const dtNavMeshQuery& query, dtPolyRef& ref, Point& point, flo
 				&count, static_cast<int>(visited.size()))) || count == 0)
 			return;
 		ref = visited[static_cast<std::size_t>(count - 1)];
-		query.getPolyHeight(ref, moved.data(), &moved[1]);
+		polyHeight(query, ground, ref, moved.data(), &moved[1]);
 		if (std::hypot(moved[0] - point[0], moved[2] - point[2]) < 1e-3f)
 			return;
 		point = moved;
@@ -2448,7 +2825,22 @@ std::vector<std::uint32_t> PolyComponents::around(const std::vector<PolyLoc>& po
 bool NavQuery::nearestPoint(const Point& point, const Point& halfExtents, Point& out) const
 {
 	dtPolyRef ref;
-	return snapToMesh(*query_, point, halfExtents, ref, out);
+	return snapToMesh(*query_, mesh_.groundForQuery(), point, halfExtents, ref, out);
+}
+
+namespace
+{
+
+// Ground: an open-air surface of the terrain layer, stood on at the terrain's height (docs/ARCHITECTURE.md "Positions"). Not an object top, an
+// interior, a storey, a stair top or a door.
+constexpr unsigned short kGroundAreas = areaFlag(Area::Land) | areaFlag(Area::Shallow) | areaFlag(Area::Swim) | areaFlag(Area::Edge);
+constexpr unsigned short kNotGround = static_cast<unsigned short>(kTopFlag | kInteriorFlag | kFloorMask | kStairTopFlag | kDoorLockedFlag);
+
+} // namespace
+
+bool NavMesh::groundFlags(std::uint16_t flags) noexcept
+{
+	return (flags & kGroundAreas) != 0 && (flags & kNotGround) == 0;
 }
 
 bool NavQuery::nearestPointXZ(const Point& point, float reach, Point& out, const std::function<bool(const PolyLoc&)>& accept,
@@ -2471,8 +2863,7 @@ bool NavQuery::nearestPointXZ(const Point& point, float reach, Point& out, const
 		// point on its boundary, which is where a polygon that only meets the box at an edge lands.
 		Point closest;
 		bool over = false;
-		if (dtStatusFailed(query_->closestPointOnPoly(refs[static_cast<std::size_t>(i)], centre.data(), closest.data(),
-				&over)))
+		if (!closestOn(*query_, mesh_.groundForQuery(), refs[static_cast<std::size_t>(i)], centre.data(), closest.data(), &over))
 			continue;
 		const float dx = closest[0] - centre[0];
 		const float dz = closest[2] - centre[2];
@@ -2510,7 +2901,7 @@ bool NavQuery::locate(const Point& point, const Point& halfExtents, PolyLoc& out
 {
 	dtPolyRef ref;
 	TravelQueryFilter filter(travel);
-	if (!snapToMesh(*query_, point, halfExtents, ref, out.point, filter))
+	if (!snapToMesh(*query_, mesh_.groundForQuery(), point, halfExtents, ref, out.point, filter))
 		return false;
 	unsigned int salt;
 	unsigned int tileIndex;
@@ -2529,7 +2920,7 @@ bool NavQuery::locateWhere(const Point& point, const Point& halfExtents,
 	TravelQueryFilter filter(travel);
 	std::array<dtPolyRef, 2048> refs;
 	int count = 0;
-	if (dtStatusFailed(query_->queryPolygons(point.data(), halfExtents.data(), &filter, refs.data(), &count,
+	if (dtStatusFailed(polysAround(*query_, mesh_.groundForQuery(), point.data(), halfExtents.data(), filter, refs.data(), &count,
 			static_cast<int>(refs.size()))))
 		return false;
 	bool found = false;
@@ -2538,8 +2929,7 @@ bool NavQuery::locateWhere(const Point& point, const Point& halfExtents,
 	{
 		PolyLoc loc;
 		bool over = false;
-		if (dtStatusFailed(query_->closestPointOnPoly(refs[static_cast<std::size_t>(i)], point.data(),
-				loc.point.data(), &over)))
+		if (!closestOn(*query_, mesh_.groundForQuery(), refs[static_cast<std::size_t>(i)], point.data(), loc.point.data(), &over))
 			continue;
 		if (std::fabs(loc.point[0] - point[0]) > halfExtents[0] || std::fabs(loc.point[1] - point[1]) > halfExtents[1]
 			|| std::fabs(loc.point[2] - point[2]) > halfExtents[2])
@@ -2571,6 +2961,12 @@ bool NavQuery::onMesh(const Point& point, const Point& halfExtents) const
 	return nearestPoint(point, halfExtents, nearest);
 }
 
+bool NavQuery::onPolygon(std::uint64_t ref, const Point& point, float reach) const
+{
+	float height = 0.0f;
+	return polyHeight(*query_, mesh_.groundForQuery(), static_cast<dtPolyRef>(ref), point.data(), &height) && std::fabs(height - point[1]) <= reach;
+}
+
 bool NavQuery::floorAt(const Point& point, const Point& halfExtents, int& floor, bool& stairTop) const
 {
 	dtQueryFilter all;
@@ -2578,7 +2974,7 @@ bool NavQuery::floorAt(const Point& point, const Point& halfExtents, int& floor,
 	all.setExcludeFlags(0);
 	dtPolyRef ref = 0;
 	float nearest[3];
-	if (dtStatusFailed(query_->findNearestPoly(point.data(), halfExtents.data(), &all, &ref, nearest)) || ref == 0)
+	if (!nearestPoly(*query_, mesh_.groundForQuery(), point.data(), halfExtents.data(), all, ref, nearest) || ref == 0)
 		return false;
 	unsigned short flags = 0;
 	if (dtStatusFailed(mesh_.detour().getPolyFlags(ref, &flags)))
@@ -2627,7 +3023,7 @@ bool NavQuery::slide(const Point& from, const Point& to, const Point& halfExtent
 	TravelQueryFilter filter(travel);
 	dtPolyRef startRef = 0;
 	Point start;
-	if (!snapToMesh(*query_, from, halfExtents, startRef, start, filter))
+	if (!snapToMesh(*query_, mesh_.groundForQuery(), from, halfExtents, startRef, start, filter))
 		return false;
 	constexpr int kVisited = 16;
 	std::array<dtPolyRef, kVisited> visited;
@@ -2659,7 +3055,7 @@ bool NavQuery::slide(const Point& from, const Point& to, const Point& halfExtent
 		const Point box{kCorner, halfExtents[1], kCorner};
 		std::array<dtPolyRef, 16> around;
 		int aroundCount = 0;
-		if (!dtStatusFailed(query_->queryPolygons(start.data(), box.data(), &filter, around.data(), &aroundCount,
+		if (!dtStatusFailed(polysAround(*query_, mesh_.groundForQuery(), start.data(), box.data(), filter, around.data(), &aroundCount,
 				static_cast<int>(around.size()))))
 		{
 			for (int i = 0; i < aroundCount; ++i)
@@ -2671,8 +3067,7 @@ bool NavQuery::slide(const Point& from, const Point& to, const Point& halfExtent
 				Point tryOut;
 				std::array<dtPolyRef, kVisited> tryVisited;
 				int tryCount = 0;
-				if (dtStatusFailed(query_->closestPointOnPoly(around[static_cast<std::size_t>(i)], start.data(),
-						from2.data(), &over))
+				if (!closestOn(*query_, mesh_.groundForQuery(), around[static_cast<std::size_t>(i)], start.data(), from2.data(), &over)
 					|| dtStatusFailed(query_->moveAlongSurface(around[static_cast<std::size_t>(i)], from2.data(), to.data(),
 						&filter, tryOut.data(), tryVisited.data(), &tryCount, kVisited)) || tryCount == 0)
 					continue;
@@ -2737,12 +3132,12 @@ bool NavQuery::slide(const Point& from, const Point& to, const Point& halfExtent
 		float height = out[1];
 		bool found = false;
 		for (int i = visitedCount - 1; i >= 0 && !found; --i)
-			found = !dtStatusFailed(query_->getPolyHeight(visited[static_cast<std::size_t>(i)], out.data(), &height));
+			found = polyHeight(*query_, mesh_.groundForQuery(), visited[static_cast<std::size_t>(i)], out.data(), &height);
 		if (!found)
 		{
 			Point closest;
 			bool over = false;
-			found = !dtStatusFailed(query_->closestPointOnPoly(visited[static_cast<std::size_t>(visitedCount - 1)], out.data(), closest.data(), &over));
+			found = closestOn(*query_, mesh_.groundForQuery(), visited[static_cast<std::size_t>(visitedCount - 1)], out.data(), closest.data(), &over);
 			height = closest[1];
 		}
 		if (found)
@@ -2766,7 +3161,7 @@ bool NavQuery::slide(const Point& from, const Point& to, const Point& halfExtent
 		{
 			out = reach;
 			float reachHeight = out[1];
-			if (!dtStatusFailed(query_->getPolyHeight(reachVisited[static_cast<std::size_t>(reachCount - 1)], out.data(), &reachHeight)))
+			if (polyHeight(*query_, mesh_.groundForQuery(), reachVisited[static_cast<std::size_t>(reachCount - 1)], out.data(), &reachHeight))
 				out[1] = reachHeight;
 			blocked = false;
 		}
@@ -2787,6 +3182,48 @@ float NavQuery::wallDistance(const PolyLoc& loc, float limit) const
 			loc.point.data(), limit, &walls, &hit, hitPos, hitNormal)))
 		return 0.0f;
 	return hit;
+}
+
+bool NavQuery::insetForBody(PolyLoc& loc, float radius) const
+{
+	const dtMeshTile* tile = mesh_.detour().getTileAt(loc.tileX, loc.tileZ, 0);
+	if (tile == nullptr)
+		return false;
+	const dtPolyRef ref = mesh_.detour().getPolyRefBase(tile) | static_cast<dtPolyRef>(loc.poly);
+	const dtQueryFilter walls = wallFilter();
+	constexpr float kTolerance = 0.02f; // a point pushed to the radius reads a hair under it
+	for (int pass = 0; pass < 8; ++pass)
+	{
+		float hit = 0.0f;
+		float hitPos[3];
+		float hitNormal[3];
+		if (dtStatusFailed(query_->findDistanceToWall(ref, loc.point.data(), radius, &walls, &hit, hitPos, hitNormal)))
+			return false;
+		if (hit >= radius - kTolerance)
+			return true;
+		// Away from the nearest wall point by the missing room, back onto the polygon (closestOn keeps the detail height).
+		float dx = loc.point[0] - hitPos[0];
+		float dz = loc.point[2] - hitPos[2];
+		float length = std::hypot(dx, dz);
+		if (length < 1e-4f)
+		{
+			dx = -hitNormal[0];
+			dz = -hitNormal[2];
+			length = std::hypot(dx, dz);
+			if (length < 1e-4f)
+				return false;
+		}
+		const float push = radius - hit + 0.01f;
+		const float want[3] = { loc.point[0] + dx / length * push, loc.point[1], loc.point[2] + dz / length * push };
+		Point moved;
+		bool over = false;
+		if (!closestOn(*query_, mesh_.groundForQuery(), ref, want, moved.data(), &over))
+			return false;
+		if (std::hypot(moved[0] - loc.point[0], moved[2] - loc.point[2]) < 1e-3f)
+			return false;
+		loc.point = moved;
+	}
+	return false;
 }
 
 float NavQuery::clearanceAt(const Point& point, const Point& halfExtents, float limit) const
@@ -2856,7 +3293,7 @@ bool NavQuery::walkLeg(const Point& from, const Point& to, float radius, const T
 		float normal[3];
 		int count = 0;
 		dtStatus status = DT_FAILURE;
-		if (!dtStatusFailed(query_->findNearestPoly(from.data(), extents, &filter, &start, on)) && start != 0)
+		if (nearestPoly(*query_, mesh_.groundForQuery(), from.data(), extents, filter, start, on) && start != 0)
 			status = query_->raycast(start, on, to.data(), &filter, &t, normal, path.data(), &count, static_cast<int>(path.size()));
 		if (!dtStatusFailed(status) && (status & DT_BUFFER_TOO_SMALL) == 0 && t < 1.0f && count > 0)
 		{
@@ -2896,7 +3333,7 @@ bool NavQuery::walkLeg(const Point& from, const Point& to, float radius, const T
 				probeAt = { from[0] + (to[0] - from[0]) * probeShare, from[1], from[2] + (to[2] - from[2]) * probeShare };
 				bool found = false;
 				for (int k = count - 1; k >= 0 && !found; --k)
-					found = !dtStatusFailed(query_->getPolyHeight(path[static_cast<std::size_t>(k)], probeAt.data(), &probeAt[1]));
+					found = polyHeight(*query_, mesh_.groundForQuery(), path[static_cast<std::size_t>(k)], probeAt.data(), &probeAt[1]);
 				if (!found)
 					probeShare = -1.0f;
 			}
@@ -2949,8 +3386,8 @@ bool NavQuery::straightWalk(const Point& from, const Point& to, const TravelFilt
 	dtPolyRef b = 0;
 	float nearA[3];
 	float nearB[3];
-	if (dtStatusFailed(query_->findNearestPoly(from.data(), extents, &filter, &a, nearA)) || a == 0
-		|| dtStatusFailed(query_->findNearestPoly(to.data(), extents, &filter, &b, nearB)) || b == 0)
+	if (!nearestPoly(*query_, mesh_.groundForQuery(), from.data(), extents, filter, a, nearA) || a == 0
+		|| !nearestPoly(*query_, mesh_.groundForQuery(), to.data(), extents, filter, b, nearB) || b == 0)
 		return false;
 	// The ray runs polygon to polygon over the links. Where it stops short on a seam (a tile line whose links do not cover the span: the Hub
 	// tile line x -50688 stops 3 of 25 clicks, k16.15.120) and walkLeg's own walk (a locate at every hop) went clear across, the ray goes on
@@ -2977,7 +3414,7 @@ bool NavQuery::straightWalk(const Point& from, const Point& to, const TravelFilt
 			legFrom[2] + (t + 0.05f / left) * (legTo[2] - legFrom[2]) };
 		dtPolyRef beyond = 0;
 		const float tight[3] = { 0.3f, 1.5f, 0.3f };
-		if (dtStatusFailed(query_->findNearestPoly(past.data(), tight, &filter, &beyond, legFrom.data())) || beyond == 0)
+		if (!nearestPoly(*query_, mesh_.groundForQuery(), past.data(), tight, filter, beyond, legFrom.data()) || beyond == 0)
 			return false;
 		ref = beyond;
 	}
@@ -3025,19 +3462,19 @@ std::vector<CorridorPortal> NavQuery::corridor(const std::vector<Point>& points,
 		float nearB[3];
 		dtPolyRef startRef = here;
 		dtPolyRef endRef = 0;
-		const bool locatedEnd = !dtStatusFailed(query_->findNearestPoly(b.data(), extents, &filter, &endRef, nearB)) && endRef != 0;
+		const bool locatedEnd = nearestPoly(*query_, mesh_.groundForQuery(), b.data(), extents, filter, endRef, nearB) && endRef != 0;
 		bool chained = startRef != 0;
 		if (chained)
 		{
 			// The chained polygon holds the leg's start only if the point is over it (Detour's closest point lands on it).
 			float closest[3];
 			bool over = false;
-			if (dtStatusFailed(query_->closestPointOnPoly(startRef, a.data(), closest, &over)) || !over)
+			if (!closestOn(*query_, mesh_.groundForQuery(), startRef, a.data(), closest, &over) || !over)
 				chained = false;
 		}
 		if (!chained)
 		{
-			if (dtStatusFailed(query_->findNearestPoly(a.data(), extents, &filter, &startRef, nearA)) || startRef == 0)
+			if (!nearestPoly(*query_, mesh_.groundForQuery(), a.data(), extents, filter, startRef, nearA) || startRef == 0)
 			{
 				pointPortal(b, locatedEnd ? endRef : 0, index);
 				here = locatedEnd ? endRef : 0;
@@ -3872,12 +4309,12 @@ PathResult NavQuery::planPathFrom(const Point& from, const Point& to, const Poin
 	dtPolyRef endRef = 0;
 	Point start;
 	Point end;
-	if (!snapToMesh(*query_, from, halfExtents, startRef, start, filter))
+	if (!snapToMesh(*query_, mesh_.groundForQuery(), from, halfExtents, startRef, start, filter))
 	{
 		result.failure = PathResult::Failure::StartOffMesh;
 		return result;
 	}
-	if (!snapToMesh(*query_, to, halfExtents, endRef, end, filter))
+	if (!snapToMesh(*query_, mesh_.groundForQuery(), to, halfExtents, endRef, end, filter))
 	{
 		result.failure = PathResult::Failure::EndOffMesh;
 		return result;
@@ -3952,7 +4389,7 @@ PathResult NavQuery::planPathFrom(const Point& from, const Point& to, const Poin
 				const Point target{ moved[0] + awayX / length * push, moved[1], moved[2] + awayZ / length * push };
 				Point inside;
 				bool over = false;
-				if (dtStatusFailed(query_->closestPointOnPoly(ref, target.data(), inside.data(), &over)))
+				if (!closestOn(*query_, mesh_.groundForQuery(), ref, target.data(), inside.data(), &over))
 					return false;
 				moved = inside;
 			}
@@ -4007,8 +4444,8 @@ PathResult NavQuery::planPathFrom(const Point& from, const Point& to, const Poin
 		const bool probeClosed = polys[static_cast<std::size_t>(polyCount - 1)] != endRef && (probe & DT_OUT_OF_NODES) == 0
 			&& polyCount < kMaxPathPolys;
 		result.plainFailed = probeClosed && startRef == plainStart;
-		pushOffWalls(*query_, startRef, start, travel.radius + kStartPush, filter);
-		pushOffWalls(*query_, endRef, end, travel.radius + kGoalPush, filter);
+		pushOffWalls(*query_, mesh_.groundForQuery(), startRef, start, travel.radius + kStartPush, filter);
+		pushOffWalls(*query_, mesh_.groundForQuery(), endRef, end, travel.radius + kGoalPush, filter);
 		// The probe's corridor is the plain search's best: when it is complete, still runs between the pushed ends, and
 		// every portal on it fits, the clearance A* (the same costs, fewer portals) would find the same one, unless it is a
 		// long way round open ground (Detour's nodes sit at portal middles, k16.6.16): a short route whose pulled-tight path
@@ -4108,6 +4545,8 @@ PathResult NavQuery::planPathFrom(const Point& from, const Point& to, const Poin
 		result.failure = PathResult::Failure::NoPath;
 		return result;
 	}
+	if (travel.radius > 0.0f && travel.straighten && polys[static_cast<std::size_t>(polyCount - 1)] == endRef)
+		spliceVisible(*query_, clearance, polys, polyCount, start, end, filter, travel, endRef, exemptFirst);
 	result.found = true;
 	for (int i = 0; i < polyCount; ++i)
 	{
@@ -4120,7 +4559,7 @@ PathResult NavQuery::planPathFrom(const Point& from, const Point& to, const Poin
 		result.failure = (searched & DT_OUT_OF_NODES) != 0 ? PathResult::Failure::OutOfNodes
 			: PathResult::Failure::Closed;
 	if (!result.complete)
-		query_->closestPointOnPoly(polys[static_cast<std::size_t>(polyCount - 1)], end.data(), end.data(), nullptr);
+		closestOn(*query_, mesh_.groundForQuery(), polys[static_cast<std::size_t>(polyCount - 1)], end.data(), end.data(), nullptr);
 
 	std::vector<float>& straight = sc.straight;
 	std::vector<dtPolyRef>& cornerRefs = sc.cornerRefs;
@@ -4171,7 +4610,7 @@ PathResult NavQuery::planPathFrom(const Point& from, const Point& to, const Poin
 		for (int k = 0; k < polyCount; ++k)
 		{
 			float h = 0.0f;
-			if (dtStatusFailed(query_->getPolyHeight(polys[static_cast<std::size_t>(k)], result.points[i].data(), &h)))
+			if (!polyHeight(*query_, mesh_.groundForQuery(), polys[static_cast<std::size_t>(k)], result.points[i].data(), &h))
 				continue;
 			if (!found || std::fabs(h - result.points[i][1]) < std::fabs(best - result.points[i][1]))
 				best = h;
@@ -4326,7 +4765,7 @@ void NavQuery::throughDoorMiddle(PathResult& result, const Point& from, const Po
 		const float extents[3] = { 2.0f, 6.0f, 2.0f };
 		dtPolyRef ref = 0;
 		Point on;
-		if (dtStatusFailed(query_->findNearestPoly(target.data(), extents, &filter, &ref, on.data())) || ref == 0
+		if (!nearestPoly(*query_, mesh_.groundForQuery(), target.data(), extents, filter, ref, on.data()) || ref == 0
 			|| std::hypot(on[0] - target[0], on[2] - target[2]) > 1.5f)
 			return std::nullopt;
 		return on;
@@ -4381,7 +4820,7 @@ void NavQuery::throughDoorMiddle(PathResult& result, const Point& from, const Po
 			float normal[3];
 			std::array<dtPolyRef, 32> visited;
 			int count = 0;
-			return !dtStatusFailed(query_->findNearestPoly(a.data(), extents, &filter, &ref, on.data())) && ref != 0
+			return nearestPoly(*query_, mesh_.groundForQuery(), a.data(), extents, filter, ref, on.data()) && ref != 0
 				&& !dtStatusFailed(query_->raycast(ref, on.data(), b.data(), &filter, &t, normal, visited.data(), &count, static_cast<int>(visited.size())))
 				&& t > 1.0f;
 		};

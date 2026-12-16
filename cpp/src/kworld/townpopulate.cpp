@@ -3,6 +3,7 @@
 #include "kdata/format.hpp"
 #include "kdata/gamedata.hpp"
 #include "kworld/gamedata.hpp"
+#include "kworld/layouts.hpp"
 #include "kworld/worldstate.hpp"
 
 #include <algorithm>
@@ -175,12 +176,11 @@ static std::uint64_t bindHand(const std::vector<TownCover>& towns, double x, dou
 // zone data has already given most buildings a template (TownSiteIn::preset, the GAMESTATE_BUILDING `squad template` the exe loads into
 // b+0xf0). Then the `residents` entries (the owner faction's first unless the town has `residents override`), priority 5 to 0 (`v1`; 100
 // counts as 0), each take up to `v0` buildings by selectBuildingForEntry: a building not taken this pass whose template is none or the
-// `default resident` (a preset building never counts toward an entry), score 1, x10 if its type is in the template's `building` list,
+// `default resident` (a preset building is a candidate too: rwh316), score 1, x10 if its type is in the template's `building` list,
 // x0.05 if in `building dislike`; argmax, ties to the first. A gate is a candidate only for a template with a non-empty `building` list
 // that names it and no `layout interior`. Every eligible building still empty gets the `default resident`. An entry that finds no building is
-// dropped: the original only spawns residents through buildings, with no retry. A template with a `layout interior` does not take a building
-// placed with another interior layout (rwh.35, 14055ad40). UNSURE: a building with no layout name is still taken (a strict test dropped the
-// Guard town squads), the 0.4 base score ("layout exterior" test) and the exe's exact layout comparison are not modelled.
+// dropped: the original only spawns residents through buildings, with no retry. A template with a `layout interior` takes only a building whose BUILDING offers that layout
+// (rwh316, 14055ad40); candidates are tried in ascending handle S (rwh326); a building taken gets the template's layout (townLayout). UNSURE: the 0.4 base score ("layout exterior" test) and the exe's exact layout comparison are not modelled.
 static void populateTown(const kdata::GameData& data, const kdata::Record& active, const std::vector<TownSiteIn>& in, const std::vector<std::size_t>& members,
 	std::vector<TownSiteOut>& out, std::size_t& dropped)
 {
@@ -191,7 +191,7 @@ static void populateTown(const kdata::GameData& data, const kdata::Record& activ
 		defaultSid = entry->targetID; // the town's own wins over its faction's
 	const kdata::Record* fallback = recordOf(data, defaultSid, squadType);
 	std::vector<const kdata::Record*> assigned(members.size());
-	std::vector<bool> used(members.size(), false);
+	std::vector<bool> used(members.size(), false), laidOut(members.size(), false);
 	for (std::size_t m = 0; m < members.size(); ++m)
 		assigned[m] = in[members[m]].preset;
 	const auto lists = [](const kdata::RefCategory* refs, std::string_view type)
@@ -212,12 +212,7 @@ static void populateTown(const kdata::GameData& data, const kdata::Record& activ
 			const bool listsAny = listed != nullptr && !listed->entries.empty();
 			const std::string layoutName = squad->stringOr("layout interior", "");
 			const bool hasLayout = !layoutName.empty();
-			// A building already preset with this very template counts toward the entry (rwh.35: the Hub's one Bar blackmarket, one
-			// Thieves Guild and 7 hub squatters are the zone data's presets; the entries add none).
 			std::int32_t left = entry->v0;
-			for (std::size_t m = 0; m < members.size(); ++m)
-				if (in[members[m]].preset == squad)
-					--left;
 			for (; left > 0; --left)
 			{
 				std::size_t best = members.size();
@@ -226,9 +221,9 @@ static void populateTown(const kdata::GameData& data, const kdata::Record& activ
 				{
 					const TownSiteIn& site = in[members[m]];
 					const bool eligible = site.gate || site.interior;
-					if (used[m] || !eligible || (assigned[m] != nullptr && assigned[m] != fallback))
+					if (used[m] || !eligible)
 						continue;
-					if (hasLayout && !site.layout.empty() && site.layout != layoutName)
+					if (hasLayout && site.offered != nullptr && std::find(site.offered->begin(), site.offered->end(), layoutName) == site.offered->end())
 						continue;
 					if (site.gate && (!listsAny || hasLayout || !lists(listed, site.buildingSid)))
 						continue;
@@ -245,6 +240,7 @@ static void populateTown(const kdata::GameData& data, const kdata::Record& activ
 					break;
 				}
 				used[best] = true;
+				laidOut[best] = true;
 				assigned[best] = squad;
 			}
 		}
@@ -253,10 +249,22 @@ static void populateTown(const kdata::GameData& data, const kdata::Record& activ
 	{
 		const TownSiteIn& site = in[members[m]];
 		if (assigned[m] == nullptr && (site.gate || site.interior))
+		{
 			assigned[m] = fallback;
+			laidOut[m] = fallback != nullptr;
+		}
 		out[members[m]].assigned = assigned[m];
 		out[members[m]].fallback = assigned[m] != nullptr && assigned[m] == fallback;
+		out[members[m]].laidOut = laidOut[m];
 	}
+}
+
+TownLayout townLayout(const kdata::Record& squadTemplate)
+{
+	TownLayout layout{squadTemplate.stringOr("layout interior", ""), squadTemplate.stringOr("building name", "")};
+	if (layout.name.empty())
+		layout.name = layout.interior;
+	return layout;
 }
 
 TownAssignment assignTownSites(const kdata::GameData& gameData, const Towns& towns, const VariantHolds& holds, const std::vector<TownSiteIn>& sites)
@@ -299,6 +307,11 @@ TownAssignment assignTownSites(const kdata::GameData& gameData, const Towns& tow
 			for (std::size_t i = 0; i < sites.size(); ++i)
 				if (sites[i].gate == gates && result.sites[i].hand == town.hand)
 					members.push_back(i);
+		// candidates in ascending signed handle S, the exe's list order (rwh326); stable: the same S keeps World order
+		const auto firstGate = std::find_if(members.begin(), members.end(), [&](std::size_t i) { return sites[i].gate; });
+		const auto byS = [&](std::size_t a, std::size_t b) { return sites[a].handleS < sites[b].handleS; };
+		std::stable_sort(members.begin(), firstGate, byS);
+		std::stable_sort(firstGate, members.end(), byS);
 		if (!members.empty())
 			populateTown(gameData, *town.active, sites, members, result.sites, result.dropped);
 	}
@@ -358,7 +371,7 @@ std::pair<double, double> slabCentre(const WorldShape& slab)
 	return {0.5 * (static_cast<double>(slab.min[0]) + static_cast<double>(slab.max[0])), 0.5 * (static_cast<double>(slab.min[2]) + static_cast<double>(slab.max[2]))};
 }
 
-CollectedSites collectTownSites(const kdata::GameData& gameData, const Towns& towns, CollisionLibrary& library, const std::vector<PlacedInstance>& placed)
+CollectedSites collectTownSites(const kdata::GameData& gameData, const Towns& towns, const InteriorLayouts& layouts, CollisionLibrary& library, const std::vector<PlacedInstance>& placed)
 {
 	CollectedSites out;
 	const std::int32_t buildingType = itemTypeByName("BUILDING");
@@ -391,6 +404,8 @@ CollectedSites collectTownSites(const kdata::GameData& gameData, const Towns& to
 		site.key = doorKey(placementId(instance));
 		site.buildingSid = instance.buildingID;
 		site.layout = instance.interiorLayout;
+		site.offered = &layouts.offered(instance.buildingID);
+		site.handleS = instance.handleS;
 		site.preset = recordOf(gameData, instance.squadTemplate, squadType);
 		std::vector<WorldShape> shapes;
 		CollisionCoverage coverage;
@@ -434,10 +449,10 @@ static std::string siteTemplate(const kdata::GameData& gameData, const PlacedIns
 	return building != nullptr && !building->fileOr("destroyed boundary").empty() ? out.assigned->stringID : std::string();
 }
 
-void applyTownTemplates(const kdata::GameData& gameData, const Towns& towns, CollisionLibrary& library, std::vector<PlacedInstance>& placed,
+void applyTownTemplates(const kdata::GameData& gameData, const Towns& towns, const InteriorLayouts& layouts, CollisionLibrary& library, std::vector<PlacedInstance>& placed,
 	std::vector<TownVariantTemplates>* variants)
 {
-	const CollectedSites collected = collectTownSites(gameData, towns, library, placed);
+	const CollectedSites collected = collectTownSites(gameData, towns, layouts, library, placed);
 	const TownAssignment result = assignTownSites(gameData, towns, freshWorldHolds(gameData), collected.sites);
 	std::vector<std::string> base(collected.sites.size());
 	for (std::size_t i = 0; i < collected.sites.size(); ++i)
@@ -501,8 +516,18 @@ void applyTownTemplates(const kdata::GameData& gameData, const Towns& towns, Col
 		}
 	}
 	for (std::size_t i = 0; i < collected.sites.size(); ++i)
+	{
+		PlacedInstance& instance = placed[collected.placement[i]];
 		if (!base[i].empty())
-			placed[collected.placement[i]].townTemplate = base[i];
+			instance.townTemplate = base[i];
+		const TownSiteOut& out = result.sites[i];
+		if (out.laidOut && !collected.sites[i].gate)
+		{
+			const TownLayout layout = townLayout(*out.assigned);
+			instance.interiorLayout = layout.interior;
+			instance.label = layout.name;
+		}
+	}
 }
 
 } // namespace kworld

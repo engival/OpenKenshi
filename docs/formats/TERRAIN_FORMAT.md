@@ -1,6 +1,6 @@
 # Terrain and map files — `data/newland/land/`
 
-World coordinates: see [Coordinate system](../ARCHITECTURE.md#coordinate-system)
+World coordinates: see [COORDINATES.md](COORDINATES.md)
 (x, z ∈ [-147456, +147456), y up, 64×64 zones of 4,608 units).
 
 Validator: `tools/terrain.py <data/newland/land>` (heightmap fit, `features.dat`,

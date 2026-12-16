@@ -337,6 +337,13 @@ public:
 	void cameraFollow(uint64_t id);
 	// Order 121 set_game_option (SIMLINK 6, kenshi-ehn5): option 0 feed_animals, 1 share_food. The host shows decoder().gameOptions (the GAME_OPTIONS frame),
 	// never its own click: nothing is remembered here. The ack and a refusal are log lines; a refusal leaves the state as it was.
+	// Crafting benches (orders 100-103, 63 at a bench; SIMLINK "CRAFTING"). `building` is the bench's building Id; the answers come back as event 10 / 9 like any order.
+	bool craftQueue(uint64_t building, const std::string& recipe, const std::string& grade, uint16_t count);
+	bool craftUnqueue(uint64_t building, uint32_t uid);
+	bool craftMove(uint64_t building, uint32_t uid, uint16_t index);
+	bool craftRepeat(uint64_t building, bool on);
+	bool transferNamed(uint64_t id, uint64_t container, const std::string& item, uint16_t count, bool take);	// order 63 by item stringID (a bench's input / output: the item need not be in the string table yet)
+	double craftProgress(const simlink::SimLinkDecoder::CraftEntry& e, const simlink::SimLinkDecoder::CraftBench& b) const;	// progress + rate * dt, dt = sim-seconds since the frame (front entry only; clamped to 1)
 	bool setGameOption(uint8_t option, bool on);
 	static constexpr double kInterestRadius = 2000, kInterestMove = 250, kViewMove = 1000;	// 2000: render.interest_radius's default (kenshi-k16.2.258.10.1)
 	// a hit splash for the terrain blood (BLOOD_DECALS.md: 140793b20): world x, z, size (0.05..0.5), dirRad (x-z angle, the image's u axis), colour

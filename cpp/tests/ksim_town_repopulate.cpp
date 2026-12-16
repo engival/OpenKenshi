@@ -246,7 +246,7 @@ int main()
 		const auto recordOf = [&](const std::string& sid) { const kdata::Record* r = gd->find(sid); return r != nullptr && r->type == squadType ? r : nullptr; };
 		std::vector<kworld::TownSiteIn> sites;
 		for (const BuildingSite& b : sim.world().buildingSites())
-			sites.push_back({b.key, false, b.cx, b.cz, b.hasInterior, b.buildingSid, b.interiorLayout, recordOf(b.squadTemplate)});
+			sites.push_back({b.key, false, b.cx, b.cz, b.hasInterior, b.buildingSid, b.interiorLayout, recordOf(b.squadTemplate), &b.offeredLayouts, b.handleS});
 		for (const GateSite& g : sim.world().gateSites())
 			sites.push_back({g.building, true, g.x, g.z, false, g.buildingSid, {}, recordOf(g.squadTemplate)});
 		const auto assigned = [&](const std::string& forced)

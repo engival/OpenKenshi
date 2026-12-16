@@ -1,6 +1,8 @@
 #include "knav/ground.hpp"
 
+#include "knav/contour.hpp"
 #include "knav/surfgen.hpp"
+#include "special/convex_solid.hpp"
 #include "zone_doors.hpp"
 
 #include "kworld/collision_area.hpp"
@@ -105,12 +107,22 @@ std::array<std::array<T, 3>, 2> cellSplit(const T& a, const T& b, const T& c, co
 	return { { { a, b, d }, { a, d, c } } };
 }
 
+// The two triangles of a Grid::fine cell (the 18 u terrain samples, Params::contour): split on b-c, the exe's terrain triangles
+// (kworld::Heightmap::groundHeight, docs/reference/TERRAIN_HEIGHT.md), so a ground polygon's corners sit on the height the sim stands it at.
+// cellSplit's a-d is the original navmesh's 36 u lattice, not the terrain (kenshi-ffmi.144).
+template <class T>
+std::array<std::array<T, 3>, 2> fineSplit(const T& a, const T& b, const T& c, const T& d)
+{
+	return { { { a, b, c }, { b, d, c } } };
+}
+
 struct Tri
 {
 	std::array<int, 3> v;
 	bool alive = true;
 	std::vector<int> pts;	// removed samples (vertex ids) that lie over this triangle
 	int label = -1;	// the top pass (simplifyTops): the top polygon's label, -1 for the ground
+	int piece = -1;	// Params::contour: the contour polygon it came from (finish merges the ground within one only)
 };
 
 using P2 = std::array<double, 2>;
@@ -185,6 +197,18 @@ Box2 boxOf(const std::vector<P2>& p)
 	for (const P2& q : p)
 		b.add(q[0], q[1]);
 	return b;
+}
+
+// The mean of the corners (inside a convex polygon).
+P2 centreOf(const std::vector<P2>& p)
+{
+	P2 m = { 0, 0 };
+	for (const P2& q : p)
+	{
+		m[0] += q[0] / p.size();
+		m[1] += q[1] / p.size();
+	}
+	return m;
 }
 
 // A cutter triangle prepared for the cut: xz box, edge lines, its plane y = A x + B z + C (flat: false when it stands vertical in xz).
@@ -409,6 +433,9 @@ public:
 	std::vector<Params::Poly> gridAll_, slopeDropped_;	// debug (onStage): build's every grid triangle and the ones the slope test dropped
 
 	void build(Stats& st);
+	// Params::contour with Grid::fine: the ground is the contour polygons (knav/contour.hpp), ear clipped, every corner on the terrain
+	bool contour() const { return prm_.contour && !g_.fine.empty(); }
+	void buildContour(Stats& st);
 	void cut(const std::vector<Cutter>& cutters, Stats& st);
 	void trim(Stats& st);
 	void simplify(Stats& st);
@@ -465,9 +492,11 @@ private:
 	bool evaluate(int v, Plan& plan);
 	void apply(int v, const Plan& plan);
 	void retriangulate(Stats& st);
-	void addTri(const std::array<int, 3>& v, std::vector<int> pts, int label = -1)
+	void lawson(Stats& st, double heightTol);
+	bool unpinSeam(int v);
+	void addTri(const std::array<int, 3>& v, std::vector<int> pts, int label = -1, int piece = -1)
 	{
-		T_.push_back({ v, true, std::move(pts), label });
+		T_.push_back({ v, true, std::move(pts), label, piece });
 		for (const int k : v)
 			vt_[k].push_back((int)T_.size() - 1);
 	}
@@ -491,6 +520,7 @@ private:
 	const Params& prm_;
 	const double cosSlope_;
 	bool flatten_ = false;	// retriangulate: evaluate offers an inner vertex for removal by its ring alone
+	double flatTol_ = -1;	// delaunayGround: the height bound of an inner vertex's removal (and its ring must be one contour piece); < 0: heightError
 	bool topPass_ = false;	// simplifyTops: only a vertex whose faces are all one feature's / foliage's top is evaluated
 	double cosTop_ = 0;
 	std::vector<uint8_t> topStuck_;	// simplifyTops: a vertex the pass leaves alone (a step to the ground, a T-junction, a face that stays out)
@@ -541,6 +571,8 @@ private:
 	bool linkCandidate(int a, int b) const;
 public:
 	void fixSeams(const std::vector<Cutter>& cutters);
+	void delaunayGround(Stats& st);
+	void simplifyContour(Stats& st);
 private:
 	void conform(std::vector<std::vector<int>>& poly, const std::vector<uint8_t>& dead, std::unordered_map<uint64_t, int>& owner, Stats& st);
 
@@ -559,6 +591,48 @@ private:
 	void linkTops(std::vector<std::vector<int>>& poly, std::vector<uint8_t>& dead, std::vector<uint8_t>& isTop, std::unordered_map<uint64_t, int>& owner,
 		std::vector<Link>& links, std::vector<std::pair<int, int>>& touching, Stats& st);
 };
+
+void Gen::buildContour(Stats& st)
+{
+	const contour::Heights h{ g_.fineNx, g_.fineNz, g_.fineX0, g_.fineZ0, g_.step / 2, g_.fine.data() };
+	contour::Params cp;
+	cp.slopeDeg = prm_.contourSlopeDeg;
+	cp.tol = prm_.contourTol;
+	cp.tile = prm_.contourTile;
+	cp.tileX0 = cp.tileZ0 = kworld::kWorldMin;
+	contour::Stats cs;
+	const std::vector<std::vector<contour::P2>> polys = contour::walkable(h, g_.x0, g_.z0, g_.x0 + (g_.nx - 1) * g_.step, g_.z0 + (g_.nz - 1) * g_.step, cp, &cs);
+	st.contourSquares = cs.squares;
+	st.contourMixed = cs.mixed;
+	st.contourPolygons = cs.polygons;
+	st.contourTolReduced = cs.tolReduced;
+	st.contourBroken = cs.bridgeFailed + cs.forcedEars + cs.brokenLoops;
+	st.contourEaten = cs.eaten;
+	// the corners are on the lattice and shared exactly between polygons: one vertex per point
+	std::map<std::pair<int64_t, int64_t>, int> at;
+	std::vector<std::array<int, 3>> tris;
+	for (size_t k = 0; k < polys.size(); ++k)
+	{
+		std::vector<int> ids;
+		for (const contour::P2& p : polys[k])
+		{
+			const auto [it, made] = at.try_emplace({ std::llround(p[0] * 4096), std::llround(p[1] * 4096) }, -1);
+			if (made)
+				it->second = addVertex({ p[0], terrainAt(p), p[1] });
+			if (ids.empty() || (ids.back() != it->second && ids.front() != it->second))
+				ids.push_back(it->second);
+		}
+		tris.clear();
+		if (ids.size() < 3 || !earClip(ids, tris))
+		{
+			++st.clipFailed;
+			continue;
+		}
+		for (const auto& t : tris)
+			addTri(t, {}, -1, (int)k);
+		st.walkableTris += tris.size();
+	}
+}
 
 void Gen::build(Stats& st)
 {
@@ -996,8 +1070,51 @@ bool cutterDrops(const PreparedCutter& pc, const P2& m, double g, double lo, dou
 // the plane do not count (a top face does not cut itself). Returns the number of pieces dropped.
 // A part of a piece that loses nothing comes back whole, not as the fragments the cut lines made of it.
 // `eps`: splitBy's tolerance. `adjust` (optional): edits the hits at a piece's centre before the rule reads them.
+// The contour ground's terrain (Params::contour): Grid::fine, each half-step cell split on its b - c diagonal (fineSplit). The plane y = A x + B z + C
+// of the triangle under q.
+std::array<double, 3> finePlaneAt(const Grid& g, const P2& q)
+{
+	const double hs = g.step / 2, fx = (q[0] - g.fineX0) / hs, fz = (q[1] - g.fineZ0) / hs;
+	const int fi = std::clamp((int)std::floor(fx), 0, g.fineNx - 2), fj = std::clamp((int)std::floor(fz), 0, g.fineNz - 2);
+	const auto at = [&](int di, int dj) { return g.fine[(size_t)(fj + dj) * g.fineNx + fi + di]; };
+	const double a = at(0, 0), b = at(1, 0), c = at(0, 1), d = at(1, 1);
+	// y = a + u (b - a) + w (c - a) below the diagonal (u + w <= 1), d + (1 - u) (c - d) + (1 - w) (b - d) above; u = (x - X) / hs, w = (z - Z) / hs
+	const double X = g.fineX0 + fi * hs, Z = g.fineZ0 + fj * hs;
+	if (fx - fi + fz - fj <= 1)
+	{
+		const double A = (b - a) / hs, B = (c - a) / hs;
+		return { A, B, a - A * X - B * Z };
+	}
+	const double A = (d - c) / hs, B = (d - b) / hs;
+	return { A, B, d - A * (X + hs) - B * (Z + hs) };
+}
+
+// Calls f(corners, A, B, C) for every triangle of Grid::fine whose cell meets the box.
+template <typename F>
+void fineTrisIn(const Grid& g, const Box2& box, F&& f)
+{
+	const double hs = g.step / 2;
+	const int i0 = std::max(0, (int)std::floor((box.x0 - g.fineX0) / hs)), i1 = std::min(g.fineNx - 2, (int)std::floor((box.x1 - g.fineX0) / hs));
+	const int j0 = std::max(0, (int)std::floor((box.z0 - g.fineZ0) / hs)), j1 = std::min(g.fineNz - 2, (int)std::floor((box.z1 - g.fineZ0) / hs));
+	for (int j = j0; j <= j1; ++j)
+		for (int i = i0; i <= i1; ++i)
+		{
+			const double X = g.fineX0 + i * hs, Z = g.fineZ0 + j * hs;
+			const auto at = [&](int di, int dj) { return g.fine[(size_t)(j + dj) * g.fineNx + i + di]; };
+			const double a = at(0, 0), b = at(1, 0), c = at(0, 1), d = at(1, 1);
+			const std::array<P2, 3> below = { { { X, Z }, { X + hs, Z }, { X, Z + hs } } }, above = { { { X + hs, Z }, { X + hs, Z + hs }, { X, Z + hs } } };
+			double A = (b - a) / hs, B = (c - a) / hs;
+			f(below, A, B, a - A * X - B * Z);	// fineSplit's two
+			A = (d - c) / hs;
+			B = (d - b) / hs;
+			f(above, A, B, d - A * (X + hs) - B * (Z + hs));
+		}
+}
+
+// `fine` (optional, Params::contour): the ground is not the plane gA gB gC but the terrain of Grid::fine. A cutter triangle's lo / hi lines then
+// come from each terrain triangle under it (only where the line crosses that triangle), and a piece is decided over the terrain's height at its centre.
 std::size_t cutByCutter(const PreparedCutter& pc, std::vector<std::vector<P2>>& pieces, double gA, double gB, double gC, double lo, double hi,
-	double skipSelf, double eps = 1e-4, const std::function<void(const P2&, std::vector<double>&)>* adjust = nullptr)
+	double skipSelf, double eps = 1e-4, const std::function<void(const P2&, std::vector<double>&)>* adjust = nullptr, const Grid* fine = nullptr)
 {
 	// One piece under the cuts: a binary tree, each split line making two children of every leaf it crosses. A node all of whose leaves stay comes
 	// out whole (kenshi-k16.7.212): the cut lines of a part that loses nothing leave no fragments (zone 52,52's tops were 4.4 M pieces, two thirds
@@ -1005,6 +1122,7 @@ std::size_t cutByCutter(const PreparedCutter& pc, std::vector<std::vector<P2>>& 
 	struct Node
 	{
 		std::vector<P2> poly;
+		Box2 box;	// of poly: splitAll tests every leaf against each line's box (kenshi-ffmi.164: recomputed, it was half the contour bake)
 		int kid[2] = { -1, -1 };
 		bool split = false, kept = false;
 	};
@@ -1014,6 +1132,7 @@ std::size_t cutByCutter(const PreparedCutter& pc, std::vector<std::vector<P2>>& 
 	std::vector<std::vector<P2>> next;
 	std::vector<Node> nodes;
 	std::vector<int> leaves, grown, near;
+	std::unordered_set<int64_t> sidesDone;	// fine cells whose sides and diagonal already split this piece's leaves
 	for (std::vector<P2>& piece : pieces)
 	{
 		const Box2 pbox = boxOf(piece);
@@ -1023,14 +1142,16 @@ std::size_t cutByCutter(const PreparedCutter& pc, std::vector<std::vector<P2>>& 
 			continue;
 		}
 		nodes.clear();
-		nodes.push_back({ std::move(piece) });
+		nodes.push_back({ std::move(piece), pbox });
 		leaves = { 0 };
-		const auto splitAll = [&](const Line& L, const Box2& within)
+		sidesDone.clear();
+		// `inside` (optional): only the leaves whose centre it holds
+		const auto splitAll = [&](const Line& L, const Box2& within, const std::function<bool(const P2&)>& inside = nullptr)
 		{
 			grown.clear();
 			for (const int at : leaves)
 			{
-				if (!boxOf(nodes[at].poly).overlaps(within) || !splitBy(nodes[at].poly, L, neg, pos, eps))
+				if (!nodes[at].box.overlaps(within) || (inside && !inside(centreOf(nodes[at].poly))) || !splitBy(nodes[at].poly, L, neg, pos, eps))
 				{
 					grown.push_back(at);
 					continue;
@@ -1043,7 +1164,7 @@ std::size_t cutByCutter(const PreparedCutter& pc, std::vector<std::vector<P2>>& 
 					{
 						nodes[at].kid[side] = (int)nodes.size();
 						grown.push_back((int)nodes.size());
-						nodes.push_back({ *half });
+						nodes.push_back({ *half, boxOf(*half) });
 					}
 					++side;
 				}
@@ -1064,6 +1185,48 @@ std::size_t cutByCutter(const PreparedCutter& pc, std::vector<std::vector<P2>>& 
 			if (pc.src->projected)
 				continue;
 			// where the cutter plane is at ground + lo / + hi
+			if (fine)
+			{
+				Box2 within;
+				within.add(std::max(t.box.x0, pbox.x0), std::max(t.box.z0, pbox.z0));
+				within.add(std::min(t.box.x1, pbox.x1), std::min(t.box.z1, pbox.z1));
+				fineTrisIn(*fine, within, [&](const std::array<P2, 3>& v, double A, double B, double C)
+				{
+					const double da = t.A - A, db = t.B - B, len = std::hypot(da, db);
+					if (len < 1e-9)
+						return;
+					for (const double h : { pc.top ? -hi : lo, hi })
+					{
+						const Line L{ da / len, db / len, (t.C - C - h) / len };
+						const double s0 = L.at(v[0]), s1 = L.at(v[1]), s2 = L.at(v[2]);
+						if ((s0 > 1e-9 && s1 > 1e-9 && s2 > 1e-9) || (s0 < -1e-9 && s1 < -1e-9 && s2 < -1e-9))
+							continue;	// the planes are not lo / hi apart over this terrain triangle
+						// Cut only into the leaves inside this terrain triangle, the leaves split on its cell's sides and diagonal first: a line run past
+						// its triangle lies a hair beside the neighbour's own line (the terrain bends there) and left corners 1e-4 u apart (zone 52,52 patch).
+						// fineTrisIn's cell split is b - c (W, kworld::Heightmap::groundHeight): v is (X, Z), (X + hs, Z), (X, Z + hs) below the
+						// diagonal x + z = X + Z + hs, or (X + hs, Z), (X + hs, Z + hs), (X, Z + hs) above it. (Until this was read on b - c the cell
+						// came out zero wide and no lo / hi line ever split a leaf: knav_ground zone 46.16, ground under plinths, kenshi-ffmi.144.)
+						const double hs = fine->step / 2;
+						const P2 c0 = { std::min({ v[0][0], v[1][0], v[2][0] }), std::min({ v[0][1], v[1][1], v[2][1] }) }, c1 = { c0[0] + hs, c0[1] + hs };
+						const bool below = v[0][0] == c0[0] && v[0][1] == c0[1];
+						Box2 cell;
+						cell.add(c0[0], c0[1]);
+						cell.add(c1[0], c1[1]);
+						// Once per cell and piece: every leaf a later pass could meet descends from one this pass already split, so lies on one side of
+						// each line (within eps) and would not split again.
+						const int64_t ci = std::llround((c0[0] - fine->fineX0) / hs), cj = std::llround((c0[1] - fine->fineZ0) / hs);
+						if (sidesDone.insert((cj << 32) | (ci & 0xffffffff)).second)
+							for (const Line& side : { Line{ 1, 0, -c0[0] }, Line{ 1, 0, -c1[0] }, Line{ 0, 1, -c0[1] }, Line{ 0, 1, -c1[1] },
+								Line{ M_SQRT1_2, M_SQRT1_2, -(c0[0] + c0[1] + hs) * M_SQRT1_2 } })
+								splitAll(side, cell);
+						splitAll(L, cell, [&](const P2& m)
+						{
+							return m[0] > c0[0] && m[0] < c1[0] && m[1] > c0[1] && m[1] < c1[1] && ((m[0] - c0[0]) + (m[1] - c0[1]) < hs) == below;
+						});
+					}
+				});
+				continue;
+			}
 			const double da = t.A - gA, db = t.B - gB, len = std::hypot(da, db);
 			if (len < 1e-9)
 				continue;
@@ -1080,7 +1243,12 @@ std::size_t cutByCutter(const PreparedCutter& pc, std::vector<std::vector<P2>>& 
 				m[1] += p[1] / w.size();
 			}
 			hitsAt(pc, m, hits, near);
-			const double g = gA * m[0] + gB * m[1] + gC;
+			double g = gA * m[0] + gB * m[1] + gC;
+			if (fine)
+			{
+				const std::array<double, 3> gp = finePlaneAt(*fine, m);
+				g = gp[0] * m[0] + gp[1] * m[1] + gp[2];
+			}
 			if (skipSelf >= 0)
 				hits.erase(std::remove_if(hits.begin(), hits.end(), [&](double h) { return std::fabs(h - g) <= skipSelf; }), hits.end());
 			if (adjust)
@@ -1148,6 +1316,9 @@ void Gen::cut(const std::vector<Cutter>& cutters, Stats& st)
 	const auto insert = [&](int v) { byPos[cellKey((int64_t)std::floor(P_[v][0] * 1e3), (int64_t)std::floor(P_[v][2] * 1e3))].push_back(v); };
 
 	std::vector<std::vector<int>> polys;	// the kept pieces as vertex ids, counter-clockwise
+	std::vector<int> polyPiece;	// per polygon: its triangle's Tri::piece
+	const bool onTerrain = contour();
+	const Grid* fine = onTerrain ? &g_ : nullptr;
 	const size_t triCount = T_.size();
 	for (size_t ti = 0; ti < triCount; ++ti)
 	{
@@ -1162,6 +1333,19 @@ void Gen::cut(const std::vector<Cutter>& cutters, Stats& st)
 			box.add((*p)[0], (*p)[2]);
 			ymin = std::min(ymin, (*p)[1]);
 			ymax = std::max(ymax, (*p)[1]);
+		}
+		if (onTerrain)
+		{
+			// the contour ground's triangle is long: the terrain under it reaches past its corners' heights
+			const double hs = g_.step / 2;
+			const int fi0 = std::max(0, (int)std::floor((box.x0 - g_.fineX0) / hs)), fi1 = std::min(g_.fineNx - 1, (int)std::ceil((box.x1 - g_.fineX0) / hs));
+			const int fj0 = std::max(0, (int)std::floor((box.z0 - g_.fineZ0) / hs)), fj1 = std::min(g_.fineNz - 1, (int)std::ceil((box.z1 - g_.fineZ0) / hs));
+			for (int fj = fj0; fj <= fj1; ++fj)
+				for (int fi = fi0; fi <= fi1; ++fi)
+				{
+					ymin = std::min(ymin, g_.fine[(size_t)fj * g_.fineNx + fi]);
+					ymax = std::max(ymax, g_.fine[(size_t)fj * g_.fineNx + fi]);
+				}
 		}
 		std::vector<const PreparedCutter*> near, nearFaces;
 		for (const PreparedCutter& pc : pcs)
@@ -1188,7 +1372,7 @@ void Gen::cut(const std::vector<Cutter>& cutters, Stats& st)
 		{
 			if (pieces.empty())
 				break;
-			const std::size_t dropped = cutByCutter(*pc, pieces, gA, gB, gC, lo, hi, -1);
+			const std::size_t dropped = cutByCutter(*pc, pieces, gA, gB, gC, lo, hi, -1, 1e-4, nullptr, fine);
 			st.piecesDropped += dropped;
 			changed = changed || dropped > 0;
 		}
@@ -1205,30 +1389,40 @@ void Gen::cut(const std::vector<Cutter>& cutters, Stats& st)
 			if (pieces.empty())
 				break;
 			const bool seam = hasTop_[pc - pcs.data()];
-			const std::size_t dropped = cutByCutter(*pc, pieces, gA, gB, gC, lo, hi, -1, seam && !nearFaces.empty() ? prm_.seamTol : 1e-4, seam ? &adjust : nullptr);
+			const std::size_t dropped = cutByCutter(*pc, pieces, gA, gB, gC, lo, hi, -1, seam && !nearFaces.empty() ? prm_.seamTol : 1e-4, seam ? &adjust : nullptr, fine);
 			st.piecesDropped += dropped;
 			changed = changed || dropped > 0;
 		}
-		// The interior-mask carver, last (rwh381; the original's generator runs it after the shadow-prism split): a piece whose centre is in a hull goes
+		// The interior-mask carver, last (rwh381; the original's generator runs it after the shadow-prism split): each piece, lifted onto the ground,
+		// is cut along the mask solids' planes and what lies inside one goes (kenshi-ffmi.161). The cut points keep only their x, z.
 		for (const Cutter* c : carvers)
 		{
-			const std::size_t before = pieces.size();
-			std::erase_if(pieces, [&](const std::vector<P2>& piece)
+			std::vector<std::vector<P2>> kept;
+			bool cut = false;
+			for (const std::vector<P2>& piece : pieces)
 			{
-				P2 m = { 0, 0 };
+				solid::Poly lifted;
 				for (const P2& p : piece)
+					lifted.push_back({ p[0], onTerrain ? terrainAt(p) : gA * p[0] + gB * p[1] + gC, p[1] });
+				std::vector<solid::Poly> in;
+				const std::vector<solid::Poly> out = solid::clip(*c->carve, lifted, &in);
+				if (in.empty())
 				{
-					m[0] += p[0] / piece.size();
-					m[1] += p[1] / piece.size();
+					kept.push_back(piece);
+					continue;
 				}
-				const double y = gA * m[0] + gB * m[1] + gC;
-				for (const std::array<float, 4>& pl : *c->carve)
-					if (pl[0] * m[0] + pl[1] * y + pl[2] * m[1] > pl[3] + 0.1)
-						return false;
-				return true;
-			});
-			st.piecesDropped += before - pieces.size();
-			changed = changed || pieces.size() != before;
+				cut = true;
+				++st.piecesDropped;
+				for (const solid::Poly& o : out)
+				{
+					std::vector<P2> flat;
+					for (const solid::P3& p : o)
+						flat.push_back({ p[0], p[2] });
+					kept.push_back(std::move(flat));
+				}
+			}
+			pieces = std::move(kept);
+			changed = changed || cut;
 		}
 		changed = changed || pieces.size() != 1;
 		if (!changed)
@@ -1246,14 +1440,17 @@ void Gen::cut(const std::vector<Cutter>& cutters, Stats& st)
 				int v = find(p[0], p[1]);
 				if (v < 0)
 				{
-					v = addVertex({ p[0], gA * p[0] + gB * p[1] + gC, p[1] });
+					v = addVertex({ p[0], onTerrain ? terrainAt(p) : gA * p[0] + gB * p[1] + gC, p[1] });
 					insert(v);
 				}
 				if (ids.empty() || (ids.back() != v && ids.front() != v))
 					ids.push_back(v);
 			}
 			if (ids.size() >= 3)
+			{
 				polys.push_back(std::move(ids));
+				polyPiece.push_back(T_[ti].piece);
+			}
 			++st.piecesKept;
 		}
 	}
@@ -1320,13 +1517,15 @@ void Gen::cut(const std::vector<Cutter>& cutters, Stats& st)
 		{
 			T_[ti].alive = false;
 			polys.push_back(std::move(poly));
+			polyPiece.push_back(T_[ti].piece);
 		}
 	}
 	// a polygon that visits a vertex twice (a needle the merge pinched off) splits there into loops
 	std::vector<std::vector<int>> loops;
-	for (std::vector<int>& poly : polys)
+	std::vector<int> loopPiece;
+	for (size_t pi = 0; pi < polys.size(); ++pi)
 	{
-		std::vector<std::vector<int>> stack = { std::move(poly) };
+		std::vector<std::vector<int>> stack = { std::move(polys[pi]) };
 		while (!stack.empty())
 		{
 			std::vector<int> p = std::move(stack.back());
@@ -1343,14 +1542,18 @@ void Gen::cut(const std::vector<Cutter>& cutters, Stats& st)
 						split = true;
 					}
 			if (!split && p.size() >= 3)
+			{
 				loops.push_back(std::move(p));
-			else if (!split)
+				loopPiece.push_back(polyPiece[pi]);
+			} else if (!split) {
 				++st.slivers;
+			}
 		}
 	}
 	std::vector<std::array<int, 3>> tris;
-	for (const std::vector<int>& poly : loops)
+	for (size_t li = 0; li < loops.size(); ++li)
 	{
+		const std::vector<int>& poly = loops[li];
 		tris.clear();
 		double a2 = 0;
 		for (size_t k = 0; k < poly.size(); ++k)
@@ -1366,7 +1569,7 @@ void Gen::cut(const std::vector<Cutter>& cutters, Stats& st)
 			continue;
 		}
 		for (const auto& t : tris)
-			addTri(t, {});
+			addTri(t, {}, -1, loopPiece[li]);
 	}
 }
 
@@ -1515,7 +1718,9 @@ void Gen::trim(Stats& st)
 							nv = c->second;
 						} else {
 							const double flo = f(lo), fhi = f(hi), s = flo / (flo - fhi);
-							const P3 q = { P_[lo][0] + s * (P_[hi][0] - P_[lo][0]), P_[lo][1] + s * (P_[hi][1] - P_[lo][1]), P_[lo][2] + s * (P_[hi][2] - P_[lo][2]) };
+							P3 q = { P_[lo][0] + s * (P_[hi][0] - P_[lo][0]), P_[lo][1] + s * (P_[hi][1] - P_[lo][1]), P_[lo][2] + s * (P_[hi][2] - P_[lo][2]) };
+							if (contour())
+								q[1] = terrainAt({ q[0], q[2] });
 							nv = addVertex(q);
 							cutPoint[key(lo, hi)] = nv;
 						}
@@ -1526,7 +1731,7 @@ void Gen::trim(Stats& st)
 				T_[t].alive = false;
 				for (size_t k = 1; k + 1 < keep.size(); ++k)
 					if (cross2(P_[keep[0]], P_[keep[k]], P_[keep[k + 1]]) > 1e-12)
-						addTri({ keep[0], keep[k], keep[k + 1] }, {});
+						addTri({ keep[0], keep[k], keep[k + 1] }, {}, -1, T_[t].piece);
 				for (size_t k = 1; k + 1 < drop.size(); ++k)
 					st.culled.push_back({ drop[0], drop[k], drop[k + 1] });
 			}
@@ -1607,6 +1812,10 @@ bool Gen::evaluate(int v, Plan& plan)
 			if (T_[t].label != T_[inc[0]].label || T_[t].label < 0)
 				return false;
 	}
+	if (flatTol_ >= 0)
+		for (const int t : inc)
+			if (T_[t].label >= 0 || T_[t].piece != T_[inc[0]].piece)
+				return false;
 
 	// the ring: each triangle (v, a, b) counter-clockwise gives the edge a -> b
 	std::vector<std::pair<int, int>> edges;
@@ -1685,6 +1894,10 @@ bool Gen::evaluate(int v, Plan& plan)
 		double t = ((V[0] - A[0]) * dx + (V[2] - A[2]) * dz) / len2;
 		t = std::clamp(t, 0.0, 1.0);
 		const double chord = std::fabs(V[1] - (A[1] + t * (B[1] - A[1])));
+		// the contour ground's border is where the walls are: a point goes only within contourBorderDepth of its neighbours' line, either way
+		// (kenshi-ffmi.144: the 100 u2 corner rule cut a building's corner and shut a 5 u passage to a body of 2.6 at the Hub)
+		if (flatTol_ >= 0 && std::fabs(turn) / std::sqrt(len2) > prm_.contourBorderDepth)
+			return false;
 		if (rimFree_[v])
 		{
 			if (area > 1e-6 || chord > prm_.heightError)
@@ -1762,13 +1975,14 @@ bool Gen::evaluate(int v, Plan& plan)
 		}
 		return boundary;	// a boundary removal may cut a sample off the walkable area
 	};
+	const double tol = flatTol_ >= 0 ? flatTol_ : prm_.heightError;
 	if (!check(v))
 		return false;
 	for (const int t : inc)
 		for (const int q : T_[t].pts)
-			if (!check(q) || worst > prm_.heightError)
+			if (!check(q) || worst > tol)
 				return false;
-	if (worst > prm_.heightError)
+	if (worst > tol)
 		return false;
 	plan.cost = worst;
 	if (boundary)
@@ -1791,11 +2005,13 @@ void Gen::apply(int v, const Plan& plan)
 		addBorderSeg(plan.ring.front(), plan.ring.back());
 	std::vector<int> pts = { v };
 	int label = -1;
+	int piece = -1;
 	for (const int t : vt_[v])
 	{
 		if (!T_[t].alive)
 			continue;
 		label = T_[t].label;
+		piece = T_[t].piece;
 		T_[t].alive = false;
 		pts.insert(pts.end(), T_[t].pts.begin(), T_[t].pts.end());
 		T_[t].pts.clear();
@@ -1817,7 +2033,7 @@ void Gen::apply(int v, const Plan& plan)
 		}
 	}
 	for (size_t k = 0; k < plan.tris.size(); ++k)
-		addTri(plan.tris[k], std::move(share[k]), label);
+		addTri(plan.tris[k], std::move(share[k]), label, piece);
 	removed_[v] = 1;
 }
 
@@ -2110,7 +2326,184 @@ void Gen::retriangulate(Stats& st)
 		}
 	}
 	flatten_ = false;
+	lawson(st, -1);
+}
 
+// The contour ground's inner vertices and fans (Params::contourFlatten, kenshi-ffmi.144): every inner vertex of one contour piece whose removal keeps
+// the surface within contourFlatten of it goes (an ear-clipped ring, the smallest stars first), then the edges flip to the Delaunay choice within
+// the piece. The cut's lines leave chains of points across a piece (one where each other line ends on it); the merge could only fan to them.
+void Gen::delaunayGround(Stats& st)
+{
+	flatten_ = true;
+	flatTol_ = prm_.contourFlatten;
+	std::vector<std::pair<int, int>> order;	// (degree, vertex)
+	for (int v = 0; v < (int)P_.size(); ++v)
+		if (!removed_[v] && !fixed_[v])
+		{
+			int deg = 0;
+			for (const int t : vt_[v])
+				deg += T_[t].alive;
+			if (deg > 0)
+				order.push_back({ deg, v });
+		}
+	std::sort(order.begin(), order.end());
+	for (const auto& [deg, v] : order)
+	{
+		(void)deg;
+		if (unpinSeam(v))
+			++st.unpinned;
+	}
+	Plan plan;
+	for (const auto& [deg, v] : order)
+	{
+		(void)deg;
+		if (evaluate(v, plan) && !plan.border)
+		{
+			apply(v, plan);
+			++st.flattened;
+		}
+	}
+	flatten_ = false;
+	flatTol_ = -1;
+	lawson(st, prm_.contourFlatten);
+}
+
+// A vertex on the line between two contour pieces (a tile line) that lies straight on it, between its two neighbours along the line, goes: the
+// cut's lines end there on both sides (the T-junction repair put each one into the other piece's edge), and every one was the middle of a fan on
+// both sides that the inner pass could not take, the piece rule holding it (kenshi-ffmi.144: the Hub ground had 2.5 times the grid ground's
+// polygons, plain searches took 3.4 times as long and chose longer corridors). Each side is ear-clipped on its own and keeps its piece; the
+// height bound is contourFlatten, as for an inner vertex. Detour links tiles over partial edges, so neither side needs the point.
+bool Gen::unpinSeam(int v)
+{
+	if (fixed_[v] || removed_[v] || (v < (int)seamLine_.size() && seamLine_[v]))
+		return false;
+	std::vector<int>& inc = vt_[v];
+	inc.erase(std::remove_if(inc.begin(), inc.end(), [&](int t) { return !T_[t].alive; }), inc.end());
+	if (inc.size() < 3)
+		return false;
+	int pieceA = T_[inc[0]].piece, pieceB = -1;
+	for (const int t : inc)
+	{
+		if (T_[t].label >= 0)
+			return false;
+		if (T_[t].piece != pieceA)
+		{
+			if (pieceB >= 0 && T_[t].piece != pieceB)
+				return false;
+			pieceB = T_[t].piece;
+		}
+	}
+	if (pieceB < 0)
+		return false;
+	// the ring round v, counter-clockwise, and the piece of the triangle (v, ring[k], ring[k + 1])
+	std::unordered_map<int, std::pair<int, int>> next;	// a -> (b, piece) for the triangle (v, a, b)
+	for (const int t : inc)
+	{
+		const auto& tv = T_[t].v;
+		const int k = tv[0] == v ? 0 : tv[1] == v ? 1 : 2;
+		if (!next.emplace(tv[(k + 1) % 3], std::make_pair(tv[(k + 2) % 3], T_[t].piece)).second)
+			return false;
+	}
+	std::vector<int> ring, side;
+	int cur = next.begin()->first;
+	for (size_t guard = 0; guard < next.size(); ++guard)
+	{
+		const auto it = next.find(cur);
+		if (it == next.end())
+			return false;	// open: v is on the ground's border
+		ring.push_back(cur);
+		side.push_back(it->second.second);
+		cur = it->second.first;
+	}
+	if (cur != ring.front())
+		return false;
+	// the two ring vertices where the piece changes: the line through v
+	std::vector<size_t> turns;
+	for (size_t k = 0; k < ring.size(); ++k)
+		if (side[k] != side[(k + ring.size() - 1) % ring.size()])
+			turns.push_back(k);
+	if (turns.size() != 2)
+		return false;
+	const int a = ring[turns[0]], b = ring[turns[1]];
+	const P3& A = P_[a], & B = P_[b], & V = P_[v];
+	const double dx = B[0] - A[0], dz = B[2] - A[2], len2 = dx * dx + dz * dz;
+	if (len2 < 1e-6)
+		return false;
+	const double t = ((V[0] - A[0]) * dx + (V[2] - A[2]) * dz) / len2;
+	if (t <= 0 || t >= 1 || std::fabs(cross2(A, B, V)) / std::sqrt(len2) > 1e-4)
+		return false;
+	if (std::fabs(V[1] - (A[1] + t * (B[1] - A[1]))) > prm_.contourFlatten)
+		return false;
+	// each side: the ring from one turn to the other, closed over the chord
+	std::vector<std::array<int, 3>> tris[2];
+	int pieces[2];
+	for (int s = 0; s < 2; ++s)
+	{
+		std::vector<int> poly;
+		for (size_t k = turns[s];; k = (k + 1) % ring.size())
+		{
+			poly.push_back(ring[k]);
+			if (k == turns[1 - s])
+				break;
+		}
+		pieces[s] = side[turns[s]];
+		if (poly.size() < 3 || !earClip(poly, tris[s]))
+			return false;
+		for (const auto& tr : tris[s])
+			if (!walkable(P_[tr[0]], P_[tr[1]], P_[tr[2]]))
+				return false;
+	}
+	std::vector<int> pts = { v };
+	for (const int t : inc)
+	{
+		T_[t].alive = false;
+		pts.insert(pts.end(), T_[t].pts.begin(), T_[t].pts.end());
+		T_[t].pts.clear();
+		T_[t].pts.shrink_to_fit();
+	}
+	vt_[v].clear();
+	for (int s = 0; s < 2; ++s)
+		for (const auto& tr : tris[s])
+		{
+			std::vector<int> share;
+			for (auto it = pts.begin(); it != pts.end();)
+			{
+				double y;
+				if (heightAt(P_[tr[0]], P_[tr[1]], P_[tr[2]], P_[*it], y))
+				{
+					share.push_back(*it);
+					it = pts.erase(it);
+				} else {
+					++it;
+				}
+			}
+			addTri(tr, std::move(share), -1, pieces[s]);
+		}
+	removed_[v] = 1;
+	return true;
+}
+
+// The border rules on the contour ground (kenshi-ffmi.144): the generator's simplifier, held to one contour piece and to contourFlatten in height. The
+// contour's own outline is straight already; what it takes is the cut's: every building and rock outline kept each point the cut's lines left on it,
+// chains hundredths apart beside a wall and at its corners, each the middle of a fan (the Hub ground stayed at 2.4 times the grid ground's polygons).
+void Gen::simplifyContour(Stats& st)
+{
+	flatTol_ = prm_.contourFlatten;
+	// the window's rim is the neighbouring window's too: a point on it goes only when it is straight there (the grid ground's rimFree_ rule)
+	const double x1 = g_.x0 + (g_.nx - 1) * g_.step, z1 = g_.z0 + (g_.nz - 1) * g_.step;
+	rimFree_.resize(P_.size(), 0);
+	for (size_t v = 0; v < P_.size(); ++v)
+		if (std::min({ std::fabs(P_[v][0] - g_.x0), std::fabs(P_[v][0] - x1), std::fabs(P_[v][2] - g_.z0), std::fabs(P_[v][2] - z1) }) < 1e-6)
+			rimFree_[v] = 1;
+	simplify(st);
+	flatTol_ = -1;
+	lawson(st, prm_.contourFlatten);
+}
+
+// Lawson's flips over the ground's inner edges (in-circle test, xz) until none is left. `heightTol` >= 0 (the contour ground): an edge flips only
+// between two triangles of one contour piece, and only when the new diagonal's middle lies within heightTol of the old surface there.
+void Gen::lawson(Stats& st, double heightTol)
+{
 	const auto key = [](int a, int b) { return ((uint64_t)(uint32_t)a << 32) | (uint32_t)b; };
 	std::unordered_map<uint64_t, int> owner;	// directed edge -> its alive triangle
 	for (size_t t = 0; t < T_.size(); ++t)
@@ -2151,6 +2544,19 @@ void Gen::retriangulate(Stats& st)
 		const double det = (ax * ax + az * az) * (bx * cz - bz * cx) - (bx * bx + bz * bz) * (ax * cz - az * cx) + (cx * cx + cz * cz) * (ax * bz - az * bx);
 		if (det <= 1e-9 * (std::fabs(ax) + std::fabs(az) + std::fabs(bx) + std::fabs(bz) + 1))
 			continue;
+		if (heightTol >= 0)
+		{
+			if (T_[t1].piece != T_[t2].piece)
+				continue;
+			// the new diagonal's middle on the old surface: the crossing of c-d with a-b, at the old edge's height there
+			const double s = cross2(C, D, A) / (cross2(C, D, A) - cross2(C, D, B));	// share along a -> b where c-d crosses it
+			const double atOld = A[1] + s * (B[1] - A[1]);
+			const double tCd = cross2(A, B, C) / (cross2(A, B, C) - cross2(A, B, D));	// share along c -> d
+			const double atNew = C[1] + tCd * (D[1] - C[1]);
+			if (std::fabs(atOld - atNew) > heightTol || !walkable(C, D, B) || !walkable(D, C, A))
+				continue;
+		}
+		const int piece = T_[t1].piece;
 		for (const int t : { t1, t2 })
 		{
 			T_[t].alive = false;
@@ -2160,7 +2566,7 @@ void Gen::retriangulate(Stats& st)
 		const std::array<std::array<int, 3>, 2> made = { { { c, d, b }, { d, c, a } } };	// (c, d, b) and (d, c, a): both counter-clockwise
 		for (const auto& m : made)
 		{
-			addTri(m, {}, -1);
+			addTri(m, {}, -1, piece);
 			const int t = (int)T_.size() - 1;
 			for (int k = 0; k < 3; ++k)
 				owner[key(m[k], m[(k + 1) % 3])] = t;
@@ -2422,6 +2828,23 @@ Gen::TerrTri Gen::terrTri(const std::array<P3, 3>& v)
 // (slopeRefine). Returns how many.
 int Gen::terrTris(int i, int j, TerrTri out[8]) const
 {
+	if (contour())
+	{
+		// the contour ground's terrain: the cell's 4 half-step cells of Grid::fine, each split on its b - c diagonal (fineSplit, the contour mask's own)
+		const double hs = g_.step / 2;
+		const int oi = (int)std::lround((g_.x0 - g_.fineX0) / hs) + 2 * i, oj = (int)std::lround((g_.z0 - g_.fineZ0) / hs) + 2 * j;
+		const auto pt = [&](int fi, int fj) { return P3{ g_.fineX0 + fi * hs, g_.fine[(size_t)fj * g_.fineNx + fi], g_.fineZ0 + fj * hs }; };
+		int n = 0;
+		for (int dj = 0; dj < 2; ++dj)
+			for (int di = 0; di < 2; ++di)
+			{
+				const int fi = oi + di, fj = oj + dj;
+				const std::array<std::array<P3, 3>, 2> tri = fineSplit(pt(fi, fj), pt(fi + 1, fj), pt(fi, fj + 1), pt(fi + 1, fj + 1));
+				out[n++] = terrTri(tri[0]);
+				out[n++] = terrTri(tri[1]);
+			}
+		return n;
+	}
 	if (!refinedCells_.empty())
 	{
 		const auto cell = refinedCells_.find(j * (g_.nx - 1) + i);
@@ -2444,6 +2867,16 @@ int Gen::terrTris(int i, int j, TerrTri out[8]) const
 // The terrain's own height at q (xz): the grid cell's triangle under it.
 double Gen::terrainAt(const P2& q) const
 {
+	if (contour())
+	{
+		// Grid::fine's triangle under q (fineSplit: the cell split on b - c, kworld::Heightmap::groundHeight's)
+		const double hs = g_.step / 2, fx = (q[0] - g_.fineX0) / hs, fz = (q[1] - g_.fineZ0) / hs;
+		const int fi = std::clamp((int)std::floor(fx), 0, g_.fineNx - 2), fj = std::clamp((int)std::floor(fz), 0, g_.fineNz - 2);
+		const double u = std::clamp(fx - fi, 0.0, 1.0), w = std::clamp(fz - fj, 0.0, 1.0);
+		const auto at = [&](int di, int dj) { return g_.fine[(size_t)(fj + dj) * g_.fineNx + fi + di]; };
+		const double a = at(0, 0), b = at(1, 0), c = at(0, 1), d = at(1, 1);
+		return u + w <= 1 ? a + u * (b - a) + w * (c - a) : d + (1 - u) * (c - d) + (1 - w) * (b - d);	// (a, b, c) below the diagonal, (b, d, c) above
+	}
 	const int i = std::clamp((int)std::floor((q[0] - g_.x0) / g_.step), 0, g_.nx - 2), j = std::clamp((int)std::floor((q[1] - g_.z0) / g_.step), 0, g_.nz - 2);
 	TerrTri tt[8];
 	const int count = terrTris(i, j, tt);
@@ -3047,6 +3480,15 @@ void Gen::topPieces(const Params& prm, Stats& st)
 			for (int j = j0; j <= j1 + 1; ++j)
 				for (int i = i0; i <= i1 + 1; ++i)
 					under = std::max(under, g_.at(std::min(i, g_.nx - 1), std::min(j, g_.nz - 1)));
+			// the contour ground's terrain has samples between the corners
+			if (contour())
+			{
+				const double hs = g_.step / 2;
+				const int oi = (int)std::lround((g_.x0 - g_.fineX0) / hs), oj = (int)std::lround((g_.z0 - g_.fineZ0) / hs);
+				for (int fj = oj + 2 * j0; fj <= std::min(oj + 2 * (j1 + 1), g_.fineNz - 1); ++fj)
+					for (int fi = oi + 2 * i0; fi <= std::min(oi + 2 * (i1 + 1), g_.fineNx - 1); ++fi)
+						under = std::max(under, g_.fine[(size_t)fj * g_.fineNx + fi]);
+			}
 			// a cell the slope rule cut finer has samples between the corners
 			for (int j = j0; j <= j1 && !refinedCells_.empty(); ++j)
 				for (int i = i0; i <= i1; ++i)
@@ -4070,11 +4512,14 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 	std::vector<uint8_t> dead;
 	std::unordered_map<uint64_t, int> owner;
 	const auto key = [](int a, int b) { return ((uint64_t)(uint32_t)a << 32) | (uint32_t)b; };
+	std::vector<int> polyPiece;	// Params::contour: the ground merges within one contour polygon only, with no planarity test
+	const bool onTerrain = contour();
 	for (const Tri& t : T_)
 	{
 		if (!t.alive)
 			continue;
 		poly.push_back({ t.v[0], t.v[1], t.v[2] });
+		polyPiece.push_back(t.piece);
 		dead.push_back(0);
 		for (int k = 0; k < 3; ++k)
 			owner[key(t.v[k], t.v[(k + 1) % 3])] = (int)poly.size() - 1;
@@ -4088,6 +4533,7 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 		for (size_t k = 0; k < tp.size(); ++k)
 			owner[key(tp[k], tp[(k + 1) % tp.size()])] = (int)poly.size();
 		poly.push_back(tp);
+		polyPiece.push_back(-1);
 		dead.push_back(0);
 		isTop.push_back(1);
 		polyLabel.push_back(topLabel_[i]);
@@ -4139,10 +4585,15 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 			if (fp == fq || dead[fp] || dead[fq] || isTop[fp] != isTop[fq])	// a top that meets the ground shares the edge and stays a top
 				continue;
 			const std::vector<int>& p = poly[fp], & q = poly[fq];
-			const P3 np = polyNormal(p), nq = polyNormal(q);
-			const bool aligned = np[0] * nq[0] + np[1] * nq[1] + np[2] * nq[2] >= prm_.planarCos;
-			if (!aligned)
-				continue;
+			if (onTerrain && !isTop[fp])
+			{
+				if (polyPiece[fp] != polyPiece[fq])
+					continue;
+			} else {
+				const P3 np = polyNormal(p), nq = polyNormal(q);
+				if (np[0] * nq[0] + np[1] * nq[1] + np[2] * nq[2] < prm_.planarCos)
+					continue;
+			}
 			// p holds a -> b, q holds b -> a: p from b round to a, then q's vertices after a up to before b
 			const size_t pb = std::find(p.begin(), p.end(), b) - p.begin(), qa = std::find(q.begin(), q.end(), a) - q.begin();
 			std::vector<int> m;
@@ -4177,6 +4628,39 @@ native::Mesh Gen::finish(const std::vector<std::array<double, 2>>& seeds, Stats&
 	{
 		conform(poly, dead, owner, st);
 		linkTops(poly, dead, isTop, owner, links, touching, st);
+	}
+	// The unlinked drop (Params::contour, user 2026-12-13: a polygon that shares fewer than 2 points with another goes): a ground face with no shared
+	// edge, no rim edge, no link and no touching top is no walkable place a character reaches. Dropping one can leave its neighbour alone: repeat.
+	if (onTerrain)
+	{
+		std::vector<uint8_t> held(poly.size(), 0);
+		for (const Link& l : links)
+			held[l.fa] = held[l.fb] = 1;
+		for (const auto& [fa, fb] : touching)
+			held[fa] = held[fb] = 1;
+		for (bool again = true; again;)
+		{
+			again = false;
+			for (size_t f = 0; f < poly.size(); ++f)
+			{
+				if (dead[f] || isTop[f] || held[f])
+					continue;
+				const std::vector<int>& p = poly[f];
+				bool joined = false;
+				for (size_t k = 0; k < p.size() && !joined; ++k)
+				{
+					const int a = p[k], b = p[(k + 1) % p.size()];
+					joined = (rim_[a] & rim_[b]) != 0 || owner.count(key(b, a)) != 0;
+				}
+				if (joined)
+					continue;
+				dead[f] = 1;
+				for (size_t k = 0; k < p.size(); ++k)
+					owner.erase(key(p[k], p[(k + 1) % p.size()]));
+				++st.contourUnlinked;
+				again = true;
+			}
+		}
 	}
 	const auto t1 = std::chrono::steady_clock::now();
 
@@ -4578,7 +5062,12 @@ native::Mesh generate(const Grid& grid, const std::vector<std::array<double, 2>>
 	// vertices by construction; the trim; then the simplifier once, on the joined mesh, with the seam's vertices fixed. A runtime rebake of a zone
 	// runs the same code.
 	const auto t0 = std::chrono::steady_clock::now();
-	gen.build(st);
+	// Params::contour: the contour polygons for the grid triangles, and no simplifier on the ground (user 2026-12-14: "no ground simplify")
+	const bool onTerrain = gen.contour();
+	if (onTerrain)
+		gen.buildContour(st);
+	else
+		gen.build(st);
 	if (params.onStage)
 	{
 		params.onStage("grid", gen.gridAll_);
@@ -4597,12 +5086,17 @@ native::Mesh generate(const Grid& grid, const std::vector<std::array<double, 2>>
 	const auto t5 = std::chrono::steady_clock::now();
 	gen.tops(params, st);
 	gen.fixSeams(cutters);
+	if (onTerrain && params.contourFlatten > 0)
+		gen.delaunayGround(st);
 	gen.snapshot("tops");
 	const auto t6 = std::chrono::steady_clock::now();
-	gen.simplify(st);
+	if (!onTerrain)
+		gen.simplify(st);
+	else if (params.contourFlatten > 0)
+		gen.simplifyContour(st);
 	gen.simplifyTops(st);
 	gen.snapshot("simplify");
-	if (params.trimAfterSimplify)
+	if (params.trimAfterSimplify && !onTerrain)
 	{
 		const std::size_t tips = st.trimmedTips;
 		const double area = st.trimmedArea;
@@ -4920,7 +5414,7 @@ CullStats cullUnseeded(native::Mesh& world, std::vector<std::uint8_t>& seeded, c
 	return stats;
 }
 
-WeldStats weldMesh(native::Mesh& m, double grid, double climb)
+WeldStats weldMesh(native::Mesh& m, double grid, double climb, double step)
 {
 	WeldStats stats;
 	const std::size_t nv = m.vertices.size();
@@ -5164,6 +5658,13 @@ WeldStats weldMesh(native::Mesh& m, double grid, double climb)
 			const auto& q = out.vertices[b];
 			return std::hypot(p[0] - q[0], p[2] - q[2]) <= grid && std::fabs(p[1] - q[1]) <= climb;
 		};
+		// a ground edge and a top edge: their ends may differ by `step` in height (the ground at its own height beside a top at the top's)
+		const auto meets = [&](std::uint32_t a, std::uint32_t b, bool across)
+		{
+			const auto& p = out.vertices[a];
+			const auto& q = out.vertices[b];
+			return std::hypot(p[0] - q[0], p[2] - q[2]) <= grid && std::fabs(p[1] - q[1]) <= (across ? std::max(climb, step) : climb);
+		};
 		for (std::size_t k = 0; k < out.edges.size(); ++k)
 		{
 			native::Edge& e = out.edges[k];
@@ -5181,7 +5682,10 @@ WeldStats weldMesh(native::Mesh& m, double grid, double climb)
 					for (const std::int32_t j : it->second)
 					{
 						const native::Edge& o = out.edges[(std::size_t)j];
-						if ((std::size_t)j == k || o.oppositeEdge >= 0 || faceOfNew[(std::size_t)j] == faceOfNew[k] || !close(e.a, o.b) || !close(e.b, o.a))
+						if ((std::size_t)j == k || o.oppositeEdge >= 0 || faceOfNew[(std::size_t)j] == faceOfNew[k])
+							continue;
+						const bool across = out.faces[(std::size_t)faceOfNew[(std::size_t)j]].top != out.faces[(std::size_t)faceOfNew[k]].top;
+						if (!meets(e.a, o.b, across) || !meets(e.b, o.a, across))
 							continue;
 						const double d = std::hypot(out.vertices[e.a][0] - out.vertices[o.b][0], out.vertices[e.a][2] - out.vertices[o.b][2])
 							+ std::hypot(out.vertices[e.b][0] - out.vertices[o.a][0], out.vertices[e.b][2] - out.vertices[o.a][2]);
@@ -5733,6 +6237,7 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 			return std::array<std::int64_t, 4>{ q[swap ? b : a].x, q[swap ? b : a].z, q[swap ? a : b].x, q[swap ? a : b].z };
 		};
 		std::map<std::array<std::int64_t, 4>, std::vector<std::pair<std::int64_t, std::int64_t>>> inWay;
+		std::map<std::array<std::int64_t, 4>, std::set<std::pair<std::int64_t, std::int64_t>>> nearWay, hitWay;	// of those: only near the run, on it
 		std::size_t nearOnly = 0;
 		for (const Ring& r : rings)
 			for (std::size_t k = 0; k < r.c.size(); ++k)
@@ -5777,10 +6282,44 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 					if (list == nullptr)
 						list = &inWay[runOf(a, b)];
 					list->push_back({ q[v].x, q[v].z });
+					(hit ? hitWay : nearWay)[runOf(a, b)].insert({ q[v].x, q[v].z });
 					nearOnly += !hit;
 				});
 			}
 		stats.nearEdges += nearOnly;
+		// Corners only near a run (no cell of theirs on it) lead it to one side of its line, the side of the nearest (kenshi-ffmi.144). Led through two
+		// on opposite sides, the run zigzags: at 18,35 (-62532, 14652) the edges off a tile corner on the diagonal ran through the corners 3 steps up each
+		// tile line, (3,0) then (0,3), and the two faces either side each kept the little triangle behind the zigzag (the sliver between them, wound the
+		// other way there, went): two faces over each other. Decided by the run (its rounded ends), so every face that holds it decides alike.
+		for (const auto& [run, near] : nearWay)
+		{
+			const std::int64_t dx = run[2] - run[0], dz = run[3] - run[1];
+			const auto crossOf = [&](const std::pair<std::int64_t, std::int64_t>& p) { return dx * (p.second - run[1]) - dz * (p.first - run[0]); };
+			const std::set<std::pair<std::int64_t, std::int64_t>>* hits = nullptr;
+			if (const auto it = hitWay.find(run); it != hitWay.end())
+				hits = &it->second;
+			const std::pair<std::int64_t, std::int64_t>* keep = nullptr;
+			bool left = false, right = false;
+			for (const auto& p : near)
+			{
+				if (hits != nullptr && hits->count(p))
+					continue;
+				const std::int64_t cross = crossOf(p);
+				left = left || cross > 0;
+				right = right || cross < 0;
+				if (cross != 0 && (keep == nullptr || std::llabs(cross) < std::llabs(crossOf(*keep))))
+					keep = &p;	// (the set is in lattice order: of two as near, the lower)
+			}
+			if (!left || !right)
+				continue;
+			const bool keepLeft = crossOf(*keep) > 0;
+			std::erase_if(inWay[run], [&](const std::pair<std::int64_t, std::int64_t>& p)
+			{
+				const std::int64_t cross = crossOf(p);
+				return near.count(p) && (hits == nullptr || !hits->count(p)) && cross != 0 && (cross > 0) != keepLeft;
+			});
+			++stats.nearOneSide;
+		}
 		// the corner on lattice point `at` at height y: one that is there (within `meet`), or a new one, counted
 		const auto cornerAt = [&](const Q& at, double y, std::size_t& made)
 		{
@@ -5996,7 +6535,20 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 				}
 				if (found.empty())
 					continue;
-				std::sort(found.begin(), found.end());
+				// Corners at one distance along the edge (one each side of it: 18,35 at -62532, 14652, two corners 3 lattice steps up the two tile
+				// lines from the tile corner, the edge on the diagonal) go in lattice order along the run from its lower end, so the face that holds
+				// the edge the other way takes them in the other order and the two stay opposites. By the vertex id instead, both took them in one
+				// order and the edges crossed: two faces over each other (0.016 u2, kenshi-ffmi.144).
+				const bool forward = std::pair{ q[a].x, q[a].z } < std::pair{ q[b].x, q[b].z };
+				std::sort(found.begin(), found.end(), [&](const auto& l, const auto& r)
+				{
+					if (l.first != r.first)
+						return l.first < r.first;
+					const auto kl = std::pair{ q[l.second].x, q[l.second].z }, kr = std::pair{ q[r.second].x, q[r.second].z };
+					if (kl != kr)
+						return forward ? kl < kr : kr < kl;
+					return l.second < r.second;
+				});
 				std::int64_t lastX = q[a].x, lastZ = q[a].z;
 				for (const auto& [t, v0] : found)
 				{
@@ -6410,6 +6962,21 @@ LatticeStats latticeMesh(native::Mesh& m, double cell, double meet, double layer
 				repair(i, second->second);
 		}
 	}
+	// A pair whose two parts lie in two tiles (neither along a tile line) is no link Detour can hold (kenshi-ffmi.144): a step across a riser gap that
+	// runs beside a tile line, its top's edge on one side and the ground's on the other (52,52 at 96471, 92927: 1.3 u apart over the line z 92928, a
+	// 0.75 u part), is never cut by the line, so it kept its declared opposite. It is a wall of its own tile; counted.
+	for (std::size_t i = 0; i < out.edges.size(); ++i)
+	{
+		native::Edge& e = out.edges[i];
+		if (tiles.size <= 0 || e.oppositeEdge < 0 || (std::size_t)e.oppositeEdge < i)
+			continue;
+		native::Edge& o = out.edges[(std::size_t)e.oppositeEdge];
+		if (onOneTileLine(m.vertices[e.a], m.vertices[e.b]) || onOneTileLine(m.vertices[o.a], m.vertices[o.b]) || tileOfPart((std::int32_t)i) == tileOfPart(e.oppositeEdge))
+			continue;
+		o.oppositeEdge = o.oppositeFace = -1;
+		e.oppositeEdge = e.oppositeFace = -1;
+		++stats.acrossTile;
+	}
 	m = std::move(out);
 	for (const native::Face& f : m.faces)
 		stats.areaOut += std::fabs(faceArea(f));
@@ -6673,7 +7240,7 @@ Cutter interiorFloorCutter(const native::Mesh& interior, const std::string& labe
 // The sea: the exe's one water plane at y = 100 (docs/reference/WATER.md), and the original's ground over a basin is that plane: the shipped meshes are one flat
 // y = 100.0 over every lake and sea (zone 21,41: 6.0 M u2 of 16.7 M, terrain 93-96 under it), and its ground height for a placement and for a nav seed is
 // max(100, terrain) (kinspect findings/rwh275_placement_ground_height.md, navseed_static.md). The grid is clamped to it (kenshi-k16.7.313; GROUND_NAVGEN.md TQ1).
-constexpr double kSeaLevel = 100.0;
+using kworld::kSeaLevel;
 
 Grid makeGrid(const kworld::Heightmap& terrain, double x0, double z0, double x1, double z1, int stride)
 {
@@ -6700,6 +7267,18 @@ Grid makeGrid(const kworld::Heightmap& terrain, double x0, double z0, double x1,
 		for (int j = 0; j < 2 * g.nz - 1; ++j)
 			for (int i = 0; i < 2 * g.nx - 1; ++i)
 				g.half[static_cast<std::size_t>(j) * (2 * g.nx - 1) + i] = std::max(kSeaLevel, static_cast<double>(terrain.sampleHeight(c0 * k + i * (k / 2), r0 * k + j * (k / 2))));
+		// the contour ground's samples: the half samples and one more round them (kenshi-ffmi.144)
+		const int h = k / 2;
+		const int fi0 = std::max(0, c0 * k - h), fj0 = std::max(0, r0 * k - h);
+		const int fi1 = std::min((terrain.sampleCountX() - 1) / h * h, (c0 + g.nx - 1) * k + h), fj1 = std::min((terrain.sampleCountZ() - 1) / h * h, (r0 + g.nz - 1) * k + h);
+		g.fineNx = (fi1 - fi0) / h + 1;
+		g.fineNz = (fj1 - fj0) / h + 1;
+		g.fineX0 = kworld::kWorldMin + fi0 * kworld::kHeightmapSpacing;
+		g.fineZ0 = kworld::kWorldMin + fj0 * kworld::kHeightmapSpacing;
+		g.fine.resize(static_cast<std::size_t>(g.fineNx) * g.fineNz);
+		for (int j = 0; j < g.fineNz; ++j)
+			for (int i = 0; i < g.fineNx; ++i)
+				g.fine[static_cast<std::size_t>(j) * g.fineNx + i] = std::max(kSeaLevel, static_cast<double>(terrain.sampleHeight(fi0 + i * h, fj0 + j * h)));
 	}
 	return g;
 }
@@ -6791,23 +7370,36 @@ std::vector<Cutter> cuttersOfArea(const kworld::AreaGeometry& area, const kworld
 		// and the ground stays where the floor is under it.
 		if (b.mask && !b.mask->empty() && !b.nav.wallGate)
 		{
-			// the mask is no cutter: the original's carver drops the ground whose piece centre lies in the mask's hull (rwh381)
+			// the mask is no cutter: the original's carver takes the ground inside each mask shape's own hull (rwh381, rwh406)
 			Cutter c;
 			c.label = b.id;
 			c.min = { 1e300, 1e300, 1e300 };
 			c.max = { -1e300, -1e300, -1e300 };
+			std::vector<solid::Solid> solids;
 			for (const kworld::WorldShape& s : *b.mask)
 			{
 				++n.maskShapes;
+				solid::Solid one;
+				for (const std::array<float, 4>& pl : kworld::interiorMaskHull({ s }))
+				{
+					const double len = std::sqrt((double)pl[0] * pl[0] + (double)pl[1] * pl[1] + (double)pl[2] * pl[2]);
+					if (len > 0)
+						one.planes.push_back({ { pl[0] / len, pl[1] / len, pl[2] / len }, pl[3] / len });
+				}
+				if (one.planes.empty())
+					continue;
 				for (int k = 0; k < 3; ++k)
 				{
+					one.min[k] = s.min[k];
+					one.max[k] = s.max[k];
 					c.min[k] = std::min(c.min[k], (double)s.min[k]);
 					c.max[k] = std::max(c.max[k], (double)s.max[k]);
 				}
+				solids.push_back(std::move(one));
 			}
-			if (auto planes = kworld::interiorMaskHull(*b.mask); !planes.empty())
+			if (!solids.empty())
 			{
-				c.carve = std::make_shared<const std::vector<std::array<float, 4>>>(std::move(planes));
+				c.carve = std::make_shared<const std::vector<solid::Solid>>(std::move(solids));
 				c.maskParts = std::make_shared<const kworld::InteriorMaskVolumes>(kworld::interiorMaskVolumes(*b.mask, b.maskMesh.get()));
 				cutters.push_back(std::move(c));
 			}

@@ -36,6 +36,26 @@ namespace knav {
 class NavImage;
 using Point = std::array<float, 3>;
 
+// The world's height on outdoor ground (docs/ARCHITECTURE.md "Positions" rule 10, kenshi-ffmi.144): what a ground polygon of a mesh whose
+// ground stands at W (NavConfig::groundAtW) reports instead of its own y. knav owns the interface; TerrainHeights is the world's
+// (kworld::Heightmap::groundHeight), a test passes a made one.
+class GroundHeights
+{
+public:
+	virtual ~GroundHeights() = default;
+	virtual double groundHeight(double x, double z) const = 0;
+};
+
+class TerrainHeights final : public GroundHeights
+{
+public:
+	explicit TerrainHeights(const kworld::Heightmap& terrain) noexcept : terrain_(terrain) {}
+	double groundHeight(double x, double z) const override;
+
+private:
+	const kworld::Heightmap& terrain_;
+};
+
 // Clearance component labels (NavQuery::refusedByComponents) are built whole on the first query by default, which is deterministic: the
 // world hash does not depend on when a build finished. A live server calls this to build them in slices instead (kenshi-k16.6.699): no tick
 // stalls 0.2-0.8 s per streamed region, and a query answers "no refusal" while a build is pending. Only the sim tick advances a build (NavQuery::advanceComponents), never a query, so routes depend on the tick count and not on query history (k16.24.5).
@@ -98,6 +118,11 @@ struct NavConfig
 	// coordinates always count from the origin, so regions of one world grid
 	// share coordinates and stitch together when loaded side by side.
 	TileRect window;
+
+	// The ground polygons stand at the terrain's height, W (NavMesh::setGround; set by the world bake, kenshi-ffmi.144): a query needs a
+	// height source. groundMap: the heightmap the ground was baked on, which every NavMesh constructor (load, fromTiles, fromImage) opens when it exists. A hand mesh: false.
+	bool groundAtW = false;
+	std::string groundMap;
 
 	bool operator==(const NavConfig&) const = default;
 };
@@ -169,6 +194,10 @@ struct TileCoord
 };
 
 struct PolyLoc;
+
+// How far the terrain W under a point may lie outside its ground polygon's vertex y range (NavMesh::setGround): Detour finds candidate
+// polygons by that range, so a world point looks for ground in a box this much taller. Held by test knav_ground_drift (NAV_V2 W13).
+inline constexpr double kGroundDrift = 64.0;
 
 class NavMesh
 {
@@ -338,10 +367,29 @@ public:
 	// them (or, with keepWindowEdge, to the window's outer border) gets flags 0. The zone bake's last step (kenshi-k16.7.293).
 	std::size_t pruneFrom(const std::function<bool(int, int, int)>& root, bool keepWindowEdge);
 
+	// The world's height (docs/ARCHITECTURE.md "Positions", kenshi-ffmi.144): the navmesh is navigation only. An outdoor ground polygon
+	// (groundPoly) stands a character at the terrain's height, Heightmap::groundHeight, not at the polygon's own y (flat over a tile, tens of
+	// units off on a slope); every other polygon (a floor, a deck, a stair, a top) at its own. Every point a NavQuery or Walker takes or gives
+	// is in world y: it locates a point by the polygons' world heights and reports world heights. Null (a hand-made mesh, a test): the
+	// polygons' own y everywhere. The source must outlive the mesh; queries made before the call keep working and read it at once.
+	// A mesh whose config says groundAtW refuses every query (throws kworld::Error) until it has a source; NavMesh::load gives it the
+	// heightmap the config names when that file exists.
+	void setGround(const GroundHeights* source) noexcept { ground_ = source; }
+	void setGround(const kworld::Heightmap* terrain); // the world's terrain (TerrainHeights over it); null: none
+	const GroundHeights* ground() const noexcept { return ground_; }
+	// The source a query reads: ground(), or null on a mesh without groundAtW; throws on a groundAtW mesh with none.
+	const GroundHeights* groundForQuery() const;
+	// True for an outdoor ground polygon: a terrain-layer area (land, shallow, swim, edge) with no top, interior, storey, stair-top or door flag.
+	static bool groundFlags(std::uint16_t flags) noexcept;
+
 private:
+	const GroundHeights* ground_ = nullptr;
+	std::unique_ptr<TerrainHeights> terrainHeights_; // setGround(Heightmap*)'s source
+	std::shared_ptr<const kworld::Heightmap> loadedMap_; // config().groundMap, opened by openGroundMap (shared between meshes)
 	std::size_t cutUnreached(std::vector<dtPolyRef> roots, bool keepWindowEdge);
 	friend class NavQuery;
 	NavMesh() = default;
+	void openGroundMap(); // fromTiles / fromImage: opens config().groundMap when this host has it
 	void countPolys();
 	void indexDoors();
 	void settleIfBulk() const noexcept { if (bulkDirty_) const_cast<NavMesh*>(this)->settleBulk(); }
@@ -519,6 +567,8 @@ public:
 		PolyLoc& out, const TravelFilter& travel = {}) const;
 	// True when a walkable polygon exists within the half extents of `point`.
 	bool onMesh(const Point& point, const Point& halfExtents) const;
+	// True when `point` lies over polygon `ref` (xz, its edges included) and within `reach` of its surface in y.
+	bool onPolygon(std::uint64_t ref, const Point& point, float reach) const;
 	// The floor label of the polygon nearest `point` within the half extents, any area, doors and cut polygons included (docs/formats/NAVMESH_CACHE.md
 	// "Floor label"): floor 0..4, -1 outdoors; stairTop: a stair-top hotspot polygon. False: no polygon there. The client's floor view and the sim
 	// read the label from here (kenshi-ffmi.126).
@@ -549,6 +599,8 @@ public:
 	// Distance from `point` (on polygon `loc`) to the nearest wall, up to `limit`; walls are mesh edges with no
 	// neighbour, whatever the areas.
 	float wallDistance(const PolyLoc& loc, float limit) const;
+	// Moves `loc.point` inward on its polygon until `radius` from every wall; false when no such point is found (the polygon has no room).
+	bool insetForBody(PolyLoc& loc, float radius) const;
 	// wallDistance at a point: located within `halfExtents` first; -1 when the point is on no polygon.
 	float clearanceAt(const Point& point, const Point& halfExtents, float limit) const;
 

@@ -142,6 +142,25 @@ enum class CommandType : std::uint8_t
 	// Order 41 set_speed: x the game speed. It sets the decision cadences (Simulation::setGameSpeed, k16.6.633), which change the sim's state, so it is
 	// a logged command: applied from the order log, a replay or a second peer walks the same cadence at the same tick (k16.5.48).
 	SetGameSpeed = 37,
+	// Orders 100-103 (the crafting bench, SIMLINK CRAFTING 71) and order 63 addressed at a bench: see CraftOrder. subject the building, object the actor
+	// (63), value the order kind, heights = {uid, index, count, flag}, text = "<recipe>\n<grade>" (100) or the item (63). Not a replacing order.
+	// Checked again when it applies (checkCraftOrder); a failure drops it.
+	CraftOrder = 38,
+};
+
+// A crafting-bench order (SIMLINK orders 100 craft_queue, 101 craft_unqueue, 102 craft_move, 103 craft_repeat, and 63 transfer with the bench as the container).
+struct CraftOrder
+{
+	static constexpr std::uint16_t kLast = 0xFFFF;
+	std::uint16_t kind = 0; // 100..103, 63
+	std::uint64_t building = 0;
+	std::uint64_t actor = 0; // 63
+	std::uint32_t uid = 0; // 101, 102
+	std::uint16_t index = 0; // 102: kLast = last
+	std::uint16_t count = 0; // 100 copies, 63 units
+	std::uint8_t flag = 0; // 103 on, 63 take
+	std::string recipe{}; // 100; 63 the item
+	std::string grade{}; // 100
 };
 
 // A building placement (SIMLINK orders 90 build_check and 91 build_place). Rotation is W first.
@@ -277,6 +296,7 @@ struct Command
 	static Command shackleAction(state::Id subject, state::Id wearer, std::uint8_t action);
 	static Command buildPlace(const BuildOrder& order);
 	static Command buildPause(std::uint64_t building, bool paused);
+	static Command craftOrder(const CraftOrder& order);
 	static Command buildWork(state::Id character, std::uint64_t building);
 	static Command dialogueReply(state::Id character, state::Id speaker, std::uint32_t menuSeq, std::uint32_t option);
 	static Command endConversation(state::Id character, state::Id speaker, std::uint8_t reason);

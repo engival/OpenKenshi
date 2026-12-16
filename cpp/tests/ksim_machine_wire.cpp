@@ -312,7 +312,7 @@ int main()
 			const kdata::RefCategory* gun = gd->find(turret->recordSid)->findRefs("gun turret");
 			test::require(gun != nullptr && !gun->entries.empty(), "the turret BUILDING names its gun");
 			test::require(const_cast<CombatArena*>(sim.combat())->mountTurret(gunner, turret->key, turret->x, turret->y, turret->z, 0.0,
-				combatData->makeTurretGun(*gd, *gd->find(gun->entries.front().targetID))), "the gunner mounts the turret");
+				combatData->makeTurretGun(*gd, *gd->find(gun->entries.front().targetID)), 0), "the gunner mounts the turret (on its node 0)");
 		}
 
 		// ---- in the bounds ----
@@ -390,6 +390,75 @@ int main()
 			std::uint64_t buildingId = 0;
 			std::memcpy(&buildingId, tail->second.data() + 1, 8);
 			test::require(tail->second[0] == 1 && buildingId == 7777001 && tail->second[11] == 1, "the machine tail: space 1, the BUILDING id, slot 1 (the second node)");
+		}
+
+		// ---- kenshi-k16.6.949: slot = the node number for every body on a node (a one-node machine sends 0); 0xFF only for a body on no node (a cage put-in) ----
+		{
+			const std::vector<routines::BedNode> one{{5.0, 5.0, 0.0, 0.0, 1.0}};
+			test::require(routines::useSlot(routines::pickUseNode(one, 50.0, 50.0)) == 0, "a one-node machine sends slot 0, not 0xFF");
+			test::require(routines::useSlot(routines::pickUseNode({}, 0.0, 0.0)) == 0xFF, "a machine that lists no node sends 0xFF");
+			routines::SiteEntry bed;
+			bed.nodes = one;
+			test::require(routines::bedNodeSlot(bed, 9.0, 9.0) == 0, "a one-node bed sends slot 0");
+			// the wire: every body on a node of a machine carries a slot below 0xFF; 0xFF is the cage put-in alone
+			std::size_t checked = 0;
+			for (const CombatArena::Member& m : sim.combat()->members())
+			{
+				const auto tail = link.seen.machineTails.find(m.id);
+				if (tail == link.seen.machineTails.end())
+					continue;
+				++checked;
+				test::require(tail->second[11] != 0xFF || m.fighter.cageBuilding != 0, "no body on a node sends slot 0xFF; only a cage put-in does");
+			}
+			test::require(checked >= 2, "the gunner and the sleeper were both checked");
+		}
+
+		// ---- kenshi-k16.6.957: a goal-43 holder on a camp chair with several nodes sends its node, not 0xFF ----
+		{
+			const routines::SiteEntry* seat = nullptr;
+			for (const BuildingSite& b : sim.world().buildingSites())
+			{
+				if (seat != nullptr || b.ruined || std::hypot(b.cx - kCampX, b.cz - kCampZ) > 1100.0)
+					continue;
+				sim.enqueue(Command::setPlayerAreas({{b.cx, b.cz}}));
+				sim.run(30);
+				for (std::uint16_t slot = 0; slot < 16 && seat == nullptr; ++slot)
+				{
+					const routines::SiteEntry* e = sim.routineSite({static_cast<std::uint8_t>(routines::SiteKind::Seat), b.key, slot});
+					if (e != nullptr && e->nodes.size() >= 2 && e->piece != 0xFFFF && !e->synthetic)
+						seat = e;
+				}
+			}
+			test::require(seat != nullptr, "a camp building has a table-less chair with two or more use nodes");
+			const kdata::Record* bandit = nullptr;
+			for (const kdata::Record* r : gd->byType(kworld::itemTypeByName("CHARACTER")))
+				if (r->name == "Dust Bandit")
+					bandit = r;
+			std::uint64_t rng = 7;
+			state::Fighter f = combatData->makeFighter(*gd, bandit->stringID, "", rng);
+			f.x = seat->nodes.back().x;
+			f.z = seat->nodes.back().z;
+			f.homeBuilding = seat->site.object;
+			const flecs::entity holder = sim.spawnFighter(std::move(f));
+			state::Routine* put = holder.get_mut<state::Routine>();
+			if (put == nullptr)
+			{
+				holder.add<state::Routine>();
+				put = holder.get_mut<state::Routine>();
+			}
+			*put = state::Routine{};
+			put->goal = routines::task::StayInHome;
+			put->since = sim.clockTick();
+			put->nextScore = ~std::uint64_t{0};
+			put->target = {static_cast<std::uint8_t>(routines::SiteKind::Seat), seat->site.object, seat->site.slot};
+			const std::uint64_t id = holder.get<state::Id>()->value;
+			sim.run(20);
+			focus(sim, kCampX, kCampZ);
+			link.send();
+			const auto tail = link.seen.machineTails.find(id);
+			test::require(tail != link.seen.machineTails.end(), "the goal-43 seat holder sends the machine tail");
+			test::require(tail->second[11] == routines::useSlot(routines::pickUseNode(seat->nodes, sim.combat()->find(id)->x, sim.combat()->find(id)->z)) && tail->second[11] != 0xFF,
+				"a goal-43 holder of a multi-node chair sends its node's number, not 0xFF");
 		}
 
 		// ---- the view leaves: event 11 for each id, the rows go with them ----

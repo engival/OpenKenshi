@@ -52,7 +52,7 @@ struct CageScene
 CageScene setUpCage(Rig& rig)
 {
 	CageScene scene;
-	scene.cage = findCageBuilding(rig);
+	scene.cage = findLayoutBuilding(rig, routines::SiteKind::Cage, true); // the nearest to the Hub: the rig streams only its mesh
 	test::require(scene.cage != nullptr, "no building with a cage layout exists");
 	makeTown(rig, 2, scene.cage->cx, scene.cage->cz); // my town: the circle the cage and the member stand in
 	// The taker within the executor's reach of the captive (a bare world has no navigator to walk it there); the leader clear of it.
@@ -145,7 +145,7 @@ void cagesTheDead()
 {
 	Rig rig({{routines::task::FinalKidnapperCageJob}, {routines::task::FindCageAndPutDeadGuyIn}}, 2); // the package carries the caging goals with 254, as the kidnapper template does for 112
 	test::require(dataHasRow(*rig.gd, routines::task::FindCageAndPutDeadGuyIn), "no AI_PACKAGE carries 281");
-	const BuildingSite* cage = findCageBuilding(rig);
+	const BuildingSite* cage = findLayoutBuilding(rig, routines::SiteKind::Cage, true); // the nearest to the Hub (see scene.cage)
 	test::require(cage != nullptr, "no building with a cage layout exists");
 	makeTown(rig, 2, cage->cx, cage->cz);
 	place(rig, cage->cx - 8.0, cage->cz);
@@ -194,7 +194,8 @@ void cagesTheDead()
 	// The put-in is 112's executor (ksim_slave_goals runs it to the cage on the Heft world); the bare rig's cage cannot be walked to, so
 	// the case is that the chain keeps the corpse (112's chain drops a dead body: "capture end ... the body died").
 	rig.tick(60);
-	test::require(rig.fighterOf(rig.member).carrying == victim, "281: the carrier let the corpse go");
+	// kept, or already caged: the nearest cage layout's cage is within a few ticks' walk of the lift
+	test::require(rig.fighterOf(rig.member).carrying == victim || rig.fighterOf(victim).cageBuilding == cage->key, "281: the carrier let the corpse go");
 	test::require(rig.goalOf(rig.member) == routines::task::FindCageAndPutDeadGuyIn, "281: the chain ended with the corpse in the arms [" + [&] { std::string a; for (const std::string& l : rig.log) a += l + " | "; return a + " goal " + std::to_string(rig.goalOf(rig.member)); }() + "]");
 	test::require(!rig.logged("capture end"), "281: the chain ended");
 	std::cout << "  281: a victim that died in the arms is carried on to the cage as a corpse\n";

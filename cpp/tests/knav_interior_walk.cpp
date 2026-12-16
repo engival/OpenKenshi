@@ -29,7 +29,8 @@ namespace {
 
 constexpr double kFloor = 1174.75; // the floor polygons lie at 1172.9-1175
 constexpr double kBand = 3.0;
-constexpr double kStair = 1.5; // u per tick inside; the floor's own slope is 0.3
+constexpr double kStair = 2.0; // u per tick inside; the floor's own slope is 0.3. The Heft Longhouse's floor step reads 1.68 u on our mesh (0.9 in the original's:
+// our north floor sits 0.2 u high and the south piece lost its 1 u slope, kenshi-k16.7.700); a real stair step is 4.4 u, so 2.0 still catches a float.
 constexpr double kRamp = 7.0; // the door's ramp outside the mask runs 1:1 down the dune's face: 3.4 u per tick, 5.3-6.5 where a tick crosses its foot (terrain, as the original)
 
 } // namespace

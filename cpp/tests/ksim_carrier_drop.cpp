@@ -68,7 +68,7 @@ void liftThenCage()
 {
 	Rig rig({{routines::task::FindCorpses, 0, 24, 0, 0}, {routines::task::FindCageAndPutDeadGuyIn, 0, 24, 0, 0}}, 0);
 	test::require(dataHasRow(*rig.gd, routines::task::FindCageAndPutDeadGuyIn), "no AI_PACKAGE carries 281");
-	const BuildingSite* cage = findCageBuilding(rig);
+	const BuildingSite* cage = findLayoutBuilding(rig, routines::SiteKind::Cage, true); // the nearest to the Hub: the rig streams only its mesh (the first in the data is now a Police house across the map)
 	test::require(cage != nullptr, "no building with a cage layout exists");
 	makeTown(rig, 2, cage->cx, cage->cz);
 	const std::uint64_t lifter = rig.member;
@@ -84,7 +84,8 @@ void liftThenCage()
 	test::require(rig.until(10.0, [&] { return rig.goalOf(lifter) == routines::task::FindCageAndPutDeadGuyIn; }),
 		"281: the lifted corpse was not handed to the cage goal");
 	rig.tick(40);
-	test::require(rig.fighterOf(lifter).carrying == corpse, "281: the carrier let the corpse go");
+	// kept, or already delivered: the nearest cage layout's cage is now within a few ticks' walk of the lift
+	test::require(rig.fighterOf(lifter).carrying == corpse || rig.fighterOf(corpse).cageBuilding == cage->key, "281: the carrier let the corpse go");
 	std::cout << "  138 -> 281: the lifted corpse is carried on to a cage\n";
 }
 

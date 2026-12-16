@@ -34,7 +34,9 @@ using namespace delta_scene;
 // placement after the walk moves, the delta store is untouched by it; 12574167448220524344 on ksim 9d63ba01 before, 18035350237351644041 on the earlier base).
 // Repinned for kenshi-k16.15.114 on recipe 154 (the shipped-tile mesh and its door/ring changes since the recipe 45 pin: the round trip's walk crosses different tiles, so the members'
 // placement moves; the delta store is untouched by it; 967332254289828886 before).
-constexpr std::uint64_t kPinned = 8239339869373159146ull; // the members' hash after the round trip
+// Repinned for kenshi-ed92w (kenshi-k16.7.668: the town population gives the Hub's buildings the assigned template's layout interior, so the scene's walk crosses
+// different interiors and the members' placement moves; the delta store is untouched by it; 8239339869373159146 before).
+constexpr std::uint64_t kPinned = 2915542315654550923ull; // the members' hash after the round trip
 
 void mix(std::uint64_t& hash, const std::string& text)
 {

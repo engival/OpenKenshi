@@ -395,8 +395,10 @@ int main()
 		// 171 (awake) and the carry-after-aid check (down); 1151889715, 1, 101, 103 fail too (the captive comes round before the cuff, then the 171 check); 706960716, 100, 4,
 		// 3, 6, 7, 102, 104, 105 pass both pins. 6 replaces 2 and 102 replaces 1151889715.
 		int pinned = 0;
-		for (const std::uint64_t seed : {std::uint64_t{706960716}, std::uint64_t{100}, std::uint64_t{4}, std::uint64_t{6},
-			std::uint64_t{102}})
+		// Contour ground (k16.7.709, KSIM_SEEDS survey 2026-12-16): pinning 706960716, 100, 3, 4, 6, 103 (k16.7.720: seed 2 dropped, its fight shifted when a gave-up medic's interact ends: the carry now precedes a later re-aid, 13.9 u). Seed 4 left the captive down 343 s with the aid never
+		// ending (a gave-up medic kept its treatment interact, k16.7.720: fixed, back in the set), 102 fails the lift-waits-for-medics reach, 7 never cuffs in time.
+		for (const std::uint64_t seed : {std::uint64_t{706960716}, std::uint64_t{100}, std::uint64_t{3}, std::uint64_t{4}, std::uint64_t{6},
+			std::uint64_t{103}})
 		{
 			const Seen straight = play(seed, -1.0);
 			if (straight.first.count("slaver step 166") == 0) // the fight did not end in a cuff (its outcome moves with the Ids too): nothing to pin on this seed

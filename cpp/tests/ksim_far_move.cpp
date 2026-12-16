@@ -333,6 +333,20 @@ int main(int argc, char** argv)
 			f->y = kGateY;
 			f->z = kGateZ;
 			sim.run(40);
+			// This section tests the save, not the road's wildlife: the wilderness squads whose den is near the walk are removed first (a roadside pack
+			// that KOs the walker ends the far order by design; the packs sit differently once earlier sections changed their growth, kenshi-k16.8.60).
+			{
+				std::vector<std::uint64_t> near;
+				ecsOf(sim).query_builder<const state::SquadInstance, const state::Id>().build().each([&](const state::SquadInstance& q, const state::Id& qid)
+				{
+					if (q.hasDen && segmentDistance(q.denX, q.denZ, kGateX, kGateZ, kGoalX, kGoalZ) < 4000.0)
+						near.push_back(qid.value);
+				});
+				for (const std::uint64_t qid : near)
+					sim.enqueue(Command::removeSquad(state::Id{qid}));
+				sim.run(1);
+				std::cout << "ksim_far_move: leg-end section: " << near.size() << " wilderness squads removed near the walk\n";
+			}
 			order(kGoalX, kGoalZ, 1088.0, 5);
 			walk(60.0); // into the first legs
 			test::require(sim.farOrder(id) != nullptr, "no far order held 60 s into the walk");
@@ -360,9 +374,11 @@ int main(int argc, char** argv)
 			f->y = kGateY;
 			f->z = kGateZ;
 			sim.run(40);
-			// The world's east edge, far past the coast: no mesh within 300 u of the goal, in a zone that is never loaded.
-			const double kSeaX = 140000.0;
-			const double kSeaZ = kGateZ;
+			// A hole in the contour ground's mesh (Heng, 8.8 k E of South Stone Camp, zone 47,20): no mesh within 400 u of the goal. The old goal (140000,
+			// zone 62,16) is sea clamped flat at y 100, mesh on both generators: the old grid's walker never crossed into it, the contour ground's walks
+			// there (kenshi-ffmi.144). A goal outside the world's zones is no far goal (MeshNavigator::farGoal).
+			const double kSeaX = 73344.0;
+			const double kSeaZ = -51456.0;
 			order(kSeaX, kSeaZ, 1000.0, 2);
 			sim.run(2);
 			test::require(fighterOf(sim, id)->walking(), "the order to unwalkable far ground did not set off: it was refused");

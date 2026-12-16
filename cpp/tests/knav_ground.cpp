@@ -2,11 +2,13 @@
 // face counts and wall times reported (not asserted) against the prototype's table (docs/reference/GROUND_NAVGEN.md). Never graded against the
 // shipped mesh (user 2026-11-24).
 
+#include "knav/contour.hpp"
 #include "knav/ground.hpp"
 #include "kworld/coords.hpp"
 #include "kworld/heightmap.hpp"
 #include "test_util.hpp"
 
+#include <iomanip>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -58,6 +60,17 @@ Run build(const std::string& dataDir, const kworld::Heightmap& terrain, double x
 // The ground under (x, z): the 36 u grid's own triangle (the diagonal along the smaller height step, as the generator splits its cells).
 double groundAt(const ground::Grid& g, double x, double z)
 {
+	if (ground::Params{}.contour && !g.fine.empty())
+	{
+		// the contour ground's terrain, W: the 18 u samples, each cell split on its b - c diagonal (ground.cpp terrainAt, kworld::Heightmap::groundHeight;
+		// the a - d split read here before 73c8452c5 put a seam surface up to ~5 u over the ground on a slope and counted its face as under a cutter)
+		const double hs = g.step / 2, fx = (x - g.fineX0) / hs, fz = (z - g.fineZ0) / hs;
+		const int i = std::clamp(static_cast<int>(std::floor(fx)), 0, g.fineNx - 2), j = std::clamp(static_cast<int>(std::floor(fz)), 0, g.fineNz - 2);
+		const double u = std::clamp(fx - i, 0.0, 1.0), w = std::clamp(fz - j, 0.0, 1.0);
+		const auto at = [&](int di, int dj) { return g.fine[static_cast<std::size_t>(j + dj) * g.fineNx + i + di]; };
+		const double a = at(0, 0), b = at(1, 0), c = at(0, 1), d = at(1, 1);
+		return u + w <= 1 ? a + u * (b - a) + w * (c - a) : d + (1 - u) * (c - d) + (1 - w) * (b - d);
+	}
 	const double fx = (x - g.x0) / g.step, fz = (z - g.z0) / g.step;
 	const int i = std::clamp(static_cast<int>(std::floor(fx)), 0, g.nx - 2), j = std::clamp(static_cast<int>(std::floor(fz)), 0, g.nz - 2);
 	const double u = std::clamp(fx - i, 0.0, 1.0), v = std::clamp(fz - j, 0.0, 1.0);
@@ -68,6 +81,46 @@ double groundAt(const ground::Grid& g, double x, double z)
 }
 
 // The solid spans of a cutter over (x, z): vertical hits on its triangles; an odd count is open at the bottom.
+// Whether a horizontal ray from (x, z) at some height in y0..y1, along axis (0 = x, 1 = z) towards dir, meets a triangle of the cutter: the generator's
+// side-ray rule for the odd-hit closure (kenshi-k16.7.498, kenshi-ffmi.49), written again from its text.
+bool sideRay(const ground::Cutter& c, double x, double z, double y0, double y1, int axis, int dir)
+{
+	const int perp = 1 - axis;
+	const double at = perp ? z : x, from = axis ? z : x;
+	for (std::size_t t = 0; t + 2 < c.tris.size(); t += 3)
+	{
+		// the triangle cut by the plane perp = at: a segment of points (along the axis, y)
+		std::vector<std::array<double, 2>> pts;
+		for (int e = 0; e < 3; ++e)
+		{
+			const P3 &a = c.tris[t + e], &b = c.tris[t + (e + 1) % 3];
+			const double da = (perp ? a[2] : a[0]) - at, db = (perp ? b[2] : b[0]) - at;
+			const double ca = axis ? a[2] : a[0], cb = axis ? b[2] : b[0];
+			if (std::fabs(da) <= 1e-9)
+				pts.push_back({ ca, a[1] });
+			else if (da * db < 0 && std::fabs(db) > 1e-9)
+				pts.push_back({ ca + da / (da - db) * (cb - ca), a[1] + da / (da - db) * (b[1] - a[1]) });
+		}
+		if (pts.empty())
+			continue;
+		std::sort(pts.begin(), pts.end());
+		std::array<double, 2> p = pts.front(), q = pts.back();
+		// clip the segment to the band, then look for a part on the ray's side
+		if (std::fabs(q[1] - p[1]) > 1e-12)
+		{
+			const double s0 = std::clamp((y0 - p[1]) / (q[1] - p[1]), 0.0, 1.0), s1 = std::clamp((y1 - p[1]) / (q[1] - p[1]), 0.0, 1.0);
+			const double sa = std::min(s0, s1), sb = std::max(s0, s1);
+			const double ya = p[1] + sa * (q[1] - p[1]), ca = p[0] + sa * (q[0] - p[0]), cb = p[0] + sb * (q[0] - p[0]);
+			if (ya < y0 - 1e-9 || ya > y1 + 1e-9)
+				continue;
+			if (dir > 0 ? std::max(ca, cb) >= from : std::min(ca, cb) <= from)
+				return true;
+		} else if (p[1] >= y0 && p[1] <= y1 && ((dir > 0 && q[0] >= from) || (dir < 0 && p[0] <= from)))
+			return true;
+	}
+	return false;
+}
+
 bool blocks(const ground::Cutter& c, double x, double z, double lo, double hi, std::vector<double>* seen = nullptr)
 {
 	if (x < c.min[0] || x > c.max[0] || z < c.min[2] || z > c.max[2])
@@ -99,7 +152,8 @@ bool blocks(const ground::Cutter& c, double x, double z, double lo, double hi, s
 	}
 	if (hits.empty() || hits.front() >= hi) // nothing at or below the band: an overhead feature whose open bottom the odd count below would reach down to the ground (52.52 patch, kenshi-k16.7.216)
 		return false;
-	if (hits.size() % 2)
+	// a shell open at the bottom closes only where it also encloses the point sideways (a lone open sheet closes nothing under it)
+	if (hits.size() % 2 && sideRay(c, x, z, lo, hi, 0, 1) && sideRay(c, x, z, lo, hi, 0, -1) && sideRay(c, x, z, lo, hi, 1, 1) && sideRay(c, x, z, lo, hi, 1, -1))
 		hits.insert(hits.begin(), -1e30);
 	for (std::size_t k = 0; k + 1 < hits.size(); k += 2)
 		if (hits[k] < hi && hits[k + 1] > lo)
@@ -169,7 +223,12 @@ void invariants(const char* name, const Run& r)
 		{
 			const P3 &a = c[k], &b = c[(k + 1) % c.size()];
 			if (std::hypot(a[0] - b[0], a[2] - b[2]) <= kMergeTolerance)
-				std::cout << "  short edge in face " << fi << " (" << c.size() << " corners) at " << a[0] << " " << a[1] << " " << a[2] << " -> " << b[0] << " " << b[1] << " " << b[2] << "\n";
+			{
+				std::cout << std::setprecision(12) << "  short edge in face " << fi << " (" << c.size() << " corners, corner " << k << ") at " << a[0] << " " << a[1] << " " << a[2] << " -> " << b[0] << " " << b[1] << " " << b[2] << ":";
+				for (const P3& p : c)
+					std::cout << " (" << p[0] << "," << p[2] << ")";
+				std::cout << std::setprecision(6) << "\n";
+			}
 			test::require(std::hypot(a[0] - b[0], a[2] - b[2]) > kMergeTolerance, "no edge under the merge tolerance (no repeated corner next to itself)");
 			for (std::size_t l = k + 1; l < c.size(); ++l)
 				test::require(std::hypot(a[0] - c[l][0], a[2] - c[l][2]) > kMergeTolerance, "no corner repeats in a face");
@@ -212,7 +271,14 @@ void invariants(const char* name, const Run& r)
 			slivers += slope > 40 + kSlopeSlackDeg ? 1 : 0;
 		else
 			worstSlope = std::max(worstSlope, slope);
-		if (slope > 40 + kSlopeSlackDeg && std::fabs(area2) / perimeter >= 0.02)
+		// The contour ground (Params::contour) has no height test: its corners lie on the terrain and the face's own plane may be steeper than the
+		// terrain under it (the client projects). Its rule is the terrain's: no face wider than the straightening's reach (4 u) whose centre is steep.
+		const bool contourGround = ground::Params{}.contour && !r.grid.fine.empty();
+		const bool steepFace = contourGround
+			? std::fabs(area2) / perimeter >= 4.0 && knav::contour::steepAt({ r.grid.fineNx, r.grid.fineNz, r.grid.fineX0, r.grid.fineZ0, r.grid.step / 2, r.grid.fine.data() },
+				knav::contour::Params{}, cx, cz)
+			: slope > 40 + kSlopeSlackDeg && std::fabs(area2) / perimeter >= 0.02;
+		if (steepFace)
 		{
 			++steep;
 			std::cout << "  steep ground face " << fi << ", " << slope << " deg, area " << std::fabs(area2) / 2 << ", inradius~ " << std::fabs(area2) / perimeter << ":";
@@ -234,8 +300,18 @@ void invariants(const char* name, const Run& r)
 					break;
 				}
 				if (++underCutter <= 5)
-					std::cout << "  under a cutter: face of " << c.size() << " corners, centre " << cx << " " << cz << ", face plane " << cy << ", grid ground " << g << ", face corner heights "
-						<< c[0][1] << " " << c[1][1] << " " << c[2][1] << ", corners (" << c[0][0] << "," << c[0][2] << ") (" << c[1][0] << "," << c[1][2] << ") (" << c[2][0] << "," << c[2][2] << ")" << ", cutter min y " << cut.min[1] << " max y " << cut.max[1] << (cut.projected ? " projected" : "") << "\n";
+				{
+					std::vector<double> hs;
+					blocks(cut, cx, cz, g + 0.1, g + 18, &hs);
+					std::cout << "  under a cutter: face of " << c.size() << " corners, centre " << cx << " " << cz << ", face plane " << cy << ", grid ground " << g
+						<< ", cutter " << cut.label << " min y " << cut.min[1] << " max y " << cut.max[1] << (cut.projected ? " projected" : "") << ", hits:";
+					for (const double h : hs)
+						std::cout << " " << h;
+					std::cout << ", corners:";
+					for (const P3& p : c)
+						std::cout << " (" << p[0] << "," << p[1] << "," << p[2] << ")";
+					std::cout << "\n";
+				}
 				break;
 			}
 	}
@@ -341,6 +417,60 @@ int main()
 		report("Heft patch", heft, "273 cutters, 559 ground tris cut, 7645 / 9781 pieces, 9 tips, 202 faces; cut 39, simplify 84 ms");
 		invariants("Heft patch", heft);
 
+		// a steep band across a tile square of zone 23.11 narrows to a point at (-38178, -94500): the lattice snap joined the outline's two corners
+		// there (0.006 u apart) and earclip on the pinched ring laid triangles across the band, over each other (w185 fold_area, kenshi-ffmi.144).
+		// Zone 8,33 (-109098, 7902): a thin hole touches its ring at a corner; split off and bridged again elsewhere it folded (the split is for
+		// lobes only). Zones 24,28, 21,9, 16,16, 51,34, 29,40, 34,12, 9,49: a hole touching its ring at a corner was bridged from another hole
+		// corner to that one, through the hole, and one triangle came out twice (w185 run on 3a5af9e28). The squares' contour polygons must not
+		// overlap.
+		struct PinchCase
+		{
+			const char* name;
+			double sx, sz;
+			bool split;
+		};
+		for (const PinchCase& pc : { PinchCase{ "zone 23.11 pinch", -38400, -94720, true }, PinchCase{ "zone 8.33 hole pinch", -109312, 7680, false },
+			PinchCase{ "zone 24.28 touching hole", -34048, -14592, false }, PinchCase{ "zone 21.9 touching hole", -48128, -103424, false },
+			PinchCase{ "zone 16.16 touching hole", -70144, -69888, false }, PinchCase{ "zone 51.34 touching hole", 90368, 9984, false },
+			PinchCase{ "zone 29.40 touching hole", -9728, 39680, false }, PinchCase{ "zone 34.12 touching hole", 12032, -90368, false },
+			PinchCase{ "zone 9.49 touching hole", -103168, 81152, false } })
+		{
+			const double sx = pc.sx, sz = pc.sz;
+			ground::Params gp;
+			const ground::Grid g = ground::makeGrid(terrain, sx - 512, sz - 512, sx + 768, sz + 768, gp.stride);
+			const knav::contour::Heights h{ g.fineNx, g.fineNz, g.fineX0, g.fineZ0, g.step / 2, g.fine.data() };
+			knav::contour::Params cp;
+			cp.slopeDeg = gp.contourSlopeDeg;
+			cp.tol = gp.contourTol;
+			cp.tile = gp.contourTile;
+			cp.tileX0 = cp.tileZ0 = kworld::kWorldMin;
+			knav::contour::Stats cs;
+			const auto polys = knav::contour::walkable(h, sx, sz, sx + 256, sz + 256, cp, &cs);
+			const auto strictly = [](const std::vector<knav::contour::P2>& q, double x, double z)
+			{
+				for (std::size_t k = 0; k < q.size(); ++k)
+				{
+					const auto& a = q[k], & b = q[(k + 1) % q.size()];
+					if ((b[0] - a[0]) * (z - a[1]) - (b[1] - a[1]) * (x - a[0]) <= 1e-6)
+						return false;
+				}
+				return true;
+			};
+			std::size_t twice = 0;
+			for (double z = sz + 0.5; z < sz + 256; z += 1)
+				for (double x = sx + 0.5; x < sx + 256; x += 1)
+				{
+					int n = 0;
+					for (const auto& q : polys)
+						n += strictly(q, x, z);
+					twice += n > 1;
+				}
+			std::cout << pc.name << ": " << polys.size() << " polygons, " << cs.pinches << " pinches split, " << twice << " sample points under two polygons\n";
+			if (pc.split)
+				test::require(cs.pinches >= 1, std::string(pc.name) + ": the snapped outline is two lobes touching (the case is still here)");
+			test::require(twice == 0, std::string(pc.name) + ": no two contour polygons overlap");
+		}
+
 		// a dense patch of zone 52.52, map features standing in each other (kenshi-k16.7.212): a part of a face that a cut leaves whole is one face.
 		// Before, every cut line stayed as an edge: this patch came out in slivers and the zone had 31 tiles over the polygon cap.
 		{
@@ -358,11 +488,51 @@ int main()
 				small += std::fabs(a2) < 2;
 				area += std::fabs(a2) / 2;
 			}
+			// the small ground faces: on the border (an edge with no face across) or inside
+			{
+				const auto key = [](const P3& p) { return std::make_pair(std::llround(p[0] * 1000), std::llround(p[2] * 1000)); };
+				std::map<std::pair<std::pair<long long, long long>, std::pair<long long, long long>>, int> edges;
+				for (const auto& f : dense.mesh.faces)
+				{
+					const std::vector<P3> c = corners(dense.mesh, f);
+					for (std::size_t k = 0; k < c.size(); ++k)
+					{
+						auto a = key(c[k]), b = key(c[(k + 1) % c.size()]);
+						++edges[a < b ? std::make_pair(a, b) : std::make_pair(b, a)];
+					}
+				}
+				std::size_t inner = 0, border = 0;
+				for (std::size_t fi = 0; fi < dense.mesh.faces.size(); ++fi)
+				{
+					const std::vector<P3> c = corners(dense.mesh, dense.mesh.faces[fi]);
+					double a2 = 0;
+					for (std::size_t k = 0; k < c.size(); ++k)
+						a2 += c[k][0] * c[(k + 1) % c.size()][2] - c[(k + 1) % c.size()][0] * c[k][2];
+					if (std::fabs(a2) >= 2 || std::count(dense.stats.topFaceIndex.begin(), dense.stats.topFaceIndex.end(), (std::uint32_t)fi))
+						continue;
+					bool open = false;
+					for (std::size_t k = 0; k < c.size(); ++k)
+					{
+						auto a = key(c[k]), b = key(c[(k + 1) % c.size()]);
+						open = open || edges[a < b ? std::make_pair(a, b) : std::make_pair(b, a)] < 2;
+					}
+					(open ? border : inner)++;
+				}
+				std::cout << "    small ground faces: " << border << " with a border edge, " << inner << " inside\n";
+			}
 			std::cout << "  " << dense.mesh.faces.size() << " faces, " << small << " under 1 u2, area " << area << " u2, " << dense.stats.topFaces << " tops (" << dense.stats.topArea << " u2), "
 				<< dense.stats.topPieces << " top pieces\n";
-			// pins of this bake: 736 faces (93 under 1 u2), 1,155,540 u2, tops 136,960 u2; the fragmenting cut made 3,817 faces of the same patch
-			test::require(dense.mesh.faces.size() <= 1200, "zone 52.52 patch: a face a cut leaves whole stays one face (736 faces, 3817 when every cut line stayed)");
-			test::require(small * 5 <= dense.mesh.faces.size(), "zone 52.52 patch: under a fifth of the faces are below 1 u2");
+			// pins of the grid ground's bake: 736 faces (93 under 1 u2), 1,155,540 u2, tops 136,960 u2; the fragmenting cut made 3,817 faces of the same
+			// patch. The contour ground (Params::contour) has no simplifier after the cut: the cut's fragments along the rocks stay (2026-12-14: 3,347 faces,
+			// 1,027 under 1 u2, 609 of the small ground ones on the border, 366 inside; 2 thin, inradius < 0.02 u), 1,184,940 u2, tops 133,200 u2.
+			if (ground::Params{}.contour)
+			{
+				test::require(dense.mesh.faces.size() <= 3700, "zone 52.52 patch, contour ground: the faces stay near the pin (3,347)");
+				test::require(small * 3 <= dense.mesh.faces.size(), "zone 52.52 patch, contour ground: under a third of the faces are below 1 u2");
+			} else {
+				test::require(dense.mesh.faces.size() <= 1200, "zone 52.52 patch: a face a cut leaves whole stays one face (736 faces, 3817 when every cut line stayed)");
+				test::require(small * 5 <= dense.mesh.faces.size(), "zone 52.52 patch: under a fifth of the faces are below 1 u2");
+			}
 			test::require(area >= 1.14e6 && dense.stats.topArea >= 130000, "zone 52.52 patch: the walkable area stays (1,155,540 u2, tops 136,960 u2)");
 		}
 
@@ -434,10 +604,24 @@ int main()
 			for (const auto& v : b)
 				onlyB += a.count(v) ? 0 : 1;
 			std::cout << "  shared " << shared << ", only in 46.16 " << onlyA << ", only in the neighbour " << onlyB << "\n";
+			if (std::getenv("KNAV_DBG"))
+			{
+				std::cout << std::setprecision(10);
+				for (const auto& v : a)
+					if (!b.count(v))
+						std::cout << "    only A " << v[0] / 1000.0 << " " << v[1] / 1000.0 << " " << v[2] / 1000.0 << " terrain " << groundAt(zone.grid, v[0] / 1000.0, v[2] / 1000.0) << " / " << groundAt(nb.grid, v[0] / 1000.0, v[2] / 1000.0) << "\n";
+				for (const auto& v : b)
+					if (!a.count(v))
+						std::cout << "    only B " << v[0] / 1000.0 << " " << v[1] / 1000.0 << " " << v[2] / 1000.0 << " terrain " << groundAt(zone.grid, v[0] / 1000.0, v[2] / 1000.0) << " / " << groundAt(nb.grid, v[0] / 1000.0, v[2] / 1000.0) << "\n";
+			}
 			// Not all identical (every rim sample stays now; what differs is the cut points and clipped tops, which exist only where a window's own
 			// ground or top is kept there); stitchRims (kenshi-k16.7.188 item 4) closes the T-junctions, asserted above.
 			// 75 % since kenshi-k16.7.297 (120 of 151): a top's piece is cut per terrain triangle, and where the cut's line meets the rim is each window's own.
-			test::require(shared > 0 && shared * 100 >= std::min(a.size(), b.size()) * 75, "two neighbouring windows share at least 75 % of their rim vertices");
+			// The contour ground (Params::contour): its own corners on the seam are the same in both windows (the mask's crossings on the tile line); the
+			// rest is each window's: the tops' corners (a building top 170 u up at 0.02 u apart) and the cut's points, its terrain-cell splits among them
+			// (every 18 u along the seam where a cut leaves fragments). 46.16 / 47.16 on 2026-12-14: 47 shared of 67 / 80.
+			const std::size_t pin = ground::Params{}.contour && !zone.grid.fine.empty() ? 65 : 75;
+			test::require(shared > 0 && shared * 100 >= std::min(a.size(), b.size()) * pin, "two neighbouring windows share at least 75 % (contour ground: 65 %) of their rim vertices");
 		}
 		std::cout << "knav_ground ok\n";
 	}

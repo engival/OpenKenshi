@@ -117,6 +117,7 @@ ZoneFile parseZoneFile(std::span<const std::byte> bytes,
 		std::string squadTemplate;
 		std::string interiorLayout;
 		std::string label;
+		std::int32_t handleS = 0;
 		std::uint64_t townHand = 0;
 		bool complete = true, destroyed = false, broken = false, paused = false, powerOn = true;
 		double progress = 1.0;
@@ -135,6 +136,8 @@ ZoneFile parseZoneFile(std::span<const std::byte> bytes,
 				state.interiorLayout = value->value;
 			if (const auto* value = record.findString("name"))
 				state.label = value->value;
+			if (const auto* value = record.findInt("handleS"))
+				state.handleS = static_cast<std::int32_t>(value->value);
 			const auto* townType = record.findInt("townTYPE");
 			const auto* townC = record.findInt("townC");
 			const auto* townCS = record.findInt("townCS");
@@ -186,6 +189,7 @@ ZoneFile parseZoneFile(std::span<const std::byte> bytes,
 					entry.squadTemplate = found->second.squadTemplate;
 					entry.interiorLayout = found->second.interiorLayout;
 					entry.label = found->second.label;
+					entry.handleS = found->second.handleS;
 					entry.townHand = found->second.townHand;
 					entry.complete = found->second.complete;
 					entry.destroyed = found->second.destroyed;
@@ -354,6 +358,7 @@ PlacedInstance makePlaced(const ZoneFile& file, const ZoneInstance& instance,
 	entry.squadTemplate = instance.squadTemplate;
 	entry.interiorLayout = instance.interiorLayout;
 	entry.label = instance.label;
+	entry.handleS = instance.handleS;
 	entry.townHand = instance.townHand;
 	return entry;
 }

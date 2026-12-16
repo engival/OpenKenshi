@@ -78,6 +78,9 @@ struct AreaGatherer::State
 	Features features;
 	Towns towns;
 	InteriorLayouts layouts;
+	bool madeWorld = false; // AreaGatherer::made: gather adds no foliage and no map features
+	bool omitLayouts = false; // dev / test: gather blank shells (omitLayoutChildren)
+	const InteriorLayout* layoutOf(const PlacedInstance& placed) const { return omitLayouts ? nullptr : layouts.of(placed); }
 	// generateFoliage per cell, newest last: a gather of one zone generates its 3 x 3 cells, so a sweep over zones generates every cell nine times
 	// (the 4096-zone resident load: 76 % of the gather time, kenshi-k16.7.331). The scatter is a pure function of the cell, so a bounded cache is safe.
 	std::deque<std::pair<int, std::shared_ptr<const std::vector<FoliageInstance>>>> foliageCache;
@@ -122,7 +125,7 @@ struct AreaGatherer::State
 		std::vector<WorldShape> shapes;
 		const auto nav = library.addBuilding(placed, shapes, coverage);
 		// The furniture belongs to the building: its shapes go and come with it (a runtime removal, a destroyed building).
-		if (const InteriorLayout* layout = nav ? layouts.of(placed) : nullptr)
+		if (const InteriorLayout* layout = nav ? layoutOf(placed) : nullptr)
 			library.addFurniture(placed, *layout, shapes, coverage);
 		if (nav)
 		{
@@ -142,7 +145,7 @@ struct AreaGatherer::State
 					CollisionCoverage unused;
 					std::vector<WorldShape> ls, lm;
 					library.addBuilding(local, ls, unused);
-					if (const InteriorLayout* layout = layouts.of(placed))
+					if (const InteriorLayout* layout = layoutOf(placed))
 						library.addFurniture(local, *layout, ls, unused);
 					library.addInteriorMask(local, lm);
 					localShapes = std::make_shared<const std::vector<WorldShape>>(std::move(ls));
@@ -196,6 +199,8 @@ struct AreaGatherer::State
 			variant.zones.push_back(zoneCellOfIndex(index));
 	}
 
+	struct MadeTag {};
+	State(std::string_view dataDir, const Heightmap& heightmap, const kdata::GameData& shared, MadeTag);
 	State(std::string_view dataDir, const Heightmap& heightmap, const kdata::GameData* shared)
 		: root(dataDir), terrain(heightmap),
 		ownedGameData(shared == nullptr ? std::make_unique<kdata::GameData>(loadMergedGameData(dataDir)) : nullptr),
@@ -207,7 +212,7 @@ struct AreaGatherer::State
 	{
 		// The town populate's templates, so a building the fresh world's residents ruin is a ruin here (kenshi-k16.7.571); the sim's own World keeps the static state.
 		std::vector<TownVariantTemplates> found;
-		applyTownTemplates(gameData, towns, library, placed, &found);
+		applyTownTemplates(gameData, towns, layouts, library, placed, &found);
 		for (TownVariantTemplates& one : found)
 		{
 			TownVariant variant{ std::move(one.root), std::move(one.sid), std::move(one.templates), {} };
@@ -217,6 +222,24 @@ struct AreaGatherer::State
 		}
 	}
 };
+
+// the made world: the empty sets, the real layouts and collision library
+AreaGatherer::State::State(std::string_view dataDir, const Heightmap& heightmap, const kdata::GameData& shared, MadeTag)
+	: root(dataDir), terrain(heightmap), gameData(shared), library(dataDir, gameData), biomes(BiomeMap::fromPixels(1, 1, { 0u })),
+	layouts(InteriorLayouts::load(dataDir))
+{
+	madeWorld = true;
+}
+
+AreaGatherer AreaGatherer::made(std::string_view dataDir, const Heightmap& terrain, const kdata::GameData& gameData)
+{
+	return AreaGatherer(std::make_unique<State>(dataDir, terrain, gameData, State::MadeTag{}));
+}
+
+AreaGatherer::AreaGatherer(std::unique_ptr<State> state)
+	: state_(std::move(state))
+{
+}
 
 AreaGatherer::AreaGatherer(std::string_view dataDir, const Heightmap& terrain)
 	: state_(std::make_unique<State>(dataDir, terrain, nullptr))
@@ -253,6 +276,24 @@ void AreaGatherer::addPlacement(const PlacedInstance& placed)
 {
 	const std::unique_lock<std::shared_mutex> exclusive(state_->world);
 	state_->placed.push_back(placed);
+}
+
+void AreaGatherer::omitLayoutChildren(bool omit)
+{
+	const std::unique_lock<std::shared_mutex> exclusive(state_->world);
+	state_->omitLayouts = omit;
+	state_->buildingCache.clear();
+}
+
+std::vector<WorldShape> AreaGatherer::layoutChildShapes(const PlacedInstance& building)
+{
+	std::vector<WorldShape> out;
+	if (const InteriorLayout* layout = state_->layouts.of(building))
+	{
+		CollisionCoverage unused;
+		state_->library.addFurniture(building, *layout, out, unused);
+	}
+	return out;
 }
 
 const std::vector<TownVariant>& AreaGatherer::townVariants() const
@@ -311,7 +352,7 @@ AreaGeometry AreaGatherer::gather(ZoneCell min, ZoneCell max, const TownVariant*
 	}
 
 	std::vector<WorldShape> foliage;
-	for (int z = std::max(min.z - 1, 0); z <= std::min(max.z + 1, kZoneCellsPerAxis - 1); ++z)
+	for (int z = std::max(min.z - 1, 0); z <= std::min(max.z + 1, kZoneCellsPerAxis - 1) && !s.madeWorld; ++z)
 		for (int x = std::max(min.x - 1, 0); x <= std::min(max.x + 1, kZoneCellsPerAxis - 1); ++x)
 			for (const FoliageInstance& tree : *s.foliageOf({ x, z }))
 				s.library.addFoliage(tree, foliage, area.coverage);

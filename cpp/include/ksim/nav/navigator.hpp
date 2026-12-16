@@ -167,9 +167,11 @@ public:
 	// if there is any in reach, otherwise any walkable surface (the sea floor,
 	// for swimmers). Empty when there is none, or (x, z) is outside the
 	// window. The default is for test doubles: a covered point is walkable.
-	// `radius` above 0 keeps a body that wide: only ground where it fits (a point at least `radius` from every wall).
+	// `radius` above 0 keeps a body that wide: only ground where it fits: the candidate is moved inward off the walls until
+	// `radius` of room is round it. `y` (the body's height, when the caller has one) picks the level; without it the query
+	// runs from y 0 and favours the lowest ground.
 	virtual std::optional<state::GroundPoint> nearestWalkable(double x, double z,
-		double reach, double radius = 0.0) const;
+		double reach, double radius = 0.0, std::optional<double> y = std::nullopt) const;
 
 	// As nearestWalkable, but only ground connected to the walkable ground at (fromX, fromZ), so a
 	// walk from there to the answer cannot fail for want of a connection. Empty when none is in
@@ -320,7 +322,8 @@ public:
 	std::vector<state::RoutePortal> corridorFor(const std::vector<state::RoutePoint>& points, Body body) const override;
 	std::vector<std::uint64_t> openDoorsOn(const std::vector<state::RoutePortal>& portals) const override;
 	Route farRouteFor(const Traveller& who, double fromX, double fromZ, double toX, double toZ) const override;
-	std::optional<state::GroundPoint> nearestWalkable(double x, double z, double reach, double radius = 0.0) const override;
+	std::optional<state::GroundPoint> nearestWalkable(double x, double z, double reach, double radius = 0.0,
+		std::optional<double> y = std::nullopt) const override;
 	// The free run beyond (x, z) at height y along the unit direction (dirX, dirZ): how far a body of `radius` can go on before it stops fitting (a wall within
 	// `radius` of the point, or no ground), probed every kRoomStep up to `limit`. The room a corner's arc has to overshoot into (walk.hpp speedLimit).
 	double roomAhead(double x, double y, double z, double dirX, double dirZ, double radius, double limit) const;
@@ -1002,7 +1005,7 @@ public:
 	// cannot reach is NoRoute; it is not handed to the coarse graph.
 	Route localRoute(double fromX, double fromZ, double toX, double toZ) const override;
 	std::optional<state::GroundPoint> nearestWalkable(double x, double z,
-		double reach, double radius = 0.0) const override;
+		double reach, double radius = 0.0, std::optional<double> y = std::nullopt) const override;
 	std::optional<state::GroundPoint> nearestReachable(double x, double z, double reach,
 		double fromX, double fromZ) const override;
 

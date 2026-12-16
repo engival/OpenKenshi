@@ -672,6 +672,44 @@ int main(int argc, char** argv)
 			const CombatConstants& k = data->k;
 			const double capacity = carryCapacity(f.skills.strength * CombatRules::effectiveStat(f, CombatRules::kStatStrength), k.carryWeightMult, k.encumbranceBase);
 			test::require(std::fabs(loaded.carryMaxKg - static_cast<float>(capacity)) < 1e-3f && loaded.carryMaxKg > 0.0f, "carryMaxKg is carry.hpp's capacity (" + std::to_string(loaded.carryMaxKg) + ")");
+			// Ordinary pack weight alone (nobody carried) gives the traced E at 0 %, ~100 % and ~171 % of capacity, and the
+			// panel's percent is W / C (crowd_melee.md 4-5; dodge loses (1 - clamp(E, 0.4, 1)), MA 0.8 (1 - E)).
+			{
+				const double unit = item->floatOr("weight kg", 0.0f);
+				state::Fighter& mutableF = *const_cast<state::Fighter*>(rig.sim->combat()->find(player));
+				const double cap = capacity;
+				double dodgeFree = 0.0;
+				for (const double load : {0.0, 1.0, 1.71})
+				{
+					const int count = static_cast<int>(std::lround(load * cap / unit));
+					rig.sim->world().ecs().each([&](flecs::entity e, const state::Id& id, const state::Inventory&)
+					{
+						if (id.value != player)
+							return;
+						state::Inventory next;
+						if (count > 0)
+							next.add(item->stringID, count);
+						e.set<state::Inventory>(std::move(next));
+					});
+					rig.run(40);
+					const double w = count * unit;
+					const double e = encumbranceRatio(cap, w);
+					test::require(std::fabs(mutableF.encumbrance - e) < 1e-9, "E at load " + std::to_string(load) + ": " + std::to_string(mutableF.encumbrance) + " vs " + std::to_string(e));
+					test::require(std::fabs(rig.last(player).carryKg - static_cast<float>(w)) < 1e-2f, "CHAR_STATS carry kg is W (so the percent is W / C)");
+					const double dodge = CombatRules::dodgeSkillEff(mutableF);
+					if (load == 0.0)
+					{
+						test::require(mutableF.encumbrance == 1.0, "an empty pack is unencumbered");
+						dodgeFree = dodge;
+					} else if (load > 1.5) {
+						test::require(e > 0.5 && e < 0.62, "171 % is E 0.563: " + std::to_string(e));
+						test::require(dodge < dodgeFree * 0.8 && dodge > dodgeFree * 0.45, "dodge falls at 171 % (the 44 % is of the stat term; later terms are not scaled): " + std::to_string(dodge) + " vs " + std::to_string(dodgeFree));
+					}
+					knav::Gait g;
+					g.encumbrance = mutableF.encumbrance;
+					std::cout << "load " << load << ": W " << w << " E " << e << " dodge " << dodge << "\n";
+				}
+			}
 			// Row 23: Engival's toughness 55.527668 (RESOLUTION.md 5.3) = lerp(min, max, 0.55527668); rebirth -0.65..0.65 gives 0.0719.
 			const_cast<state::Fighter*>(rig.sim->combat()->find(player))->skills.toughness = 55.527668;
 			rig.run(25);

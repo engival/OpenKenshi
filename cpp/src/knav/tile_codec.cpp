@@ -178,11 +178,64 @@ void buildBvTree(std::vector<std::uint8_t>& blob, const Layout& l, const dtMeshH
 
 } // namespace
 
+namespace
+{
+
+// The factor a tile of this extent can carry: `base` when 0xffff holds its largest axis, else the largest that does (a unit of margin for the +1 in
+// Detour's upper bound).
+float fittedBvQuant(const float* bmin, const float* bmax, float base)
+{
+	float extent = 0.0f;
+	for (int k = 0; k < 3; ++k)
+		extent = std::max(extent, bmax[k] - bmin[k]);
+	return extent * base > 65533.0f ? 65533.0f / extent : base;
+}
+
+} // namespace
+
+float baseBvQuant(const dtMeshHeader& h)
+{
+	if (h.userId == 0)
+		return h.bvQuantFactor;
+	float base;
+	std::memcpy(&base, &h.userId, sizeof base);
+	return base;
+}
+
+bool bvNeedsCap(const std::vector<std::uint8_t>& blob)
+{
+	if (blob.size() < sizeof(dtMeshHeader))
+		return false;
+	dtMeshHeader h;
+	std::memcpy(&h, blob.data(), sizeof h);
+	const float base = baseBvQuant(h);
+	return base > 0.0f && fittedBvQuant(h.bmin, h.bmax, base) != h.bvQuantFactor;
+}
+
+bool capBvQuant(std::vector<std::uint8_t>& blob)
+{
+	if (!bvNeedsCap(blob))
+		return false;
+	dtMeshHeader h;
+	std::memcpy(&h, blob.data(), sizeof h);
+	const float base = baseBvQuant(h);
+	const float fitted = fittedBvQuant(h.bmin, h.bmax, base);
+	h.bvQuantFactor = fitted;
+	if (fitted < base)
+		std::memcpy(&h.userId, &base, sizeof base);
+	else
+		h.userId = 0;
+	std::memcpy(blob.data(), &h, sizeof h);
+	if (h.bvNodeCount > 0)
+		buildBvTree(blob, layoutOf(h), h, 1.0f / fitted);
+	return true;
+}
+
 TileTemplate tileTemplateOf(const std::vector<std::uint8_t>& blob, float cellHeight)
 {
 	dtMeshHeader h;
 	std::memcpy(&h, blob.data(), sizeof h);
-	return { h.walkableHeight, h.walkableRadius, h.walkableClimb, h.bvQuantFactor, cellHeight };
+	return { h.walkableHeight, h.walkableRadius, h.walkableClimb, baseBvQuant(h), cellHeight };
 }
 
 bool encodeTile(const std::vector<std::uint8_t>& blob, const TileTemplate& tmpl, std::vector<std::uint8_t>& out, TileParts* parts)
@@ -199,6 +252,10 @@ bool encodeTile(const std::vector<std::uint8_t>& blob, const TileTemplate& tmpl,
 		return raw();
 	dtMeshHeader h;
 	std::memcpy(&h, blob.data(), sizeof h);
+	// A tile capBvQuant lowered goes compact too: decodeTile fits its factor again from the bounds.
+	const float base = baseBvQuant(h);
+	h.bvQuantFactor = base;
+	h.userId = 0;
 	const Layout l = layoutOf(h);
 	const float cs = 1.0f / tmpl.bvQuantFactor;
 	const int ground = h.offMeshBase;
@@ -207,7 +264,7 @@ bool encodeTile(const std::vector<std::uint8_t>& blob, const TileTemplate& tmpl,
 		|| h.detailVertCount != 0 || h.detailMeshCount != ground || ground < 0 || ground > h.polyCount || groundVerts < 0
 		|| h.polyCount - ground != h.offMeshConCount || h.polyCount > 0xffff || h.vertCount > 0xffff
 		|| h.walkableHeight != tmpl.walkableHeight || h.walkableRadius != tmpl.walkableRadius || h.walkableClimb != tmpl.walkableClimb
-		|| h.bvQuantFactor != tmpl.bvQuantFactor)
+		|| base != tmpl.bvQuantFactor)
 		return raw();
 
 	out.push_back(kCompact);
@@ -337,6 +394,7 @@ bool decodeTile(const std::uint8_t* data, std::size_t size, const TileTemplate& 
 	if (data[0] == kRaw)
 	{
 		blob.assign(data + 1, data + size);
+		capBvQuant(blob); // a cache written before the cap
 		return true;
 	}
 	if (data[0] != kCompact)
@@ -348,11 +406,13 @@ bool decodeTile(const std::uint8_t* data, std::size_t size, const TileTemplate& 
 	h.walkableHeight = tmpl.walkableHeight;
 	h.walkableRadius = tmpl.walkableRadius;
 	h.walkableClimb = tmpl.walkableClimb;
-	h.bvQuantFactor = tmpl.bvQuantFactor;
 	h.x = unzig(in.var());
 	h.y = unzig(in.var());
 	for (int k = 0; k < 3; ++k) h.bmin[k] = in.raw<float>();
 	for (int k = 0; k < 3; ++k) h.bmax[k] = in.raw<float>();
+	h.bvQuantFactor = fittedBvQuant(h.bmin, h.bmax, tmpl.bvQuantFactor);
+	if (h.bvQuantFactor < tmpl.bvQuantFactor)
+		std::memcpy(&h.userId, &tmpl.bvQuantFactor, sizeof h.userId);
 	h.polyCount = static_cast<int>(in.var());
 	h.vertCount = static_cast<int>(in.var());
 	h.maxLinkCount = static_cast<int>(in.var());
@@ -438,7 +498,7 @@ bool decodeTile(const std::uint8_t* data, std::size_t size, const TileTemplate& 
 	{
 		if (h.bvNodeCount != 2 * ground)
 			return false;
-		buildBvTree(blob, l, h, cs);
+		buildBvTree(blob, l, h, 1.0f / h.bvQuantFactor);
 	}
 	return true;
 }

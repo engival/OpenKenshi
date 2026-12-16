@@ -500,6 +500,7 @@ void addLayoutFurniture(ResidentData& data, const World& world, flecs::world& ec
 		std::int32_t flags; // the chair functionality's `flags`
 		std::string clip;
 		std::uint16_t piece; // LayoutPiece::index
+		std::vector<routines::BedNode> nodes; // the chair BUILDING's use nodes, layout frame (the machine tail's slot)
 	};
 	std::vector<Chair> chairs;
 	for (const routines::LayoutPiece& piece : layout->pieces)
@@ -551,7 +552,8 @@ void addLayoutFurniture(ResidentData& data, const World& world, flecs::world& ec
 			pieces.back().inZ = piece.z;
 		} else if (isChairPiece(gameData, *record)) {
 			chairs.push_back({piece.x, piece.z, piece.y, routines::rotate({piece.qw, piece.qx, piece.qy, piece.qz}, {0.0, 0.0, 1.0}),
-				chairFlags(gameData, *record), routines::functionClip(gameData, *record, routines::kClipSittingChair), piece.index});
+				chairFlags(gameData, *record), routines::functionClip(gameData, *record, routines::kClipSittingChair), piece.index,
+				routines::useNodeFrames(gameData, *record, {piece.qw, piece.qx, piece.qy, piece.qz}, {0.0, 0.0, 1.0}, piece.x, piece.y, piece.z)});
 		}
 		if (pieces.size() > keptBefore)
 			pieces.back().piece = piece.index;
@@ -565,6 +567,21 @@ void addLayoutFurniture(ResidentData& data, const World& world, flecs::world& ec
 	// The placement's full rotation, not a yaw: a building on a slope is tilted and its floor with it, so a piece's height depends
 	// on where in the building it stands (layoutToWorld).
 	const auto world3 = [&](double hand, double x, double y, double z) { return layoutToWorld(*building, hand, x, y, z); };
+	// A piece's use nodes, layout frame -> the spec's frame (the same mapping as the piece itself).
+	const auto addNodes = [&](routines::Piece& into, const std::vector<routines::BedNode>& nodes)
+	{
+		for (const routines::BedNode& node : nodes)
+		{
+			const std::array<double, 3> nodeAt = world3(bestHand, node.x, node.y, node.z);
+			const std::array<double, 3> nodeAhead = world3(bestHand, node.x + node.faceX, node.y, node.z + node.faceZ);
+			const double ndx = nodeAt[0] - building->cx;
+			const double ndz = nodeAt[2] - building->cz;
+			const double nfx = nodeAhead[0] - nodeAt[0];
+			const double nfz = nodeAhead[2] - nodeAt[2];
+			into.nodes.push_back({spec.yawCos * ndx - spec.yawSin * ndz, spec.yawSin * ndx + spec.yawCos * ndz, nodeAt[1] - spec.originY,
+				spec.yawCos * nfx - spec.yawSin * nfz, spec.yawSin * nfx + spec.yawCos * nfz});
+		}
+	};
 	const auto inside = [&](const std::array<double, 3>& at) { return insideFootprint(*building, {at[0], at[2]}); };
 	std::vector<std::array<double, 2>> tables; // world positions of the kept tables, slot order
 	for (const routines::SiteKind kind : {routines::SiteKind::Table, routines::SiteKind::Counter, routines::SiteKind::GuardNode,
@@ -597,18 +614,7 @@ void addLayoutFurniture(ResidentData& data, const World& world, flecs::world& ec
 				spec.pieces.back().originZ = spec.yawSin * odx + spec.yawCos * odz;
 				spec.pieces.back().useRange = piece.useRange;
 			}
-			for (const routines::BedNode& node : piece.nodes)
-			{
-				// The same mapping as the piece itself: building-local, in the spec's frame.
-				const std::array<double, 3> nodeAt = world3(bestHand, node.x, node.y, node.z);
-				const std::array<double, 3> nodeAhead = world3(bestHand, node.x + node.faceX, node.y, node.z + node.faceZ);
-				const double ndx = nodeAt[0] - building->cx;
-				const double ndz = nodeAt[2] - building->cz;
-				const double nfx = nodeAhead[0] - nodeAt[0];
-				const double nfz = nodeAhead[2] - nodeAt[2];
-				spec.pieces.back().nodes.push_back({spec.yawCos * ndx - spec.yawSin * ndz, spec.yawSin * ndx + spec.yawCos * ndz, nodeAt[1] - spec.originY,
-					spec.yawCos * nfx - spec.yawSin * nfz, spec.yawSin * nfx + spec.yawCos * nfz});
-			}
+			addNodes(spec.pieces.back(), piece.nodes);
 			if (piece.hasIn)
 			{
 				const std::array<double, 3> centre = world3(bestHand, piece.inX, piece.y, piece.inZ);
@@ -655,6 +661,7 @@ void addLayoutFurniture(ResidentData& data, const World& world, flecs::world& ec
 			spec.pieces.push_back({routines::SiteKind::Seat, spec.yawCos * dx - spec.yawSin * dz, spec.yawSin * dx + spec.yawCos * dz, at[1],
 				spec.yawCos * fx - spec.yawSin * fz, spec.yawSin * fx + spec.yawCos * fz, chair.clip, "", 0.0});
 			spec.pieces.back().piece = chair.piece;
+			addNodes(spec.pieces.back(), chair.nodes); // every body on a node sends it (SIMLINK, k16.6.948): a Seat's slot is its nearest node, not 0xFF
 			const double facing = std::hypot(fx, fz);
 			loose.emplace_back(0.0, std::array<double, 2>{at[0], at[2]}, ResidentData::SeatPose{at[1], facing > 0.0 ? fx / facing : 0.0,
 				facing > 0.0 ? fz / facing : 1.0, false, chair.clip});
@@ -3104,6 +3111,7 @@ std::optional<state::FighterMachineUse> Simulation::machineUse(std::uint64_t mem
 			state::FighterMachineUse use;
 			use.building = chair->site.object;
 			use.piece = chair->piece;
+			use.slot = routines::useSlot(routines::pickUseNode(chair->nodes, members[i].fighter.x, members[i].fighter.z));
 			return use;
 		}
 		return std::nullopt;
@@ -3616,7 +3624,7 @@ bool Simulation::seatedAt(std::size_t i, double* faceYaw) const
 		if (faceYaw != nullptr)
 		{
 			// A machine works facing its nearest node's q x forward (vf+0x478), toward the origin only with no node; a chair has its own facing.
-			const routines::UsePick node = chair != nullptr ? routines::pickUseNode(chair->nodes, f.x, f.z) : routines::UsePick{};
+			const routines::UsePick node = chair != nullptr && chair->site.kind == routines::SiteKind::Machine ? routines::pickUseNode(chair->nodes, f.x, f.z) : routines::UsePick{};
 			*faceYaw = chair == nullptr ? f.yaw : node.index != routines::kNoNode ? std::atan2(node.node.faceX, node.node.faceZ)
 				: chair->hasIn ? std::atan2(chair->inX - chair->x, chair->inZ - chair->z) : std::atan2(chair->faceX, chair->faceZ);
 		}
@@ -4280,7 +4288,7 @@ void Simulation::stepRoutines()
 				const double yaw = node.index != routines::kNoNode ? std::atan2(node.node.faceX, node.node.faceZ) : post->yaw;
 				if (std::hypot(gunner.x - nx, gunner.z - nz) <= kMountReach && std::fabs(gunner.y - ny) <= kInteractReachY)
 					if (const kdata::Record* gun = gameData_->find(post->gunSid); gun != nullptr)
-						combat_->mountTurret(members[i].id, post->key, nx, ny, nz, yaw, combat_->data().makeTurretGun(*gameData_, *gun));
+						combat_->mountTurret(members[i].id, post->key, nx, ny, nz, yaw, combat_->data().makeTurretGun(*gameData_, *gun), routines::useSlot(node));
 			}
 		}
 		// The running routine's preconditions are rechecked every look (kinspect s63: a goal's task ends when its preconditions fail), not

@@ -10,6 +10,7 @@ Usage: layout_census.py DATA_DIR [--top N] [--mask] [--listing FILE]
 	"geometry key" also drops path mode 0 children (they cut and add nothing). interiors.level stores the transform in the
 	building's local frame, so no re-derivation from world coordinates is needed (section 5 of the report).
 	--mask counts only buildings with an `interior mask` (shops, houses; leaves out walls and bridges).
+	--walkable counts the layout children whose record has path mode 3 (WALKABLE) over those placements (kenshi-k16.7.664).
 	--listing FILE writes the per-key town listing (game-derived: keep it out of the repo).
 Standard library only; needs kmod.py and building_geometry.py.
 """
@@ -176,6 +177,17 @@ def main(argv):
 	print('per building type (top 15 of %d types):' % len(per))
 	for t, n in per.most_common(15):
 		print('  %5d  %s (%s)' % (n, recs[t]['name'], t))
+
+	if '--walkable' in argv:
+		kinds, nplace, nchild = collections.Counter(), 0, 0
+		for p, _, _ in sel:
+			kid = [c for c in kids(p[2] + '-' + p[4], False) if field(recs[c[0]], 'int', 'path mode', 2) == 3] if p[4] else []
+			nplace += bool(kid)
+			nchild += len(kid)
+			kinds.update(c[0] for c in kid)
+		print('layout children with path mode 3 (WALKABLE): %d children in %d placements, %d types' % (nchild, nplace, len(kinds)))
+		for t, n in kinds.most_common(10):
+			print('  %5d  %s (%s)' % (n, recs[t]['name'], t))
 
 	it = [(p, m, w) for p, m, w in sel]
 	terr = [x for x in it if flag(x[0][2], 'interior terrain')]

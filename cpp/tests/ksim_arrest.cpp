@@ -272,9 +272,16 @@ std::uint64_t spawnBody(Simulation& sim, std::uint64_t like, double x, double z)
 	body.aggressorSquads.clear();
 	body.engaged.clear();
 	body.clearRoute();
-	body.x = x;
-	body.z = z;
-	body.y = sim.groundHeight(x, z).value_or(body.y);
+	// On the mesh beside the guard, on the guard's own level (COORDINATES.md: y picks between stacked surfaces): the point can be over a raised
+	// floor with the ground cut away under it (Heft's cage home on the contour ground, kenshi-ffmi.144), where the ground's snap put the body 13 u
+	// off and 47 u below the guard, out of the lift's reach.
+	// The template guard can stand anywhere (another level, another place): when nothing is on its level here, the snap puts the body on
+	// the ground of the column at the terrain's height (knav's IN rule, ARCHITECTURE rule 10).
+	const std::optional<knav::Position> on = sim.navigation()->walker().snap({x, body.y, z}, 30.0, nullptr, 20.0);
+	test::require(on.has_value(), "no mesh for a test body");
+	body.x = on->x;
+	body.y = on->y;
+	body.z = on->z;
 	const flecs::entity entity = sim.spawnFighter(std::move(body));
 	entity.set<state::Allegiance>(state::Allegiance{"test-victim"});
 	fighterOf(sim, idOf(entity))->squad = (1ull << 20) | idOf(entity);
@@ -400,6 +407,9 @@ void testArrest(Game& game)
 	// 4. kenshi-h2v.27.8, Task_Kidnapping (246; rwh.76): a start on a target already down fails and the target force-notices the arrester (state 1,
 	// once at the start and again on the next tick, then the order ends with nobody carried). A lift that succeeds (the 203 arrests above) writes none.
 	fighterOf(sim, guard)->npcClass = 0;
+	// The released `first` stands at the cage origin (rwh.430: a leave does not move the body) and attacks the guard in the control arrest; the oracle
+	// found no releaser-mark grace rule. Parked 300 u off here, scenario-side; if the original has that rule (kenshi-k16.6.947) the park goes away.
+	fighterOf(sim, first)->x += 300.0;
 	const std::uint64_t lifted = spawnBody(sim, guard, g.x + 15.0, g.z);
 	sim.addBounty(lifted, legal, 1000);
 	test::require(arrest(game, guard, lifted, goap::kLiftPersonSnatchingInTown, 6000), "203: the control target was not put in a cage");

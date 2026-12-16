@@ -1,0 +1,68 @@
+# crafting wire (kenshi-k16.2.604.1): the CRAFTING 71 frame and orders 100-103 / 63 at a bench against crafting.kscen. Bench = the built Weapon Smith, site = the unbuilt one.
+# Recipe 902-gamedata.base grade 926-gamedata.base is the first of the bench's craftable list at the scenario's research; Iron Plates 42159-gamedata.base is its ingredient.
+100 echo wanderer=@char:Wanderer@ walker=@char:Walker@ bench=@building:2033-gamedata.base#1@ site=@building:2033-gamedata.base#2@
+110 select id=@char:Wanderer@
+# 0. no order yet: the set is empty (no frame = no bench)
+300 echo STEP 0 no bench in the set before any order
+300 dump crafting
+# 1. refusals before a bench exists in the set (event 10 lines)
+320 echo STEP 1 refusals
+320 craft queue @building:2033-gamedata.base#2@ 902-gamedata.base 926-gamedata.base 1
+330 craft queue @char:Wanderer@ 902-gamedata.base 926-gamedata.base 1
+340 craft queue @building:2033-gamedata.base#1@ 902-gamedata.base 926-gamedata.base 0
+350 craft queue @building:2033-gamedata.base#1@ 902-gamedata.base 926-gamedata.base 101
+360 craft queue @building:2033-gamedata.base#1@ NoSuchRecipe - 1
+370 craft queue @building:2033-gamedata.base#1@ 902-gamedata.base 926-gamedata.base 1
+380 craft unqueue @building:2033-gamedata.base#1@ 12345
+390 craft move @building:2033-gamedata.base#1@ 12345 0
+400 craft repeat @building:2033-gamedata.base#1@ 2
+410 dump crafting
+# 2. queue (100): the first entry above queued one; two more, then the queue as sent
+430 echo STEP 2 queue
+430 craft queue @building:2033-gamedata.base#1@ 902-gamedata.base 926-gamedata.base 2
+460 dump crafting
+# 3. starved (prodState 0 / no operator), then the operator walks up (order 60 use = 4) and an input is put (63 take 0)
+480 echo STEP 3 starved, operator, input
+480 interact id=@building:2033-gamedata.base#1@ 4
+520 dump crafting
+525 dump chars
+530 interact id=@building:2033-gamedata.base#1@ 4
+535 dump inv @char:Wanderer@
+540 craft put @char:Wanderer@ @building:2033-gamedata.base#1@ 42159-gamedata.base 5
+580 dump crafting
+# 4. watch the extrapolation: sim at 4x, dumps every 100 frames
+600 echo STEP 4 progress
+600 set simspeed 4
+620 dump crafting
+700 dump crafting
+780 dump crafting
+860 dump crafting
+940 dump crafting
+# 5. repeat on / off (103), move (102) and unqueue (101)
+1000 echo STEP 5 repeat move unqueue
+1000 craft repeat @building:2033-gamedata.base#1@ 1
+1030 dump crafting
+1050 craft move @building:2033-gamedata.base#1@ last 0
+1080 dump crafting
+1100 craft move @building:2033-gamedata.base#1@ front 99
+1120 craft move @building:2033-gamedata.base#1@ front last
+1140 dump crafting
+1160 craft unqueue @building:2033-gamedata.base#1@ last
+1190 dump crafting
+1210 craft repeat @building:2033-gamedata.base#1@ 0
+1240 dump crafting
+# 6. output (63 take 1) and the wrong-direction refusals
+1260 echo STEP 6 output
+1260 craft take @char:Wanderer@ @building:2033-gamedata.base#1@ 902-gamedata.base 1
+1290 dump crafting
+1300 craft put @char:Wanderer@ @building:2033-gamedata.base#1@ NoSuchItem 1
+1310 craft take @char:Wanderer@ @building:2033-gamedata.base#1@ NoSuchItem 1
+# 7. out_of_reach: Walker is 100 u away
+1330 echo STEP 7 out_of_reach
+1330 craft put @char:Walker@ @building:2033-gamedata.base#1@ 42159-gamedata.base 1
+# 8. queue_full: 100 entries, then one more
+1350 echo STEP 8 queue_full
+1350 craft queue @building:2033-gamedata.base#1@ 902-gamedata.base 926-gamedata.base 100
+1380 craft queue @building:2033-gamedata.base#1@ 902-gamedata.base 926-gamedata.base 1
+1410 dump crafting
+1450 quit

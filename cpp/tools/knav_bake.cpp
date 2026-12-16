@@ -167,7 +167,10 @@ int bakeWorld(const std::string& dataDir, const std::string& dir, const int (&re
 			double gathered = 0.0;
 			std::vector<knav::BakedTile> baked = bakeRange(gatherer, terrain, seedsDef, min, max, threads, gathered);
 			const double seconds = secondsSince(step);
-			const knav::NavMesh mesh = knav::NavMesh::fromTiles(knav::configForWorldZones(min, max), std::move(baked));
+			knav::NavConfig config = knav::configForWorldZones(min, max);
+			config.groundAtW = true; // the ground stands at W; the mesh names its heightmap, which NavMesh::load opens (kenshi-ffmi.144)
+			config.groundMap = terrain.path();
+			const knav::NavMesh mesh = knav::NavMesh::fromTiles(config, std::move(baked));
 			const std::string path = dir + "/" + knav::regionFileName(rx, rz);
 			std::filesystem::remove(path); // may be a read-only hard link into the bake cache: never write through it
 			mesh.save(path);
@@ -194,7 +197,10 @@ int bakeSingle(const std::string& dataDir, const std::string& out, kworld::ZoneC
 	const auto start = Clock::now();
 	double gathered = 0.0;
 	std::vector<knav::BakedTile> tiles = bakeRange(gatherer, terrain, seedsDef, min, max, threads, gathered);
-	const knav::NavMesh mesh = knav::NavMesh::fromTiles(knav::configForWorldZones(min, max), std::move(tiles));
+	knav::NavConfig config = knav::configForWorldZones(min, max);
+	config.groundAtW = true; // the ground stands at W; the mesh names its heightmap, which NavMesh::load opens (kenshi-ffmi.144)
+	config.groundMap = terrain.path();
+	const knav::NavMesh mesh = knav::NavMesh::fromTiles(config, std::move(tiles));
 	std::filesystem::remove(out); // may be a read-only hard link into the bake cache: never write through it
 	mesh.save(out);
 	std::cout << "bake: " << secondsSince(start) << " s (gather " << gathered << " s) on " << threads << " thread(s)\n"

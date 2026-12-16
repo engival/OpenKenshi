@@ -994,7 +994,7 @@ void SimView::sync(Characters& chars, const std::function<double(double, double)
 		// kenshi-2g4v: while bit 26 is set the body draws at the machine's slot (the building / piece / slot the wire names, resolved from the data), the pose
 		// tail unused; a machine this build cannot resolve falls back to the pose tail. A floor-sit and a synthetic bed have no machine: the pose tail.
 		double mp[3] = {};
-		double myaw = 0;
+		double myaw = yaw;	// in / out: the body's own yaw stays for a machine slot 0xFF (no node)
 		sl.mOn = false;
 		sl.mClip.clear();
 		if ((b.flags & kInMachine) && b.hasMachine && machineSlot_) { sl.mOn = machineSlot_(b.mSpace, b.mBuilding, b.mPiece, b.mSlot, mp, myaw, sl.mClip); }
@@ -2486,6 +2486,53 @@ bool SimView::transfer(uint64_t id, uint64_t container, uint32_t item, uint16_t 
 	std::vector<uint8_t> out;
 	sent_[lastSentSeq_ = orders_.transfer(out, id, container, dec_.str(item), count, take)] = std::string(take ? "take " : "put ") + dec_.str(item) + " x" + std::to_string(count);
 	return send(out, "transfer");
+}
+
+bool SimView::transferNamed(uint64_t id, uint64_t container, const std::string& item, uint16_t count, bool take)
+{
+	if (mode_ != Live || !dec_.chars.count(id) || !container || item.empty() || !count) { return false; }
+	std::vector<uint8_t> out;
+	sent_[lastSentSeq_ = orders_.transfer(out, id, container, item, count, take)] = std::string(take ? "take " : "put ") + item + " x" + std::to_string(count) + " at " + std::to_string(container);
+	return send(out, "transfer");
+}
+
+bool SimView::craftQueue(uint64_t building, const std::string& recipe, const std::string& grade, uint16_t count)
+{
+	if (mode_ != Live || !building) { return false; }
+	std::vector<uint8_t> out;
+	sent_[lastSentSeq_ = orders_.craftQueue(out, building, recipe, grade, count)] = "craft_queue " + recipe + (grade.empty() ? "" : "/" + grade) + " x" + std::to_string(count) + " at " + std::to_string(building);
+	return send(out, "craft_queue");
+}
+
+bool SimView::craftUnqueue(uint64_t building, uint32_t uid)
+{
+	if (mode_ != Live || !building) { return false; }
+	std::vector<uint8_t> out;
+	sent_[lastSentSeq_ = orders_.craftUnqueue(out, building, uid)] = "craft_unqueue uid " + std::to_string(uid) + " at " + std::to_string(building);
+	return send(out, "craft_unqueue");
+}
+
+bool SimView::craftMove(uint64_t building, uint32_t uid, uint16_t index)
+{
+	if (mode_ != Live || !building) { return false; }
+	std::vector<uint8_t> out;
+	sent_[lastSentSeq_ = orders_.craftMove(out, building, uid, index)] = "craft_move uid " + std::to_string(uid) + " to " + std::to_string(index) + " at " + std::to_string(building);
+	return send(out, "craft_move");
+}
+
+bool SimView::craftRepeat(uint64_t building, bool on)
+{
+	if (mode_ != Live || !building) { return false; }
+	std::vector<uint8_t> out;
+	sent_[lastSentSeq_ = orders_.craftRepeat(out, building, on)] = std::string("craft_repeat ") + (on ? "on" : "off") + " at " + std::to_string(building);
+	return send(out, "craft_repeat");
+}
+
+double SimView::craftProgress(const simlink::SimLinkDecoder::CraftEntry& e, const simlink::SimLinkDecoder::CraftBench& b) const
+{
+	if (!e.front() || tick_ < 0) { return e.progress; }
+	const double dt = std::max(0.0, (tick_ - (double)b.tick) / kTickRate);	// sim-seconds: the tick already carries the clock's time scale and stops at pause
+	return std::min(1.0, e.progress + (double)b.rate * dt);
 }
 
 bool SimView::drop(uint64_t id, uint32_t item, uint16_t count)

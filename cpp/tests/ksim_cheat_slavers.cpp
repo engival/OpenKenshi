@@ -91,6 +91,17 @@ Trace runCase(bool cheat, const kworld::LoadOrder& order)
 	for (int i = 0; i < kRunTicks; ++i)
 	{
 		if (cheat && i == 100)
+		{
+			// The caravan walks off at once on the contour ground (the boss is ~140 u away by tick 100); the scripted player chases it and goes down
+			// beside it. The cheat has no chase, so the player is put where the chase would have ended: beside the boss, out of the route.
+			state::Fighter* me = const_cast<state::Fighter*>(sim.combat()->find(player));
+			const state::Fighter* lead = sim.combat()->find(boss);
+			me->x = lead->x + 8.0;
+			me->y = lead->y;
+			me->z = lead->z;
+			me->clearRoute();
+		}
+		if (cheat && i == 100)
 			test::require(sim.debugCheat(0, 1).empty(), "the cheat knock out was refused");
 		sim.tick();
 		const state::Fighter* f = sim.combat()->find(player);

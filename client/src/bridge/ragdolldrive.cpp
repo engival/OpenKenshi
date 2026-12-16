@@ -54,10 +54,14 @@ bool pastRange(const SimView& sim, uint64_t id, const double eye[3])
 
 // The floor at a rest point: the drawn terrain, or the sim's y where it is well above it (a deck). The blend of SimView's feet placement
 // (simview.cpp): open ground's sim y is a coarse navmesh fit, so it is not trusted there.
+// A point the sim holds this far under the drawn terrain is inside a building cut into the ground (a shop's cage floor, kenshi-k16.2.602.1: 34 u under the
+// ground above it): its y is the floor, the terrain over it is a roof, not the ground. Open ground's coarse fit is far inside this margin.
+constexpr double kUnderGround = 6.0;
 double restFloor(const kworld::Heightmap* terrain, const double rest[3])
 {
 	if (!terrain) { return rest[1]; }
 	const double t = terrain->terrainHeight(rest[0], rest[2]);
+	if (rest[1] < t - kUnderGround) { return rest[1]; }
 	return t + (rest[1] - t) * std::clamp((rest[1] - t - 2.0) / 2.0, 0.0, 1.0);
 }
 
@@ -204,7 +208,11 @@ bool Ragdolls::start(uint64_t id, SimView& sim, Characters& chars, const kworld:
 	// MINE: a body already lying (the interim lying pose, or a late cue) starts with its parts inside the terrain, and Jolt pushes it down
 	// through the height field; lift the pose so its lowest bone is kLift over the ground first (the laid-down pose included).
 	double lift = 0;
-	if (terrain) { for (const PhysicsWorld::Pose& r : world) { lift = std::max(lift, terrain->terrainHeight(r.p[0], r.p[2]) + kLift - r.p[1]); } }
+	if (terrain)
+	{
+		const bool inside = at[1] < terrain->terrainHeight(at[0], at[2]) - kUnderGround;	// in a building under the ground: the node's own y is the floor
+		for (const PhysicsWorld::Pose& r : world) { lift = std::max(lift, (inside ? at[1] : terrain->terrainHeight(r.p[0], r.p[2])) + kLift - r.p[1]); }
+	}
 	for (PhysicsWorld::Pose& r : world) { r.p[1] += lift; }
 	world_.setRagdollPose(l.rag, world);
 	l.started = updates_;
@@ -285,7 +293,8 @@ bool Ragdolls::pull(uint64_t id, Live& l, SimView& sim, const kworld::Heightmap*
 	// x and z are the sim's rest point; the height keeps the root's own height over the floor (the rest point's height is the floor and
 	// its sim y is a coarse fit), so a body dragged onto a deck rises with it and one on open ground is neither pressed down nor lifted.
 	const double floor = restFloor(terrain, rest);
-	const double over = std::clamp(b.p[1] - (terrain ? terrain->terrainHeight(b.p[0], b.p[2]) : 0.0), 0.5, 3.0);
+	const bool underGround = terrain && floor < terrain->terrainHeight(rest[0], rest[2]) - kUnderGround;
+	const double over = std::clamp(b.p[1] - (underGround ? floor : terrain ? terrain->terrainHeight(b.p[0], b.p[2]) : 0.0), 0.5, 3.0);
 	const double target[3] = { rest[0], floor + over, rest[2] };
 	const double arc = std::sqrt((target[0] - b.p[0]) * (target[0] - b.p[0]) + (target[1] - b.p[1]) * (target[1] - b.p[1]) + (target[2] - b.p[2]) * (target[2] - b.p[2]));
 	if (!l.pulling)

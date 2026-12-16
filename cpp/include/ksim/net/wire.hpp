@@ -50,6 +50,7 @@ enum FrameType : std::uint16_t
 	kItemLock = 57, // ITEM_LOCK: the lock state of the worn shackles, after ITEM_GRID (SIMLINK.md section 6)
 	kItemStats = 29, // ITEM_STATS: one entry's weapon / armour numbers, the answer to order 69 (SIMLINK.md ITEM_STATS); asker only
 	kMenuEntries = 61, // MENU_ENTRIES: which right-click entries apply to a target, the answer to order 99 (SIMLINK.md MENU_ENTRIES); asker only
+	kCrafting = 71, // CRAFTING: the owner faction's crafting benches, a full set that replaces the last frame (SIMLINK.md CRAFTING; kenshi-k16.6.961, approved on kenshi-82iy4)
 	kProfile = 70, // PROFILE: the per-system tick timings, the answer to order 120 (SIMLINK.md PROFILE); asker only, KSIM_PROFILE builds
 	kCharStats = 49, // CHAR_STATS: the character panels of the session's player characters and its focus (SIMLINK.md CHAR_STATS)
 	kSquads = 30,

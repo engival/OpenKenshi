@@ -93,7 +93,7 @@ static int run(int idle, bool npc)
 		const std::uint64_t kSquad = firstId + 1;
 		std::uint64_t kPlayer = firstId + 2;
 		std::uint64_t kBoss = firstId + 3; // the scenario's char 2 (looked up below: the NPC case's extra squad shifts the ids)
-		const std::uint64_t kDepot = 4459; // the nearest camp's town id (4772 before kenshi-k16.6.33 changed the Hub's residents)
+		const std::uint64_t kDepot = 4984; // the nearest camp's town id (4772 before kenshi-k16.6.33 changed the Hub's residents, 4459 before kenshi-k16.7.668 gave the towns their templates)
 		sim.run(idle);
 		const scenario::Placed placed = scenario::apply(sim, *context.gameData, *data, context, file, 1);
 		kBoss = placed.idOf.at(2);

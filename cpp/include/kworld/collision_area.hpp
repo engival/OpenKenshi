@@ -101,6 +101,9 @@ public:
 	// caller's GameData must outlive the gatherer.
 	AreaGatherer(std::string_view dataDir, const Heightmap& terrain, const kdata::GameData& gameData);
 	~AreaGatherer();
+	// A made world (ksim/dev/made_town.hpp): no zone placements, foliage or map features, no town populate; only the placements addPlacement gives
+	// it. The game data (BUILDING records, collision meshes, interior layouts) is still read from `dataDir`. `terrain` may be an in-memory map.
+	static AreaGatherer made(std::string_view dataDir, const Heightmap& terrain, const kdata::GameData& gameData);
 
 	// Every building placed in, and foliage generated for, the zone cells
 	// min..max inclusive. Buildings and foliage one cell outside are added
@@ -111,6 +114,14 @@ public:
 
 	// The complete list of alt-town versions whose populate differs from the fresh world's (townpopulate.hpp applyTownTemplates), with their zones.
 	const std::vector<TownVariant>& townVariants() const;
+
+	// Dev / test only, off by default (kenshi-k16.7.664, docs/NAV_BLANK_SHELLS.md): gather the buildings with no interior layout children, as a
+	// blank-shell world bake would. Call before the first gather (it forgets the buildings built so far).
+	void omitLayoutChildren(bool omit);
+
+	// The collision shapes of `building`'s interior layout children (world frame, the layout's own pieces only: no shell, no seats / markers / lamps,
+	// which addBuilding makes Ignore). Empty when it has no layout. What the runtime furniture cutter takes (knav/furniture_cut.hpp).
+	std::vector<WorldShape> layoutChildShapes(const PlacedInstance& building);
 
 	// A placement the zone files do not carry (a save's own building, a player construction): later gathers of its zone see it.
 	void addPlacement(const PlacedInstance& placed);
@@ -126,6 +137,7 @@ public:
 
 private:
 	struct State;
+	explicit AreaGatherer(std::unique_ptr<State> state);
 	std::unique_ptr<State> state_;
 };
 

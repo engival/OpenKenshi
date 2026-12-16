@@ -419,7 +419,7 @@ private:
 		{
 			const BuildingSite& building = (*buildings_)[i];
 			sites.push_back({building.key, false, building.cx, building.cz, building.hasInterior, building.buildingSid, building.interiorLayout,
-				recordOf(building.squadTemplate, squadType_)});
+				recordOf(building.squadTemplate, squadType_), &building.offeredLayouts, building.handleS});
 		}
 		const std::size_t gateBase = sites.size();
 		for (std::size_t i = 0; gates_ != nullptr && i < gates_->size(); ++i)

@@ -15,7 +15,7 @@ checks every invariant below, prints `PASS`).
 | Size | 1,225,412 bytes = `12 + 2587·40 + 93,492·12 + 16` exactly |
 | Nodes | 2,587 portals, IDs 1..2587 in file order |
 | Edges | 93,492 directed = 46,746 undirected; every edge stored in both directions with identical cost and class |
-| Grid | 16×16 blocks of 18,432 units (each block = 4×4 zones), see [Coordinate system](../ARCHITECTURE.md#coordinate-system) |
+| Grid | 16×16 blocks of 18,432 units (each block = 4×4 zones), see [COORDINATES.md](COORDINATES.md) |
 | Height | none; portals are 2-D (X/Z ground plane) |
 
 All little-endian, no padding.

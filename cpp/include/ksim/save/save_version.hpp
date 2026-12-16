@@ -59,4 +59,10 @@ inline constexpr std::uint32_t kLevelHoldVersion = 152;
 // 153: RunStates::useNodeBlocks and RunStates::faced (kenshi-k16.6.943; coded as 153, the lead renumbers at the merge): Simulation::useNodeBlocks_ (the building's per-node blocked map, 20 s) and facedSince_ (the node arrival facing done per member and goal). An older save loads none.
 inline constexpr std::uint32_t kUseNodeBlocksVersion = 153;
 
+// 154: state::CraftBench (a crafting bench's queue, stock and partial draws) and FighterSkills robotics / weaponSmith / armourSmith / cooking / crossbowSmith (kenshi-k16.6.955; coded as 154, the lead renumbers at the merge). An older save has no bench and loads the new skills at 1.
+inline constexpr std::uint32_t kCraftBenchVersion = 154;
+
+// 155: MemberDelta::age (kenshi-k16.7.697; coded as 155, the lead renumbers at the merge): the body block also holds an animal's age, so growth in detail survives demote / promote. An older record holds none (the build age stays).
+inline constexpr std::uint32_t kAnimalAgeVersion = 155;
+
 } // namespace ksim

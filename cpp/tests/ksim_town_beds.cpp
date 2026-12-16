@@ -361,6 +361,22 @@ struct HomeRig
 
 // Promotes the squad and gives it a real home: the placed building nearest to it, one door six units from the centre, and the members
 // standing inside (the test world has no navmesh, so nobody can walk; a walk is abandoned by the arena, exactly as the scorer expects).
+// The squad has a faction and its home is its own: the building has no owner faction set, or it is the squad's faction (a squatter squad, which the
+// town populate can now put in a preset building of another owner, has no private home to defend).
+bool ownsHome(Simulation& sim, const Pick& pick)
+{
+	const flecs::entity squad = squadIn(sim, pick.id);
+	const state::SquadInstance* instance = squad.get<state::SquadInstance>();
+	const BuildingSite* home = instance != nullptr && instance->homeBuilding != 0 ? sim.world().buildingSite(instance->homeBuilding) : nullptr;
+	if (instance == nullptr || instance->faction.id == 0)
+		return false; // a factionless squad (a squatter) is the stranger's own faction (0 == 0): the shoo never fires
+	if (home == nullptr || home->ownerFaction.empty())
+		return true;
+	const flecs::entity faction = instance->faction.id != 0 ? ecsOf(sim).entity(instance->faction.id) : flecs::entity();
+	const state::FactionState* state = faction.is_valid() ? faction.get<state::FactionState>() : nullptr;
+	return state != nullptr && state->templateSid == home->ownerFaction;
+}
+
 HomeRig setupHome(Simulation& sim, const Pick& pick, std::uint8_t doorState)
 {
 	centreOn(sim, {{pick.x, pick.z}});
@@ -371,9 +387,12 @@ HomeRig setupHome(Simulation& sim, const Pick& pick, std::uint8_t doorState)
 		if (member.has<state::Routine>())
 			rig.members.push_back(member);
 	test::require(!rig.members.empty(), "promoted members");
-	const BuildingSite* nearest = nullptr;
+	// The squad's own home (the town populate decides it); the nearest building when it has none.
+	const state::SquadInstance* instance = squadIn(sim, pick.id).get<state::SquadInstance>();
+	const BuildingSite* nearest = instance != nullptr && instance->homeBuilding != 0 ? sim.world().buildingSite(instance->homeBuilding) : nullptr;
+	const bool homed = nearest != nullptr;
 	for (const BuildingSite& site : sim.world().buildingSites())
-		if (nearest == nullptr || std::hypot(site.cx - pick.x, site.cz - pick.z) < std::hypot(nearest->cx - pick.x, nearest->cz - pick.z))
+		if (!homed && (nearest == nullptr || std::hypot(site.cx - pick.x, site.cz - pick.z) < std::hypot(nearest->cx - pick.x, nearest->cz - pick.z)))
 			nearest = &site;
 	test::require(nearest != nullptr, "a placed building");
 	rig.building = nearest->key;
@@ -697,7 +716,9 @@ void strangers(const kworld::LoadOrder& order, const std::shared_ptr<const Comba
 		test::require(anyAsleep(sim, rig), "and goes to bed");
 	}
 	{
-		// A private home: goal 158 / 283 appears, and rests after its patience.
+		// A private home: a shoo (goal 158 / 283, or the shoo step a lock or bed goal grows) appears, and rests after its patience. The squad is the first private resident squad whose home is its
+		// own (the town populate decides which squats where: a squatter squad has no faction, and a body of the squad's own faction is never shooed);
+		// its members start on 43 and take the shoo when their holds run out, so the run waits (up to two game hours) for the goal.
 		Simulation sim = newGame(order);
 		enable(sim, combat);
 		sim.setClockTick(tickAt(1, 19, 0));
@@ -705,7 +726,7 @@ void strangers(const kworld::LoadOrder& order, const std::shared_ptr<const Comba
 		const std::vector<Pick> picks = residentSquads(sim, packages, *combat);
 		const Pick* pick = nullptr;
 		for (const Pick& p : picks)
-			if (p.behaviour == "resident_life" && (p.tasks.count(283) != 0 || p.tasks.count(158) != 0) && p.tasks.count(239) != 0 && p.tasks.count(155) != 0)
+			if (p.behaviour == "resident_life" && (p.tasks.count(283) != 0 || p.tasks.count(158) != 0) && p.tasks.count(239) != 0 && p.tasks.count(155) != 0 && ownsHome(sim, p))
 			{
 				pick = &p;
 				break;
@@ -721,14 +742,18 @@ void strangers(const kworld::LoadOrder& order, const std::shared_ptr<const Comba
 		visitor.z = rig.cz;
 		visitor.building = rig.building;
 		const std::uint64_t visitorId = idOf(sim.spawnFighter(std::move(visitor)));
-		sim.run(kTicksPerGameHour / 4);
-		test::require(sim.townScorerStats().shoos > 0, "a private home shoos the stranger");
 		bool shooing = false;
-		for (const flecs::entity member : rig.members)
+		for (int round = 0; round < 8 && !shooing; ++round)
 		{
-			const std::uint16_t g = member.get<state::Routine>()->goal;
-			shooing = shooing || g == routines::task::ShooStrangers || g == routines::task::ShooStrangersPrivate;
+			sim.run(kTicksPerGameHour / 4);
+			for (const flecs::entity member : rig.members)
+			{
+				const state::Routine* routine = member.get<state::Routine>();
+				shooing = shooing || routine->goal == routines::task::ShooStrangers || routine->goal == routines::task::ShooStrangersPrivate
+					|| routine->chainTarget == visitorId; // the door, bed and lock goals grow a shoo step in front of them when a stranger is inside
+			}
 		}
+		test::require(sim.townScorerStats().shoos > 0, "a private home shoos the stranger");
 		test::require(shooing, "somebody is shooing");
 		// 4 game hours at night, the stranger never leaves: the residents are never stuck on it (no terminal state).
 		for (int i = 0; i < 16; ++i)

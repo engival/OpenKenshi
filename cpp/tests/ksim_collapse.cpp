@@ -171,7 +171,7 @@ int main(int argc, char** argv)
 		fighter->cageBuilding = 0;
 		fighter->unconscious = true;
 		fighter->koTimer = 0.5;
-		fighter->enterMachine(7, 0);
+		fighter->enterMachine(7, 0, 0, 0);
 		for (int t = 0; t < 100 && (t == 0 || fighter->unconscious); ++t)
 			sim.run(1);
 		sim.run(2);

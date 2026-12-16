@@ -50,8 +50,9 @@ int main(int argc, char** argv)
 	try
 	{
 		test::require(argc == 2, "usage: knav_walk CACHE");
-		const auto mesh = knav::NavMesh::load(argv[1]);
+		auto mesh = knav::NavMesh::load(argv[1]);
 		const auto terrain = kworld::Heightmap::open(std::string(KENSHI_DATA) + "/newland/land/fullmap.tif");
+		mesh.setGround(&terrain); // world heights: a ground step stands at the terrain's height (kenshi-ffmi.144)
 		const knav::Walker walker(mesh);
 
 		const auto start = walker.snap({ kHubX, terrain.terrainHeight(kHubX, kHubZ), kHubZ }, 200.0);
@@ -102,7 +103,10 @@ int main(int argc, char** argv)
 		long steps = 0;
 		long blockedSteps = 0;
 		double overshoot = 0.0;
-		constexpr double kWallEndSlack = 0.5; // units; the worst blocked step of the seed's 6000 is printed below
+		// units; the worst blocked step of the seed's 6000 is printed below. 0.75, was 0.5: the ground split on the terrain's own diagonal (recipe 183,
+		// kenshi-ffmi.144) moved a wall corner the drive now ends on, step 1767 at (-50952.8, 2832.85): 5.11 for 4.55 asked, the same with and without
+		// the world heights (NavMesh::setGround).
+		constexpr double kWallEndSlack = 0.75;
 		double worstY = 0.0;
 		long nearTerrain = 0;
 		constexpr double kOpenHeightError = 15.0; // knav::ground Params::heightError

@@ -80,7 +80,7 @@ int main(int argc, char** argv)
 			state::Fighter f = data->makeFighter(gd, servant->stringID, "", rng);
 			f.x = kOriginX + x;
 			f.z = kOriginZ + z;
-			f.y = sim.navigation()->walker().snap({f.x, 0.0, f.z}, 2000.0)->y;
+			f.y = sim.navigation()->walker().snap({f.x, 1085.0, f.z}, 400.0)->y;
 			f.team = team;
 			f.playerControlled = player;
 			f.sneak = sneak;

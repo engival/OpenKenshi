@@ -135,9 +135,9 @@ struct Game
 	{
 		if (state::Fighter* me = fighterOf(*sim, player))
 		{
-			me->x = x + 400.0;
+			me->x = x + 2500.0;
 			me->y = y;
-			me->z = z + 400.0;
+			me->z = z + 2500.0;
 			me->clearRoute();
 			me->down = false;
 			me->unconscious = false;

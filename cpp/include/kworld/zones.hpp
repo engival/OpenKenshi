@@ -53,6 +53,8 @@ struct ZoneInstance
 	std::string squadTemplate;
 	std::string interiorLayout;
 	std::string label;
+	// The same record's `handleS` (the S int of its handle; the town populate sorts its candidates by it, rwh326).
+	std::int32_t handleS = 0;
 	// The same record's town (`townTYPE` 13, `townC` / `townCS`: the hand of the town whose populate owns this building; TownPlacement::hand).
 	// 0 = none.
 	std::uint64_t townHand = 0;
@@ -140,8 +142,9 @@ struct PlacedInstance
 	std::string ownerFaction; // ZoneInstance::ownerFaction of the surviving instance
 	std::string squadTemplate; // ... its squadTemplate, interiorLayout and label
 	std::string townTemplate; // the template the town's populate gave it (townpopulate.hpp), "" = not run: the bake's gather sets it, the sim's World keeps the static state
-	std::string interiorLayout;
+	std::string interiorLayout; // after applyTownTemplates: the layout the town's populate gave it (the assigned template's `layout interior`)
 	std::string label;
+	std::int32_t handleS = 0;
 	std::uint64_t townHand = 0;
 };
 

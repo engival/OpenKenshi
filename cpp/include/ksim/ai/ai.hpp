@@ -197,6 +197,9 @@ struct GroupContext
 	// A delivering squad's slowest slave on foot (k16.6.22): how far the farthest owned slave that follows its captor stands from the leader.
 	// The delivery's carrot waits while it is beyond kSlaveLeash.
 	double slaveGap = 0.0;
+	// The leader's walker gave the plan's route up as stuck (Carry::shut): the goal fails now, as the 6 h stuck rule would, instead of re-planning
+	// the same goal from the same wedge.
+	bool shut = false;
 	// A wandering trader (Behaviour::TradeCircuit): its circuit state, and the world's towns as the pick sees them (what trader::eligibleTown
 	// reads), called only when a town is picked; `current` is the town the squad stands in, or null. Both null for any other squad.
 	state::TraderTrip* trip = nullptr;
@@ -444,6 +447,7 @@ public:
 		double z = 0.0;
 		bool holding = false;
 		double slaveGap = 0.0; // GroupContext::slaveGap
+		bool shut = false; // the leader's walker abandoned the plan's route as stuck (WayShut); the group step reads and clears it (k16.8.58)
 	};
 	std::map<std::uint64_t, Carry>& carried() noexcept { return carried_; }
 	const std::map<std::uint64_t, Carry>& carried() const noexcept { return carried_; }

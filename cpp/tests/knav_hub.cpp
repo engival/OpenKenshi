@@ -223,7 +223,9 @@ int main(int argc, char** argv)
 			if (width < 24 || depth < 24 || solid->max[1] - solid->min[1] < 16)
 				continue;
 			const Point middle = vertexCentroid(*solid);
-			if (!insideSolid(*solid, middle, 2.0f))
+			// a centre under the terrain is no test: with no level in reach a point finds the ground of its column (docs/ARCHITECTURE.md
+			// "Positions" rule 10), and the ground over a buried solid is kept (kenshi-ffmi.159: two Hub solids 21 and 32 u under it)
+			if (!insideSolid(*solid, middle, 2.0f) || middle[1] <= terrain.height(middle[0], middle[2]))
 				continue;
 			++tested;
 			Point snapped;
@@ -232,6 +234,10 @@ int main(int argc, char** argv)
 			else if (std::any_of(shapes.begin(), shapes.end(), [&](const WorldShape& other)
 				{ return &other != solid && nearSurface(other, snapped); }))
 				++onOtherSolid; // overlapping shapes: standing on another one's top face
+			else
+				std::cout << "on the mesh inside a solid: centre " << middle[0] << " " << middle[1] << " " << middle[2] << ", mesh at " << snapped[0] << " "
+					<< snapped[1] << " " << snapped[2] << ", solid box " << solid->min[0] << " " << solid->min[1] << " " << solid->min[2] << " .. " << solid->max[0]
+					<< " " << solid->max[1] << " " << solid->max[2] << "\n";
 			if (tested == 100)
 				break;
 		}

@@ -727,6 +727,8 @@ struct UsePick
 	BedNode node{};
 };
 UsePick pickUseNode(const std::vector<BedNode>& nodes, double x, double z, const std::vector<bool>* blocked = nullptr) noexcept;
+// The machine-tail slot of a pick: its node index (0 for a one-node machine), 0xFF only when the machine lists no node (the body is on none).
+inline std::uint8_t useSlot(const UsePick& pick) noexcept { return pick.index != kNoNode && pick.index < 0xFF ? static_cast<std::uint8_t>(pick.index) : std::uint8_t{0xFF}; }
 // The walk point of a building target (the building's vf +0x470, 14054b850; rwh428 section 2): the node nearest (x, z) that is not in the blocked map, else
 // the use position with fewer than 2 nodes. Storage, shop counter, machines, beds, door bash and stealth KO all walk to it.
 BedNode walkPoint(const std::vector<BedNode>& nodes, double x, double z, const std::vector<bool>* blocked, const BedNode& use) noexcept;
@@ -860,10 +862,10 @@ struct SiteEntry
 // The use node of a real bed a sleeper at (x, z) takes: the nearest of its nodes (bed_seat_pose.md 2); the bed's own point and facing
 // when it lists none.
 BedNode bedNodeNear(const SiteEntry& bed, double x, double z) noexcept;
-// The machine-tail slot of that pick: the node's index, 0xFF for a site with no node list (the client then picks by distance itself).
+// The machine-tail slot of that pick: the node's index, 0xFF only for a site with no node list (on no node: drawn at the origin).
 std::uint8_t bedNodeSlot(const SiteEntry& bed, double x, double z) noexcept;
 // The machine-tail slot a body at (x, z) takes in a PLAYER-BUILT machine (space 1, kenshi-k16.6.926): the same node table as a world piece's, read from the
-// BUILDING record by the building's own id, placed at (ox, oy, oz) with orientation placeQ. 0xFF: the record lists no node (the client picks).
+// BUILDING record by the building's own id, placed at (ox, oy, oz) with orientation placeQ. 0xFF only when the record lists no node.
 std::uint8_t builtNodeSlot(const kdata::GameData& data, const kdata::Record& building, const std::array<double, 4>& placeQ, double ox, double oy, double oz,
 	double x, double z) noexcept;
 // The node a sleeper's machine-tail slot names; a slot out of range (0xFF) falls back to the node nearest (x, z).

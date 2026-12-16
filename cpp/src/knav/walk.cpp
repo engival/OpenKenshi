@@ -38,6 +38,11 @@ Walker::Walker(const NavMesh& mesh, TravelFilter travel)
 {
 }
 
+bool Walker::onPolygon(std::uint64_t ref, const Position& at, double reach) const
+{
+	return query_.onPolygon(ref, toPoint(at), static_cast<float>(reach));
+}
+
 StepResult Walker::step(const Position& from, double dx, double dz, double radius, const std::vector<DoorKey>& crossing, const std::vector<std::uint64_t>& corridor, bool slideAlong) const
 {
 	StepResult result;
@@ -316,6 +321,9 @@ std::optional<Position> Walker::snap(const Position& p, double reach, double* di
 	const float ry = reachY >= 0.0 ? static_cast<float>(reachY) : r;
 	Point out;
 	if (!query_.nearestPoint(toPoint(p), { r, ry, r }, out))
+		return std::nullopt;
+	// Detour matches polygons by bounding box, so a big steep one can return a point outside the window.
+	if (std::fabs(out[1] - p.y) > ry || std::hypot(out[0] - p.x, out[2] - p.z) > r)
 		return std::nullopt;
 	if (distance != nullptr)
 		*distance = std::sqrt((out[0] - p.x) * (out[0] - p.x) + (out[1] - p.y) * (out[1] - p.y)

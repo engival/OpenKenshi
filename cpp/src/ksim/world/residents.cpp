@@ -1227,7 +1227,7 @@ void Simulation::prepareWorldCarry()
 					slaveGap = std::max(slaveGap, std::hypot(slave->x - leader->x, slave->z - leader->z));
 			}
 		}
-		ai_->carried()[id.value] = AiSystem::Carry{leader->x, leader->z, holding, slaveGap};
+		ai_->carried()[id.value] = AiSystem::Carry{leader->x, leader->z, holding, slaveGap, ai_->carried()[id.value].shut};
 		residentData_->carried.push_back({id.value, squad, leaderId, holding});
 		if (position->x != leader->x || position->z != leader->z)
 			moves.emplace_back(id.value, leader->x, leader->z);
@@ -1285,6 +1285,14 @@ void Simulation::stepWorldSquads()
 			continue;
 		if (leader->target != 0 || leader->followTarget != 0 || leader->goal.kind != state::IndividualKind::None)
 			continue;
+		// The walker gave this plan's route up as stuck (WayShut, re-paths out): installing the next carrot's route from the same wedge repeats the
+		// loop for ever. The group fails the goal onto its cooldown and picks another (k16.8.58).
+		if (leader->route.empty() && leader->clearWhy == state::Fighter::kClearWayShut)
+		{
+			leader->clearWhy = 0;
+			ai_->carried()[carried.squad].shut = true;
+			continue;
+		}
 		// The route is re-issued every step, also while the leader still walks the old one. Keeping the old route while its end was
 		// near the new carrot let the leader finish it and stand with nothing to walk until the next step: the 1 Hz stop-start patrol (0.4 s
 		// of motion, 0.6 s still). At the group's pace the leader cannot reach the next carrot before the next step, so it walks on.

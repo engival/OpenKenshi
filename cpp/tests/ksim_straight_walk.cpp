@@ -82,10 +82,21 @@ int main(int argc, char** argv)
 			++bad;
 			std::printf("  not straight: from (%.1f %.1f) click (%.2f %.2f): %zu points, end (%.2f %.2f)\n", start[0], start[2], click[0], click[2],
 				route.points.size(), route.points.empty() ? 0.0 : route.points.back().x, route.points.empty() ? 0.0 : route.points.back().z);
+			for (const auto& p : route.points)
+				std::printf("    point (%.2f %.2f)\n", p.x, p.z);
 		}
 	}
 	std::printf("ksim_straight_walk: %d clear wall-contact clicks, %d not routed straight to the click\n", taken, bad);
-	test::require(taken >= 10, "at least 10 clear wall-contact clicks found");
-	test::require(bad == 0, "every clear click routes straight to the exact point");
+	// a failed check is a plain red, not an abort: the queue counts an uncaught throw as a crash, which no quarantine line covers
+	if (taken < 10)
+	{
+		std::printf("ksim_straight_walk: FAILED: at least 10 clear wall-contact clicks found\n");
+		return 1;
+	}
+	if (bad != 0)
+	{
+		std::printf("ksim_straight_walk: FAILED: every clear click routes straight to the exact point\n");
+		return 1;
+	}
 	return 0;
 }

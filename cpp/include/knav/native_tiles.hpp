@@ -48,6 +48,7 @@ struct NativeTileStats
 	std::size_t overfull = 0; // tiles past kMaxPolysPerTile, left out
 	std::size_t duplicates = 0; // coincident polygons merged into one
 	std::size_t joined = 0; // polygons of different faces joined into one inside the tile (generated meshes; kenshi-ffmi.31)
+	std::size_t unsplit = 0; // corners dropped that split one edge two polygons share into two links (generated meshes; kenshi-ffmi.144)
 	std::size_t openLinks = 0; // streaming-link edges with no partner in their tile and not on its border
 	std::size_t stepsAcrossLine = 0; // shared edges of a generated mesh whose opposite lies in another tile: borders in their tile, not open shared (kenshi-k16.7.313)
 	std::size_t oneWayLinked = 0, oneWayDropped = 0; // one-way neighbours made two-way / dropped (kenshi-k16.7.393)

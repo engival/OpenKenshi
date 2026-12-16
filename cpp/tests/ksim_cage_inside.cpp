@@ -61,6 +61,48 @@ int main(int argc, char** argv)
 				check("t=" + std::to_string(tick / 20) + "s");
 		}
 		test::require(bad == 0, std::to_string(bad) + " samples with the prisoner out of its cage machine");
+		// kenshi-k16.6.929 (rwh428 q1): the put-in places the body at the cage's own origin and writes no facing; a prisoner that uses the cage
+		// itself (goal 172, Task_UseCage) stands on one of its ring nodes, faces that node, and the per-tick re-snap holds it there.
+		{
+			const std::uint64_t carrier = placed.idOf.at(1);
+			const std::uint64_t key = sim.combat()->find(prisoner)->cageBuilding;
+			const routines::SiteEntry* cage = sim.cageOf(key);
+			test::require(cage != nullptr && cage->nodes.size() >= 2, "the Prisoner Cage site lists its ring nodes");
+			sim.leaveCage(prisoner, 0, false);
+			constexpr double kYaw = 1.234;
+			const_cast<state::Fighter*>(sim.combat()->find(prisoner))->yaw = kYaw;
+			sim.imprison(carrier, prisoner, *cage);
+			const state::Fighter* put = sim.combat()->find(prisoner);
+			test::require(std::hypot(put->x - cage->occupantX(), put->z - cage->occupantZ()) < 0.5, "put-in: the body is at the cage origin, not on a node");
+			test::require(put->yaw == kYaw, "put-in: the body keeps its facing");
+			test::require(put->machineUse.slot == 0xFF, "put-in: the machine tail carries no node");
+			sim.leaveCage(prisoner, 0, false);
+			state::Fighter* walker = const_cast<state::Fighter*>(sim.combat()->find(prisoner));
+			walker->x = cage->x; // at the walk spot: the use is in reach
+			walker->z = cage->z;
+			walker->clearRoute();
+			flecs::entity entity;
+			sim.world().ecs().each([&](flecs::entity e, const state::Id& id) { if (id.value == prisoner) entity = e; });
+			const flecs::entity own = sim.spawnMover(cage->x, cage->z); // the executors run only for a character of a squad
+			entity.add<state::MemberOf>(own);
+			const_cast<state::Fighter*>(sim.combat()->find(prisoner))->squad = own.get<state::Id>()->value;
+			state::Routine use;
+			use.goal = routines::task::SlaveGetInCage;
+			use.since = sim.clockTick();
+			use.nextScore = sim.clockTick();
+			use.target = {static_cast<std::uint8_t>(cage->site.kind), cage->site.object, cage->site.slot};
+			entity.set<state::Routine>(use);
+			sim.run(200);
+			const state::Fighter* in = sim.combat()->find(prisoner);
+			test::require(in->cageBuilding == key && in->machineUse.slot < cage->nodes.size(), "172: the prisoner uses the cage on a ring node");
+			const routines::BedNode node = cage->nodes[in->machineUse.slot];
+			const auto onNode = [&](const state::Fighter* f) { return std::hypot(f->x - node.x, f->z - node.z) < 0.01; };
+			test::require(onNode(in), "172: it stands on that node");
+			test::require(std::fabs(in->yaw - std::atan2(node.faceX, node.faceZ)) < 0.01, "172: it faces the node's stored facing");
+			const_cast<state::Fighter*>(in)->x += 3.0; // the re-snap pulls it back
+			sim.run(200);
+			test::require(onNode(sim.combat()->find(prisoner)), "172: still on the node after 10 s (the per-tick re-snap)");
+		}
 		std::cout << "ksim_cage_inside ok\n";
 		return 0;
 	} catch (const std::exception& e) {

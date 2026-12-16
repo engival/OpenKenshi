@@ -24,7 +24,7 @@ namespace knav {
 
 // Hand-bumped with anything the load does to a tile (the trim and kBorderLinkSlots, fillEmptyDetail, repairDetailEdges, the section list). The
 // canary test (knav_nav_image) pins a small image's digest and fails with "bump kNavImageVersion", as the recipe canary does.
-inline constexpr std::uint32_t kNavImageVersion = 1;
+inline constexpr std::uint32_t kNavImageVersion = 2; // 2: PRMS carries groundAtW, GMAP the heightmap path (kenshi-ffmi.144)
 
 // One covered zone: the caller's own record (the navigator keeps the zone's cache key and its stale-check decision and counts here).
 struct NavImageZone

@@ -1,5 +1,10 @@
-# Known-red ctest tests on ksim: test<TAB>bead<TAB>since (ksim rev8 first seen red).
-# This file may only shrink: a merge that fixes a test drops its line; a new failure is never added here,
-# it is bisected to the merge that caused it and fixed or reverted (review 2 rec 1, kenshi-rm3o,
-# docs/reviews/2026-11-19-bead-workflow in kenshi-ksim). CI reports failures NOT listed here as new,
-# and listed tests that pass as fixed.
+# Quarantine (test-stall review, kenshi-ffmi.157, 2026-12-15): test<TAB>class<TAB>item<TAB>since (ksim rev8 first seen red).
+# class is R3 (our own number), R4 (fixture) or R5 (infra); an R1 invariant or R2 game-fact red may never be listed: it is fixed or
+# its merge reverted. The lead adds a line at the merge that caused the red, with the item that owns the test's rewrite. A line older
+# than 14 days is decided (the test rewritten or deleted); at most 30 lines, over that the oldest are decided before any new merge of
+# the theme that put them there. CI and tq run quarantined tests and report them as known; a quarantined test that passes is reported
+# fixed and its line is dropped. Classes: docs/RUNBOOK.md "Test labels". Replaces the shrink-only baseline (INTENT 2026-11-19).
+ksim_nav_islands	R3	kenshi-k16.7.716	2026-12-15
+ksim_storm_door	R3	kenshi-k16.7.690	2026-12-15
+ksim_offmesh_travel	R3	kenshi-k16.8.64	2026-12-15
+knav_bake_world_sample	R5	kenshi-k16.7.723	2026-12-16

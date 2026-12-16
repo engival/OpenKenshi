@@ -9,6 +9,7 @@
 #include "kworld/collision.hpp"
 #include "kworld/gamedata.hpp"
 #include "kworld/heightmap.hpp"
+#include "kworld/layouts.hpp"
 #include "kworld/made_wall.hpp"
 #include "kworld/townpopulate.hpp"
 #include "kworld/towns.hpp"
@@ -166,7 +167,7 @@ void addFurnitureCageSite(const kworld::PlacedInstance& instance, std::vector<Bu
 // bounds the xz extent of all its collision, doors excluded, and its height range. Nothing when it has no collision.
 // UNSURE: the box is the whole building, walls, porch and roof overhang included, not the interior mask hull (the mask's own
 // collision is not read here); a character standing in an L-shaped building's missing corner counts as inside.
-void addBuildingSite(kworld::CollisionLibrary& library, const kworld::PlacedInstance& instance, std::vector<BuildingSite>& out)
+void addBuildingSite(kworld::CollisionLibrary& library, const kworld::InteriorLayouts* layouts, const kworld::PlacedInstance& instance, std::vector<BuildingSite>& out)
 {
 	std::vector<kworld::WorldShape> shapes;
 	kworld::CollisionCoverage coverage;
@@ -219,6 +220,9 @@ void addBuildingSite(kworld::CollisionLibrary& library, const kworld::PlacedInst
 	site.townHand = instance.townHand;
 	site.interiorLayout = instance.interiorLayout;
 	site.label = instance.label;
+	site.handleS = instance.handleS;
+	if (layouts != nullptr)
+		site.offeredLayouts = layouts->offered(instance.buildingID);
 	site.originX = instance.x;
 	site.originZ = instance.z;
 	site.originY = instance.y;
@@ -691,6 +695,16 @@ World World::empty()
 	return World();
 }
 
+World World::unplaced(const kdata::GameData& gameData, std::string_view dataDir)
+{
+	World world;
+	world.dataDir_ = std::string(dataDir);
+	world.buildPrefabs(gameData);
+	world.buildRelationships(gameData);
+	world.finishCounts();
+	return world;
+}
+
 void World::buildPrefabs(const kdata::GameData& gameData)
 {
 	for (const kdata::Record* record : gameData.byType(kFactionType))
@@ -978,7 +992,8 @@ void World::placeBuildings(const kdata::GameData& gameData, std::string_view dat
 	// The base version's templates, as the bake's gather sets them (kworld::applyTownTemplates, k16.7.571): a building the town's populate ruins is a
 	// ruin here too, so the sim and the navmesh agree. The variants' changes are kept for Simulation::syncWorldTownVersion (kenshi-k16.15.148).
 	townVariantTemplates_.clear();
-	kworld::applyTownTemplates(gameData, kworld::Towns::join(gameData, dataDir), library, placements_, &townVariantTemplates_);
+	layouts_ = std::make_shared<const kworld::InteriorLayouts>(kworld::InteriorLayouts::load(dataDir));
+	kworld::applyTownTemplates(gameData, kworld::Towns::join(gameData, dataDir), *layouts_, library, placements_, &townVariantTemplates_);
 	baseTownTemplates_.clear();
 	for (const kworld::PlacedInstance& instance : placements_)
 		baseTownTemplates_.push_back(instance.townTemplate);
@@ -1114,7 +1129,7 @@ void World::placeBuildings(const kdata::GameData& gameData, std::string_view dat
 			if (index > 0 && !parent.isWallGate && !parent.isGateway)
 			{
 				const std::size_t before = buildingSites_.size();
-				addBuildingSite(library, instance, buildingSites_);
+				addBuildingSite(library, layouts_.get(), instance, buildingSites_);
 				const kdata::RefCategory* interior = record->findRefs("interior");
 				if (buildingSites_.size() > before && interior != nullptr)
 					buildingSites_.back().hasInterior = std::any_of(interior->entries.begin(), interior->entries.end(),
@@ -1246,7 +1261,7 @@ bool World::addPlacedBuilding(const kdata::GameData& gameData, const kworld::Pla
 	{
 		kworld::CollisionLibrary library(dataDir_, gameData);
 		const std::size_t before = buildingSites_.size();
-		addBuildingSite(library, instance, buildingSites_);
+		addBuildingSite(library, layouts_.get(), instance, buildingSites_);
 		const kdata::RefCategory* interior = record->findRefs("interior");
 		if (buildingSites_.size() > before && interior != nullptr)
 			buildingSites_.back().hasInterior = std::any_of(interior->entries.begin(), interior->entries.end(),

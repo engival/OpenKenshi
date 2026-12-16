@@ -454,10 +454,10 @@ Simulation::CharStats Simulation::charStats(std::uint64_t id) const
 			stats.goal = goalLabel(ai_->squadMapping(world_.ecs(), *instance).behaviour);
 	}
 
-	// Encumbrance: the pack against carry.hpp's capacity, percent. UNSURE: the exe's percent may be the ratio's complement.
+	// Encumbrance: W / C in percent (crowd_melee.md 5; W = pack + the carried body's fixed weight, one rule with the ratio).
 	const double strength = f.skills.strength * CombatRules::effectiveStat(f, CombatRules::kStatStrength);
 	const double capacity = carryCapacity(strength, k.carryWeightMult, k.encumbranceBase);
-	stats.encumbrance = capacity > 0.0 ? static_cast<float>(100.0 * packWeight(id) / capacity) : 0.0f;
+	stats.encumbrance = capacity > 0.0 ? static_cast<float>(100.0 * carriedWeight(id) / capacity) : 0.0f;
 	stats.carryKg = static_cast<float>(packWeight(id)); // without the fixed `carry person weight` (row 5's W minus it)
 	stats.carryMaxKg = static_cast<float>(capacity);
 	stats.damageResist = static_cast<float>(1.0 - combat_->rules().toughnessFactor(f)); // lerp(min, max, toughness / 100), F8 getDamageResistance

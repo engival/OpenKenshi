@@ -23,7 +23,7 @@ intended feature ahead of the decided floor under it.
 | AI packages: faithful native runtime + optional Lua override (2026-11-07) | Decided |
 | Three AI layers and their techniques | Decided in outline; techniques intended |
 | Per-traveller path cost (squad min-stat profile) | Decided |
-| Positions: characters on the navmesh, 3D targets, one snap, contained-in-object (2026-12-01) | Decided |
+| Positions: characters on the navmesh, 3D targets, one snap, contained-in-object (2026-12-01); ground y = terrain (2026-12-14) | Decided |
 | Direct drive protocol (drive state, heading, resend) | Intended |
 | Gate portals with access policies | Mechanism decided and implemented (nav); first town rules implemented (PROVISIONAL, "Town gates, first slice"); guards, queues, opening state intended |
 | Living towns: posts, escalation | Intended |
@@ -1215,6 +1215,32 @@ budget must stay inside spare worker time.
   - Later, possibly: faction squads learning routes from experience. Out of
     scope for now.
 
+### Navmesh build: the target (decided 2026-12-14, user; INTENT 2026-12-14)
+
+Read this before adding any step to the bake. The navmesh is built from **two simple sources and one join**:
+
+1. **Ground v2.** The outdoor mesh starts from the Detour tiles: each tile is contoured from the terrain on its own,
+   every ground vertex on the terrain height function, and it needs no post-processing (kenshi-ffmi.144,
+   ksim-helper `docs/NAV_V2_INTEGRATION.md`).
+2. **A made navmesh per building type.** Each building type gets a few polygons that state the intent, as the user
+   laid them out for the Storm House: three rectangles for the main floor, one ramp per stair, the roof round the
+   hatch. They are not inferred from the collision. A step of 0.5 u in a floor is drawn as one flat surface; the
+   client casts the walking height onto the art, so the mesh need not follow it. Proposals come from the proposer tool
+   (`GROUND_NAVGEN.md` "Made navmesh proposer"), theme `madenav`.
+3. **The join.** The building's base cuts the ground once, the made polygons go in as drawn, and the doorway links
+   them. Furniture is cut at runtime into a blank shell (`NAV_BLANK_SHELLS.md`, theme `navshell`).
+
+Rules:
+- **A made polygon means what was drawn.** A building with a made navmesh takes its own path: its polygons are only split
+  into convex pieces for Detour, and none of the generated path's passes touches them (user 2026-12-14). The join cuts
+  the ground with the base once, links the doorway and cuts furniture. Body clearance from the walls is drawn in the
+  data (centre space), never computed (kenshi-k16.7.690).
+- **Don't add another repair pass.** Island pruning, plane bridging, sliver deletion, straightening/simplifying and
+  polygon merging exist, several times over (interior, ground, join), to repair geometry the old generators inferred.
+  They are scaffolding. Once v2 ground and made nav for every type are in, each pass that nothing needs any more is
+  deleted (kenshi-k16.7.692). A red on a made-nav building is fixed in its data or in the join. A new pass or
+  bespoke generator rule is the helper's call or the user's, never a worker's fix.
+
 ### Walker kinematics (decided, implemented 2026-11-02)
 
 How a walking character moves along its route, after the original's Pather (kinspect `s70_static.md`, `move_kinematics.md`;
@@ -1247,25 +1273,33 @@ half-turn-per-second yaw.
 ### Positions: the navmesh is the world (decided 2026-12-01, user; review kenshi-k16.7.394)
 
 The inventory of today's height-less goals and the migration order are on kenshi-k16.7.394 and its follow-up items.
-1. **A character stands on the navmesh.** Its position is a mesh point (x, y, z with the mesh's y). Only the walker and the snap
-   write it.
+1. **A character stands on the navmesh.** Its position is a mesh point: x z on a polygon, at that polygon's level, and y the
+   surface's world height there (rule 10). Only the walker and the snap write it.
 2. **Everything else is a 3D world point** from game data or the player: objects, sites, doors, clicks. Nothing at Full detail is 2D.
-3. **One conversion:** the nearest mesh point in 3D within a named reach (one table of reaches). The result replaces the goal. No
-   result means unreachable, reported, never guessed.
+3. **One conversion:** the nearest mesh point in 3D within a named reach (one table of reaches), measured against each polygon's
+   world height (rule 10). The result replaces the goal. No result means unreachable, reported, never guessed.
 4. **Using an object is standing on the mesh within its interact distance** (a horizontal reach and a vertical band). An object
    need not be on or near the mesh to exist.
-5. **Heights come from three places only:** the navmesh (characters), game data (objects and sites), the terrain heightmap (placing a
-   building, the seed for an outdoor point). Never a render mesh, never zero, never the walker's own height for a goal.
+5. **Heights come from three places only:** the navmesh's world height (characters, rule 10), game data (objects and sites), the
+   terrain heightmap (placing a building, the seed for an outdoor point). Never a render mesh, never zero, never the walker's own height for a goal.
 6. **2D is for what has no mesh character:** squad tokens, the map, the camera; and for offsets (a dodge, a scatter, a formation
    slot). An honest 2D source reaches the mesh through one named outdoor rule (terrain seed, then the snap), not "any height",
    "nearest y = 0" or "the walker's level".
 7. **Collision is for sight, shots and the bake.** It is never the ground.
-8. **The client draws; the server decides.** The wire carries the mesh point; where the feet appear is the client's ray.
+8. **The client draws; the server decides.** The wire carries the mesh point (its world y); where the feet appear is the client's
+   ray.
 9. **Contained in an object** (a cage, a bed; user 2026-12-01): the character's place is the object, not a mesh point. The sim holds
    which object (and slot), the client animates it there (standing or sitting in a cage, lying on a bed). It keeps one reference
    point, the object's slot point from data, for visibility only: sight, line of sight, shots and blows aim at it ("You can still
    shoot someone in a bed", user 2026-12-01). It is no mesh point: no walker, no snap, no off-mesh correction while contained.
    Leaving goes through rule 3 from the object's use point.
+10. **The navmesh is for navigation; the world height is the terrain's on the ground** (user 2026-12-14, kenshi-ffmi.144). A ground
+   polygon (outdoor Land / Shallow / Swim / Edge, no top, interior, floor or locked door) reports W(x, z), the terrain heightmap's
+   height under the point, never its own plane: the generator's ground is flat-ish across a tile and may lie tens of units off the
+   terrain inside a polygon. Every other polygon (floors, stairs, ramps, decks, tops) reports its own y. The generator keeps every
+   ground vertex on W, so seams and links still line up; a stair or ramp may draw floating over the ground where it meets it, and
+   the link still steps on to it. IN: on the ground x z decides and y only chooses between stacked levels; a world point with no
+   level within reach in y (a spawn, a save, a template copy with a stale y) stands on the ground of its column, at W.
 
 Types: `MeshPoint` (rule 1: made only by the walker and the snap; a polygon ref may be cached beside it, never saved), `WorldPoint`
 (rule 2), the existing `GroundPoint` (rule 6). Polygon ids are not a saved position: they change on every rebake. Combat is already
@@ -1275,6 +1309,17 @@ In code (kenshi-k16.7.400): `knav/points.hpp` holds `MeshPoint`, `WorldPoint`, t
 `outdoorMesh` (terrain seed, then the snap; `MeshNavigator::outdoorMesh` supplies the heightmap). `planRoute` and `Simulation::routeRetry` take a
 `WorldPoint` goal; a 2D source (a map click, a far-leg marker, a token start) goes through `outdoorMesh` first. The walker's level, "nearest y = 0"
 and "any height" are gone as goal heights.
+
+Rule 10 in code (kenshi-ffmi.144): `kworld::Heightmap::groundHeight` is W (the exe terrain's b - c triangles over the raw 18 u samples,
+each clamped to the sea plane 100; `Simulation::groundHeight` returns it). The height source is knav's interface `knav::GroundHeights`
+(`TerrainHeights` over the heightmap; a test passes a made one); `knav::NavMesh::setGround` gives it to the mesh and every `NavQuery` /
+`Walker` built on it translates: polygon location (`findNearestPoly`, `queryPolygons`) is a column query compared in world y, and every
+height leaving knav (`getPolyHeight`, `closestPointOnPoly`, snap, step, route corners) is world y. Detour calls that take a polygon ref
+work in x z and pass world y through unchanged. The mesh says whether it needs a source: `NavConfig::groundAtW`, set by the world bake and
+kept in the cache (v6, with `groundMap`, the heightmap it was baked on, which `NavMesh::load` opens when it exists). A `groundAtW` mesh with
+no source refuses every query (throws); a hand-built mesh has no bit and is identity (the mesh's own y, Detour's behaviour). The IN rule's
+column fallback is `nearestPoly`'s (ground polygons only, nearest world point). The generator splits its fine terrain cells on the same
+b - c diagonal (`fineSplit`), so a ground vertex is exactly W. Held by `knav_world_y` (a hand mesh, a tilted-plane source).
 
 Positions 6 (kenshi-k16.7.410): the chase / follow last-seen point, a gate crew post, a turret post and an alarm point carry a height (save v142);
 `walkToPoint` is the outdoor rule (`outdoorMesh`, no mesh point = no walk); a scenario container's use point goes through the same snap; a
@@ -1312,17 +1357,8 @@ and the record counts are consistent. Compare against community parsers where th
 
 ### Coordinate system
 
-Verified against zone files, the heightmap and `globalPathing.path` (see the format docs).
-
-| Item | Value |
-|---|---|
-| Units | Kenshi world units (FCS `KenshiZoneSize = 4608`) |
-| Axes | x, z = ground plane; **y = up** (height). Instance/feature positions are `(x, y, z)`; a zone instance's `y` is **relative to the terrain height** (`docs/formats/COLLISION_FORMAT.md`) |
-| World extent | x, z ∈ [-147456, +147456) = 294,912 units per side; heightmap y 0..9,800 |
-| Zones | 64 × 64 cells of 4,608 units. `zone.X.Y.zone`: `X = floor((x + 147456) / 4608)`, `Y = floor((z + 147456) / 4608)` |
-| Zone index | `X + 64·Y` (`features.dat`) |
-| Heightmap | 16385² samples, 18 units apart; col = x, row = z, row 0 = z min; `y = raw · 9800 / 65535` |
-| Coarser grids | blend/biome cells 32 × 32 (2 × 2 zones); `globalPathing` blocks 16 × 16 (4 × 4 zones, 18,432 units) |
+The world frame, every source of height (terrain, nav, client), the local frames placed into the world and the conversions
+between them: `docs/formats/COORDINATES.md` (the one home). Heightmap layout: `docs/formats/TERRAIN_FORMAT.md`.
 
 Parsers and validators live in `tools/` (standard-library Python).
 

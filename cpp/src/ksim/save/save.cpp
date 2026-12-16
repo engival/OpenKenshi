@@ -278,7 +278,9 @@ void writeHeader(Encoder& out, const std::vector<std::string>& loadOrder, const 
 // before that (v99 and v100 end at MemberDelta, v101 at MemberSlot, v102 to v104 at StragglerOf): its lists end short, and no entity can carry the bit.
 std::size_t componentKinds(std::uint32_t version)
 {
-	return typeCount(state::SavedComponents{}) - (version < 101 ? 3 : version < 102 ? 2 : version < 105 ? 1 : 0);
+	// A save older than v154 has no CraftBench, the last kind now: one more kind to drop at every older version.
+	const std::size_t later = version < kCraftBenchVersion ? 1 : 0;
+	return typeCount(state::SavedComponents{}) - later - (version < 101 ? 3 : version < 102 ? 2 : version < 105 ? 1 : 0);
 }
 
 // A save older than v146 has a retired component kind between GateCrew and CrimeRecord (the full-detail gate leader's duty record, never

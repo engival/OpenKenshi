@@ -126,9 +126,14 @@ Home nodeBuilding(const Simulation& sim, const kdata::GameData& data)
 		const routines::Layout* layout = layouts->find(building.buildingSid + "-" + building.interiorLayout);
 		if (layout == nullptr)
 			continue;
-		std::size_t general = 0;
+		// Only nodes at distinct spots count: two nodes stacked on one spot (a layout the town population now assigns, e.g. slots 5 and 29 of one
+		// layout) make body separation push the second holder off its node, which the "stands on its node" claim is not about.
+		std::vector<const routines::Piece*> spots;
 		for (const routines::Piece& piece : routines::classifyLayout(data, *layout))
-			general += piece.kind == routines::SiteKind::GeneralNode;
+			if (piece.kind == routines::SiteKind::GeneralNode
+				&& std::none_of(spots.begin(), spots.end(), [&](const routines::Piece* o) { return std::hypot(o->x - piece.x, o->z - piece.z) < 8.0; }))
+				spots.push_back(&piece);
+		const std::size_t general = spots.size();
 		if (general > best.nodes)
 			best = {building.key, general};
 	}

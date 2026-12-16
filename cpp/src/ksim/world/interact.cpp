@@ -123,6 +123,17 @@ InteractTarget findInteractTarget(const flecs::world& ecs, const CombatArena* ar
 		target.boxMinZ = producer.boxMinZ;
 		target.boxMaxZ = producer.boxMaxZ;
 	});
+	if (target.kind == InteractKind::None)
+	{
+		ecs.each([&](flecs::entity entity, const state::Id& instance, const state::PlayerBuilding& building, const state::CraftBench&)
+		{
+			if (instance.value != id || !building.built)
+				return;
+			target = {InteractKind::PlayerBuilding, entity.id(), id, building.x, building.y, building.z};
+			target.reach = kReachStorage;
+			target.reachStopped = 2.0 * kReachStorage;
+		});
+	}
 	if (target.kind == InteractKind::None && sim != nullptr)
 	{
 		// A cage building's key (order 60 by a carrier, kenshi-k16.6.739): rwh.321 section 1, the walk and the reach are to the cage building's
@@ -397,6 +408,12 @@ std::string checkInteract(const flecs::world& ecs, const CombatArena& arena, std
 		{
 			const MachineSite* site = sim != nullptr ? sim->machineSiteOf(target.id) : nullptr;
 			return site != nullptr ? sim->machineRefusal(actor, *site) : std::string("bad_target");
+		}
+		// A player bench: one operator (state::CraftBench::operatorId); the one that already works it keeps it.
+		if (target.kind == InteractKind::PlayerBuilding)
+		{
+			const state::CraftBench* bench = flecs::entity(ecs.c_ptr(), target.entity).get<state::CraftBench>();
+			return bench == nullptr ? std::string("bad_target") : bench->operatorId == 0 || bench->operatorId == actor ? std::string() : std::string("no_slot");
 		}
 		// A producer with a free operator slot and room in its output. The actor that already works it keeps its slot.
 		if (target.kind != InteractKind::Producer)
@@ -2817,6 +2834,20 @@ void Simulation::stepInteractions()
 			break;
 		case InteractAction::Use:
 		{
+			if (target.kind == InteractKind::PlayerBuilding)
+			{
+				// Operate 87 at a player bench: the arrival makes this character the bench's operator, and every tick of the order re-asserts it
+				// (stepCraftBenches lets it go once the order ends). The order stays until a replacing order or the bench's refusal.
+				if (state::Fighter* body = combat_->find(members[i].id))
+				{
+					if (std::hypot(target.x - body->x, target.z - body->z) > 1.0e-6)
+						body->yaw = knav::turnToward(body->yaw, std::atan2(target.x - body->x, target.z - body->z), knav::kTurnRate, kTickSeconds);
+					if (weaponInHands(members[i].id))
+						sheatheWeapon(members[i].id, true);
+				}
+				operateBench(members[i].id, task.target);
+				continue;
+			}
 			if (target.kind == InteractKind::Machine)
 			{
 				// Task_OperateMachine at a kind 12 machine: the converter's worker stands and works (goal 87, char_stats), the turret's mans it
@@ -2839,7 +2870,7 @@ void Simulation::stepInteractions()
 						const routines::UsePick node = routines::pickUseNode(post->nodes, body->x, body->z, &blocked);
 						const bool picked = node.index != routines::kNoNode;
 						if (gun == nullptr || !combat_->mountTurret(members[i].id, site->key, picked ? node.node.x : post->x, picked ? node.node.y : post->y,
-							picked ? node.node.z : post->z, picked ? std::atan2(node.node.faceX, node.node.faceZ) : post->yaw, combat_->data().makeTurretGun(*gameData_, *gun)))
+							picked ? node.node.z : post->z, picked ? std::atan2(node.node.faceX, node.node.faceZ) : post->yaw, combat_->data().makeTurretGun(*gameData_, *gun), routines::useSlot(node)))
 						{
 							// The failed mount feeds the building's blocked map (addBlockedTarget): the next gunner takes another node.
 							if (picked)

@@ -25,7 +25,10 @@ const MadeNav* specialMadeNav(const std::string& buildingID)
 std::vector<solid::Solid> madeNavInteriorSolids(const MadeNav& nav)
 {
 	// six faces: the floor, the top, and the four walls (floor edge i -> i + 1 and the top corners over it)
-	return { solid::between({ nav.bottom.begin(), nav.bottom.end() }, { nav.top.begin(), nav.top.end() }) };
+	std::vector<solid::Solid> out = { solid::between({ nav.bottom.begin(), nav.bottom.end() }, { nav.top.begin(), nav.top.end() }) };
+	for (const MadeVolume& v : nav.volumes)
+		out.push_back(solid::between({ v.bottom.begin(), v.bottom.end() }, { v.top.begin(), v.top.end() }));
+	return out;
 }
 
 std::vector<solid::Solid> madeNavBaseSolids(const MadeNav& nav)

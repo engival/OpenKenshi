@@ -47,10 +47,14 @@ public:
 	// The layout a placement names: `<buildingID>-<interiorLayout>`, nullptr when it names none or it does not join.
 	const InteriorLayout* of(const PlacedInstance& placed) const;
 	const std::vector<InteriorLayout>& all() const noexcept { return layouts_; }
+	// The layout names a building record offers (each `<building sid>-<name>` collection whose `associated building` is it); empty for none.
+	// The town populate's layout test (rwh316: a template's `layout interior` must be one the building offers).
+	const std::vector<std::string>& offered(std::string_view buildingSid) const;
 
 private:
 	std::vector<InteriorLayout> layouts_;
 	std::unordered_map<std::string, std::size_t> index_;
+	std::unordered_map<std::string, std::vector<std::string>> offered_;
 };
 
 // One layout item placed in the world: the building's transform composed with the item's (the client's buildings.cpp

@@ -235,7 +235,7 @@ std::optional<double> Simulation::groundHeight(double x, double z) const
 	const std::shared_ptr<const ProspectData> data = prospectData();
 	if (data == nullptr || std::fabs(x) > kworld::kWorldExtent || std::fabs(z) > kworld::kWorldExtent)
 		return std::nullopt;
-	return data->terrain.terrainHeight(x, z);
+	return data->terrain.groundHeight(x, z);
 }
 
 std::optional<double> Simulation::buildingY(double x, double z, double nodeY, bool doorBuilding) const

@@ -1720,7 +1720,11 @@ struct CombatArena::Ctx
 			// The task owns a target it has picked while the target is targetable (task BZ, as in the exe; dt23): a goal-34 troublemaker
 			// that walks out of the building is kept and followed, with no re-admission - the same-building clause is the admission for
 			// the first pick only. Only a goal-34 target: a goal-21 chase still ends when its hour window closes (ksim_aggressive K2).
-			const bool held = other.id == f.target && f.combatGoal == 34;
+			// rwh.435 (findings/rwh435_hostile_keeps_target_in_building_static.md): CombatClassAI has no sight-line or building drop; a held target stays while its
+			// awareness record lives (perception's memory: 30 s, 60 s in combat), so a protect goal (15 / 143) keeps its enemy too after the hand ally
+			// stops being sensed (the player walked into the Bar: the whole patrol let go within 5 s). Only for the gap, and not while someone targets me: the goals' own hands decide then (the crew's swing re-targets).
+			const bool heldProtect = foe && other.id == f.target && protectGap(m, other) && !targetedByAny(m);
+			const bool held = (other.id == f.target && f.combatGoal == 34) || heldProtect;
 			const bool admissible = m.joinDriven && !other.fighter.playerControlled && !arena.bonded(f.faction, other.fighter.faction);
 			if (!foe && !held && !admissible)
 				continue;
@@ -1885,6 +1889,19 @@ struct CombatArena::Ctx
 		}
 		f.orderTarget = 0;
 		return nullptr;
+	}
+
+	// A protect-goal (15 / 143) target the character no longer senses is held through the gap (scanCandidates, rwh.435) - unless someone
+	// targets the character: that attacker is the pick, and neither the hold nor the kept target may delay the answer.
+	bool protectGap(const Member& m, const Member& target) const
+	{
+		const Fighter& f = m.fighter;
+		return (f.combatGoal == 15 || f.combatGoal == 143) && !perception::sensedNow(f, target.id);
+	}
+
+	bool targetedByAny(const Member& m) const
+	{
+		return std::any_of(arena.members_.begin(), arena.members_.end(), [&m](const Member& other) { return other.fighter.target == m.id; });
 	}
 
 	Member* pickTargetPlain(Member& m)
@@ -4063,7 +4080,10 @@ struct CombatArena::Ctx
 		// tick's slew starts along the wall instead of into it.
 		const knav::Velocity carried = pw && r.blocked && r.onMesh ? knav::Velocity{(r.at.x - f.x) / dt, (r.at.z - f.z) / dt} : v;
 		const double progress = std::hypot(toX + m.pushX, toZ + m.pushZ) - std::hypot((pw ? cornerX : next.x) - r.at.x, (pw ? cornerZ : next.z) - r.at.z);
-		f.walkStuck = asked > 0.01 && progress < 0.1 * asked ? f.walkStuck + dt : 0.0;
+		// A walker with a route that is commanded no speed at all (steering reads 0: a sliver too narrow for the body, a dead aim) is as stuck as one that
+		// is blocked: its ask counts at the gait's pace, so the 5 s and the net window below fire whatever the commanded speed (k16.8.58, OURS).
+		const double nominal = asked > 0.01 ? asked : knav::gaitSpeed(gait) * dt;
+		f.walkStuck = asked <= 0.01 || progress < 0.1 * asked ? f.walkStuck + dt : 0.0;
 		// The per-tick progress above credits a step the push takes back (a walker pushed by its escort or slave steps ~0.4 u forward, loses ~0.3 u to
 		// the push and sidesteps, and shows 20% progress a tick while standing still: k16.15.139, a caravan boss pinned 18000 ticks). The net
 		// displacement over a window is the check that cannot be fooled: under 10% of the distance the steps asked in kNetWindow seconds is stuck.
@@ -4075,9 +4095,11 @@ struct CombatArena::Ctx
 			f.walkWindowX = f.x;
 			f.walkWindowZ = f.z;
 		}
-		f.walkWindowAsked += asked;
+		f.walkWindowAsked += nominal;
 		f.walkWindowTime += dt;
-		if (f.walkWindowTime >= kNetWindow)
+		// A walk that was already re-pathed for being stuck and stands still again is held to the 5 s rule, not a fresh 10 s window: a wedge the
+		// re-paths do not free would take 4 windows (40 s) to end, and a walker that jitters 0.6 u never trips the per-tick count (ksim_perception_cheese).
+		if (f.walkWindowTime >= (f.routeTries > 0 ? kStuckRepath : kNetWindow))
 		{
 			if (std::hypot(r.at.x - f.walkWindowX, r.at.z - f.walkWindowZ) < 0.1 * f.walkWindowAsked)
 				f.walkStuck = kStuckRepath;
@@ -4126,13 +4148,37 @@ struct CombatArena::Ctx
 							const double along = ((f.x - pt.lx) * (pt.rx - pt.lx) + (f.z - pt.lz) * (pt.rz - pt.lz)) / width;
 							passed = along >= -kPortalSpanSlack && along <= width + kPortalSpanSlack;
 						}
+						// Or standing on a corridor polygon past it (portal k + 1's ref is the polygon after portal k), within the window the off-route
+						// check reads, wherever it got in: a straight edge split by corners of the polygons on its far side is several short portals, and a
+						// walker eased off a wall crosses it beside the one the corridor names, then was aimed back to it (ksim_storm_door on the contour
+						// ground, kenshi-ffmi.144: out of the Bar's door and back in). Every portal up to that polygon is passed. A walker behind a
+						// wall's end is not on one of them, so the hairpin above stays refused.
+						if (!passed)
+						{
+							const std::size_t end = std::min<std::size_t>(f.portalNext + 4, f.portals.size());
+							for (std::size_t k = end - 1; k > f.portalNext && !passed; --k)
+								if (f.portals[k].ref != 0 && n->walker().onPolygon(f.portals[k].ref, {f.x, f.y, f.z}, kOffSurface))
+								{
+									f.portalNext = static_cast<std::uint32_t>(k - 1);
+									passed = true;
+								}
+						}
 					} else {
 						const state::RoutePoint& a = f.route[pt.point > 0 ? pt.point - 1 : 0];
 						// Or within a step (at least 1 u) of it: the aim would flip to behind the walker next tick, reverse the velocity through zero and stall it at the point (kenshi-e9s9.20).
 						passed = (f.x - pt.lx) * (pt.lx - a.x) + (f.z - pt.lz) * (pt.lz - a.z) >= 0.0 || std::hypot(f.x - pt.lx, f.z - pt.lz) < std::max(1.0, speed * dt);
 					}
 					// Where floors overlap the plane test alone is passed from the floor under the stair: a portal is passed only from the route's own level at it (kenshi-e9s9.44). A leg is a chord over terrain, so the slack grows with its length (a road leg sags 20 u off the chord). A walker held kLevelGateGiveUp at one portal is let through: the route's y can sit on a floor the walker cannot climb to from where it stands.
-					if (passed && pt.point > 0 && pt.point < f.route.size() && f.levelHold < kLevelGateGiveUp)
+					// Standing on one of the portal's own two polygons at their height is the route's level, whatever the chord says: a long leg over steep
+					// ground lies 30 u off the surface (ksim_far_move on the contour ground, kenshi-ffmi.144: held at each portal of a 38 degree descent, aimed back
+					// and turned in circles; COORDINATES.md: y picks between stacked surfaces, it is not checked against a line).
+					const auto onPortalLevel = [&]
+					{
+						const std::uint64_t after = f.portalNext + 1 < f.portals.size() ? f.portals[f.portalNext + 1].ref : 0;
+						const knav::Position at{f.x, f.y, f.z};
+						return (pt.ref != 0 && n->walker().onPolygon(pt.ref, at, kOffSurface)) || (after != 0 && n->walker().onPolygon(after, at, kOffSurface));
+					};
+					if (passed && pt.point > 0 && pt.point < f.route.size() && f.levelHold < kLevelGateGiveUp && !onPortalLevel())
 					{
 						const state::RoutePoint& la = f.route[pt.point - 1];
 						const state::RoutePoint& lb = f.route[pt.point];
@@ -4246,7 +4292,8 @@ struct CombatArena::Ctx
 			++arena.walkStats_.replanFailed;
 #endif
 		}
-		if (blocked && f.routeNext + 1 < f.route.size())
+		// Not a stuck walker: its momentum is not what held it, and the resume would start the 5 s over for ever on the same wedge (k16.8.58).
+		if (blocked && !stuck && f.routeNext + 1 < f.route.size())
 		{
 			// Out of re-paths at a corner the momentum carried it into: the velocity is lost (forwardSpeed 0), and if the leg after the corner is open from where
 			// it stands (a slide test of up to 10 u towards its end) it resumes on that leg, not abandoning a route that is reachable.
@@ -4367,8 +4414,10 @@ struct CombatArena::Ctx
 	// runs out short of it, and after a block (bounded by kMaxReroutes). The follow task's path mode uses it too,
 	// with its slot as the target (`target` false: a leader that cannot be routed to is not dropped).
 	// False: a target chase (`target` true) whose fresh plan finds no route at all — the target is unreachable.
-	// True when the body's y is more than kOffSurface from the route's surface at the nearest point of the leg it walks (routeNext - 1 -> routeNext).
-	static bool offRouteSurface(const Fighter& f)
+	// True when the body's y is more than kOffSurface from the route's surface at the nearest point of the leg it walks (routeNext - 1 -> routeNext),
+	// and the mesh has a surface at the leg's level there (a stair over the floor it fell to). Outdoors a leg is a chord over the terrain, which
+	// the body follows (its y is the terrain's, kenshi-ffmi.144): a chord off the ground with no surface along it is the same level.
+	bool offRouteSurface(const Fighter& f) const
 	{
 		if (!f.routeChase || f.routeNext >= f.route.size())
 			return false;
@@ -4378,7 +4427,8 @@ struct CombatArena::Ctx
 		const double lz = b.z - a.z;
 		const double len2 = lx * lx + lz * lz;
 		const double t = len2 > 1.0e-9 ? std::clamp(((f.x - a.x) * lx + (f.z - a.z) * lz) / len2, 0.0, 1.0) : 1.0;
-		return std::fabs(f.y - (a.y + (b.y - a.y) * t)) > kOffSurface;
+		const double legY = a.y + (b.y - a.y) * t;
+		return std::fabs(f.y - legY) > kOffSurface && (nav() == nullptr || nav()->walker().snap({f.x, legY, f.z}, 1.5, nullptr, 4.0).has_value());
 	}
 
 	bool chaseStep(Fighter& f, double tx, double tz, std::optional<double> ty, double speed, bool ramp, bool target, double accel = kFootworkAcceleration, double replanDrift = kChaseReplan)
@@ -6534,13 +6584,13 @@ bool CombatArena::inTurretArc(const state::Fighter& shooter, const state::Fighte
 	return std::fabs(turn) <= kTurretArcHalf;
 }
 
-bool CombatArena::mountTurret(std::uint64_t id, std::uint64_t building, double x, double y, double z, double yaw, const state::FighterRanged& gun)
+bool CombatArena::mountTurret(std::uint64_t id, std::uint64_t building, double x, double y, double z, double yaw, const state::FighterRanged& gun, std::uint8_t slot)
 {
 	Member* m = memberOf(id);
 	if (m == nullptr || building == 0 || m->fighter.dead || m->fighter.mount.mounted())
 		return false;
 	m->fighter.mount = {building, x, z, yaw, gun, y};
-	m->fighter.enterMachine(building); // the turret is the machine itself (piece 0xFFFF)
+	m->fighter.enterMachine(building, 0xFFFF, 0, slot); // the turret is the machine itself (piece 0xFFFF); slot = the use node the gunner took
 	return true;
 }
 

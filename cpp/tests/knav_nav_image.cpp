@@ -237,6 +237,8 @@ int main(int argc, char** argv)
 		test::require(image != nullptr, "open: " + err);
 		test::require(image->verifyDigest(err), "digest: " + err);
 		test::require(image->info().zones == info.zones && image->info().manifestKey == 77, "zones and manifest key come back");
+		test::require(image->config().groundAtW == hub.config().groundAtW && image->config().groundMap == hub.config().groundMap,
+			"the ground bit and its heightmap path come back (kenshi-ffmi.144)");
 		knav::NavMesh restored = knav::NavMesh::fromImage(image);
 		test::require(restored.image() == image.get() && restored.imageUntouched(), "the restored mesh holds the image");
 		restored.shareTileData(true); // as the navigator sets it: edits trim and share like the load did
@@ -396,7 +398,7 @@ int main(int argc, char** argv)
 				mix(small->block(slot), rec.dataSize);
 				mix(reinterpret_cast<const unsigned char*>(&rec), sizeof rec - sizeof(rec.dataOffset8) - sizeof(rec.version));
 			}
-			constexpr std::uint32_t kPinnedVersion = 1;
+			constexpr std::uint32_t kPinnedVersion = 2;
 			constexpr std::uint64_t kPinnedDigest = 0x12afaceaa5594310ull;
 			std::cout << "canary: image version " << knav::kNavImageVersion << ", tile digest " << std::hex << digest << std::dec << "\n";
 			test::require(knav::kNavImageVersion == kPinnedVersion, "kNavImageVersion moved: update the canary's pinned version and digest in knav_nav_image.cpp");

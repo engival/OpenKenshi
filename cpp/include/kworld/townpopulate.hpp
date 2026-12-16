@@ -20,12 +20,17 @@
 #include <functional>
 #include <optional>
 #include <utility>
+#include <string>
 #include <string_view>
 #include <vector>
 
 namespace kdata {
 class GameData;
 class Record;
+}
+
+namespace kworld {
+class InteriorLayouts;
 }
 
 namespace kworld {
@@ -56,6 +61,8 @@ struct TownSiteIn
 	std::string_view buildingSid;
 	std::string_view layout; // the placement's `interior layout name`
 	const kdata::Record* preset = nullptr; // the zone state's `squad template` (a SQUAD_TEMPLATE), or none
+	const std::vector<std::string>* offered = nullptr; // the layout names the BUILDING offers (InteriorLayouts::offered); null = unknown, no layout test
+	std::int32_t handleS = 0; // the placement state's `handleS`: candidates are tried in ascending signed S (rwh326)
 };
 
 struct TownSiteOut
@@ -63,6 +70,7 @@ struct TownSiteOut
 	std::uint64_t hand = 0; // the town hand that populates it (0: none)
 	const kdata::Record* assigned = nullptr; // the template it holds after populate (the preset, an entry's, or the default resident)
 	bool fallback = false; // `assigned` is the town's default resident
+	bool laidOut = false; // an entry took it (the exe's Assign): `assigned`'s layout interior and building name replace the placement's (townLayout)
 };
 
 struct TownAssignment
@@ -74,6 +82,15 @@ struct TownAssignment
 // Binds every site to the town whose centre covers it (the nearest among the towns whose radius covers it, else for an interior building the
 // nearest within 10000 u) and runs each placed default town's populate, in spawn order. `holds` picks each town's active variant.
 TownAssignment assignTownSites(const kdata::GameData& gameData, const Towns& towns, const VariantHolds& holds, const std::vector<TownSiteIn>& sites);
+
+// What the exe's Assign (140552140) writes on a building an entry took: the template's `layout interior` (blank when it has none: the shell's
+// default, not the shipped name; rwh327) and the building name (the template's `building name`, or the layout name when that is blank).
+struct TownLayout
+{
+	std::string interior;
+	std::string name;
+};
+TownLayout townLayout(const kdata::Record& squadTemplate);
 
 // The oriented footprint of a building placement's collision (doors excluded): the box about the placement's axis, and the centre of it.
 struct Footprint
@@ -97,7 +114,7 @@ struct CollectedSites
 	std::vector<TownSiteIn> sites;
 	std::vector<std::size_t> placement; // per site: index into `placed`
 };
-CollectedSites collectTownSites(const kdata::GameData& gameData, const Towns& towns, CollisionLibrary& library, const std::vector<PlacedInstance>& placed);
+CollectedSites collectTownSites(const kdata::GameData& gameData, const Towns& towns, const InteriorLayouts& layouts, CollisionLibrary& library, const std::vector<PlacedInstance>& placed);
 
 // One alt-town version (an `override town` variant) as the bake sees it: the placements whose townTemplate differs from the fresh world's
 // (applyTownTemplates), with the template each gets in this version (kenshi-k16.7.572). Only that town's chain is forced; every other town
@@ -113,7 +130,7 @@ struct TownVariantTemplates
 // Wall gates are not touched (placementRuined on a gate would remove its door; not shown to be the original's).
 // `variants`, when given, receives every alt-town version whose result differs from the fresh world's, in town and chain order (the
 // complete list: every variant reachable from a placed default town through `override town`).
-void applyTownTemplates(const kdata::GameData& gameData, const Towns& towns, CollisionLibrary& library, std::vector<PlacedInstance>& placed,
+void applyTownTemplates(const kdata::GameData& gameData, const Towns& towns, const InteriorLayouts& layouts, CollisionLibrary& library, std::vector<PlacedInstance>& placed,
 	std::vector<TownVariantTemplates>* variants = nullptr);
 
 } // namespace kworld

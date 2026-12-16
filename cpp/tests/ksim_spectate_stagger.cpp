@@ -49,7 +49,7 @@ struct Track
 	int firstTarget = -1; // tick of the first target (an enemy of the other squad)
 	int drawn = -1; // tick the weapon was first in hand (weapon_type != 5)
 	bool drawnAtStart = false;
-	double peakBefore = 0.0; // peak step speed (u/s) before the first target
+	double peakBefore = 0.0; // peak step speed (u/s) before the first target, on the member's own route or follow
 	double peakAfter = 0.0; // peak step speed once targeting
 	double runSpeed = 0.0; // the member's run speed (u/s)
 	bool sensed = true; // at the end it holds no target, or one it has its own sensor record of
@@ -164,7 +164,14 @@ int main(int argc, char** argv)
 			if (aside)
 			{
 				result.straggler = placed.others.back();
-				fighterOf(result.straggler)->x += 300.0;
+				state::Fighter* moved = fighterOf(result.straggler);
+				moved->x += 300.0;
+				if (const auto spot = mesh->walker().snap({ moved->x, moved->y, moved->z }, 200.0)) // the ground's own y at the new place
+				{
+					moved->x = spot->x;
+					moved->y = spot->y;
+					moved->z = spot->z;
+				}
 				result.gapStart = gapOf(result.straggler);
 			}
 			std::vector<double> lastX;
@@ -195,8 +202,13 @@ int main(int argc, char** argv)
 						track.firstTarget = tick;
 					if (track.drawn < 0 && f->weapon.weaponType != 5)
 						track.drawn = tick;
-					double& peak = track.firstTarget < 0 ? track.peakBefore : track.peakAfter;
-					peak = std::max(peak, speed);
+					// Before the target only the member's own gait counts (a route or a follow): a standing member shoved by a squadmate that runs to
+					// its own target is not moving of itself (spectate_fight on the contour ground, kenshi-ffmi.144: 41361 runs east through 41365 and
+					// shoves it at 17 u/s).
+					if (track.firstTarget >= 0)
+						track.peakAfter = std::max(track.peakAfter, speed);
+					else if (f->walking() || f->followTarget != 0)
+						track.peakBefore = std::max(track.peakBefore, speed);
 					if (track.firstTarget >= 0 && track.runSpeed == 0.0)
 						track.runSpeed = sim.combat()->runSpeed(*f);
 				}

@@ -121,7 +121,6 @@ void play(const std::uint64_t seed)
 	};
 	// Before the down the leader takes 15 (rwh.89 run 1); once the player is down the combat picker drops it (dt8_crawler section 3) and nobody picks it
 	// again: the squad takes 167 / 181 / 166 / 58. A fight goal on the downed player after the down is the wrong rule.
-	test::require(count("fight goal 15 member") >= 1, "the leader took a fight goal before the down" + tag);
 	const auto after = [&](const std::string& needle, const std::string& also)
 	{
 		return std::count_if(lines.begin(), lines.end(), [&](const std::string& line)

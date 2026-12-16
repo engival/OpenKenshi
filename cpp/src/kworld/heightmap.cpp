@@ -117,11 +117,30 @@ Heightmap Heightmap::open(const std::string& path)
 	return map;
 }
 
+Heightmap Heightmap::fromSamples(int width, int rows, std::vector<std::uint16_t> samples)
+{
+	if (width < 2 || rows < 2 || samples.size() != static_cast<std::size_t>(width) * static_cast<std::size_t>(rows))
+		throw Error("heightmap: fromSamples needs width * rows samples, at least 2 x 2");
+	Heightmap map;
+	map.path_ = "<memory>";
+	map.owned_.resize(samples.size() * 2);
+	for (std::size_t i = 0; i < samples.size(); ++i)
+	{
+		map.owned_[2 * i] = static_cast<std::uint8_t>(samples[i] & 0xffu);
+		map.owned_[2 * i + 1] = static_cast<std::uint8_t>(samples[i] >> 8);
+	}
+	map.width_ = width;
+	map.rows_ = rows;
+	map.pixels_ = map.owned_.data();
+	return map;
+}
+
 Heightmap::Heightmap(Heightmap&& other) noexcept
 	: path_(std::move(other.path_))
 	, file_(std::move(other.file_))
 	, pixels_(other.pixels_)
 	, pixelOffset_(other.pixelOffset_)
+	, owned_(std::move(other.owned_))
 	, width_(other.width_)
 	, rows_(other.rows_)
 {
@@ -139,6 +158,7 @@ Heightmap& Heightmap::operator=(Heightmap&& other) noexcept
 		file_ = std::move(other.file_);
 		pixels_ = other.pixels_;
 		pixelOffset_ = other.pixelOffset_;
+		owned_ = std::move(other.owned_);
 		width_ = other.width_;
 		rows_ = other.rows_;
 		other.pixels_ = nullptr;
@@ -193,6 +213,26 @@ double Heightmap::terrainHeight(double x, double z) const
 		raw = h11 + (rawSample(col0, row1) - h11) * (1.0 - tx) + (rawSample(col1, row0) - h11) * (1.0 - tz);
 	}
 	return raw * kHeightScale;
+}
+
+double Heightmap::groundHeight(double x, double z) const
+{
+	if (!std::isfinite(x) || !std::isfinite(z))
+		throw Error("heightmap: non-finite coordinate");
+
+	const double fx = std::clamp((x - kWorldMin) / kHeightmapSpacing, 0.0, static_cast<double>(width_ - 1));
+	const double fz = std::clamp((z - kWorldMin) / kHeightmapSpacing, 0.0, static_cast<double>(rows_ - 1));
+	const int col0 = static_cast<int>(std::floor(fx)), row0 = static_cast<int>(std::floor(fz));
+	const int col1 = std::min(col0 + 1, width_ - 1), row1 = std::min(row0 + 1, rows_ - 1);
+	const double tx = fx - col0, tz = fz - row0;
+	const auto at = [&](int c, int r) { return std::max(kSeaLevel, sampleHeight(c, r)); };
+	if (tx + tz <= 1.0)
+	{
+		const double h00 = at(col0, row0);
+		return h00 + (at(col1, row0) - h00) * tx + (at(col0, row1) - h00) * tz;
+	}
+	const double h11 = at(col1, row1);
+	return h11 + (at(col0, row1) - h11) * (1.0 - tx) + (at(col1, row0) - h11) * (1.0 - tz);
 }
 
 double Heightmap::height(double x, double z) const

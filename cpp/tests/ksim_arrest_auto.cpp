@@ -280,13 +280,25 @@ void autoArrest(Game& game)
 	// So do the cage home's own residents (any faction): PICKUP_INTRUDERS 223 (worldres::pickupIntruders223, carry.cpp new take-outs) is the original's
 	// finder for an incapacitated non-ally inside the resident's home building, and the downed player lies inside this one, so an awake resident
 	// (bump 3: fighter 953, faction 18, no Routine) legitimately carries the body out before the guard lifts it (rwh.104: no cross-claim, first lift wins).
+	// Asleep, and no fight goal: a sleeper still takes PROTECT_ALLIES 15 on a fight beside it (the fight-goal pick does not ask; on the contour
+	// ground the guard downs the player 45 u from the cage home's sleepers 954 and 955, who woke and captured it first, kenshi-ffmi.144).
+	// Taken out of the arena instead, the residents are missing from the chain (no cage put-in at all).
+	// The Slave Traders' patrols and caravans too (faction 1084): on the contour ground one stands in reach of the arrest and cuffs the player first (bump 2).
+	const std::uint64_t slaverFaction = factionBySid(sim, "1084-gamedata.base").id;
 	int slavers = 0;
-	for (const CombatArena::Member& m : sim.combat()->members())
-		if (!m.fighter.playerControlled && mine.count(m.id) == 0 && (m.fighter.faction == home.owner.id || m.fighter.homeBuilding == home.building))
-		{
-			fighterOf(sim, m.id)->asleep = true;
-			++slavers;
-		}
+	const auto quiet = [&]
+	{
+		slavers = 0;
+		for (const CombatArena::Member& m : sim.combat()->members())
+			if (!m.fighter.playerControlled && mine.count(m.id) == 0 && (m.fighter.faction == home.owner.id || m.fighter.faction == slaverFaction || m.fighter.homeBuilding == home.building))
+			{
+				state::Fighter* resident = fighterOf(sim, m.id);
+				resident->asleep = true;
+				resident->fightGoalDue = 1.0e12;
+				++slavers;
+			}
+	};
+	quiet();
 	std::cout << "ksim_arrest_auto: " << slavers << " Slave Traders and cage-home residents put to sleep\n";
 	const auto beside = [&]
 	{
@@ -331,6 +343,7 @@ void autoArrest(Game& game)
 	for (int second = 0; second < 150 && me->cageBuilding == 0; ++second)
 	{
 		game.tick(20);
+		quiet(); // slavers streamed in since (a patrol walking up)
 		ordered = ordered || sim.arrestOrderCount() != 0;
 		// The melee's own KO is the brief collapse timer (~3 s); the scene stretches it. The order holder fetches the body itself (the plan's move step, rwh.127).
 		if (me->unconscious && !knockedOut)

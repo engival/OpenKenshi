@@ -50,12 +50,13 @@ struct Place
 {
 	const char* name;
 	double barX, barZ, doorX, doorZ, ox, oz;
+	double depth; // how far in from the door point the player walks in: a spot inside the building (the Hub's door point is 140 u from the centre, outside the footprint)
 	double px() const { return oz; }
 	double pz() const { return -ox; }
 };
 constexpr Place kPlaces[2] = {
-	{"Rebel Base Bar", -50592.0, -1211.0, -50619.0, -1156.0, 0.0, 1.0},
-	{"Hub Bar", -51191.6, 2648.7, -51191.6 + 140.0 * 0.6, 2648.7 + 140.0 * 0.8, 0.6, 0.8},
+	{"Rebel Base Bar", -50592.0, -1211.0, -50619.0, -1156.0, 0.0, 1.0, 45.0},
+	{"Hub Bar", -51191.6, 2648.7, -51191.6 + 140.0 * 0.6, 2648.7 + 140.0 * 0.8, 0.6, 0.8, 128.0},
 };
 Place place = kPlaces[0];
 
@@ -358,8 +359,8 @@ Outcome kite(Game& game, const std::vector<Person>& bandits, const std::vector<s
 	};
 
 	// The player walks in through the door.
-	const double insideX = place.doorX - 45.0 * place.ox;
-	const double insideZ = place.doorZ - 45.0 * place.oz;
+	const double insideX = place.doorX - place.depth * place.ox;
+	const double insideZ = place.doorZ - place.depth * place.oz;
 	if (!game.walkTo(insideX, insideZ))
 		game.teleport(insideX, insideZ);
 	Speed& speed = out.speed;
@@ -475,7 +476,10 @@ Outcome kite(Game& game, const std::vector<Person>& bandits, const std::vector<s
 		{
 			const state::Fighter* f = sim.combat()->find(p.id);
 			if (f == nullptr || f->dead || f->unconscious)
+			{
+				counterDone.insert(p.id); // knocked out by the swing it was to answer: no case (an unconscious body answers nothing)
 				continue;
+			}
 			// BQ13 (kinspect bq13_rebel_bar.md c): once a crew member targets a bandit, the bandit turns on the crew, nearly
 			// every time and within a few hundred frames. The tick each bandit was first targeted and whether it answered.
 			if (targetedAt.count(p.id) == 0)

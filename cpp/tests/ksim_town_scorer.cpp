@@ -613,7 +613,7 @@ void workHandover(const kworld::LoadOrder& order, const std::shared_ptr<const Co
 	std::vector<const Pick*> candidates;
 	for (const Pick& p : probePicks)
 	{
-		if (p.tasks.count(goal) == 0 || p.members < 1)
+		if (p.tasks.count(goal) == 0 || p.members < 2) // a lone resident (a squatter or housemate) is not a work crew
 			continue;
 		const state::SquadInstance* instance = p.resident.squad.get<state::SquadInstance>();
 		const BuildingSite* home = instance != nullptr && instance->homeBuilding != 0 ? probe.world().buildingSite(instance->homeBuilding) : nullptr;
@@ -640,11 +640,11 @@ void workHandover(const kworld::LoadOrder& order, const std::shared_ptr<const Co
 		}
 	}
 	test::require(!candidates.empty(), std::string("a resident squad with the work goal ") + name + " and a producer site near its home");
-	// The first candidates are tried in their own fresh sims: a squad whose other goals keep winning never lands the goal.
+	// The first candidates (up to 9: the town populate decides which squads have a work site to hand) are tried in their own fresh sims: a squad whose other goals keep winning never lands the goal.
 	std::size_t tried = 0;
 	for (const Pick* pick : candidates)
 	{
-		if (++tried > 4)
+		if (++tried > 9)
 			break;
 		Simulation sim = newGame(order);
 		enable(sim, combat);
@@ -681,6 +681,7 @@ void workHandover(const kworld::LoadOrder& order, const std::shared_ptr<const Co
 				}
 			}
 		}
+		if (!worker.is_valid())
 		if (!worker.is_valid())
 			continue;
 		const std::uint64_t workerId = idOf(worker);

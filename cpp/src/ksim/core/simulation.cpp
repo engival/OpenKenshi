@@ -451,6 +451,18 @@ Command Command::buildPause(std::uint64_t building, bool paused)
 	return command;
 }
 
+Command Command::craftOrder(const CraftOrder& order)
+{
+	Command command;
+	command.type = CommandType::CraftOrder;
+	command.subject = order.building;
+	command.object = order.actor;
+	command.value = order.kind;
+	command.heights = {static_cast<double>(order.uid), static_cast<double>(order.index), static_cast<double>(order.count), static_cast<double>(order.flag)};
+	command.text = order.recipe + '\n' + order.grade;
+	return command;
+}
+
 Command Command::buildWork(state::Id character, std::uint64_t building)
 {
 	Command command;
@@ -585,7 +597,7 @@ void Simulation::adoptScheduler()
 
 std::size_t Simulation::worldRuntimeEntries() const
 {
-	return worldTaskBlocks_.size() + carryIdleSince_.size() + eatenBites_.size() + eatenQueue_.size() + eatenUntil_.size() + tortureStrip_.size()
+	return worldTaskBlocks_.size() + carryIdleSince_.size() + eatenBites_.size() + walkShut_.size() + eatenQueue_.size() + eatenUntil_.size() + tortureStrip_.size()
 		+ lockOrders_.size() + buildOrders_.size() + smashOrders_.size() + cageLockOrders_.size() + cropOrders_.size() + standingRun_.size()
 		+ limbPlay_.size() + alarmDwell_.size() + announced_.size() + fightPairs_.size() + memberScores_.size()
 		+ occupiers_.size() + raidLeaders_.size() + talkSeqs_.size() + buyback_.size() + (dialogue_ != nullptr ? dialogue_->worldEntries() : 0);
@@ -1437,6 +1449,7 @@ void Simulation::tick()
 	stepInteractions();
 	KSIM_PROFILE_MARK(Interact);
 	stepProducers();
+	stepCraftBenches();
 	stepItemNodes(now);
 	stepCarry();
 	KSIM_PROFILE_MARK(Producers);
@@ -2662,6 +2675,27 @@ void Simulation::apply(const Command& command)
 	case CommandType::BuildPause:
 		runBuildPause(command.subject, command.value != 0, true);
 		break;
+	case CommandType::CraftOrder:
+	{
+		if (command.heights.size() != 4)
+		{
+			++badOrders_;
+			break;
+		}
+		CraftOrder order;
+		order.kind = static_cast<std::uint16_t>(command.value);
+		order.building = command.subject;
+		order.actor = command.object;
+		order.uid = static_cast<std::uint32_t>(command.heights[0]);
+		order.index = static_cast<std::uint16_t>(command.heights[1]);
+		order.count = static_cast<std::uint16_t>(command.heights[2]);
+		order.flag = static_cast<std::uint8_t>(command.heights[3]);
+		const std::size_t split = command.text.find('\n');
+		order.recipe = command.text.substr(0, split);
+		order.grade = split == std::string::npos ? std::string() : command.text.substr(split + 1);
+		runCraftOrder(order); // checked when it was given; checked again, a failure drops it
+		break;
+	}
 	case CommandType::BuildWork:
 	{
 		// building 0: the newest site the BuildPlace commands just before made (order 97 building 0); the session lets one 97 use it, every member of that 97 shares it

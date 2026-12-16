@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -69,6 +70,11 @@ struct FighterSkills
 	double turrets = 1.0; // STATS `turrets` (save v97): the skill id 0xb a turret's gunner shoots with (dt41_B section 3)
 	double thievery = 1.0; // STATS `thievery` (save v98, stat 10): a term of the victim's defence against a stealth KO (dt41_C)
 	double perception = 1.0; // STATS `perception` (save v113, stat 0x18): trained by the ranged aim (combat.cpp rangedFire); nothing else reads it yet
+	double robotics = 1.0; // STATS `robotics` (stat 6, save v154): crafting bench skills, CRAFTING_SLICE 2.5
+	double weaponSmith = 1.0; // stat 7
+	double armourSmith = 1.0; // stat 8
+	double cooking = 1.0; // stat 13
+	double crossbowSmith = 1.0; // STATS `bow smith` (stat 0x26)
 	double assassination = 1.0; // stat 0x16 (CharStats+0xb8, save v98): the stealth KO's attack and its KO time. No STATS key: UNSURE where it starts
 
 	template <typename Archive, typename Self>
@@ -106,6 +112,14 @@ struct FighterSkills
 		}
 		if (ar.version >= 113)
 			ar(self.perception);
+		if (ar.version >= 154)
+		{
+			ar(self.robotics);
+			ar(self.weaponSmith);
+			ar(self.armourSmith);
+			ar(self.cooking);
+			ar(self.crossbowSmith);
+		}
 	}
 };
 
@@ -397,7 +411,7 @@ struct FighterMount
 
 // A machine the body is in or using (SIMLINK CHAR_DYNAMIC bit 26, kenshi-k16.6.730): a bed (asleep or put in), a cage, a turret, a layout seat,
 // later a pole, a bedroll or a crafting bench. One generic state with no per-machine case: `space` 0 = `building` is a world placement's doorKey,
-// 1 = a player-built thing's BUILDING id; `piece` = the layout piece (0xFFFF = the building itself); `slot` = the use node (0xFF = the one slot;
+// 1 = a player-built thing's BUILDING id; `piece` = the layout piece (0xFFFF = the building itself); `slot` = the use node's index (a one-node machine sends 0; 0xFF = on no node, drawn at the machine origin: a cage put-in only;
 // the order waits on kenshi-rwh.312). `building` 0 = in no machine. Save v135.
 struct FighterMachineUse
 {
@@ -723,7 +737,7 @@ struct Fighter
 	FighterRanged ranged; // the carried crossbow (save v96); `weapon` stays the melee one
 	FighterStealthKo stealthKo; // the stealth KO it is carrying out (save v98)
 	FighterMachineUse machineUse; // the machine it is in (save v135); set by enterMachine, cleared by leaveMachine, on every path that moves a body in or out
-	void enterMachine(std::uint64_t building, std::uint16_t piece = 0xFFFF, std::uint8_t space = 0, std::uint8_t slot = 0xFF) noexcept { machineUse = {space, building, piece, slot}; }
+	void enterMachine(std::uint64_t building, std::uint16_t piece, std::uint8_t space, std::uint8_t slot) noexcept { machineUse = {space, building, piece, slot}; }
 	void leaveMachine() noexcept { machineUse = {}; }
 	void leaveBed() noexcept { if (cageBuilding == 0 && !mount.mounted()) machineUse = {}; } // waking: a cage or a turret it is still in stays
 	FighterMount mount; // the turret this fighter mans (save v97); while mounted its gun replaces `ranged`
@@ -1169,8 +1183,40 @@ struct Fighter
 	std::uint8_t clearWhy = 0;
 	// Drops the route, bumping routeVersion only if there was one (the wire sends the clear). `why` is kept only for a real clear (an
 	// empty route being cleared again must not overwrite the event that emptied it).
+	// A goal that re-issues its walk every pass (clearRoute, then a fresh route from where the walker stands) would restart the stuck window, timer and
+	// re-path count each time, so a walker that wedges is never seen as stuck and the goal walks the same wedge for ever (k16.8.59). A plan's route cleared
+	// for a re-issue (kClearTaskEnded) is remembered here, not saved; the next plan route installed with the walker still near where the window began
+	// (a goal's carrot moves on while it stands wedged, so the new end is no test) takes the stuck state over (recallWalk, from installRoute). OURS.
+	struct WalkMemory
+	{
+		bool had = false;
+		double windowX = 0.0, windowZ = 0.0, windowAsked = 0.0, windowTime = 0.0, stuck = 0.0;
+		std::uint32_t tries = 0;
+	} walkMemory;
+	void rememberWalk(std::uint8_t why) noexcept
+	{
+		// A second clear before the next install (no route left to remember) keeps what the first one saved; recallWalk's distance test drops it.
+		if (why == kClearTaskEnded && route.empty())
+			return;
+		walkMemory.had = why == kClearTaskEnded && walking() && routeSource == PlanSource::Plan;
+		if (walkMemory.had)
+			walkMemory = {true, walkWindowX, walkWindowZ, walkWindowAsked, walkWindowTime, walkStuck, routeTries};
+	}
+	void recallWalk() noexcept
+	{
+		const WalkMemory m = std::exchange(walkMemory, {});
+		if (!m.had || route.empty() || std::hypot(x - m.windowX, z - m.windowZ) > 20.0)
+			return;
+		walkWindowX = m.windowX;
+		walkWindowZ = m.windowZ;
+		walkWindowAsked = m.windowAsked;
+		walkWindowTime = m.windowTime;
+		walkStuck = m.stuck;
+		routeTries = m.tries;
+	}
 	void clearRoute(std::uint8_t why = kClearTaskEnded) noexcept
 	{
+		rememberWalk(why);
 		if (!route.empty())
 		{
 			++routeVersion;

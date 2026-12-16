@@ -1,0 +1,16 @@
+KSCEN 2
+# crafting (kenshi-k16.2.604.1): the player's squad beside two Weapon Smith benches, one built (a player building) and one a site (built=0), to drive the
+# CRAFTING 71 frame and orders 100-103 / 63 at a bench. Wanderer carries 30 Iron Plates; Walker stands far from the bench (out_of_reach at 63).
+scenario title=Crafting%20bench setup=x look_for=y bead=kenshi-k16.2.604.1 metrics=fight_s
+source save=playtest game=1.0.68 radius=150 centre=-47084,-56225 leader=Wanderer
+clock day=1 hour=11 minute=0
+squad id=1 name=Wanderer faction=204-gamedata.base player=1 money=815
+char id=1 squad=1 name=Wanderer template=1533662-rebirth.mod faction=204-gamedata.base x=-47060 y=815 z=-56250 yaw=0 leader=1 player=1 stats=weapon%20smith:100
+char id=2 squad=1 name=Walker template=1533662-rebirth.mod faction=204-gamedata.base x=-47060 y=815 z=-56350 yaw=0 player=1
+item char=1 sid=42159-gamedata.base qty=30
+building sid=2033-gamedata.base x=-47052 z=-56250 yaw=0 built=1 stand=1 id=10
+building sid=2033-gamedata.base x=-47040 z=-56280 yaw=0 built=0 stand=1 id=11
+research sid=2233-gamedata.base
+research sid=2058-gamedata.base
+research sid=52323-rebirth.mod
+research sid=2111-gamedata.base

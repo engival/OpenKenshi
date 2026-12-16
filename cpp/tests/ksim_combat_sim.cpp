@@ -59,15 +59,17 @@ void spawn(Simulation& sim, const kdata::GameData& gd, const std::shared_ptr<con
 	}
 }
 
-Simulation make(int workers, const std::shared_ptr<const CombatData>& data, const kdata::GameData& gd)
+Simulation make(int workers, const std::shared_ptr<const CombatData>& data, const std::shared_ptr<const kdata::GameData>& gd)
 {
 	RegionConfig regions;
 	regions.workerThreads = workers;
 	Simulation sim = Simulation::load(KENSHI_DATA, 77, regions);
 	CombatSettings settings;
 	settings.substeps = 2;
+	// A loaded game always carries the game data (encumbrance weighs packs from it): the unbroken run must too.
+	sim.setGameData(gd);
 	sim.enableCombat(data, settings);
-	spawn(sim, gd, data);
+	spawn(sim, *gd, data);
 	return sim;
 }
 
@@ -77,14 +79,15 @@ int main()
 {
 	try
 	{
-		const kdata::GameData gd = kworld::loadMergedGameData(KENSHI_DATA);
+		const auto gdShared = std::make_shared<const kdata::GameData>(kworld::loadMergedGameData(KENSHI_DATA));
+		const kdata::GameData& gd = *gdShared;
 		const std::shared_ptr<const CombatData> data = CombatData::build(gd, KENSHI_DATA);
 
-		Simulation one = make(1, data, gd);
+		Simulation one = make(1, data, gdShared);
 		one.run(kBefore + kAfter);
 		const std::uint64_t reference = one.stateHash();
 
-		Simulation four = make(4, data, gd);
+		Simulation four = make(4, data, gdShared);
 		four.run(kBefore + kAfter);
 		test::require(four.stateHash() == reference, "1 worker and 4 workers differ");
 
@@ -102,7 +105,7 @@ int main()
 
 		// Save at N, load, run M == N + M.
 		const kworld::LoadOrder order = kworld::vanillaLoadOrder(KENSHI_DATA);
-		Simulation split = make(1, data, gd);
+		Simulation split = make(1, data, gdShared);
 		split.run(kBefore);
 		const std::string path = std::string(KSIM_BINARY_DIR) + "/ksim_combat_sim.save";
 		split.saveGame(path);
