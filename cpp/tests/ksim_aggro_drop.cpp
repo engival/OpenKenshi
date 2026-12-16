@@ -861,7 +861,7 @@ int main(int argc, char** argv)
 		std::vector<std::string> failures;
 		// Two runs, each on a fresh Hub game (the first one's fight leaves bodies).
 		// Run 3 stages the inside run at the Hub's own Bar (kenshi-h2v.1.12): the Rebel Base's has 3 Trade Ninjas, the Hub's has the live crowd.
-		for (const auto [placeIndex, longRun] : {std::pair<int, bool>{0, false}, {0, true}, {1, false}})
+		for (const auto& [placeIndex, longRun] : {std::pair<int, bool>{0, false}, {0, true}, {1, false}})
 		{
 			place = kPlaces[placeIndex];
 			Game game(argv[1]);

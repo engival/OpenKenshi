@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <numbers>
 #include <queue>
 #include <set>
 #include <tuple>
@@ -34,6 +35,7 @@ using P3 = std::array<double, 3>;
 // within 1e-4 u of a cut line as lying on it (splitBy), so the same crossing computed from the two sides can differ by that over the sine of the
 // lines' angle; under this they are one point by construction, never by a later move.
 constexpr double kSeamOn = 1e-3;
+constexpr double kHalfSqrt2 = std::numbers::sqrt2 / 2;	// M_SQRT1_2, which strict C++ on MinGW does not define (kenshi-80j.61); the same double
 constexpr double kTopRayStart = 0.01;	// the original's ray start offset over a top piece (kenshi-rwh.339 / rwh.349): a surface 0.01 u or more over it is over it
 // Two walkable tops within this height of each other are one walkway (kenshi-ffmi.64; the skewed wall segments beside the Farming Village gate,
 // 48,30): neither's solid cuts the other's top there (a solid with no walkable top cuts as before), and surfgen's merge gives each connected
@@ -1217,7 +1219,7 @@ std::size_t cutByCutter(const PreparedCutter& pc, std::vector<std::vector<P2>>& 
 						const int64_t ci = std::llround((c0[0] - fine->fineX0) / hs), cj = std::llround((c0[1] - fine->fineZ0) / hs);
 						if (sidesDone.insert((cj << 32) | (ci & 0xffffffff)).second)
 							for (const Line& side : { Line{ 1, 0, -c0[0] }, Line{ 1, 0, -c1[0] }, Line{ 0, 1, -c0[1] }, Line{ 0, 1, -c1[1] },
-								Line{ M_SQRT1_2, M_SQRT1_2, -(c0[0] + c0[1] + hs) * M_SQRT1_2 } })
+								Line{ kHalfSqrt2, kHalfSqrt2, -(c0[0] + c0[1] + hs) * kHalfSqrt2 } })
 								splitAll(side, cell);
 						splitAll(L, cell, [&](const P2& m)
 						{
