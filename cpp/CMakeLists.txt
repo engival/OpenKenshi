@@ -1426,7 +1426,7 @@ set_tests_properties(ksim_collapse PROPERTIES FIXTURES_REQUIRED knav_cache)
 
 # Walker kinematics (acceleration, corner braking, turn rate, turn in place), on the same Hub cache.
 add_executable(ksim_walk_kinematics tests/ksim_walk_kinematics.cpp)
-target_link_libraries(ksim_walk_kinematics PRIVATE ksim)
+target_link_libraries(ksim_walk_kinematics PRIVATE ksim RecastNavigation::Detour)
 target_compile_definitions(ksim_walk_kinematics PRIVATE
 	KENSHI_DATA="${KENSHI_DATA}"
 )
@@ -2672,32 +2672,9 @@ kdata_warnings(ksim_gate_heft_hole)
 add_test(NAME ksim_gate_heft_hole COMMAND ksim_gate_heft_hole ${KSIM_NAVWORLD})
 set_tests_properties(ksim_gate_heft_hole PROPERTIES SKIP_RETURN_CODE 77)
 
-add_executable(ksim_nav_islands tests/ksim_nav_islands.cpp)
-target_link_libraries(ksim_nav_islands PRIVATE ksim RecastNavigation::Detour)
-target_compile_definitions(ksim_nav_islands PRIVATE KENSHI_DATA="${KENSHI_DATA}")
-kdata_warnings(ksim_nav_islands)
-# 7.5 GB peak (k16.6.290): one at a time on the host, across ctest runs (CI, rc, workers), not only within one (RUN_SERIAL). flock waits;
-# the lock is held only for this test, so it cannot cycle with remote_ctest's ctest lock (kenshi-k16.6.336, kenshi-80j.29).
-# KSIM_NAV_ISLANDS_SHARED: a baked tree's root (CI: the navcheck shared dir); the test reads <root>/w<recipe>_<worldkey> and bakes only
-# what it lacks. Empty = cold bake (kenshi-k16.15.150).
-set(KSIM_NAV_ISLANDS_SHARED "" CACHE PATH "Shared baked nav tree root for ksim_nav_islands (empty: cold bake)")
-set(ksim_islands_shared)
-if(KSIM_NAV_ISLANDS_SHARED)
-	set(ksim_islands_shared --shared ${KSIM_NAV_ISLANDS_SHARED})
-endif()
-find_program(KSIM_FLOCK flock)
-if(KSIM_FLOCK)
-	add_test(NAME ksim_nav_islands COMMAND ${KSIM_FLOCK} /tmp/ksim_nav_islands.lock $<TARGET_FILE:ksim_nav_islands> ${CMAKE_BINARY_DIR}/nav_islands ${ksim_islands_shared})
-else()
-	add_test(NAME ksim_nav_islands COMMAND ksim_nav_islands ${CMAKE_BINARY_DIR}/nav_islands ${ksim_islands_shared})
-endif()
-# RUN_SERIAL: the world graph peaks at 7.6 GB RSS (k16.7.43), which beside a -j12 suite's other tests on the 31 GB dev box can
-# exhaust memory; alone it costs the suite about its own wall time (4 min cached).
-set_tests_properties(ksim_nav_islands PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 3600 RUN_SERIAL TRUE)
-# kenshi-k16.5.21: a whole-world union-find (not splittable): 350 s alone on a warm cache, 873 s in the queue on a cold one. Label `soak`: out of the test queue.
-set_property(TEST ksim_nav_islands APPEND PROPERTY LABELS soak)
+# ksim_nav_islands retired (kenshi-k16.15.175): islands are the `comps` / `island_area` ratchets of tools/navcheck.sh.
 
-# The shipped tile as a two-sided gate for the patch bake (kenshi-k16.7.66); shares the island test's nav cache tree.
+# The shipped tile as a two-sided gate for the patch bake (kenshi-k16.7.66); shares the nav cache tree of the navcheck.
 
 add_executable(ksim_door_sweep tests/ksim_door_sweep.cpp)
 target_link_libraries(ksim_door_sweep PRIVATE ksim)
@@ -3321,7 +3298,7 @@ target_compile_definitions(ksim_bar_fight PRIVATE
 )
 kdata_warnings(ksim_bar_fight)
 add_test(NAME ksim_bar_fight COMMAND ksim_bar_fight ${KSIM_NAVWORLD})
-# RESOURCE_LOCK ksim_bigmem: peak RSS 3.7 GB (k16.6.290; the other world tests stay under 2.1 GB except ksim_nav_islands, 7.5 GB, RUN_SERIAL):
+# RESOURCE_LOCK ksim_bigmem: peak RSS 3.7 GB (k16.6.290; the other world tests stay under 2.1 GB except the retired ksim_nav_islands):
 # the 2-4 GB tests never overlap each other in one ctest run.
 set_tests_properties(ksim_bar_fight PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK ksim_bigmem)
 # The aggro drop and the fleeing player (task BE): the player kites the Hub bandits in and out of the Bar; the crew joins by its own
@@ -3421,12 +3398,7 @@ target_compile_definitions(ksim_place_ground PRIVATE KENSHI_DATA="${KENSHI_DATA}
 kdata_warnings(ksim_place_ground)
 add_test(NAME ksim_place_ground COMMAND ksim_place_ground ${KSIM_NAVWORLD})
 set_tests_properties(ksim_place_ground PROPERTIES SKIP_RETURN_CODE 77)
-add_executable(ksim_height_sweep tests/ksim_height_sweep.cpp)
-target_link_libraries(ksim_height_sweep PRIVATE ksim)
-target_compile_definitions(ksim_height_sweep PRIVATE KENSHI_DATA="${KENSHI_DATA}")
-kdata_warnings(ksim_height_sweep)
-add_test(NAME ksim_height_sweep COMMAND ksim_height_sweep ${KSIM_NAVWORLD})
-set_tests_properties(ksim_height_sweep PROPERTIES SKIP_RETURN_CODE 77)
+# ksim_height_sweep retired (kenshi-k16.15.175): height gaps are the `height_gap` ratchet of tools/navcheck.sh.
 # kenshi-k16.6.31: a fresh New Game's Hub residents walk to their sites (not placed on them).
 add_executable(ksim_bar_spread tests/ksim_bar_spread.cpp)
 target_link_libraries(ksim_bar_spread PRIVATE ksim)
@@ -4206,7 +4178,7 @@ add_test(NAME ksim_arrest_auto COMMAND ksim_arrest_auto ${KSIM_NAVWORLD})
 set_tests_properties(ksim_arrest_auto PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(ksim_stair_walks tests/ksim_stair_walks.cpp)
-target_link_libraries(ksim_stair_walks PRIVATE ksim)
+target_link_libraries(ksim_stair_walks PRIVATE ksim RecastNavigation::Detour)
 target_compile_definitions(ksim_stair_walks PRIVATE KENSHI_DATA="${KENSHI_DATA}")
 kdata_warnings(ksim_stair_walks)
 add_test(NAME ksim_stair_walks COMMAND ksim_stair_walks)
@@ -4798,6 +4770,39 @@ add_test(NAME ksim_town_repopulate COMMAND ksim_town_repopulate)
 # long tests"). Workers run `ctest -LE slow` plus the slow tests their change touches; the sim lead runs the full suite on each ksim head
 # (docs/RUNBOOK.md "Dev box"). A new test that runs 20 s or more is added here. if(TEST): a name missing from this tree is skipped.
 set(KSIM_SLOW_TESTS
+	knav_bake_hub
+	knav_bake_stack
+	ksim_bar_brawl_s12
+	ksim_bar_brawl_thug_s12
+	ksim_bar_thugs
+	ksim_bodyguard
+	ksim_buildings_place
+	ksim_cage_inside
+	ksim_cage_watchers
+	ksim_combat_sim
+	ksim_economy_prod
+	ksim_fight_synthetic
+	ksim_graft_cage_camp
+	ksim_group_stop
+	ksim_kscen_fight
+	ksim_kscen_radius
+	ksim_nav_cache_canary
+	ksim_player_detail_follow
+	ksim_player_sleep
+	ksim_raid_occupy
+	ksim_raid_occupy_s12
+	ksim_raid_phases
+	ksim_raid_phases_s12
+	ksim_rearm
+	ksim_scenario_ai
+	ksim_shopping
+	ksim_soak_csv
+	ksim_speed_modes
+	ksim_stable_dice
+	ksim_town_fighters
+	ksim_town_guards_s12
+	ksim_town_soak
+	# the 15 CPU-s rule (kenshi-k16.15.175): a test over 15 CPU-s is listed here (nightly only); the 216 cap exceptions became these lines
 	ksim_crafting_wire
 	kworld_hull_planes # world-wide gather plus the brute-force reference (kenshi-k16.7.620)
 	knav_stair_top # two uncached recipe-176 zone bakes: ~15 s quiet, 60 s+ in CI ksim 14b5f983 (kenshi-jla2z)
@@ -4850,7 +4855,6 @@ set(KSIM_SLOW_TESTS
 	ksim_newgame_starts_9
 	ksim_newgame_starts_10
 	ksim_newgame_starts_11
-	ksim_nav_islands
 	ksim_door_sweep
 	ksim_combat_join
 	knav_interior_walk
@@ -5284,7 +5288,7 @@ endforeach()
 # starts only to wait on the flock. Across processes (CI beside a queue batch) the flock still waits, and the wait would eat the test's
 # own TIMEOUT (CI 52fed2e5: 900 of 1200 s gone): so each gets a TIMEOUT of at least 900 s lock wait + 600 s memory wait + 1200 s run.
 # (A fixed raise, not a launcher budget: the launcher cannot see the ctest timeout.)
-foreach(big_test ksim_nav_islands ksim_nav_shipped_gate ksim_bar_fight ksim_ai ksim_simlink)
+foreach(big_test ksim_nav_shipped_gate ksim_bar_fight ksim_ai ksim_simlink)
 	if(TEST ${big_test})
 		get_property(big_locks TEST ${big_test} PROPERTY RESOURCE_LOCK)
 		if(NOT "ksim_bigmem" IN_LIST big_locks)
@@ -5306,13 +5310,12 @@ endforeach()
 
 # The 15 s test cap (kenshi-k16.15.55, user 2026-11-23: "a test should be forbidden if it takes 15 seconds or more"; docs/INTENT.md). Every
 # test runs under tools/test_cpu_wrap.py (cmake/test_cap.cmake), which appends its CPU seconds (user+sys of the process tree: load-independent) to test_cpu.tsv in
-# the build dir; tools/test_cap_check.py (by hand, no longer a ctest, kenshi-k16.15.171) fails on a test over 15 CPU-s with no line in
-# tests/test_cap_exceptions.tsv, or an exception naming no ctest (a listed test that runs fast, e.g. warm nav cache, is only a note). So wtest, the queue and CI all apply it. docs/RUNBOOK.md "Test cap".
+# the build dir; tools/test_cap_check.py (by hand, no longer a ctest, kenshi-k16.15.171) fails a touched test over 15 CPU-s that has no `slow`
+# label (KSIM_SLOW_TESTS, nightly only; the exceptions file is gone, kenshi-k16.15.175). So wtest, the queue and CI all apply it. docs/RUNBOOK.md "Test cap".
 if(KSIM_TEST_CAP)
 	get_property(cap_tests DIRECTORY PROPERTY TESTS)
 	string(REPLACE ";" "\n" cap_names_text "${cap_tests};ksim_test_cap_selftest")
 	file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/test_cap_names.txt "${cap_names_text}\n")
-	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cap_exceptions.tsv)
 	add_test(NAME ksim_test_cap_selftest COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_cap_check.py --selftest)
 	set_property(TEST ksim_test_cap_selftest PROPERTY FIXTURES_REQUIRED worker_guard)
 	set_property(TEST ksim_test_cap_selftest APPEND PROPERTY LABELS infra)
@@ -5448,6 +5451,9 @@ function(ksim_finalize_labels)
 			message(WARNING "KSIM_SLOW_TESTS names ${slow_test}, which is not a test")
 		endif()
 	endforeach()
+	# the check's list of slow tests (tools/test_cap_check.py --slow)
+	string(REPLACE ";" "\n" slow_names_text "${KSIM_SLOW_TESTS}")
+	file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/test_slow_names.txt "${slow_names_text}\n")
 endfunction()
 cmake_language(DEFER CALL ksim_finalize_labels)
 

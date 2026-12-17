@@ -1513,6 +1513,8 @@ void Simulation::tick()
 	KSIM_PROFILE_END(); // before the settle: its ticks are ordinary ticks of their own
 	if (settleDue_)
 		settleNewGame();
+	if (tickObserver_)
+		tickObserver_();
 }
 
 #if KSIM_PROFILE

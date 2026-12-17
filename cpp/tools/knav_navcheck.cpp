@@ -64,6 +64,7 @@ constexpr double kStepGap = 0.25; // xz between the two ends of a link: a riser 
 constexpr double kFloorBand = 2.5; // u: our polygon lies on a shipped interior face when within this of the face's height span
 constexpr double kLattice = 64.0; // per u: the generated mesh's xz lattice (knav::kGeneratedTileCell); one edge = the same lattice points
 constexpr double kUseHeight = 20.0; // u: a polygon is in reach of an interactable when within its use range in xz and this of its origin in height (ours: under a storey)
+constexpr double kHeightGap = 8.0; // u: a ground polygon's centre this far from the heightmap is a height gap (the simplified ground lies several u off it, k16.7.14); the ratchet watches the count (kenshi-k16.15.175)
 constexpr double kFoldIntMax = 0.3; // u2: an interior x top fold pair under this is one known class, counted apart (kenshi-ffmi.53; a rule will remove them, kenshi-k16.7.506)
 constexpr double kInteriorMin = 50.0, kInteriorCover = 0.9; // a shipped interior of this many u2 or more is checked: our mesh covers this share of it
 
@@ -74,7 +75,7 @@ const char* const kColumns = "ours\tours_int\tours_sea\tours_shallow\tours_swim\
 	"\tsl_ground\tsl_top\tsl_int\tst_ground\tst_top\tst_int\tship_sl_ground\tship_sl_top\tship_sl_int\tship_st_ground\tship_st_top\tship_st_int"
 	"\tdd_slivers\tdd_straight\tdd_sl_ground\tdd_sl_top\tdd_sl_int\tdd_st_ground\tdd_st_top\tdd_st_int\tdd_fold_pairs\tdd_fold_area\tdd_open_edges\tdd_tile_open"
 	"\tdd_steps\tdd_links\tdd_comps\tdd_island_area\tdd_cut_area"
-	"\tstraight_poly\tship_straight_poly\tone_way\tfold_int\tfold_int_area\tstair_tops\tstair_area\tstair_unlabelled"; // the old in-polygon definition of straight, kept for comparison (kenshi-k16.7.390)
+	"\tstraight_poly\tship_straight_poly\tone_way\tfold_int\tfold_int_area\tstair_tops\tstair_area\tstair_unlabelled\theight_gap"; // the old in-polygon definition of straight, kept for comparison (kenshi-k16.7.390)
 // the D rows' columns after x z source name px pz: the same dd_ counts, one doodad placement each
 constexpr double kDoodadMargin = 2.0; // u: a polygon lies on a doodad when its centre is within the record's reach plus this of the placement
 
@@ -355,6 +356,7 @@ struct Row
 	std::size_t offmesh = 0;
 	std::size_t stairTops = 0; // stair-top hotspots (the tagged polygons joined through links) and the area of their polygons (u2, xz)
 	double stairArea = 0;
+	std::size_t heightGap = 0; // ground-class polygons (not sea) whose centre lies over kHeightGap from the heightmap; 0 without the game data
 	std::size_t stairUnlabelled = 0; // hotspot polygons with no floor label (bits 12..14 clear): the bake labels every hotspot
 	std::size_t intCut = 0, intSealed = 0, useN = 0, useEdge = 0, useNone = 0, useIsland = 0, useOff = 0, useSealed = 0, shipUseOff = 0;
 };
@@ -789,6 +791,16 @@ int main(int argc, char** argv)
 									row.stairUnlabelled += knav::floorOfFlags(poly.flags) < 0;
 									stairPolys.push_back(at);
 								}
+								if (terrain && cls == 0 && !flat)
+								{
+									double cx = 0, cz = 0, cy = 0;
+									for (std::size_t k = 0; k < ring.xz.size(); ++k)
+									{
+										cx += ring.xz[k][0]; cz += ring.xz[k][1]; cy += ring.ys[k];
+									}
+									const double n = static_cast<double>(ring.xz.size());
+									row.heightGap += n > 0 && std::fabs(cy / n - terrain->groundHeight(cx / n, cz / n)) > kHeightGap;
+								}
 								const bool thin = sliver(ring.xz, area);
 								row.slivers += thin;
 								row.sliverBy[cls] += thin;
@@ -1109,7 +1121,7 @@ int main(int argc, char** argv)
 				for (const auto* by : { &row.sliverBy, &row.straightBy, &row.shipSliverBy, &row.shipStraightBy })
 					std::printf("\t%zu\t%zu\t%zu", (*by)[0], (*by)[1], (*by)[2]);
 				dd.print();
-				std::printf("\t%zu\t%zu\t%zu\t%zu\t%.3f\t%zu\t%.1f\t%zu\n", row.straightPoly, row.shipStraightPoly, row.oneWay, row.foldInt, row.foldIntArea, row.stairTops, row.stairArea, row.stairUnlabelled);
+				std::printf("\t%zu\t%zu\t%zu\t%zu\t%.3f\t%zu\t%.1f\t%zu\t%zu\n", row.straightPoly, row.shipStraightPoly, row.oneWay, row.foldInt, row.foldIntArea, row.stairTops, row.stairArea, row.stairUnlabelled, row.heightGap);
 				// D: one row per doodad placement that holds any of the counts (the report names them)
 				for (std::size_t i = 0; i < perSite.size() && (row.state == "ok" || row.state == "noship"); ++i)
 					if (perSite[i].any())

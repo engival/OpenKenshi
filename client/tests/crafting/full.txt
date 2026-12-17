@@ -2,10 +2,10 @@
 # Recipe 902-gamedata.base grade 926-gamedata.base is the first of the bench's craftable list at the scenario's research; Iron Plates 42159-gamedata.base is its ingredient.
 100 echo wanderer=@char:Wanderer@ walker=@char:Walker@ bench=@building:2033-gamedata.base#1@ site=@building:2033-gamedata.base#2@
 110 select id=@char:Wanderer@
-# 0. no order yet: the set is empty (no frame = no bench)
-300 echo STEP 0 no bench in the set before any order
+# 0. no order yet: the untouched bench is already in the set with its craftable list (ksim 891c4a5cc, kenshi-k16.6.967)
+300 echo STEP 0 untouched bench in the set from connect
 300 dump crafting
-# 1. refusals before a bench exists in the set (event 10 lines)
+# 1. refusals (event 10 lines)
 320 echo STEP 1 refusals
 320 craft queue @building:2033-gamedata.base#2@ 902-gamedata.base 926-gamedata.base 1
 330 craft queue @char:Wanderer@ 902-gamedata.base 926-gamedata.base 1

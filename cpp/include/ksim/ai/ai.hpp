@@ -200,6 +200,11 @@ struct GroupContext
 	// The leader's walker gave the plan's route up as stuck (Carry::shut): the goal fails now, as the 6 h stuck rule would, instead of re-planning
 	// the same goal from the same wedge.
 	bool shut = false;
+	// The leader's walker is on a route this step (Carry::walking): a carrot the leader trails by more than the leash is not frozen for lack of
+	// progress while it walks a detour to it (k16.8.64).
+	bool leaderWalking = false;
+	// The carried leader's routing clearance: the far route to a town is planned for it, so a leg end is one its carrot route can reach.
+	double leaderRadius = 0.0;
 	// A wandering trader (Behaviour::TradeCircuit): its circuit state, and the world's towns as the pick sees them (what trader::eligibleTown
 	// reads), called only when a town is picked; `current` is the town the squad stands in, or null. Both null for any other squad.
 	state::TraderTrip* trip = nullptr;
@@ -447,6 +452,8 @@ public:
 		double z = 0.0;
 		bool holding = false;
 		double slaveGap = 0.0; // GroupContext::slaveGap
+		bool walking = false; // the leader's walker is on a route (Fighter::walking)
+		double radius = 0.0; // the leader's routing clearance (Body::radius): the group's far route is planned for it
 		bool shut = false; // the leader's walker abandoned the plan's route as stuck (WayShut); the group step reads and clears it (k16.8.58)
 	};
 	std::map<std::uint64_t, Carry>& carried() noexcept { return carried_; }

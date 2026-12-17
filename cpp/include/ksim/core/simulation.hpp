@@ -431,6 +431,8 @@ public:
 		const RegionConfig& regions = {});
 
 	void tick();
+	// Called at the end of every tick (after the settle). Observation only: the scenario rig's invariant checks hang here. Not state.
+	void setTickObserver(std::function<void()> observer) { tickObserver_ = std::move(observer); }
 	// CHAR_MEDICAL's portrait bits (SIMLINK.md; kenshi-k16.6.160). putIn: lying in a real bed (asleep by its own bed routine, or put in one
 	// by a carrier: a floor sleeper and a caged character never). hurt: the portrait's red background, see the .cpp.
 	bool lyingInBed(std::uint64_t id, const state::Fighter& f) const;
@@ -2766,6 +2768,7 @@ private:
 	};
 	void refreshJoinGoals(std::uint64_t now);
 	CombatSettings combatSettings_;
+	std::function<void()> tickObserver_;
 	std::function<void(const CombatEvent&)> combatObserver_;
 	std::function<void(const std::string&)> worldSquadLog_; // empty = off
 	void installFightTrace(); // hands the arena the Combat source's hook (decision_trace.hpp), or clears it when the trace is off

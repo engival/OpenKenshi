@@ -1383,7 +1383,10 @@ so `bakeZone`'s threads follow. Windows threads do not inherit: `knav::setWorker
 normal|raise` asks for a raise of the tick thread (Linux nice -5: needs `setcap cap_sys_nice+ep` on the binary or an RLIMIT_NICE grant); a
 refusal is logged once and the tick runs normally. We ship no setcap.
 
-## Island test (`ksim_nav_islands`, kenshi-k16.7.40; classified k16.7.43, 2026-11-15)
+## Island test (`ksim_nav_islands`, kenshi-k16.7.40; classified k16.7.43, 2026-11-15) — RETIRED kenshi-k16.15.175
+
+The ctest, its baseline file and the oracle sweep were removed (2026-12-16); the numbers live on as the `comps` / `island_area` ratchets of `tools/navcheck.sh` (and `height_gap` for the former height sweep). What follows is history of the classification.
+
 
 Slow ctest (`RUN_SERIAL`): walkable ground of the runtime mesh (`openNative`, nav cache on under `<build>/nav_islands/navcache`, key = the load order's `dataHash`) that the open world cannot reach.
 Motivated by the Heft Longhouse interior (k16.6.229) and the Outpost s-IV ramp (k16.6.259).
@@ -1700,9 +1703,9 @@ zone; `tools/navcheck_report.py` turns rows into the report and the verdict; `to
 two hand-made trees from `knav_navcheck_trees`, data-free).
 
 **Where the report lives:** on the dev box, in the CI root's `navcheck/w<recipe>_<worldKey>/` (`tools/ci_navcheck.sh` holds the path; by hand `NAVCHECK_OUT`, default `navcheck_out/` in the
-checkout): `rows.tsv` (the reader's rows), `report.tsv` (one row per zone: the columns below, `area_ratio`, the baseline's main figures, and `worse`: why the zone fails), `interiors.tsv`
+checkout): `rows.tsv` (the reader's rows), `report.tsv` (one row per zone: the columns below, `area_ratio`, the baseline's main figures, and `gate`, `info`: why the zone is worse on a gate row or only an info row, kenshi-k16.7.736), `interiors.tsv`
 (every shipped interior's cover), `summary.md` (counts, totals, worst 20 per metric, the world totals and the area moves against the baseline tree), `verdict.txt`, and
-`bead_title.txt` / `bead_body.md`: the bead for ksim, titled `NAVCHECK w<recipe>: PASS` or `FAIL (n zones worse)`. `ci_navcheck.sh` files it as the CI actor through CI's gateway key, as
+`bead_title.txt` / `bead_body.md`: the bead for ksim, titled `NAVCHECK w<recipe>: PASS` or `FAIL (n gate zones, m gate world rows)` (gate rows only: NAV_VALIDATION.md "Gates and info"). `ci_navcheck.sh` files it as the CI actor through CI's gateway key, as
 the CI result beads are; without the key the two files are the `bd create` title and body.
 
 **What it covers, per zone (ours = the cache file, shipped = the navtile):**

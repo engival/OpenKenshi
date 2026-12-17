@@ -110,6 +110,7 @@ constexpr double kDepenetratePosture = 0.02;
 // (124 u/s: 1-6 of 9-10 overlapped bodies pushed, mean 2.8; 20 u/s: all). The arena step is 0.025 s (two per 0.05 s tick, substeps 2): a runner steps
 // 3.1 u and spends 3-5 steps inside R = 8 (chord 10.6-16 u), a walker 10+ per 0.05 s. A neighbour pushes only once it has been inside R for kContactTicks
 // consecutive earlier steps (0.1 s): a run pass then catches the long chords only, about the live share; a walk catches every body.
+constexpr double kYieldWindow = 1.0; // s of net window with under 30% of the asked distance before a standing body yields to a walker (separate(), kenshi-k16.7.724). OURS + UNSURE: 1 s / 30 % are tuned on our tests (2 s / 10 % wedged ksim_perception_cheese); kenshi-rwh.436's answer replaces them
 constexpr double kContactTime = 0.1; // the lag as a duration (4 steps of 0.025 s); separate() counts steps, so it converts at the arena's step
 constexpr int kSettlePasses = 8; // settleSelf: the halving overlap is under 0.4 % of itself after 8 (live rest spacing 7.98-7.99 of R = 8)
 constexpr double kDepenetrateMin = 0.02; // the push is dropped below this overlap (raw 0.001 physics units)
@@ -4067,6 +4068,12 @@ struct CombatArena::Ctx
 		} else {
 			r = n->walker().step({f.x, f.y, f.z}, v.x * dt, v.z * dt, 0.0, {}, corridor);
 		}
+		// A step that lands off the mesh (the seam crossing of Walker::step leaves the point in the gap between two polygons, 0.5 u off in y at the
+		// Heft E sliver, ksim_far_move char 1472) is put back by correct() at the start of the next tick: the walker never moved, yet the step's own
+		// progress read as a full step and walkStuck never counted. The real fix is that branch of Walker::step (it returns a gap point, y 1219.311 vs mesh 1219.875 at (68811.66,-70976.65)); this snap is the stop-gap. The stored position is the walk's position: the step ends where correct() will put it.
+		if (r.onMesh && !n->walker().inside(r.at))
+			if (const std::optional<knav::Position> back = n->walker().snap(r.at, kCorrectionReach))
+				r.at = *back;
 		if (r.onMesh && !pw)
 			at = passedWaypoints(f, at, r.at.x, r.at.z);
 		// Barely moving while asked to: 5 s of it is a re-path, like a block (s70 section 4: 5 s off the corridor). The progress is how much closer the
@@ -4211,7 +4218,9 @@ struct CombatArena::Ctx
 		const bool inCorridor = pw && inCorridorWindow(f, f.x, f.z, corridorKnown);
 		const bool onRoute = r.onMesh && (pw && corridorKnown ? inCorridor : distanceToRouteWindow(f, f.x, f.y, f.z) <= kOffPathReach * footprintOf(f)); // 3e: the polygon; the polyline within 3 footprints only when a portal's ref is stale
 		f.offPath = onRoute ? 0.0 : f.offPath + dt;
-		if (f.offPath > kOffPathRepath)
+		// Not on the tick the net window just called the walk stuck: the off-path re-request returns early, and the next step's per-tick progress (a walker
+		// pressing in place gains its step and loses it to the shift) would clear the verdict unseen (ksim_far_move char 1164, k16.7.724).
+		if (f.offPath > kOffPathRepath && f.walkStuck < kStuckRepath)
 		{
 			f.offPath = 0.0;
 			const state::RoutePoint end = f.route.back();
@@ -4385,6 +4394,10 @@ struct CombatArena::Ctx
 #if KSIM_PROFILE
 		const knav::measure::WhoScope whoScope(f.diceSeed, 2);
 #endif
+		// A re-request that lands on the same wedge keeps the net-progress window: restarting it on every off-path re-request (5 s) or tile swap (streaming, any
+		// character's) meant a walker pressing in place without gaining ground never reached the window's end and never gave up (ksim_far_move chars
+		// 1164 and 1472, k16.7.724). Displacement from the window's origin is what it measures, a new route does not change that.
+		const bool keepWindow = why == Fighter::kReplanOffPath || why == Fighter::kReplanTileSwap;
 		const Route again = routeForBody(*n, {f.x, f.y, f.z}, tx, tz, ty, bodyOf(f));
 		if (!again.found || again.points.size() < 2)
 			return false;
@@ -4393,7 +4406,9 @@ struct CombatArena::Ctx
 			points.push_back({again.points[i].x, again.heights[i], again.points[i].z});
 		// A chase is the AI's own route (seq 0); any other re-plan keeps the order's seq and its tries count.
 		installRoute(f, std::move(points), n, bodyOf(f), {.seq = chase ? std::optional<std::uint32_t>(0) : std::nullopt, .chase = chase, .approach = approach,
-			.resetTries = false, .walkReset = true, .clearWhy = why});
+			.resetTries = false, .walkReset = !keepWindow, .clearWhy = why});
+		if (keepWindow)
+			f.offPath = 0.0;
 		return true;
 	}
 
@@ -5750,6 +5765,7 @@ struct CombatArena::Ctx
 	// Retired: the pair rule of BQ9 (both fighters must have a target), the simultaneous pass, the 7.07 / 8 scale (retired/combat_depenetrate_scale.txt).
 	void separate()
 	{
+		const auto held = [](const Fighter& f) { return f.walkWindowTime >= kYieldWindow && std::hypot(f.x - f.walkWindowX, f.z - f.walkWindowZ) < 0.3 * f.walkWindowAsked; };
 		struct Body
 		{
 			double x;
@@ -5797,6 +5813,11 @@ struct CombatArena::Ctx
 				// A player character on its move walk pushes the bodies it passes (rwh.188) but not a squadmate of its own (the group walks through itself).
 				if (from->m == &self || (a.playerControlled && moveWalking(*from->m)))
 					continue;
+				// A leader on its plan's walk is not held by the squadmates that follow it: they yield to it (their own pass still pushes them off
+				// it), but a follower standing on the mesh edge cannot, and its push held the leader in place for ever, each tick giving back the
+				// step the walk took (k16.8.64: the Hub caravan's leader at a zone exit, followers at the loaded mesh's edge).
+				if (from->m->fighter.followTarget == self.id && a.walking())
+					continue;
 				if (selfFollowed && !arena.followed(from->m->id))
 					continue; // a followed character yields to nobody but another followed one (the NPC rule between the two)
 				const Fighter& b = from->m->fighter;
@@ -5820,7 +5841,25 @@ struct CombatArena::Ctx
 					if (streak < std::lround(kContactTime / dt))
 						continue;
 				}
-				const double mag = std::clamp((R - d) * (0.5 + (rb - ra) / R), 0.0, kDepenetrateCap);
+				// OURS + UNSURE (kenshi-k16.7.724; oracle question kenshi-rwh.436, the exe's NPC-NPC rule): in a contact between a body walking its
+				// route and a STANDING one (no route, no target; a resident standing about is one too; the seated / operating / caged / asleep keep the exemption), the
+				// stander yields: it takes the whole overlap and the walker is not pushed back. Else two standers pinned in a tight room hold a walker for
+				// good (char 1195 of ksim_far_move). Two walkers keep the symmetric push. Same shape as rwh.188, extended to any walker.
+				const Fighter& nb = from->m->fighter;
+				const bool friendly = !enemy(a, nb) && !arena.inFightTier(self) && !arena.inFightTier(*from->m) && a.combatGoal == 0 && nb.combatGoal == 0; // a hostile pair (a fight, a kite) keeps the symmetric push
+				const bool selfWalks = friendly && a.walking() && !selfFollowed && held(a); // only a walker that is held (its own net window says so)
+				const bool nbStands = !from->passive && !nb.walking() && !nb.routeChase && nb.target == 0 && !nb.playerControlled;
+				if (selfWalks && (nbStands || from->passive))
+				{
+					// A passive resident (standing about, no push of its own) is shifted away here, by the overlap: it is nobody else's turn.
+					if (from->passive && d < R && R - d >= kDepenetrateMin)
+						pushShift(*from->m, -dx / std::max(d, 1.0e-6) * std::min(R - d, kDepenetrateCap), -dz / std::max(d, 1.0e-6) * std::min(R - d, kDepenetrateCap));
+					continue;
+				}
+				const bool selfStands = friendly && !a.walking() && !a.routeChase && a.target == 0 && !a.playerControlled;
+				double mag = std::clamp((R - d) * (0.5 + (rb - ra) / R), 0.0, kDepenetrateCap);
+				if (selfStands && nb.walking() && held(nb) && !arena.followed(from->m->id))
+					mag = std::clamp(R - d, 0.0, kDepenetrateCap);
 				if (mag > bestMag)
 				{
 					// Exactly stacked: along +x for the lower id, so the result is deterministic.

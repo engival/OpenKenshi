@@ -18,6 +18,7 @@
 
 #include "kworld/gamedata.hpp"
 
+#include "mesh_fixture.hpp"
 #include "test_class.hpp"
 
 #include <algorithm>
@@ -25,6 +26,7 @@
 #include <cstdio>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,11 +39,15 @@ namespace {
 using namespace ksim;
 
 constexpr double kDt = 0.05;
-// The upper floor near the Bar (Storm House 3384 at -51181, 2639): floor y about 1646-1648, the lower floor about 1580.
-constexpr double kAreaX = -51181.0;
-constexpr double kAreaZ = 2639.0;
+// The area is an upper floor found on the loaded mesh (meshfix::upperFloors: a surface with another 60-130 u under it), not a typed spot (kenshi-k16.15.174).
 constexpr double kAreaRadius = 70.0;
-constexpr double kUpperY = 1646.0;
+constexpr double kStairRadius = 250.0;
+struct Area
+{
+	double x = 0.0;
+	double z = 0.0;
+	double upperY = 0.0;
+};
 constexpr double kMaxStep = 4.0;
 // The step a fighter turns unconscious or dead is a placement, not movement (user 2026-11-22, kenshi-9zwr: "a knockout ground position is NOT movement"): the
 // body is put at its rest point, kMaxStep + the knockback + the downhill slide cap (CombatArena::rollRagdoll).
@@ -214,16 +220,16 @@ struct Rig
 
 // The ledge with the most upper floor behind it: a flat straight edge (probes 10 u to each side stop at the same distance), a lower floor under the far
 // side of it, and at least 40 u of upper floor behind the edge point. The returned wall point is the edge; y is the upper floor's.
-Wall findLedge(const MeshNavigator& nav)
+std::optional<Wall> findLedge(const MeshNavigator& nav, const Area& area)
 {
 	Wall best;
 	double bestRoom = 0.0;
-	for (double z = kAreaZ - kAreaRadius; z <= kAreaZ + kAreaRadius; z += 3.0)
+	for (double z = area.z - kAreaRadius; z <= area.z + kAreaRadius; z += 3.0)
 	{
-		for (double x = kAreaX - kAreaRadius; x <= kAreaX + kAreaRadius; x += 3.0)
+		for (double x = area.x - kAreaRadius; x <= area.x + kAreaRadius; x += 3.0)
 		{
-			const auto up = nav.walker().surfaceY(x, kUpperY, z, 3.0);
-			if (!up || *up < kUpperY - 8.0 || *up > kUpperY + 8.0)
+			const auto up = nav.walker().surfaceY(x, area.upperY, z, 3.0);
+			if (!up || *up < area.upperY - 8.0 || *up > area.upperY + 8.0)
 				continue;
 			for (int k = 0; k < 24; ++k)
 			{
@@ -255,7 +261,8 @@ Wall findLedge(const MeshNavigator& nav)
 			}
 		}
 	}
-	test::fixture(bestRoom >= 40.0, "no ledge with 40 u of floor behind it near the Bar (best " + std::to_string(bestRoom) + ")");
+	if (bestRoom < 40.0)
+		return std::nullopt;
 	return best;
 }
 
@@ -271,14 +278,14 @@ struct StairLedge
 // Ledges whose nearest-point snap from 3 u past the edge lands on another level (more than 6 u up or down) while the edge itself is 3 u away.
 // No "own-height polygon within 4 u" pre-filter: two bakes of one source differ in whether that vertical-window snap finds the floor (CI's cached hub.knav
 // returned none at the same ledge, kenshi-k16.7.644); the per-ledge check in section 5 (back on the edge's own floor) is what proves the floor is there.
-std::vector<StairLedge> findStairLedges(const MeshNavigator& nav, std::size_t most)
+std::vector<StairLedge> findStairLedges(const MeshNavigator& nav, const Area& area, std::size_t most)
 {
 	std::vector<StairLedge> found;
-	for (double z = 2400.0; z <= 2900.0 && found.size() < most; z += 3.0)
+	for (double z = area.z - kStairRadius; z <= area.z + kStairRadius && found.size() < most; z += 3.0)
 	{
-		for (double x = -51400.0; x <= -50950.0 && found.size() < most; x += 3.0)
+		for (double x = area.x - kStairRadius; x <= area.x + kStairRadius && found.size() < most; x += 3.0)
 		{
-			const auto s = nav.walker().snap({x, kUpperY, z}, 30.0);
+			const auto s = nav.walker().snap({x, area.upperY, z}, 30.0);
 			if (!s)
 				continue;
 			for (int k = 0; k < 16; ++k)
@@ -295,7 +302,7 @@ std::vector<StairLedge> findStairLedges(const MeshNavigator& nav, std::size_t mo
 				if (!nearest || std::fabs(nearest->y - r.at.y) <= 6.0)
 					continue;
 				// the premise: the ledge is on the upper floor with the stairs below it (another level, or a mesh point above the edge, is not this set-up)
-				if (std::fabs(r.at.y - kUpperY) > 8.0 || nearest->y >= r.at.y)
+				if (std::fabs(r.at.y - area.upperY) > 8.0 || nearest->y >= r.at.y)
 					continue;
 				bool spread = true;
 				for (const StairLedge& other : found)
@@ -322,9 +329,21 @@ int main(int argc, char** argv)
 		const std::shared_ptr<const CombatData> data = CombatData::build(gd, KENSHI_DATA);
 		const std::shared_ptr<MeshNavigator> nav = MeshNavigator::load(argv[1]);
 		test::fixture(nav != nullptr, "the Hub mesh did not load");
-		const Wall wall = findLedge(*nav);
-		std::printf("ledge at (%.1f, %.1f) y %.1f, toward (%.2f, %.2f), %.1f u from the Bar\n", wall.x, wall.z, wall.y, wall.ux, wall.uz,
-			std::hypot(wall.x - kAreaX, wall.z - kAreaZ));
+		// The first upper floor (largest first) with a flat ledge and 40 u of floor behind it.
+		const std::vector<meshfix::Upper> uppers = meshfix::upperFloors(*nav, 12, 60.0);
+		test::fixture(!uppers.empty(), "no upper floor with another surface 60-130 u under it on the mesh");
+		Area area;
+		std::optional<Wall> found;
+		for (const meshfix::Upper& up : uppers)
+		{
+			area = { up.at.x, up.at.z, up.at.y };
+			found = findLedge(*nav, area);
+			if (found)
+				break;
+		}
+		test::fixture(found.has_value(), "no ledge with 40 u of floor behind it on any of the " + std::to_string(uppers.size()) + " upper floors");
+		const Wall wall = *found;
+		std::printf("upper floor at (%.1f, %.1f) y %.1f; ledge at (%.1f, %.1f) y %.1f, toward (%.2f, %.2f)\n", area.x, area.z, area.upperY, wall.x, wall.z, wall.y, wall.ux, wall.uz);
 
 		// ---- 1. a pile at the ledge: the depenetration push never carries anyone off it ----
 		{
@@ -377,8 +396,10 @@ int main(int argc, char** argv)
 		}
 		// ---- 5. beside a stair flight: the fighter goes back to its own floor, not onto the stairs ----
 		{
-			const std::vector<StairLedge> ledges = findStairLedges(*nav, 3);
-			test::fixture(!ledges.empty(), "no stair-side ledge on the upper floor with its stairs below it near the Bar");
+			std::vector<StairLedge> ledges = findStairLedges(*nav, area, 3);
+			for (std::size_t i = 0; i < uppers.size() && ledges.empty(); ++i)
+				ledges = findStairLedges(*nav, { uppers[i].at.x, uppers[i].at.z, uppers[i].at.y }, 3);
+			test::fixture(!ledges.empty(), "no stair-side ledge on an upper floor with its stairs below it on the mesh");
 			for (const StairLedge& ledge : ledges)
 			{
 				for (const double past : {2.0, 6.0, 12.0})

@@ -16,8 +16,10 @@
 
 #include "knav/native.hpp"
 
+#include "mesh_fixture.hpp"
 #include "test_util.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -38,19 +40,9 @@ struct Spot
 	double x, y, z;
 };
 
-constexpr Spot kStreet = { "the street", -51320.0, 1567.16, 2700.0 };
-
-const Spot kStairs[] = {
-	{ "bar floor 1 (door)", -51168.0, 1647.3, 2612.0 },
-	{ "bar floor 1, west (door)", -51216.0, 1648.1, 2660.0 },
-	// Three of these stood on raised parts of the game's wall blocks, 20 u over the walkway (a connector's top, twice, and a step of the wall
-	// beside the east gate). The made wall builds no connector and its walkway is one strip, so two aim at the walkway now and the third at the
-	// gate's top over where it was: the gate stays as placed, its stairs with it (kenshi-ffmi.103).
-	{ "the east gate's top", -50736.0, 1663.2, 2611.4 },
-	{ "upper floor, east", -50760.0, 1663.97, 2681.6 },
-	{ "wall walk, north", -51120.0, 1649.2, 2451.0 },
-	{ "wall walk, mid", -50976.0, 1636.9, 2535.0 },
-};
+// The walks are found on the loaded mesh, not typed (kenshi-k16.15.174): the stairs are upper floors (a
+// surface with another 60-130 u under it) that have a route from open ground 30-300 u off on the lower level, those whose route passes a door first (the door step on a stair).
+constexpr std::size_t kMostStairs = 6;
 
 constexpr int kLimitTicks = 20 * 60; // a minute: the longest walk (740 u at 70 u/s, plus a door) takes 15 s
 
@@ -83,6 +75,60 @@ int main()
 			if (r->name == "Escaped Servant")
 				sid = r->stringID;
 		std::uint64_t rng = 12345;
+		const double radius = data->pathRadius(data->makeFighter(gd, sid, "", rng).raceSid);
+		std::vector<std::pair<double, double>> doors;
+		sim.world().ecs().each([&](const state::Door& d) { doors.push_back({ d.x, d.z }); });
+		struct Candidate
+		{
+			Spot spot;
+			Spot ground; // the surface under it
+			bool viaDoor;
+		};
+		std::vector<Candidate> candidates;
+		const std::vector<knav::Position> open = meshfix::openSpots(*nav, 600, 15.0);
+		for (const meshfix::Upper& up : meshfix::upperFloors(*nav, 60, 60.0))
+		{
+			// The ground: the nearest open spot 30-300 u off on the surface under the upper floor (arrival is judged in xz, so not right under it).
+			// Built floors only: a door (or gate) within 120 u, not a ledge of the terrain (a hillside has ground 60-130 u under a cliff top too).
+			bool built = false;
+			for (const auto& d : doors)
+				built = built || std::hypot(d.first - up.at.x, d.second - up.at.z) < 120.0;
+			if (!built)
+				continue;
+			const knav::Position* near = nullptr;
+			for (const knav::Position& o : open)
+			{
+				const double d = std::hypot(o.x - up.at.x, o.z - up.at.z);
+				if (d >= 30.0 && d <= 300.0 && std::fabs(o.y - up.lowerY) < 15.0 && (near == nullptr || d < std::hypot(near->x - up.at.x, near->z - up.at.z)))
+					near = &o;
+			}
+			if (near == nullptr)
+				continue;
+			const Route r = nav->routeFrom({ near->x, near->y, near->z }, up.at.x, up.at.z, up.at.y, false, radius, true);
+			if (!r.found || r.points.size() < 2)
+				continue;
+			bool viaDoor = false;
+			double length = 0.0;
+			for (std::size_t i = 1; i < r.points.size(); ++i)
+				length += std::hypot(r.points[i].x - r.points[i - 1].x, r.points[i].z - r.points[i - 1].z);
+			if (length > 700.0) // a cliff top reached by a long climb is no stair (the longest walk of the old fixture was 740 u)
+				continue;
+			for (std::size_t i = 1; i < r.points.size(); ++i)
+			{
+				const double ax = r.points[i - 1].x, az = r.points[i - 1].z, bx = r.points[i].x, bz = r.points[i].z;
+				const double len2 = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
+				for (const auto& d : doors)
+				{
+					const double t = len2 < 1.0e-9 ? 0.0 : std::clamp(((d.first - ax) * (bx - ax) + (d.second - az) * (bz - az)) / len2, 0.0, 1.0);
+					viaDoor = viaDoor || std::hypot(d.first - (ax + t * (bx - ax)), d.second - (az + t * (bz - az))) < 10.0;
+				}
+			}
+			candidates.push_back({ { "an upper floor", up.at.x, up.at.y, up.at.z }, { "open ground", near->x, near->y, near->z }, viaDoor });
+		}
+		std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.viaDoor && !b.viaDoor; });
+		test::fixture(candidates.size() >= 2, "fewer than two upper floors with a route from the street on the Hub mesh");
+		if (candidates.size() > kMostStairs)
+			candidates.resize(kMostStairs);
 		const auto walk = [&](const Spot& from, const Spot& to, const std::string& tag)
 		{
 			const auto spot = nav->walker().snap({ from.x, from.y, from.z }, 8.0);
@@ -92,7 +138,7 @@ int main()
 			f.x = spot->x;
 			f.y = spot->y;
 			f.z = spot->z;
-			const Route route = nav->routeFrom({ f.x, f.y, f.z }, to.x, to.z, to.y, false, data->pathRadius(f.raceSid), true);
+			const Route route = nav->routeFrom({ f.x, f.y, f.z }, to.x, to.z, to.y, false, radius, true);
 			test::require(route.found && route.points.size() >= 2, tag + ": no route");
 			const std::uint64_t id = sim.spawnFighter(std::move(f)).get<state::Id>()->value;
 			sim.enqueue(Command::fighterMoveTo(state::Id{id}, route.points, route.heights, 1));
@@ -109,17 +155,22 @@ int main()
 				lastZ = me.z;
 				test::require(still < 20 * 20, tag + ": stands still for 20 s at (" + std::to_string(me.x) + ", " + std::to_string(me.y) + ", " + std::to_string(me.z) + ")");
 			}
-			test::require(arrived, tag + ": did not arrive in a minute");
+			{
+				const state::Fighter& at = *sim.combat()->find(id);
+				test::require(arrived, tag + ": did not arrive in a minute (at " + std::to_string(at.x) + ", " + std::to_string(at.y) + ", " + std::to_string(at.z) + "; route end "
+					+ std::to_string(route.points.back().x) + ", " + std::to_string(route.heights.back()) + ", " + std::to_string(route.points.back().z) + ", " + std::to_string(route.points.size()) + " points)");
+			}
 			const state::Fighter& me = *sim.combat()->find(id);
 			test::require(std::fabs(me.y - to.y) < 6.0, tag + ": arrived on another floor (y " + std::to_string(me.y) + ")");
 			sim.removeFighter(id); // no idle body left standing on the next walk's start: each walk is the bare walker
 		};
-		for (const Spot& stair : kStairs)
+		for (const Candidate& c : candidates)
 		{
-			walk(kStreet, stair, std::string("up to ") + stair.what);
-			walk(stair, kStreet, std::string("down from ") + stair.what);
+			const std::string tag = std::string(c.spot.what) + " (" + std::to_string(int(c.spot.x)) + ", " + std::to_string(int(c.spot.z)) + (c.viaDoor ? ", door" : "") + ")";
+			walk(c.ground, c.spot, "up to " + tag);
+			walk(c.spot, c.ground, "down from " + tag);
 		}
-		std::cout << "ksim_stair_walks: " << 2 * std::size(kStairs) << " stair walks arrived\n";
+		std::cout << "ksim_stair_walks: " << 2 * candidates.size() << " stair walks arrived\n";
 		return 0;
 	}
 	catch (const std::exception& e)

@@ -1227,7 +1227,7 @@ void Simulation::prepareWorldCarry()
 					slaveGap = std::max(slaveGap, std::hypot(slave->x - leader->x, slave->z - leader->z));
 			}
 		}
-		ai_->carried()[id.value] = AiSystem::Carry{leader->x, leader->z, holding, slaveGap, ai_->carried()[id.value].shut};
+		ai_->carried()[id.value] = AiSystem::Carry{leader->x, leader->z, holding, slaveGap, leader->walking(), body(*leader).radius, ai_->carried()[id.value].shut};
 		residentData_->carried.push_back({id.value, squad, leaderId, holding});
 		if (position->x != leader->x || position->z != leader->z)
 			moves.emplace_back(id.value, leader->x, leader->z);

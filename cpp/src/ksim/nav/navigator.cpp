@@ -3932,7 +3932,7 @@ void installRoute(state::Fighter& f, std::vector<state::RoutePoint> points, cons
 		f.walkMemory = {};
 }
 
-Route MeshNavigator::farRouteFor(const Traveller&, double fromX, double fromZ, double toX, double toZ) const
+Route MeshNavigator::farRouteFor(const Traveller& who, double fromX, double fromZ, double toX, double toZ) const
 {
 	const auto at = outdoorMesh(fromX, fromZ);
 	if (!at)
@@ -3941,7 +3941,8 @@ Route MeshNavigator::farRouteFor(const Traveller&, double fromX, double fromZ, d
 		none.failure = state::AiReason::OffMesh;
 		return none;
 	}
-	return routeFarFrom({at->x(), at->y(), at->z()}, toX, toZ);
+	// The traveller's clearance: a leg end the body cannot be routed to is no end (a pocket of ground only a radius-0 search reaches).
+	return routeFarFrom({at->x(), at->y(), at->z()}, toX, toZ, std::nullopt, who.footprint > 0.0f, Body(who.footprint));
 }
 
 std::optional<knav::MeshPoint> MeshNavigator::outdoorMesh(double x, double z) const

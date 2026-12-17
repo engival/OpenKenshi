@@ -536,15 +536,13 @@ void addToDetour(dtNavMesh& mesh, BakedTile& tile, bool share)
 			throw kworld::Error("dtNavMesh::addTile failed");
 		return;
 	}
+	capBvQuant(tile.data); // the tile itself, as the shared path does and as a cache read gives it (warm == cold, kenshi-k16.7.734)
 	std::vector<std::uint8_t> filled;
 	if (hasEmptyDetail(tile.data))
 	{
 		filled = tile.data;
 		fillEmptyDetail(filled);
 	}
-	if (filled.empty() && bvNeedsCap(tile.data))
-		filled = tile.data;
-	capBvQuant(filled);
 	const std::vector<std::uint8_t>& bytes = filled.empty() ? tile.data : filled;
 	auto* data = static_cast<unsigned char*>(dtAlloc(bytes.size(), DT_ALLOC_PERM));
 	std::memcpy(data, bytes.data(), bytes.size());

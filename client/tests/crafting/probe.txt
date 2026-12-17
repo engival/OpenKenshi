@@ -1,9 +1,10 @@
 # crafting probe (kenshi-k16.2.604.1): what the bench frame holds with a fresh scenario; the recipe names the later scripts queue.
-# A bench nobody ordered is not in the set (the sim attaches the CraftBench on the first order 100 / 103): a no-op repeat 0 puts it there.
+# A bench nobody ordered is in the set from connect with its craftable list (ksim 891c4a5cc, kenshi-k16.6.967); order 60 use (action 4) resolves it.
 100 echo wanderer=@char:Wanderer@ bench=@building:2033-gamedata.base#1@ site=@building:2033-gamedata.base#2@
 120 dump playerbuildings
 300 dump crafting
-320 craft repeat @building:2033-gamedata.base#1@ 0
+320 select id=@char:Wanderer@
+330 interact id=@building:2033-gamedata.base#1@ 4
 500 dump crafting
 800 dump crafting
 900 quit

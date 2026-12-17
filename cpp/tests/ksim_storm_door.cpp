@@ -21,6 +21,7 @@
 #include <vector>
 #include <iostream>
 #include <string>
+#include <string_view>
 
 #ifndef KENSHI_DATA
 #error KENSHI_DATA must be defined
@@ -31,8 +32,9 @@ namespace ks = ksim::simlink;
 
 namespace {
 
-constexpr double kBarX = -50612.7;
-constexpr double kBarZ = -1158.0;
+// The door is found in the world, the walks round it from its own frame (kenshi-k16.15.174): a Storm House door (this record) in the Hub's zones, its
+// inward normal (Door::inX, inZ) giving the inside and the outside of the doorway.
+constexpr std::string_view kDoorBuilding = "3392-TwoStorey.mod";
 
 struct Rig
 {
@@ -77,7 +79,7 @@ int main(int argc, char** argv)
 	try
 	{
 		test::fixture(argc == 2, "usage: ksim_storm_door NAVWORLD");
-		const kworld::ZoneCell cell = kworld::zoneCellOf(kBarX, kBarZ);
+		const kworld::ZoneCell cell = { ks::kHubZoneX, ks::kHubZoneZ };
 		if (!test::worldRegionReady(std::string(argv[1]), cell.x, cell.z))
 		{
 			std::cout << "ksim_storm_door: SKIPPED: needs the world navmesh bake\n";
@@ -91,36 +93,66 @@ int main(int argc, char** argv)
 			for (int dx = -1; dx <= 1; ++dx)
 				zones.push_back({ cell.x + dx, cell.z + dz });
 		Rig rig(gd, data, test::openWorldNav(argv[1], zones), order);
-		const state::Door* door = nullptr;
+		std::vector<state::Door> doorsHere;
 		rig.ecs().each([&](const state::Door& d)
 		{
-			if (d.recordSid == "3392-TwoStorey.mod" && std::hypot(d.x - kBarX, d.z - kBarZ) < 20.0)
-				door = &d;
+			const kworld::ZoneCell at = kworld::zoneCellOf(d.x, d.z);
+			if (d.recordSid == kDoorBuilding && std::abs(at.x - cell.x) <= 1 && std::abs(at.z - cell.z) <= 1 && std::hypot(d.inX, d.inZ) > 0.5)
+				doorsHere.push_back(d);
 		});
-		test::fixture(door != nullptr, "the Hub bar's door is in the world");
+		std::sort(doorsHere.begin(), doorsHere.end(), [](const state::Door& a, const state::Door& b) { return a.x != b.x ? a.x < b.x : a.z < b.z; });
+		struct Pt { double x, z; };
+		// The points: on the door's normal, 4-70 u inside and 35-60 u outside, each on the door's level and on the mesh. A door with fewer than
+		// three inside and one outside point on the mesh is no doorway for this test; the next door in the zones is tried.
+		const state::Door* door = nullptr;
+		std::vector<Pt> inside;
+		std::vector<Pt> outside;
+		double doorY = 0.0;
+		for (const state::Door& d : doorsHere)
+		{
+			const auto at = [&](double along) -> std::optional<Pt>
+			{
+				const auto spot = rig.nav->walker().snap({ d.x + d.inX * along, d.y, d.z + d.inZ * along }, 6.0, nullptr, 8.0);
+				return spot ? std::optional<Pt>(Pt{ spot->x, spot->z }) : std::nullopt;
+			};
+			std::vector<Pt> in, out;
+			for (const double along : { 4.0, 12.0, 30.0, 45.0, 70.0 })
+				if (const auto p = at(along))
+					in.push_back(*p);
+			for (const double along : { -35.0, -60.0 })
+				if (const auto p = at(along))
+					out.push_back(*p);
+			if (in.size() >= 3 && !out.empty())
+			{
+				door = &d;
+				inside = in;
+				outside = out;
+				doorY = d.y;
+				break;
+			}
+		}
+		test::fixture(door != nullptr, "no Storm House door in the Hub zones with ground on both sides of it");
 		const double doorX = door->x;
 		const double doorZ = door->z;
-		struct Pt { double x, z; };
-		const Pt outside[] = { { -50642.5, -1095.3 }, { -50660.0, -1120.0 } };
-		const Pt inside[] = { { -50612.7, -1158.0 }, { -50610.3, -1159.5 }, { -50600.0, -1190.0 }, { -50620.0, -1180.0 }, { -50585.0, -1225.0 } };
+		const std::string doorSid = door->recordSid;
 		int walks = 0;
 		for (const std::uint8_t doorState : { 1, 0 })
 		for (const bool leaving : { true, false })
 		for (const Pt& a : inside)
 		for (const Pt& b : outside)
 		{
-			rig.ecs().each([&](state::Door& d) { if (d.recordSid == "3392-TwoStorey.mod") d.state = doorState; });
+			rig.ecs().each([&](state::Door& d) { if (d.recordSid == doorSid) d.state = doorState; });
 			rig.sim->run(2);
 			const Pt from = leaving ? a : b;
 			const Pt to = leaving ? b : a;
 			const std::string what = std::string(leaving ? "out " : "in ") + std::to_string(int(from.x)) + "," + std::to_string(int(from.z)) + " -> "
 				+ std::to_string(int(to.x)) + "," + std::to_string(int(to.z)) + (doorState != 0 ? " (door shut)" : " (door open)") + ": ";
-			const auto spot = rig.nav->walker().snap({ from.x, leaving ? 1081.0 : 1089.0, from.z }, 40.0);
+			const auto spot = rig.nav->walker().snap({ from.x, doorY, from.z }, 40.0);
 			test::fixture(spot.has_value(), what + "no mesh at the start");
 			rig.put(from.x, spot->y, from.z);
 			rig.sim->run(2);
 			const state::Fighter& p = rig.player();
-			const Route route = rig.nav->routeFrom({ p.x, p.y, p.z }, to.x, to.z, leaving ? std::optional<double>(1088.8) : std::nullopt, false, 4.0, true);
+			const Route route = rig.nav->routeFrom({ p.x, p.y, p.z }, to.x, to.z, leaving ? std::optional<double>(doorY) : std::nullopt, false, 4.0, true);
 			test::invariant(route.found, what + "no route");
 			double length = 0.0;
 			double middle = 1.0e9;

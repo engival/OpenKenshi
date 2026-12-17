@@ -9,23 +9,33 @@ trap 'rm -rf -- "$1/navcheck_selftest.${tmp##*navcheck_selftest.}"' EXIT
 fail() { echo "navcheck_selftest: $1" >&2; exit 1; }
 "$1/knav_navcheck_trees" "$tmp/trees" || fail "the trees were not made"
 mkdir "$tmp/noship"
-printf 'ratchet\topen_edges\t*\tabs=0\t\nratchet\tcomps\t*\tabs=0\t\nratchet\tours\tworld\trel=0.1\t\nabs\tours\t20,32\tmin=500,max=520\t\nabs\tfold_pairs\t*\tmax=0\t\n' > "$tmp/thr.tsv"
+printf 'ratchet\topen_edges\t*\tabs=0\t\nratchet\tcomps\t*\tabs=0\t\nratchet\tours\tworld\trel=0.1\t\nabs\tours\t20,32\tmin=500,max=520\t\nabs\tfold_pairs\t*\tmax=0\t\ngate\topen_edges\t*\t\ngate\tcomps\t*\t\ngate\tfold_pairs\tfootprint\t\n' > "$tmp/thr.tsv"
 export NAVCHECK_BIN="$1/knav_navcheck" NAVCHECK_OUT="$tmp/out" NAVCHECK_NAVTILES="$tmp/noship" NAVCHECK_THRESHOLDS="$tmp/thr.tsv" NAVCHECK_JOBS=2
 a="$tmp/trees/wA_test"; b="$tmp/trees/wB_test"
 # a tree against itself passes; its rows hold the hand-made figures
 "$here/tools/navcheck.sh" "$a" "$a" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on A vs A"; }
-[ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: PASS" ] || fail "A vs A: $(cat "$tmp/out/wA_test/verdict.txt")"
+[ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: PASS (no footprint)" ] || fail "A vs A: $(cat "$tmp/out/wA_test/verdict.txt")"
 col() { awk -F'\t' -v c="$2" -v x="$3" 'NR==1{for(i=1;i<=NF;i++)if($i==c)n=i} $1==x&&$2==32{print $n}' "$1/report.tsv"; }
 [ "$(col "$tmp/out/wA_test" ours 20)" = 512 ] || fail "A 20,32 area $(col "$tmp/out/wA_test" ours 20), want 512"
 [ "$(col "$tmp/out/wA_test" comps 20)" = 1 ] || fail "A 20,32 components $(col "$tmp/out/wA_test" comps 20), want 1"
 [ "$(col "$tmp/out/wA_test" state 21)" = noship ] || fail "A 21,32 state $(col "$tmp/out/wA_test" state 21), want noship"
 # B against A: the wall opens the shared edge and splits the zone (two ratchet rows), and zone 21,32 is gone; the world row sees the lost area
 "$here/tools/navcheck.sh" "$b" "$a" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on B vs A"; }
-[ "$(cat "$tmp/out/wB_test/verdict.txt")" = "NAVCHECK wB: FAIL (2 zones worse)" ] || fail "B vs A: $(cat "$tmp/out/wB_test/verdict.txt")"
+[ "$(cat "$tmp/out/wB_test/verdict.txt")" = "NAVCHECK wB: FAIL (2 gate zones, 0 gate world rows) (no footprint)" ] || fail "B vs A: $(cat "$tmp/out/wB_test/verdict.txt")"
 [ "$(col "$tmp/out/wB_test" open_edges 20)" = 1 ] || fail "B 20,32 open edges $(col "$tmp/out/wB_test" open_edges 20), want 1"
 grep -q 'open_edges 1 vs baseline 0' "$tmp/out/wB_test/report.tsv" || fail "B: no open_edges reason"
 grep -q 'comps 2 vs baseline 1' "$tmp/out/wB_test/report.tsv" || fail "B: no comps reason"
 grep -q 'state no row (baseline noship)' "$tmp/out/wB_test/report.tsv" || fail "B: the zone baked before and gone now is not worse"
+# the footprint (kenshi-k16.7.736): open_edges and comps gate in the footprint only. B vs A, footprint 20,32 (the wall's zone): its two rows gate, plus the lost zone 21,32 (always a gate);
+# footprint 21,32: 20,32 is outside, its rows are INFO, only the lost zone gates, and 20,32 is listed as moved outside the footprint. Without a footprint the rows are INFO (the lost zone gates).
+printf 'ratchet\topen_edges\t*\tabs=0\t\nratchet\tcomps\t*\tabs=0\t\ngate\topen_edges\tfootprint\t\ngate\tcomps\tfootprint\t\n' > "$tmp/thr_fp.tsv"
+fp() { NAVCHECK_THRESHOLDS="$tmp/thr_fp.tsv" NAVCHECK_FOOTPRINT="$1" "$here/tools/navcheck.sh" "$b" "$a" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on B vs A, footprint '$1'"; }; cat "$tmp/out/wB_test/verdict.txt"; }
+[ "$(fp 20,32)" = "NAVCHECK wB: FAIL (2 gate zones, 0 gate world rows) (footprint 1 zones)" ] || fail "footprint 20,32: $(fp 20,32)"
+grep -q 'GATE: zones worse (2)' "$tmp/out/wB_test/summary.md" && ! grep -q 'moved at all' "$tmp/out/wB_test/summary.md" || fail "footprint 20,32: gate table / non-local list"
+[ "$(fp 21,32)" = "NAVCHECK wB: FAIL (1 gate zones, 0 gate world rows) (footprint 1 zones)" ] || fail "footprint 21,32: $(fp 21,32)"
+grep -q 'INFO: zones worse' "$tmp/out/wB_test/summary.md" && grep -q 'Zones outside the footprint that moved at all (1)' "$tmp/out/wB_test/summary.md" || fail "footprint 21,32: no INFO table or non-local list"
+awk -F'\t' 'NR==1{for(i=1;i<=NF;i++){if($i=="gate")g=i;if($i=="info")n=i}} $1==20&&$2==32{exit !($g==""&&$n ~ /open_edges 1 vs baseline 0/)}' "$tmp/out/wB_test/report.tsv" || fail "footprint 21,32: 20,32 open_edges is not an info reason only"
+[ "$(fp "")" = "NAVCHECK wB: FAIL (1 gate zones, 0 gate world rows) (no footprint)" ] || fail "no footprint: $(fp "")"
 # straight corners count on the wall chain (kenshi-k16.7.390): one 32 x 16 u outline as two squares (wG) and as one six-vertex face (wH) holds the same
 # two corners on its long walls, and the old in-polygon count (straight_poly) sees them only in the merged face
 "$here/tools/navcheck.sh" "$tmp/trees/wG_split" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on G"; }
@@ -37,11 +47,11 @@ grep -q 'state no row (baseline noship)' "$tmp/out/wB_test/report.tsv" || fail "
 # summary names the doodad; zone 21,32 (gone, no doodad there) still fails.
 printf '# x z r name\n-55216\t72\t10\ttestwall\n' > "$tmp/sites.tsv"
 NAVCHECK_DOODAD_SITES="$tmp/sites.tsv" "$here/tools/navcheck.sh" "$b" "$a" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on B vs A with a doodad site"; }
-[ "$(cat "$tmp/out/wB_test/verdict.txt")" = "NAVCHECK wB: FAIL (2 zones worse)" ] || fail "B vs A, ground inside a doodad footprint: $(cat "$tmp/out/wB_test/verdict.txt")"
+[ "$(cat "$tmp/out/wB_test/verdict.txt")" = "NAVCHECK wB: FAIL (2 gate zones, 0 gate world rows) (no footprint)" ] || fail "B vs A, ground inside a doodad footprint: $(cat "$tmp/out/wB_test/verdict.txt")"
 [ "$(col "$tmp/out/wB_test" open_edges 20)" = 1 ] && [ "$(col "$tmp/out/wB_test" dd_open_edges 20)" = 0 ] || fail "ground in a footprint: open edges rest $(col "$tmp/out/wB_test" open_edges 20) dd $(col "$tmp/out/wB_test" dd_open_edges 20), want 1 and 0"
 e="$tmp/trees/wE_test"; f="$tmp/trees/wF_test"
 NAVCHECK_DOODAD_SITES="$tmp/sites.tsv" "$here/tools/navcheck.sh" "$f" "$e" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on F vs E with a doodad site"; }
-[ "$(cat "$tmp/out/wF_test/verdict.txt")" = "NAVCHECK wF: FAIL (1 zones worse) (JUDGE 1 doodad zones)" ] || fail "F vs E with the doodad: $(cat "$tmp/out/wF_test/verdict.txt")"
+[ "$(cat "$tmp/out/wF_test/verdict.txt")" = "NAVCHECK wF: FAIL (1 gate zones, 0 gate world rows) (no footprint) (JUDGE 1 doodad zones)" ] || fail "F vs E with the doodad: $(cat "$tmp/out/wF_test/verdict.txt")"
 [ "$(col "$tmp/out/wF_test" open_edges 20)" = 0 ] && [ "$(col "$tmp/out/wF_test" dd_open_edges 20)" = 1 ] || fail "doodad: open edges rest $(col "$tmp/out/wF_test" open_edges 20) dd $(col "$tmp/out/wF_test" dd_open_edges 20), want 0 and 1"
 [ "$(col "$tmp/out/wF_test" comps 20)" = 1 ] && [ "$(col "$tmp/out/wF_test" dd_comps 20)" = 1 ] || fail "doodad: components rest $(col "$tmp/out/wF_test" comps 20) dd $(col "$tmp/out/wF_test" dd_comps 20), want 1 and 1"
 grep -q 'JUDGE: doodad counts worse (1 zones)' "$tmp/out/wF_test/summary.md" && grep -q 'site testwall' "$tmp/out/wF_test/summary.md" || fail "doodad: no JUDGE section naming the site"
@@ -59,12 +69,12 @@ for t in wI_foldint_small wI_foldint_big wI_foldgnd_small; do "$here/tools/navch
 grep -q 'interior fold pairs under 0.3 u2' "$tmp/out/wI_foldint_small/summary.md" || fail "the totals line does not name the exempted interior folds"
 # A against B: nothing is worse (a zone the baseline did not bake has no ratchet), the absolute rows hold
 "$here/tools/navcheck.sh" "$a" "$b" > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; fail "navcheck.sh failed on A vs B"; }
-[ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: PASS" ] || fail "A vs B: $(cat "$tmp/out/wA_test/verdict.txt")"
+[ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: PASS (no footprint)" ] || fail "A vs B: $(cat "$tmp/out/wA_test/verdict.txt")"
 # an absolute row outside its limits fails, and an except row lets the zone off
 printf 'abs\tcomps\t*\tmax=0\t\n' >> "$tmp/thr.tsv"
-"$here/tools/navcheck.sh" "$a" > "$tmp/log" 2>&1; [ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: FAIL (2 zones worse)" ] || fail "abs row: $(cat "$tmp/out/wA_test/verdict.txt")"
+"$here/tools/navcheck.sh" "$a" > "$tmp/log" 2>&1; [ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: FAIL (2 gate zones, 0 gate world rows) (no footprint)" ] || fail "abs row: $(cat "$tmp/out/wA_test/verdict.txt")"
 printf 'except\tcomps\t20,32 21,32\t\tkenshi-test\n' >> "$tmp/thr.tsv"
-"$here/tools/navcheck.sh" "$a" > "$tmp/log" 2>&1; [ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: PASS" ] || fail "except row: $(cat "$tmp/out/wA_test/verdict.txt")"
+"$here/tools/navcheck.sh" "$a" > "$tmp/log" 2>&1; [ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: PASS (no footprint)" ] || fail "except row: $(cat "$tmp/out/wA_test/verdict.txt")"
 # the named routes (kenshi-k16.7.340): across a zone border on wC_cross, through the shared edge of wA, a wall (wB) that stops it; and through navcheck.sh
 printf 'cross\topen\troute\t-50712\t100\t72\t-50664\t100\t72\t4\tzone 20,32 to 21,32\nsquare\topen\troute\t-55224\t100\t72\t-55208\t100\t72\t4\tone zone\noff\topen\troute\t-55224\t100\t72\t-55208\t100\t-900\t4\tgoal off the mesh: no reach\n' > "$tmp/routes.tsv"
 res() { awk -F'\t' -v n="$2" '$2==n{print $5}' "$1"; }
@@ -77,10 +87,10 @@ printf 'wall\tshut\tnone\t-55224\t100\t72\t-55208\t100\t72\t4\tmust fail through
 "$1/knav_navroutes" "$tmp/trees/wB_test" "$tmp/routes2.tsv" > "$tmp/b2.rows" 2>/dev/null; [ "$(res "$tmp/b2.rows" wall)" = pass ] || fail "B: a none row through the wall: $(grep '^R.wall' "$tmp/b2.rows")"
 grep -q '^#R' "$tmp/b2.rows" || fail "no route header"
 # in the report: A's routes (cross has no file: FAIL) count in routes_bad; the baseline B has square failing, so nothing passed-then-failed
-printf 'abs\troutes_bad\tworld\tmax=1\t\nratchet\troutes_bad\tworld\tabs=0\t\n' >> "$tmp/thr.tsv"
+printf 'abs\troutes_bad\tworld\tmax=1\t\nratchet\troutes_bad\tworld\tabs=0\t\ngate\troutes_bad\tworld\t\n' >> "$tmp/thr.tsv"
 export NAVCHECK_ROUTES="$tmp/routes.tsv"
 "$here/tools/navcheck.sh" "$a" > "$tmp/log" 2>&1; grep -q 'Named routes.*3, 2 break' "$tmp/out/wA_test/summary.md" || { cat "$tmp/log" >&2; fail "A: the report's route line: $(grep Named "$tmp/out/wA_test/summary.md")"; }
-[ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: FAIL (0 zones worse)" ] || fail "A routes_bad 2 > max 1: $(cat "$tmp/out/wA_test/verdict.txt")"
+[ "$(cat "$tmp/out/wA_test/verdict.txt")" = "NAVCHECK wA: FAIL (0 gate zones, 1 gate world rows) (no footprint)" ] || fail "A routes_bad 2 > max 1: $(cat "$tmp/out/wA_test/verdict.txt")"
 # A (square passes) against B (square fails): fine; B against A: the square route passed on the baseline and fails now
 "$here/tools/navcheck.sh" "$b" "$a" > "$tmp/log" 2>&1; grep -q 'route square (open doors, expect route): passed on the baseline' "$tmp/out/wB_test/summary.md" || fail "B vs A: no route regression line"
 # an interactable is judged on the detail triangles, not the outline plane (kenshi-k16.7.392): wN_nonplanar's quad has the fan plane 50 u off the detail

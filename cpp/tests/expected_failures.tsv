@@ -4,7 +4,4 @@
 # than 14 days is decided (the test rewritten or deleted); at most 30 lines, over that the oldest are decided before any new merge of
 # the theme that put them there. CI and tq run quarantined tests and report them as known; a quarantined test that passes is reported
 # fixed and its line is dropped. Classes: docs/RUNBOOK.md "Test labels". Replaces the shrink-only baseline (INTENT 2026-11-19).
-ksim_nav_islands	R3	kenshi-k16.7.716	2026-12-15
-ksim_storm_door	R3	kenshi-k16.7.690	2026-12-15
-ksim_offmesh_travel	R3	kenshi-k16.8.64	2026-12-15
 knav_bake_world_sample	R5	kenshi-k16.7.723	2026-12-16

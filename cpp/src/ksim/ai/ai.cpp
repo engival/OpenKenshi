@@ -486,7 +486,8 @@ bool UtilityGroupLayer::adopt(GroupContext& context, const Candidate& candidate,
 		ai.until = context.now
 			+ static_cast<std::uint64_t>(candidate.hours * kTicksPerHour);
 	} else {
-		const Traveller who;
+		Traveller who;
+		who.footprint = static_cast<float>(context.leaderRadius);
 		Route route = candidate.lazy
 			? navigator_->localRouteFor(who, context.x, context.z, candidate.x, candidate.z)
 			: candidate.far
@@ -713,6 +714,9 @@ void UtilityGroupLayer::advance(GroupContext& context, GroupResult& result) cons
 		} else {
 			again.x = town != towns_.end() ? town->x : context.homeX;
 			again.z = town != towns_.end() ? town->z : context.homeZ;
+			// A town off the loaded mesh is walked by the far route, as when the goal was chosen: a plain route to it fails as OffMesh and put
+			// the goal on its cooldown whenever a leader that walked a detour ahead of its carrot was re-planned (k16.8.64: the Hub caravan).
+			again.far = kind == GoalKind::TravelTo && context.carried && !navigator_->covers(again.x, again.z);
 		}
 		if (!adopt(context, again, result))
 			select(context, result);
@@ -751,6 +755,11 @@ void UtilityGroupLayer::advance(GroupContext& context, GroupResult& result) cons
 	// short of the goal), and the exe's move ends where its path ends, not at the original point (MOVE_CLICK_LIVE.md "Arrival"),
 	// so the leg ends here too and the layer moves on (a patrol leg to its next point). A raid order is not ended by a walk that
 	// fell short: it fails as before. (A chase or a fight refreshes progressTick; so does walking.)
+	// A leader that is walking its way to the carrot (the group's route is a coarse far route, the walkable way to its carrot can be a long detour
+	// round a ridge) is making progress the carrot cannot see: the leash waits, the walker's own stuck handling (WayShut) ends a wedge (k16.8.64:
+	// the Hub caravan's goal went on cooldown while its leader climbed round a slope, and it wandered off to a nearer town).
+	if (!keepsUp && context.leaderWalking)
+		ai.progressTick = context.now;
 	if (!keepsUp && ticksSince(context.now, ai.progressTick) >= kCarryLeashFreezeTicks)
 	{
 		// A delivery waits for its leader (a capture task, the first aid of the captive, pulled it back from the carrot); the 6 h stuck rule
@@ -765,7 +774,12 @@ void UtilityGroupLayer::advance(GroupContext& context, GroupResult& result) cons
 		// A travel goal whose leader made no net progress toward the carrot for the whole freeze did not approach anything: the goal goes on
 		// cooldown like a failed route, so the pick does not plan the same walk again from the same spot (a re-plan reset `along` and the
 		// squad stood for ever, kenshi-k16.7.695). OURS: the exe's stuck handling is not decoded.
-		if (ai.goal == GoalKind::TravelTo)
+		// A far leg to an off-mesh town is not failed by it: the leader reached the end of what it can walk toward the route's point (the far route
+		// ends at the zone's exit, ground the leader may stop short of), the leg ends there and the pick asks the next route from where it stands
+		// (k16.8.64: the Hub caravan's goal went on cooldown at the first exit and it wandered off to a nearer town).
+		const auto goalTown = std::find_if(towns_.begin(), towns_.end(), [&](const TownSite& town) { return town.entity == ai.target.id; });
+		const bool farLeg = context.carried && goalTown != towns_.end() && !navigator_->covers(goalTown->x, goalTown->z);
+		if (ai.goal == GoalKind::TravelTo && !farLeg)
 			fail(context, ai.goal, ai.target, AiReason::Stuck, result);
 		ai.along = ai.length;
 		endLeg(context, result, true);
@@ -1919,6 +1933,8 @@ void AiSystem::squadStep(flecs::world& ecs, RegionEngine& engine, std::uint64_t 
 			context.holding = carry->second.holding;
 			context.slaveGap = carry->second.slaveGap;
 			context.shut = std::exchange(carry->second.shut, false);
+			context.leaderWalking = carry->second.walking;
+			context.leaderRadius = carry->second.radius;
 			context.x = carry->second.x;
 			context.z = carry->second.z;
 		}

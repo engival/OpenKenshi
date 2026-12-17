@@ -3,6 +3,11 @@
 
   tools/navcheck_report.py --rows ROWS.tsv --label w106 --out DIR [--base BASE_ROWS.tsv --base-label w103] [--thresholds FILE]
       [--routes ROUTES.tsv [--base-routes BASE_ROUTES.tsv]]      (knav_navroutes rows: the named routes, kenshi-k16.7.340)
+      [--footprint "x,z x,z ..."]      (the change's footprint zones; tools/navcheck_footprint.py derives it from a building type)
+
+Gate / info split (kenshi-k16.7.736, the call of kenshi-k16.7.735): only the rows the thresholds file names with a `gate` row decide the verdict. `gate METRIC world`:
+the world row of METRIC; `gate METRIC *`: the per-zone row, every zone; `gate METRIC footprint`: the per-zone row in the --footprint zones only. Every other failing
+row (and a footprint row outside the footprint) is printed as INFO, never FAIL. The zones outside the footprint whose counts moved at all are listed apart.
 
 ROWS.tsv is knav_navcheck's output over a cache tree (one Z row per zone, I rows per shipped interior). Without --base only the absolute
 rows of the thresholds file are checked; with it the ratchet rows too: no zone worse than the baseline in a metric by more than its tolerance.
@@ -26,11 +31,11 @@ CLASSES = "sl_ground sl_top sl_int st_ground st_top st_int".split()  # slivers /
 DD_SPLIT = "slivers straight sl_ground sl_top sl_int st_ground st_top st_int fold_pairs fold_area open_edges tile_open steps links comps island_area cut_area".split()
 DD_INTS = set(DD_SPLIT) - {"fold_area", "island_area", "cut_area"}
 INTS = set(CLASSES + ["ship_" + c for c in CLASSES]) | {"dd_" + c for c in DD_INTS} | {"slivers", "ship_slivers", "straight", "ship_straight", "fold_pairs", "open_edges", "tile_open", "steps", "links", "comps", "ship_comps", "int_n", "int_ref", "int_off", "offmesh", "straight_poly", "ship_straight_poly", "one_way", "fold_int",
-	"int_cut", "int_sealed", "use_n", "use_edge", "use_none", "use_island", "use_off", "use_sealed", "ship_use_off"}
+	"int_cut", "int_sealed", "height_gap", "use_n", "use_edge", "use_none", "use_island", "use_off", "use_sealed", "ship_use_off"}
 # lower is better for these (the ratchet reads "worse" as "larger"); every other metric is worse when smaller
-LOWER = {"dd_" + c for c in DD_SPLIT} | set("sl_ground sl_top sl_int st_ground st_top st_int slivers straight fold_pairs fold_area fold_worst open_edges tile_open steps comps island_area cut_area int_off area_dev int_cut use_none use_island use_off routes_bad one_way".split())
+LOWER = {"dd_" + c for c in DD_SPLIT} | set("sl_ground sl_top sl_int st_ground st_top st_int slivers straight fold_pairs fold_area fold_worst open_edges tile_open steps comps island_area cut_area height_gap int_off area_dev int_cut use_none use_island use_off routes_bad one_way".split())
 # a world row sums these over the zones baked in both trees; area_ratio / area_dev are then taken from the summed areas of the live zones
-SUMS = ["dd_" + c for c in DD_SPLIT] + "sl_ground sl_top sl_int st_ground st_top st_int ours ours_int ours_sea ours_shallow ours_swim cut_area fold_pairs fold_area slivers straight open_edges tile_open steps links island_area int_ref int_off offmesh int_cut int_sealed use_n use_edge use_none use_island use_off use_sealed ship_use_off one_way fold_int fold_int_area".split()
+SUMS = ["dd_" + c for c in DD_SPLIT] + "sl_ground sl_top sl_int st_ground st_top st_int ours ours_int ours_sea ours_shallow ours_swim cut_area fold_pairs fold_area slivers straight open_edges tile_open steps links island_area height_gap int_ref int_off offmesh int_cut int_sealed use_n use_edge use_none use_island use_off use_sealed ship_use_off one_way fold_int fold_int_area".split()
 BAKED = ("ok", "noship")  # states with a mesh of ours
 
 
@@ -112,9 +117,14 @@ def read_thresholds(path):
 			continue
 		f = line.rstrip("\n").split("\t")
 		f += [""] * (5 - len(f))
-		if f[0] not in ("ratchet", "abs", "except"):
+		if f[0] not in ("ratchet", "abs", "except", "gate"):
 			raise Bad("%s: unknown row kind '%s'" % (path, f[0]))
 		limits = dict(kv.split("=") for kv in f[3].split(",") if "=" in kv)
+		if f[0] == "gate":
+			if f[2] not in ("world", "*", "footprint"):
+				raise Bad("%s: gate row scope must be world, * or footprint, not '%s'" % (path, f[2]))
+			rows.append(dict(kind="gate", metric=f[1], scope=f[2]))
+			continue
 		rows.append(dict(kind=f[0], metric=f[1], world=f[2] == "world",
 			zones=None if f[2] in ("*", "world") else {tuple(int(v) for v in p.split(",")) for p in f[2].split()},
 			limits={k: float(v) for k, v in limits.items()}, note=f[4]))
@@ -137,10 +147,18 @@ def over(r, m, v, b):
 	return None
 
 
-def check(zones, base, rows, routes=None, base_routes=None):
-	"""({(x,z): [reason, ...]} for every zone worse than its thresholds, [reason, ...] of the world rows, {(x,z): [reason, ...]} of the zones whose doodad counts
-	are worse by a ratchet row (JUDGE: not a failure))."""
-	bad, world_bad, skip, judge = {}, [], {}, {}
+def check(zones, base, rows, routes=None, base_routes=None, footprint=()):
+	"""(gate, info, world_gate, world_info, judge): {(x,z): [reason, ...]} of the zones worse than their rows that GATE (a `gate` row of the metric: scope * or, in the
+	footprint, footprint), the same for the rows that are INFO, the same two as [reason, ...] for the world rows, and {(x,z): [reason, ...]} of the zones whose
+	doodad counts are worse by a ratchet row (JUDGE: not a failure). Without gate rows only a zone lost since the baseline and a named route that passed before and fails now gate."""
+	bad, info, world_bad, world_info, skip, judge = {}, {}, [], [], {}, {}
+	gates = {}
+	for r in rows:
+		if r["kind"] == "gate":
+			gates.setdefault(r["metric"], set()).add(r["scope"])
+
+	def put(key, m, why):
+		(bad if "*" in gates.get(m, ()) or ("footprint" in gates.get(m, ()) and key in footprint) else info).setdefault(key, []).append(why)
 	for r in rows:
 		if r["kind"] == "except":
 			skip.setdefault(r["metric"], set()).update(r["zones"] or ())
@@ -162,13 +180,13 @@ def check(zones, base, rows, routes=None, base_routes=None):
 			if r["result"] != "pass" and was and was[0]["result"] == "pass":
 				world_bad.append("route %s (%s doors, expect %s): passed on the baseline, now %s" % (r["name"], r["doors"], r["expect"], r["check"] or "ends %.0f u off" % r["end_dxz"]))
 	for r in rows:
-		if r["kind"] == "except":
+		if r["kind"] in ("except", "gate"):
 			continue
 		m = r["metric"]
 		if r["world"]:
 			why = over(r, m, now.get(m) if r["kind"] == "ratchet" else every.get(m), then.get(m) if then else None)
 			if why:
-				world_bad.append("world " + why)
+				(world_bad if "world" in gates.get(m, ()) else world_info).append("world " + why)
 			continue
 		for key, z in zones.items():
 			if r["zones"] is not None and key not in r["zones"] or z["state"] not in BAKED:
@@ -179,12 +197,25 @@ def check(zones, base, rows, routes=None, base_routes=None):
 			# the ratchet compares two bakes of the zone: a zone the baseline did not bake has no "before"
 			why = over(r, m, z.get(m), b.get(m) if b is not None and b["state"] in BAKED else None)
 			if why:
-				bad.setdefault(key, []).append(why)
+				put(key, m, why)
 			if r["kind"] == "ratchet" and m in DD_SPLIT and b is not None and b["state"] in BAKED:
 				why = over(r, "dd_" + m, z.get("dd_" + m), b.get("dd_" + m))
 				if why:
 					judge.setdefault(key, []).append(why)
-	return bad, world_bad, judge
+	return bad, info, world_bad, world_info, judge
+
+
+def moved_outside(zones, base, cols, footprint):
+	"""[(zone, [column now / before, ...])] of the zones baked in both trees, outside the footprint, whose counts moved at all: a non-local change, or another merge between the baselines."""
+	out = []
+	for key, z in sorted(zones.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+		b = base.get(key)
+		if key in footprint or b is None or z["state"] not in BAKED or b["state"] not in BAKED:
+			continue
+		diff = ["%s %s / %s" % (c, fmt(z[c]), fmt(b[c])) for c in cols if isinstance(z.get(c), (int, float)) and c in b and abs(z[c] - b[c]) > 1e-9]
+		if diff:
+			out.append((key, diff))
+	return out
 
 
 def fmt(v):
@@ -194,22 +225,25 @@ def fmt(v):
 BASE_COLS = ["area_ratio", "fold_area", "open_edges", "steps", "slivers", "int_off", "int_cut", "use_off"]
 
 
-def write_report(out, label, cols, zones, interiors, uses, base, base_label, rows, routes=None, base_routes=None, doodads=None, base_doodads=None):
+def write_report(out, label, cols, zones, interiors, uses, base, base_label, rows, routes=None, base_routes=None, doodads=None, base_doodads=None, footprint=None):
 	os.makedirs(out, exist_ok=True)
 	for z in zones.values():
 		derive(z)
 	for z in (base or {}).values():
 		derive(z)
-	bad, world_bad, judge = check(zones, base, rows, routes, base_routes)
+	foot = set(footprint or ())
+	bad, info, world_bad, world_info, judge = check(zones, base, rows, routes, base_routes, foot)
+	nonlocal_zones = moved_outside(zones, base, cols, foot) if base and foot else []
 	own = ["x", "z", "state", "hash"] + cols + ["area_ratio"]
 	with open(os.path.join(out, "report.tsv"), "w") as f:
-		f.write("\t".join(own + (["base_" + c for c in BASE_COLS] if base else []) + ["worse", "judge"]) + "\n")
-		for key in sorted(set(zones) | set(bad), key=lambda k: (k[1], k[0])):
+		f.write("\t".join(own + (["base_" + c for c in BASE_COLS] if base else []) + ["gate", "info", "judge"]) + "\n")
+		for key in sorted(set(zones) | set(bad) | set(info), key=lambda k: (k[1], k[0])):
 			z, b = zones.get(key), (base or {}).get(key)
 			vals = [fmt(z.get(c)) for c in own] if z else [str(key[0]), str(key[1]), "norow"] + [""] * (len(own) - 3)
 			if base:
 				vals += [fmt(b.get(c)) if b else "" for c in BASE_COLS]
 			vals.append("; ".join(bad.get(key, [])))
+			vals.append("; ".join(info.get(key, [])))
 			vals.append("; ".join(judge.get(key, [])))
 			f.write("\t".join(vals) + "\n")
 	ref = [i for i in interiors if i["ship"] >= 50.0 and i["hash"] != "STALE"]
@@ -223,7 +257,8 @@ def write_report(out, label, cols, zones, interiors, uses, base, base_label, row
 			f.write("\t".join(u + [zones[(int(u[0]), int(u[1]))]["hash"]]) + "\n")
 
 	n = len(bad)
-	title = "NAVCHECK %s: %s" % (label, "PASS" if n == 0 and not world_bad else "FAIL (%d zones worse)" % n)
+	title = "NAVCHECK %s: %s" % (label, "PASS" if n == 0 and not world_bad else "FAIL (%d gate zones, %d gate world rows)" % (n, len(world_bad)))
+	title += " (footprint %d zones)" % len(foot) if foot else " (no footprint)"
 	if judge:
 		title += " (JUDGE %d doodad zones)" % len(judge)
 	every = list(zones.values())
@@ -232,6 +267,8 @@ def write_report(out, label, cols, zones, interiors, uses, base, base_label, row
 	stale = [z for z in every if z["state"] == "ok" and z["hash"] == "STALE"]
 	md = ["# %s\n" % title]
 	md.append("Tree rows: %d zones; baseline %s%s.\n" % (len(zones), base_label if base else "none", "" if base else " (ratchet rows not checked)"))
+	md.append("Verdict = the gate rows only (kenshi-k16.7.735): %d gate zones, %d gate world rows; %d zones and %d world rows worse on INFO rows (shape statistics: not a verdict). "
+		"Footprint (the per-zone footprint gates apply here only): %s.\n" % (n, len(world_bad), len(info), len(world_info), ("%d zones: %s" % (len(foot), " ".join("%d,%d" % k for k in sorted(foot, key=lambda k: (k[1], k[0]))))) if foot else "none given (--footprint), so the footprint gates did not run"))
 
 	def tally(name):
 		count = {}
@@ -290,16 +327,34 @@ def write_report(out, label, cols, zones, interiors, uses, base, base_label, row
 				"%.1f u off (dy %.1f) at %s" % (r["end_dxz"], r["end_dy"], " ".join(r["stop"])) if r["found"] else "-", r["check"]))
 		md.append("")
 	if world_bad:
-		md.append("## World rows worse\n")
+		md.append("## GATE: world rows worse\n")
 		md += ["- " + why for why in world_bad] + [""]
-	if bad:
-		md.append("## Zones worse (%d)\n" % n)
+
+	def zone_table(heading, table, column):
+		md.append("## %s (%d)\n" % (heading, len(table)))
 		md.append("| zone | reasons |\n|---|---|")
-		for key in sorted(bad, key=lambda k: (k[1], k[0]))[:60]:
-			md.append("| %d,%d | %s |" % (key[0], key[1], "; ".join(bad[key])))
-		if n > 60:
-			md.append("\n... and %d more in report.tsv (column worse)." % (n - 60))
+		for key in sorted(table, key=lambda k: (k[1], k[0]))[:60]:
+			md.append("| %d,%d | %s |" % (key[0], key[1], "; ".join(table[key])))
+		if len(table) > 60:
+			md.append("\n... and %d more in report.tsv (column %s)." % (len(table) - 60, column))
 		md.append("")
+
+	if bad:
+		zone_table("GATE: zones worse", bad, "gate")
+	if nonlocal_zones:
+		md.append("## Zones outside the footprint that moved at all (%d)\n" % len(nonlocal_zones))
+		md.append("A non-local change, or another merge between the baselines. Column now / baseline.\n")
+		md.append("| zone | columns moved |\n|---|---|")
+		for key, diff in nonlocal_zones[:60]:
+			md.append("| %d,%d | %s%s |" % (key[0], key[1], "; ".join(diff[:6]), " (+%d more)" % (len(diff) - 6) if len(diff) > 6 else ""))
+		if len(nonlocal_zones) > 60:
+			md.append("\n... and %d more." % (len(nonlocal_zones) - 60))
+		md.append("")
+	if world_info:
+		md.append("## INFO: world rows worse (not a verdict)\n")
+		md += ["- " + why for why in world_info] + [""]
+	if info:
+		zone_table("INFO: zones worse (not a verdict)", info, "info")
 
 	def worst(metric, rows_, key, extra=()):
 		have = sorted((z for z in rows_ if z.get(key)), key=lambda z: z[key], reverse=True)
@@ -419,8 +474,9 @@ def main():
 				raise Bad("%s and %s have different columns (rows of two reader versions)" % (rows_path, opt("--base")))
 		routes = read_routes(opt("--routes")) if opt("--routes") else None
 		base_routes = read_routes(opt("--base-routes")) if opt("--base-routes") else None
-		title, n = write_report(out, label, cols, zones, interiors, uses, base, opt("--base-label", "baseline"), read_thresholds(opt("--thresholds")), routes, base_routes, doodads, base_doodads)
-	except (Bad, OSError) as e:
+		foot = {tuple(int(v) for v in p.split(",")) for p in opt("--footprint", "").split()}
+		title, n = write_report(out, label, cols, zones, interiors, uses, base, opt("--base-label", "baseline"), read_thresholds(opt("--thresholds")), routes, base_routes, doodads, base_doodads, foot)
+	except (Bad, OSError, ValueError) as e:
 		print("navcheck_report: %s" % e, file=sys.stderr)
 		return 2
 	print(title)

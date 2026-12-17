@@ -13,12 +13,16 @@ case "${1:-}" in -h|--help) echo "usage: ${0##*/} [args]"; sed -n '2,9{/^#/s/^# 
 #   point NAVCHECK_OUT elsewhere so the two reports do not share a rows stamp).
 # NAVCHECK_DOODADS: the doodad class's records (default cpp/tests/navcheck_doodads.tsv, kenshi-k16.7.387; a missing file = no doodads, every dd_ column 0), NAVCHECK_DOODAD_SITES: extra
 #   footprints "x z r name" for the data-free tree test, NAVCHECK_USE_SITES: extra interactables "x y z range" (same).
+# NAVCHECK_FOOTPRINT: the change's footprint zones "x,z x,z ..." (kenshi-k16.7.736; tools/navcheck_footprint.py NAME derives it from a building type): the per-zone
+#   footprint gate rows apply there only, and the zones outside it that moved at all are listed. Without it the footprint gates do not run.
 # Runs the reader in bands of zone rows under nice -n 10; blocking, so run it in the background. Exit 0 whatever the verdict (verdict.txt), 1 / 2 on an error.
 set -e
 [ -d "$1" ] || { echo "usage: tools/navcheck.sh TREE [BASELINE_TREE]" >&2; exit 2; }
 here="$(cd "$(dirname "$0")/.." && pwd)"
 bin="${NAVCHECK_BIN:-$here/cpp/build/knav_navcheck}"
 jobs="${NAVCHECK_JOBS:-4}"
+fpopt=""
+[ -n "$NAVCHECK_FOOTPRINT" ] && fpopt="--footprint"
 thr="${NAVCHECK_THRESHOLDS:-$here/cpp/tests/navcheck_thresholds.tsv}"
 root="${NAVCHECK_OUT:-$here/navcheck_out}"
 [ -x "$bin" ] || { echo "navcheck: no $bin (build target knav_navcheck)" >&2; exit 2; }
@@ -79,8 +83,8 @@ then
 	rows "$2" "$root/$bname"
 	routes "$2" "$root/$bname"
 	[ -s "$root/$bname/routes.rows.tsv" ] && extra="$extra --base-routes $root/$bname/routes.rows.tsv"
-	python3 -I "$here/tools/navcheck_report.py" --rows "$root/$name/rows.tsv" --label "${name%%_*}" --out "$root/$name" --base "$root/$bname/rows.tsv" --base-label "${bname%%_*}" --thresholds "$thr" $extra
+	python3 -I "$here/tools/navcheck_report.py" --rows "$root/$name/rows.tsv" --label "${name%%_*}" --out "$root/$name" --base "$root/$bname/rows.tsv" --base-label "${bname%%_*}" --thresholds "$thr" $extra ${fpopt:+"$fpopt" "$NAVCHECK_FOOTPRINT"}
 else
-	python3 -I "$here/tools/navcheck_report.py" --rows "$root/$name/rows.tsv" --label "${name%%_*}" --out "$root/$name" --thresholds "$thr" $extra
+	python3 -I "$here/tools/navcheck_report.py" --rows "$root/$name/rows.tsv" --label "${name%%_*}" --out "$root/$name" --thresholds "$thr" $extra ${fpopt:+"$fpopt" "$NAVCHECK_FOOTPRINT"}
 fi
 echo "navcheck: report in $root/$name (summary.md, report.tsv); bead text in bead_title.txt / bead_body.md"

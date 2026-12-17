@@ -1,6 +1,5 @@
 # crafting output (kenshi-k16.2.604.1): one entry run to completion at simspeed 64, then order 63 take 1 at the bench. Same scenario as full.txt. ~16000 frames (about 25 min headless).
 110 select id=@char:Wanderer@
-320 craft repeat @building:2033-gamedata.base#1@ 0
 400 craft queue @building:2033-gamedata.base#1@ 902-gamedata.base 926-gamedata.base 1
 520 interact id=@building:2033-gamedata.base#1@ 4
 600 craft put @char:Wanderer@ @building:2033-gamedata.base#1@ 42159-gamedata.base 5

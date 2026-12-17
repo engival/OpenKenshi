@@ -16,9 +16,16 @@
 #include "kworld/coords.hpp"
 #include "kworld/loadorder.hpp"
 #include "nav_source.hpp"
+#include "test_class.hpp"
+#include "sim_access.hpp"
 #include "ksim/dev/build_paths.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <sstream>
+#include <unordered_map>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -46,12 +53,109 @@ inline bool hasRegion(const ksim::scenario::File& file, const std::string& world
 	return test::worldRegionReady(world, zone.x, zone.z);
 }
 
+// The invariants every scenario test gets from its Rig (test-stall review 5.3.4), checked at the end of every tick; each failure is an
+// R1 INVARIANT line. Per live character in the arena: no NaN / inf in position or velocity (every tick); standing on the mesh (every
+// kMeshStride ticks, a nearestWalkable query each); a move order (a walking route) that has not moved kProgressMinutes game minutes.
+// kOffMeshReach 3.0: a character stood on a shut gate leaf by design (ksim_gate_walkoff) is 2.0 u from the ground beside it.
+// kProgressMinutes: the longest legitimate move order seen is a squad leg across a 3 x 3 region window at walk speed, and the walker re-paths
+// after 5 s without net movement (walkStuck), so no legit walk stands still for 15 game minutes (~27 s of sim time).
+inline constexpr std::uint64_t kMeshStride = 10; // ticks between the off-mesh queries (0.5 s)
+inline constexpr double kProgressMinutes = 15.0;
+inline constexpr double kOffMeshReach = 3.0; // a character farther than this from any walkable ground is off the mesh
+
+struct Invariants
+{
+	struct Walk
+	{
+		double x = 0.0, z = 0.0;
+		std::uint64_t since = 0;
+	};
+	std::unordered_map<std::uint64_t, Walk> walks;
+	std::uint64_t checks = 0; // characters checked (a measure of the work)
+	double seconds = 0.0; // wall time spent in the checks
+
+	// Failure context only (a world query, never run on a passing tick): the building's template id and the characters within 3 u.
+	static std::string around(const ksim::Simulation& sim, const ksim::state::Fighter& f, std::uint64_t self)
+	{
+		std::string out = ", slaveState " + std::to_string(f.slaveState) + " cageBuilding " + std::to_string(f.cageBuilding) + " slot " + std::to_string(f.cageSlot) +
+			" yaw " + std::to_string(f.yaw) + " floor? y " + std::to_string(f.y) + ", building ";
+		ecsOf(const_cast<ksim::Simulation&>(sim)).each([&](flecs::entity, const ksim::state::Id& id, const ksim::tmpl::PlacedBuilding& b)
+			{ if (id.value == f.building) out += b.buildingID + "/" + b.instanceID; });
+		if (const ksim::Navigator* nav = sim.navigationOwner().get())
+			for (double radius : {0.0, 0.5, 1.0})
+			{
+				const auto n = nav->nearestWalkable(f.x, f.z, 30.0, radius);
+				out += "; ground r" + std::to_string(radius) + ": " + (n ? std::to_string(std::hypot(n->x - f.x, n->z - f.z)) + " u at (" + std::to_string(n->x) + "," + std::to_string(n->z) + ")" : std::string("none"));
+			}
+		for (const ksim::CombatArena::Member& o : sim.combat()->members())
+			if (o.id != self && !o.fighter.dead && std::hypot(o.fighter.x - f.x, o.fighter.z - f.z) < 3.0)
+				out += "; near " + std::to_string(o.id) + " " + std::to_string(std::hypot(o.fighter.x - f.x, o.fighter.z - f.z)) + " u" + (o.fighter.walking() ? " walking" : "") +
+					" hold " + std::to_string(o.fighter.hold) + " building " + std::to_string(o.fighter.building);
+		return out;
+	}
+
+	static std::string at(std::uint64_t tick, std::uint64_t id) { return "tick " + std::to_string(tick) + " character " + std::to_string(id) + ": "; }
+
+	void tick(const ksim::Simulation& sim)
+	{
+		const auto began = std::chrono::steady_clock::now();
+		struct Timer
+		{
+			double& into;
+			std::chrono::steady_clock::time_point began;
+			~Timer() { into += std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); }
+		} timer{seconds, began};
+		const ksim::CombatArena* arena = sim.combat();
+		if (arena == nullptr)
+			return;
+		const std::uint64_t now = sim.clockTick();
+		const bool meshTick = now % kMeshStride == 0;
+		const ksim::Navigator* nav = sim.navigationOwner().get();
+		const std::uint64_t window = static_cast<std::uint64_t>(kProgressMinutes * ksim::kTicksPerGameMinute);
+		for (const ksim::CombatArena::Member& m : arena->members())
+		{
+			const ksim::state::Fighter& f = m.fighter;
+			++checks;
+			test::invariant(std::isfinite(f.x) && std::isfinite(f.y) && std::isfinite(f.z) && std::isfinite(f.velX) && std::isfinite(f.velZ),
+				at(now, m.id) + "NaN or inf in position or velocity (" + std::to_string(f.x) + " " + std::to_string(f.y) + " " + std::to_string(f.z) + ")");
+			if (f.dead)
+			{
+				walks.erase(m.id);
+				continue;
+			}
+			if (meshTick && nav != nullptr && nav->covers(f.x, f.z) && f.cageBuilding == 0)
+				test::invariant(nav->nearestWalkable(f.x, f.z, kOffMeshReach).has_value(),
+					at(now, m.id) + "off the mesh at (" + std::to_string(f.x) + ", " + std::to_string(f.z) + ") y " + std::to_string(f.y) + " building " +
+					std::to_string(f.building) + around(sim, f, m.id) + ", nearest ground " + [&] { const auto n = nav->nearestWalkable(f.x, f.z, 60.0); return n ? std::to_string(std::hypot(n->x - f.x, n->z - f.z)) + " u" : std::string("none within 60 u"); }());
+			if (!f.walking() || f.unconscious || f.down)
+			{
+				walks.erase(m.id);
+				continue;
+			}
+			Walk& w = walks[m.id];
+			if (w.since == 0 || std::hypot(f.x - w.x, f.z - w.z) >= 0.5)
+			{
+				w = {f.x, f.z, now};
+				continue;
+			}
+			test::invariant(now - w.since < window,
+				at(now, m.id) + "a move order without progress for " + std::to_string(kProgressMinutes) + " game minutes, standing at (" + std::to_string(f.x) +
+				", " + std::to_string(f.z) + "), route point " + std::to_string(f.routeNext) + " of " + std::to_string(f.route.size()) +
+				", ends (" + std::to_string(f.route.back().x) + ", " + std::to_string(f.route.back().z) + "), building " + std::to_string(f.building) +
+				around(sim, f, m.id) + ", walkStuck " + std::to_string(f.walkStuck) + ", offPath " + std::to_string(f.offPath) + ", hold " + std::to_string(f.hold) + ", target " + std::to_string(f.target) + ", levelHold " + std::to_string(f.levelHold) + ", next point " +
+				std::to_string(std::hypot(f.route[f.routeNext].x - f.x, f.route[f.routeNext].z - f.z)) + " u away, fwd " + std::to_string(f.forwardSpeed) + ", moveMode " +
+				std::to_string(static_cast<int>(f.moveMode)) + ", routeChase " + std::to_string(f.routeChase) + ", followTarget " + std::to_string(f.followTarget));
+		}
+	}
+};
+
 struct Rig
 {
 	ksim::Simulation sim;
 	std::shared_ptr<const kdata::GameData> gameData;
 	std::shared_ptr<const ksim::CombatData> combatData;
 	ksim::simlink::ServerContext context;
+	Invariants invariants;
 
 	// `seed`: the world seed. `window` empty: the 3 x 3 regions around the file's centre (the default 4 7 6 9 window is the Hub's).
 	Rig(const ksim::scenario::File& file, const std::string& world, std::optional<Window> window = std::nullopt, std::uint64_t seed = 7,
@@ -91,6 +195,23 @@ struct Rig
 		sim.enableAi(std::move(ai));
 		context.gameData = gameData;
 		context.squadLimit = 50;
+		sim.setTickObserver([this] { invariants.tick(sim); });
+	}
+	~Rig() { std::fprintf(stderr, "invariants: %llu character-ticks checked, %.2f s\n", static_cast<unsigned long long>(invariants.checks), invariants.seconds); }
+	Rig(const Rig&) = delete;
+	Rig& operator=(const Rig&) = delete;
+
+	// Opt-in (a second 60 s run): save now, run `ticks` straight, hash; load the save back, run the same `ticks`, hash. R1 if they differ.
+	void saveLoadContinue(std::uint64_t ticks = 1200)
+	{
+		std::stringstream saved;
+		sim.save(saved);
+		sim.run(ticks);
+		const std::uint64_t straight = sim.stateHash();
+		sim.reload(saved);
+		sim.run(ticks);
+		test::invariant(sim.stateHash() == straight, "save-load-continue differs from the straight run over " + std::to_string(ticks) + " ticks (hash " +
+			std::to_string(sim.stateHash()) + " vs " + std::to_string(straight) + ")");
 	}
 
 private:
